@@ -644,7 +644,7 @@ function App() {
         <${LauncherHost} />
         <${FolderRequests} />
         <${Notices} />
-        ${sendingPrototype && html`<${SendingControls} person=${state.me?.id} redraw=${() => store.set({})} />`}
+        ${sendingPrototype && html`<${SendingControls} person=${state.me?.id} />`}
     </div>`;
 }
 

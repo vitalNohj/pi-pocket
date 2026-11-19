@@ -11,7 +11,7 @@ import { useDragToClose } from "./gestures.js";
 import { createPipDraft } from "./pip-attachments.js";
 import { personStorage } from "./person-storage.js";
 import { splitQuote, withQuote } from "./quote-text.js";
-import { sendingIn, sendingPrototype, SendingRow } from "./sending-prototype.js";
+import { SendingStatus, sendingPrototype } from "./sending-prototype.js";
 import { usePipResize } from "./pip-window.js";
 import {
     api,
@@ -875,6 +875,7 @@ function Composer({ id, busy, board = false }) {
         return composerDraft.state;
     });
     const { text, files, pending } = saved;
+    const retained = pending?.keepText === true;
     const ref = useRef(null);
     const picker = useRef(null);
     const draft = store.state.pipDraft;
@@ -917,17 +918,21 @@ function Composer({ id, busy, board = false }) {
         }
     }, []);
     useEffect(() => {
-        if (draft) {
+        if (draft && !composerDraft.state.pending?.keepText) {
             change(draft.text);
             ref.current?.focus();
             // Used: opened again later, the box keeps what was typed since.
             store.set({ pipDraft: null });
         }
-    }, [draft?.n]);
+    }, [draft?.n, retained]);
 
     const insert = board ? store.state.composerInsert : null;
 
     useEffect(() => {
+        if (composerDraft.state.pending?.keepText) {
+            return;
+        }
+
         const taken = insert && takeInsert(composerDraft.state.text, store.state.conversationId);
 
         if (taken?.files.length > 0) {
@@ -938,7 +943,7 @@ function Composer({ id, busy, board = false }) {
             change(taken.text);
             ref.current?.focus();
         }
-    }, [insert?.n]);
+    }, [insert?.n, retained]);
 
     const submit = async (event) => {
         event?.preventDefault();
@@ -963,16 +968,19 @@ function Composer({ id, busy, board = false }) {
             return;
         }
 
-        const token = composerDraft.begin(Boolean(compact));
+        const token = composerDraft.begin(Boolean(compact), sendingPrototype && !compact);
 
         if (!token) {
             return;
         }
 
-        // What shows is what goes: words still coming would land in the emptied box. The quote goes with the words, out
-        // of PiP's box at once, so neither of PiP's places offers it again while it goes.
+        // The preview keeps the quote with the read-only text. Otherwise the quote goes out with the words at once.
         dictation.stop(true);
-        dropQuote(quoted);
+
+        if (!token.keepText) {
+            dropQuote(quoted);
+        }
+
         let success = false;
 
         try {
@@ -990,7 +998,11 @@ function Composer({ id, busy, board = false }) {
             composerDraft.finish(token, success);
         }
 
-        if (!success) {
+        if (token.keepText) {
+            if (success) {
+                dropQuote(quoted);
+            }
+        } else if (!success) {
             giveBackQuote(quoted);
         }
     };
@@ -1075,6 +1087,7 @@ function Composer({ id, busy, board = false }) {
                     type="button"
                     class="icon-button small"
                     aria-label="Remove the quote"
+                    disabled=${retained}
                     onClick=${() => dropQuote(quote)}
                 >
                     <${Icon} name="close" size=${12} />
@@ -1115,9 +1128,14 @@ function Composer({ id, busy, board = false }) {
                 placeholder=${dictation.listening ? "Listening…" : busy ? "Tell PiP more…" : "Ask PiP…"}
                 aria-label="Message to PiP"
                 enterkeyhint="send"
+                readonly=${retained}
                 onInput=${(event) => change(event.currentTarget.value)}
-                onPaste=${onPaste}
+                onPaste=${retained ? undefined : onPaste}
                 onKeyDown=${(event) => {
+                    if (retained) {
+                        return;
+                    }
+
                     // A module's key (`pocket.composerKey`) comes first, as in the session's box.
                     const keyed = keyBox(event.currentTarget, "pip", (value, start, end) => {
                         change(value);
@@ -1140,7 +1158,7 @@ function Composer({ id, busy, board = false }) {
                     }
                 }}
             ></textarea>
-            <${MicButton} dictation=${dictation} class="pip-mic" size=${18} />
+            <${MicButton} dictation=${dictation} class="pip-mic" size=${18} disabled=${retained} />
             ${
                 busy && !hasMessage && !pending
                     ? html`<button
@@ -1159,10 +1177,11 @@ function Composer({ id, busy, board = false }) {
                           aria-label="Send to PiP"
                           disabled=${sendDisabled}
                       >
-                          <${Icon} name="send" size=${18} />
+                          ${retained ? html`<${Spinner} hidden />` : html`<${Icon} name="send" size=${18} />`}
                       </button>`
             }
         </form>
+        ${sendingPrototype && html`<${SendingStatus} id=${id} person=${store.state.me?.id} />`}
     </div>`;
 }
 
@@ -1229,8 +1248,6 @@ function PipPanel({ leaving, scrim }) {
     const pinned = useRef(true);
     const id = pip?.id;
     const ready = id !== undefined && view.conversation?.id === id;
-    const outgoing = ready && sendingPrototype ? sendingIn(view, me?.id) : null;
-    const lastOutgoing = useRef(null);
     const live = ready ? view.live : { busy: false };
     const rows = ready
         ? view.order
@@ -1275,12 +1292,6 @@ function PipPanel({ leaving, scrim }) {
     // Stay at the newest words while they come, unless someone scrolled up to read.
     useLayoutEffect(() => {
         const box = body.current;
-
-        if (outgoing !== null && lastOutgoing.current !== outgoing) {
-            pinned.current = true;
-        }
-
-        lastOutgoing.current = outgoing;
 
         if (box && pinned.current) {
             box.scrollTop = box.scrollHeight;
@@ -1380,7 +1391,7 @@ function PipPanel({ leaving, scrim }) {
             ${
                 !ready
                     ? html`<div class="pip-loading"><${Spinner} label="Waking PiP" /></div>`
-                    : rows.length === 0 && outgoing === null && !busy
+                    : rows.length === 0 && !busy
                       ? html`<${Welcome}
                             id=${id}
                             name=${me?.name}
@@ -1407,7 +1418,6 @@ function PipPanel({ leaving, scrim }) {
                     <span>Thinking</span>
                 </div>`
             }
-            ${outgoing && html`<${SendingRow} request=${outgoing} floating=${true} />`}
             ${ready && html`<${Waiting} id=${id} view=${view} busy=${busy} />`}
         </div>
         ${

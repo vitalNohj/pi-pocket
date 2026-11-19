@@ -814,7 +814,7 @@ export async function api(path, body, options = {}) {
     }
 
     const response = await (sendingPrototype
-        ? previewFetch(path, body, init, store.state, () => store.set({}))
+        ? previewFetch(path, body, init, store)
         : fetch(`/api/${path}`, init));
     const text = await response.text();
     let data;

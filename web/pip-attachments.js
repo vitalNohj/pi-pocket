@@ -139,7 +139,7 @@ export function createPipDraft({ loadText, saveText, upload, onError }) {
                 );
             }
         },
-        begin(compact = false) {
+        begin(compact = false, keepText = false) {
             if (
                 state.pending ||
                 (!compact && state.files.some((file) => file.state === "uploading"))
@@ -151,10 +151,17 @@ export function createPipDraft({ loadText, saveText, upload, onError }) {
                 generation,
                 text: state.text,
                 files: compact ? [] : [...state.files],
+                keepText,
             };
 
             state = { ...state, pending: token };
-            changeText("");
+
+            if (keepText) {
+                emit();
+            } else {
+                changeText("");
+            }
+
             token.revision = revision;
 
             return token;
@@ -167,10 +174,14 @@ export function createPipDraft({ loadText, saveText, upload, onError }) {
             state = { ...state, pending: null };
 
             if (success) {
+                if (token.keepText && revision === token.revision) {
+                    changeText("");
+                }
+
                 for (const file of token.files) {
                     removeFile(file.key);
                 }
-            } else if (token.text !== "") {
+            } else if (!token.keepText && token.text !== "") {
                 // The person can type while sending, or close and reopen the panel. Keep both drafts on failure.
                 changeText(
                     revision === token.revision || state.text === ""
