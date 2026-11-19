@@ -11,7 +11,7 @@ import { useDragToClose } from "./gestures.js";
 import { createPipDraft } from "./pip-attachments.js";
 import { personStorage } from "./person-storage.js";
 import { splitQuote, withQuote } from "./quote-text.js";
-import { SendingStatus, sendingPrototype } from "./sending-prototype.js";
+import { sendingPrototype, sendingStatus } from "./sending-prototype.js";
 import { usePipResize } from "./pip-window.js";
 import {
     api,
@@ -1177,11 +1177,10 @@ function Composer({ id, busy, board = false }) {
                           aria-label="Send to PiP"
                           disabled=${sendDisabled}
                       >
-                          ${retained ? html`<${Spinner} hidden />` : html`<${Icon} name="send" size=${18} />`}
+                          <${Icon} name="send" size=${18} />
                       </button>`
             }
         </form>
-        ${sendingPrototype && html`<${SendingStatus} id=${id} person=${store.state.me?.id} />`}
     </div>`;
 }
 
@@ -1259,6 +1258,7 @@ function PipPanel({ leaving, scrim }) {
     const items = itemsOf(rows, blocks.length > 0 ? { kind: "assistant", blocks } : null);
     const speaking = blocks.some(says);
     const busy = live.busy === true;
+    const sending = sendingStatus(id, me?.id);
     const model = modelLabel(view.agent);
     const thinking = view.agent?.thinkingLevel === "off" ? "" : (view.agent?.thinkingLevel ?? "");
     // Calls of PiP's held for approval: the panel cannot answer them, so it says so and leads to where they can be.
@@ -1410,12 +1410,10 @@ function PipPanel({ leaving, scrim }) {
             }
             ${
                 ready &&
-                busy &&
-                !speaking &&
-                items.at(-1)?.type !== "activity" &&
-                html`<div class="pip-steps working">
+                (sending || (busy && !speaking && items.at(-1)?.type !== "activity")) &&
+                html`<div class="pip-steps working" data-preview-send=${sending ? "" : undefined}>
                     <${Spinner} hidden=${true} />
-                    <span>Thinking</span>
+                    <span role=${sending ? "status" : undefined}>${sending?.label ?? "Thinking"}</span>
                 </div>`
             }
             ${ready && html`<${Waiting} id=${id} view=${view} busy=${busy} />`}

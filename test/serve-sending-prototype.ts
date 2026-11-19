@@ -11,18 +11,50 @@ import {
 } from "./helpers.ts";
 import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai/providers/faux";
 import { createServer } from "node:http";
+import { setTimeout as delay } from "node:timers/promises";
 import { createHandler } from "../src/server/http.ts";
 
 const host = "127.0.0.9";
 const port = Number(process.argv[2] ?? 8897);
+const checklist = "What is left on the launch checklist?";
+const examples = new Map([
+    [
+        "Who owns the launch?",
+        "The release team owns the launch. The support team owns the handoff.",
+    ],
+    [
+        "Where do we keep the release notes?",
+        "The notes are in the release folder. Add the support contact before review.",
+    ],
+    [
+        "What changed in the handoff?",
+        "The support team now has a checklist for the first hour after launch.",
+    ],
+    [
+        "Which checks passed?",
+        "The smoke tests passed. The release notes still need a second review.",
+    ],
+    [
+        checklist,
+        "The launch checklist has three items left: confirm the handoff, review the release notes, and tidy the follow-up list.",
+    ],
+]);
 const app = await openApp(
-    scriptedModel((request) => {
+    scriptedModel(async (request) => {
         const { text } = lastText(request as never);
-        const answer = text.includes("launch checklist")
-            ? "The launch checklist has three items left: confirm the handoff, review the release notes, and tidy the follow-up list."
-            : "Review the handoff and release notes today. The follow-up list can wait until after launch.";
+        const example = examples.get(text);
 
-        return fauxAssistantMessage([fauxText(answer)]);
+        // Leave time to see the same line change from Sending to Thinking after delivery.
+        if (!example) {
+            await delay(2800);
+        }
+
+        return fauxAssistantMessage([
+            fauxText(
+                example ??
+                    "Review the handoff and release notes today. The follow-up list can wait until after launch.",
+            ),
+        ]);
     }),
 );
 const session = await newSession(app);
@@ -33,8 +65,12 @@ await app.commands.configure(pip, person, {
     model: { provider: "faux", modelId: "faux-1" },
     thinkingLevel: "off",
 });
-await say(app, session, "What is left on the launch checklist?");
-await say(app, pip, "What is left on the launch checklist?");
+
+for (const prompt of examples.keys()) {
+    await say(app, session, prompt);
+}
+
+await say(app, pip, checklist);
 await app.commands.updateSession(session, person, { title: "Launch checklist" });
 
 const server = createServer(createHandler({ app, listen: { host, port }, restart: () => {} }));

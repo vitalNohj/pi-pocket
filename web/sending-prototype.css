@@ -76,20 +76,8 @@
     padding-right: 4px;
 }
 
-.sending-demo-status {
-    display: block;
-    color: var(--muted);
-    text-align: end;
-    font: 500 12px / 1.25 var(--sans);
-}
-
-.sending-demo-status:not(:empty) {
-    margin-top: 4px;
-    padding-inline-end: 12px;
-}
-
-.composer.sending:has(~ .sending-demo-status:not(:empty)) textarea,
-.composer.sending:has(~ .sending-demo-status:not(:empty)) .quote-box-drawing {
+.pane:has(.live-line[data-preview-send]) .composer.sending textarea,
+.pane:has(.live-line[data-preview-send]) .composer.sending .quote-box-drawing {
     opacity: 0.85;
 }
 

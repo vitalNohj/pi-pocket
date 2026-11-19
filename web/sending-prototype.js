@@ -1,4 +1,4 @@
-// Throwaway, loopback-only preview. Keep the draft until the scratch app shows the send.
+// Throwaway, loopback-only preview. Put the send status where the app normally says Thinking.
 import htm from "htm";
 import { h } from "preact";
 
@@ -83,6 +83,7 @@ export async function previewFetch(path, body, init, store) {
     const request = {
         person: state.me?.id,
         after: Math.max(0, ...viewsOf(state, id).map((view) => view.order.at(-1) ?? 0)),
+        started: Date.now(),
         label: "Sending…",
     };
     const hold = new Promise((resolve) => {
@@ -121,11 +122,10 @@ export async function previewFetch(path, body, init, store) {
     }
 }
 
-export function SendingStatus({ id, person }) {
+export function sendingStatus(id, person) {
     const request = sends.get(id);
-    const label = request?.person === person ? request?.label : undefined;
 
-    return html`<span class="sending-demo-status" role="status">${label}</span>`;
+    return request?.person === person ? request : undefined;
 }
 
 /** Preview controls; these never appear in the real app. */

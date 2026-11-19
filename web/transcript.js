@@ -22,6 +22,7 @@ import { markdownRevision } from "./markdown-ext.js";
 import { personStorage } from "./person-storage.js";
 import { quoteParts } from "./quote-text.js";
 import { fromServer } from "./seen.js";
+import { sendingStatus } from "./sending-prototype.js";
 import { defineItem, slotItems, slotKey } from "./slots.js";
 import { Highlighted, InlineArtifact } from "./rich.js";
 import {
@@ -3270,7 +3271,7 @@ function LiveThought({ generation, entries, id }) {
  * seconds counting. With Appearance → Show thinking on, Pi's newest thought shows above the line, and a chevron before
  * the line's dot folds it; folded, nothing of the thought is drawn or looked for.
  */
-function LiveLine({ live, approvals, start, entries, conversationId }) {
+function LiveLine({ live, approvals, start, entries, conversationId, sending }) {
     const [, tick] = useState(0);
     const line = useRef(null);
     /** Where the line was on screen as the thought above it opened or closed, to keep it there. */
@@ -3282,7 +3283,7 @@ function LiveLine({ live, approvals, start, entries, conversationId }) {
         return () => clearInterval(timer);
     }, []);
 
-    const thinking = prefs().showThinking === true;
+    const thinking = !sending && prefs().showThinking === true;
     const open = thinking && !thinkingFolded.has(conversationId);
 
     // Only as the thought opens or closes: not on the line's every tick.
@@ -3315,15 +3316,17 @@ function LiveLine({ live, approvals, start, entries, conversationId }) {
     };
 
     const partial = live.generation?.message?.blocks ?? [];
-    const retry = live.generation?.retry;
+    const retry = sending ? undefined : live.generation?.retry;
     // Pi's request waits for the provider's limit to clear (`limit-gate.ts`): until a time, or a try.
-    const limit = live.limit;
+    const limit = sending ? undefined : live.limit;
     const working = (live.tools ?? []).some((slot) => slot.status !== "done");
-    const waiting = approvals.length > 0;
+    const waiting = !sending && approvals.length > 0;
     const seconds = retry ? Math.ceil((fromServer(retry.at) - Date.now()) / 1000) : 0;
     let state;
 
-    if (waiting) {
+    if (sending) {
+        state = sending.label;
+    } else if (waiting) {
         // Questions from extensions (`host.ask`) wait for an answer, not an approval.
         const asks = approvals.every((approval) => approval.form);
 
@@ -3354,7 +3357,12 @@ function LiveLine({ live, approvals, start, entries, conversationId }) {
             <${LiveThought} generation=${live.generation} entries=${entries} id=${thoughtId} />
         <//>`
     }
-        <div class=${`live-line ${waiting ? "waiting" : ""}`} data-part="live-line" ref=${line}>
+        <div
+            class=${`live-line ${waiting ? "waiting" : ""}`}
+            data-part="live-line"
+            data-preview-send=${sending ? "" : undefined}
+            ref=${line}
+        >
         ${
             thinking &&
             html`<button
@@ -3426,6 +3434,7 @@ function LiveLine({ live, approvals, start, entries, conversationId }) {
             </span>`
         }
         ${
+            !sending &&
             live.busy &&
             canSteer() &&
             !COARSE.matches &&
@@ -4089,6 +4098,7 @@ export function Transcript() {
     const busy = view.live.busy;
     const compacting = (view.live.compactions ?? []).length > 0;
     const conversation = view.conversation;
+    const sending = sendingStatus(conversation.id, store.state.me?.id);
     const started = runStart(conversation.id, entries, busy);
     // Only a session this person can see is in their list.
     const { sessions, sessionsLoaded } = store.state;
@@ -4152,13 +4162,14 @@ export function Transcript() {
                 (approval) => html`<${ApprovalCard} key=${approval.id} approval=${approval} />`,
             )}
             ${
-                (busy || compacting) &&
+                (sending || busy || compacting) &&
                 html`<${LiveLine}
                     live=${view.live}
                     approvals=${approvals}
-                    start=${started}
+                    start=${sending?.started ?? started}
                     entries=${entries}
                     conversationId=${conversation.id}
+                    sending=${sending}
                 />`
             }
         </div>

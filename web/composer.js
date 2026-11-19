@@ -47,7 +47,7 @@ import {
 } from "./store.js";
 import { useDock } from "./dock.js";
 import { keepWarmOn } from "./sheets/keep-warm.js";
-import { SendingStatus, sendingPrototype } from "./sending-prototype.js";
+import { sendingStatus } from "./sending-prototype.js";
 import { defineItem, slotItems } from "./slots.js";
 import { SubagentsBar } from "./subagents.js";
 import { TrustBar } from "./trust.js";
@@ -2252,7 +2252,7 @@ export function Composer() {
                             onClick=${send}
                         >
                             ${
-                                sending
+                                sending && !sendingStatus(conversationId, me?.id)
                                     ? html`<${Spinner} />`
                                     : html`<${Icon} name="send" size=${16} stroke=${2.4} />`
                             }
@@ -2261,7 +2261,6 @@ export function Composer() {
                     </div>
                 </div>`
         }
-        ${sendingPrototype && html`<${SendingStatus} id=${conversationId} person=${me?.id} />`}
         <${StatusLine} />
     </footer>`;
 }
