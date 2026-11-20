@@ -49,7 +49,7 @@ import { takeShare } from "./share.js";
 import { QuoteReplyButton } from "./quote-reply.js";
 import { Sheets } from "./sheets.js";
 import { defineItem, slotItems } from "./slots.js";
-import { branchAvailable, headLabel } from "./sheets/branch.js";
+import { branchAvailable, headLabel, prefetchBranches } from "./sheets/branch.js";
 import { SignIn } from "./signin.js";
 import { openSubagents } from "./subagents.js";
 import { RunningBoard } from "./running-board.js";
@@ -319,6 +319,8 @@ function Topbar() {
                                         class="title-branch"
                                         aria-label=${view.branch?.detached ? `No branch, at ${branch}: switch to one` : `Branch ${branch}: switch or make a branch`}
                                         title=${view.branch?.detached ? "No branch: switch to one" : "Switch or make a branch"}
+                                        onPointerEnter=${prefetchBranches}
+                                        onPointerDown=${prefetchBranches}
                                         onClick=${() => openSheet({ type: "branch" })}
                                     >
                                         <${Icon} name="fork" size=${10} /><span class="title-branch-name">${branch}</span>

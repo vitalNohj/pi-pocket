@@ -8,7 +8,7 @@ import { jumpToEntry } from "./chat.js";
 import { fingerprint, firstLine, hunkRows, markRanges, parseDiff } from "./diff-parse.js";
 import { highlight, highlightLines, langOf } from "./highlight.js";
 import { personStorage } from "./person-storage.js";
-import { branchAvailable } from "./sheets/branch.js";
+import { branchAvailable, prefetchBranches } from "./sheets/branch.js";
 import { actions, attempt, canSteer, notify, openSheet, store } from "./store.js";
 import { html, Icon, Loader, openFile, shortPath } from "./ui.js";
 
@@ -1551,6 +1551,8 @@ export function DiffReview({ active = true, autoFocus = false, covering = false 
                                         class="dr-branch"
                                         type="button"
                                         title="Switch or make a branch"
+                                        onPointerEnter=${prefetchBranches}
+                                        onPointerDown=${prefetchBranches}
                                         onClick=${() => openSheet({ type: "branch" })}
                                     >
                                         <${Icon} name="fork" size=${12} />

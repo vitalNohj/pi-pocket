@@ -8312,24 +8312,112 @@ div.group-head {
     color: var(--faint);
 }
 
-/* The branch picker: what is checked out beside its title, and how far each branch is from its remote one. */
-.branch-picker {
-    background: var(--bg);
+/*
+ * The branch sheet (`sheets/branch.js`): wide, as the pages sheets are, with the branches on the left and the worktree
+ * maps on the right; on a phone the two stack, the list first. The whole body scrolls; the list scrolls inside it too.
+ */
+.sheet.branch-sheet {
+    max-width: min(1180px, calc(100vw - 32px));
 }
 
-.branch-picker.down {
-    animation-name: pop;
+.branch-sheet .sheet-body {
+    padding: 0;
+    gap: 0;
 }
 
-.branch-picker .pop-menu-head {
-    padding: 12px 14px;
-    border-color: var(--hair);
-    font-size: 13px;
-    font-weight: 600;
+.branch-sheet .sheet-head .branch-head {
+    flex: 0 1 auto;
+    max-width: 40%;
+}
+
+.branch-split {
+    display: grid;
+    grid-template-columns: minmax(300px, 380px) minmax(0, 1fr);
+    min-height: min(640px, 76dvh);
+}
+
+.branch-list {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    max-height: min(640px, 76dvh);
+    border-right: 1px solid var(--hair);
+}
+
+.branch-search {
+    flex: none;
+    padding: 4px 0;
 }
 
 .branch-picker .pop-menu-list {
     padding: 6px;
+}
+
+.branch-maps {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+    padding: 10px 12px 12px;
+}
+
+.branch-maps-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+/* One row of tabs: on a phone it scrolls sideways rather than wrapping. */
+.branch-maps-head .branch-map-tabs {
+    flex: 1 1 auto;
+    flex-wrap: nowrap;
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+}
+
+.branch-map-tabs button {
+    flex: none;
+    white-space: nowrap;
+}
+
+.branch-maps-note {
+    margin: 0;
+    padding: 8px 2px;
+}
+
+/* A map is a page of its own: tall enough to read, and the sheet scrolls to show the rest of it. */
+.branch-map-frame {
+    width: 100%;
+    height: max(560px, 72dvh);
+    border: 1px solid var(--hair);
+    border-radius: var(--r-card);
+    background: var(--bg);
+}
+
+.branch-maps-foot {
+    margin: 0;
+}
+
+@media (max-width: 719px) {
+    .branch-split {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .branch-list {
+        max-height: 52dvh;
+        border-right: 0;
+        border-bottom: 1px solid var(--hair);
+    }
+
+    .branch-map-frame {
+        height: 70dvh;
+    }
+
+    .branch-maps-head .button {
+        display: none;
+    }
 }
 
 .branch-picker .pop-menu-foot {

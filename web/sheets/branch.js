@@ -1,32 +1,54 @@
-// The branch picker: the git branch this session's folder has checked out, and the others to switch to or make, in a
-// menu down from the branch in the top bar.
+// The branch sheet: the git branch this session's folder has checked out, and the others to switch to or make, on the
+// left; on the right, maps of the worktrees and the sessions that touched them, to try out.
 import { useEffect, useRef, useState } from "preact/hooks";
-import { actions, attempt, canSteer, closeSheet, notify, scoped, store } from "../store.js";
-import { useDragToClose } from "../gestures.js";
-import {
-    anchorStyle,
-    BOTTOM_SHEETS,
-    html,
-    Icon,
-    popAnchor,
-    scrimPress,
-    shortPath,
-    timeAgo,
-} from "../ui.js";
-
-const coarsePointer = matchMedia("(pointer: coarse)").matches;
+import { actions, api, attempt, canSteer, closeSheet, notify, scoped, store } from "../store.js";
+import { html, Icon, Loader, Sheet, shortPath, timeAgo } from "../ui.js";
 
 /** The picker is for people who can steer, in a session whose folder is in a git repository. */
 export const branchAvailable = () => canSteer() && Boolean(store.state.view.branch);
-
-/** Where the picker opens: under the branch in the top bar (`popAnchor`), or above the message box without it. */
-const branchAnchor = () => popAnchor(".topbar button.title-branch") ?? popAnchor(".composer");
 
 /** What a folder has checked out, in a few characters: its branch, or the commit it is at. */
 export const headLabel = (head) => head?.branch ?? head?.detached ?? "";
 
 /** A name typed for a new branch, as git takes one: spaces become dashes. */
 const asBranchName = (text) => text.trim().replace(/\s+/g, "-");
+
+/**
+ * The last branches each session's folder had, by session, and when they were read: shown at once when the sheet opens
+ * again, while git is asked anew.
+ */
+const known = new Map();
+/** The ask under way for each session: a second open, or a prefetch, waits on it rather than starting another. */
+const asking = new Map();
+/** How fresh a list a prefetch leaves alone. */
+const FRESH_MS = 10_000;
+
+/** Ask for a session's branches, one ask at a time; the answer is kept for the next open. */
+function fetchBranches(id) {
+    let ask = asking.get(id);
+
+    if (!ask) {
+        ask = api(`c/${id}/branches`)
+            .then((each) => {
+                known.set(id, { at: Date.now(), branches: each });
+
+                return each;
+            })
+            .finally(() => asking.delete(id));
+        asking.set(id, ask);
+    }
+
+    return ask;
+}
+
+/** Start reading the branches before the sheet opens: on a hover or press of the branch, unless the list is fresh. */
+export function prefetchBranches() {
+    const id = store.state.conversationId;
+
+    if (id !== null && branchAvailable() && Date.now() - (known.get(id)?.at ?? 0) > FRESH_MS) {
+        fetchBranches(id).catch(() => {});
+    }
+}
 
 /** Why this person cannot switch branches here now, or null when they can: the server's rules, said before a tap. */
 function whyNot() {
@@ -69,32 +91,127 @@ function Track({ upstream }) {
     );
 }
 
+/** The artifacts that map worktrees and sessions: one group of them, in whichever session made them. */
+const MAP_GROUP = "worktree-session-map";
+/** The map shown last, kept across reloads. */
+const MAP_KEY = "pocket.branchMap";
+/** The maps, read once while the app is open. */
+let mapsAsk = null;
+
+const findMaps = () =>
+    (mapsAsk ??= api("artifacts")
+        .then((all) =>
+            all
+                .filter((each) => each.group === MAP_GROUP && each.type === "html")
+                .sort((a, b) => a.id.localeCompare(b.id)),
+        )
+        .catch((error) => {
+            mapsAsk = null;
+
+            throw error;
+        }));
+
+/** A map's name on its tab: "Worktrees × sessions · V2 Metro map" is "Metro map". */
+const mapName = (map) =>
+    map.title
+        .split(" · ")
+        .pop()
+        .replace(/^V\d+\s+/i, "");
+
+/** The maps beside the list, as tabs over a frame: each a page of its own, as an artifact's viewer shows it. */
+function WorktreeMaps() {
+    const [maps, setMaps] = useState(null);
+    const [error, setError] = useState(null);
+    const [shown, setShown] = useState(() => localStorage.getItem(MAP_KEY));
+
+    useEffect(() => {
+        let live = true;
+
+        findMaps().then(
+            (each) => live && setMaps(each),
+            (failure) => live && setError(failure.message),
+        );
+
+        return () => {
+            live = false;
+        };
+    }, []);
+
+    const map = maps?.find((each) => each.id === shown) ?? maps?.[0];
+    const src = map ? `/a/${map.session}/${encodeURIComponent(map.id)}/${map.current}` : null;
+
+    const show = (id) => {
+        setShown(id);
+        localStorage.setItem(MAP_KEY, id);
+    };
+
+    return html`<div class="branch-maps">
+        <div class="branch-maps-head">
+            ${
+                maps &&
+                maps.length > 0 &&
+                html`<div class="segmented branch-map-tabs" role="tablist" aria-label="Maps">
+                    ${maps.map(
+                        (each) => html`<button
+                            key=${each.id}
+                            role="tab"
+                            class=${each.id === map?.id ? "on" : ""}
+                            aria-selected=${each.id === map?.id}
+                            onClick=${() => show(each.id)}
+                        >
+                            ${mapName(each)}
+                        </button>`,
+                    )}
+                </div>`
+            }
+            ${
+                src &&
+                html`<a class="button small" href=${src} target="_blank" rel="noopener">Open tab</a>`
+            }
+        </div>
+        ${error && html`<p class="muted branch-maps-note">${error}</p>`}
+        ${!maps && !error && html`<div class="branch-maps-note"><${Loader} label="Finding the maps" /></div>`}
+        ${
+            maps &&
+            maps.length === 0 &&
+            html`<p class="muted branch-maps-note">No worktree maps yet.</p>`
+        }
+        ${
+            src &&
+            html`<iframe
+                class="branch-map-frame"
+                key=${src}
+                src=${src}
+                sandbox="allow-scripts allow-forms allow-modals allow-popups allow-pointer-lock allow-downloads"
+                title=${map.title}
+            ></iframe>`
+        }
+        ${
+            map &&
+            html`<p class="muted small branch-maps-foot">
+                A snapshot from ${new Date(map.updatedAt).toLocaleDateString()}: not live yet.
+            </p>`
+        }
+    </div>`;
+}
+
 /**
- * The branch picker: a menu down from the branch, with the folder's branches (the current one first and checked, then
- * the newest), the remote branches it has no local branch for, and, for a name typed that is not a branch yet, a new
- * branch made from what is checked out. Arrows and Enter pick, as in the model picker; `/branch fix` opens it already
- * searching.
+ * The branch sheet: on the left the folder's branches (the current one first and checked, then the newest), the remote
+ * branches it has no local branch for, and, for a name typed that is not a branch yet, a new branch made from what is
+ * checked out; on the right, the worktree maps. Arrows and Enter pick, as in the model picker; `/branch fix` opens it
+ * already searching. The last list shows at once, and git is asked again behind it.
  */
 export function BranchPicker() {
-    const { view, server } = store.state;
+    const { view, server, conversationId: id } = store.state;
     const [query, setQuery] = useState(store.state.sheet?.query ?? "");
-    const [branches, setBranches] = useState(null);
+    const [branches, setBranches] = useState(() => known.get(id)?.branches ?? null);
     const [error, setError] = useState(null);
     const [switching, setSwitching] = useState(false);
     const [picked, setPicked] = useState(0);
-    const [anchor, setAnchor] = useState(branchAnchor);
-    const box = useRef(null);
-    const search = useRef(null);
     const list = useRef(null);
     // Arrows scroll the list to the row they reach; the mouse does not, or the list would run away under it.
     const keyed = useRef(false);
 
-    // On a phone, a swipe away from where it opens closes it: up, under the top bar's branch.
-    useDragToClose(box, {
-        dir: anchor?.down ? "up" : "down",
-        onClose: closeSheet,
-        enabled: BOTTOM_SHEETS.matches,
-    });
     const blocked = whyNot();
     const needle = query.trim().toLowerCase();
     const matches = (name) => needle === "" || name.toLowerCase().includes(needle);
@@ -117,39 +234,24 @@ export function BranchPicker() {
         ...remote.map((branch) => ({ kind: "remote", key: `r:${branch.name}`, branch })),
         ...(make ? [{ kind: "make", key: "make", name: make }] : []),
     ];
-    // The list can change while the picker is open.
+    // The list can change while the sheet is open.
     const active = Math.max(0, Math.min(picked, rows.length - 1));
 
-    useEffect(() => {
-        const place = () => setAnchor(branchAnchor());
-        const onKey = (event) => event.key === "Escape" && closeSheet();
-
-        addEventListener("resize", place);
-        visualViewport?.addEventListener("resize", place);
-        addEventListener("keydown", onKey);
-        // Keys go to the picker, not the message box behind it. Phones keep their keyboard down until the search is tapped.
-        (coarsePointer ? box.current : search.current)?.focus({ preventScroll: true });
-
-        return () => {
-            removeEventListener("resize", place);
-            visualViewport?.removeEventListener("resize", place);
-            removeEventListener("keydown", onKey);
-        };
-    }, []);
-    // Read each time the picker opens (one opened again while it was closing, or by `/branch name` while open, is the same
-    // picker) and when the branch changes while it is open.
+    // Read each time the sheet opens (one opened again while it was closing, or by `/branch name` while open, is the same
+    // sheet) and when the branch changes while it is open. The last list stays in sight meanwhile.
     const opened = store.state.sheet;
     const head = JSON.stringify(view.branch);
 
     useEffect(() => {
-        if (opened?.type !== "branch") {
+        if (opened?.type !== "branch" || id === null) {
             return;
         }
 
         let live = true;
 
         setError(null);
-        actions.branches().then(
+        setBranches(known.get(id)?.branches ?? null);
+        fetchBranches(id).then(
             (each) => live && setBranches(each),
             (failure) => live && setError(failure.message),
         );
@@ -157,7 +259,7 @@ export function BranchPicker() {
         return () => {
             live = false;
         };
-    }, [opened, head]);
+    }, [opened, head, id]);
     useEffect(() => {
         if (opened?.type === "branch" && opened.query !== undefined) {
             setQuery(opened.query);
@@ -206,6 +308,8 @@ export function BranchPicker() {
         attempt(async () => {
             const { branch } = await actions.switchBranch(target);
 
+            // What was current is not now: the next open asks git before it shows a list.
+            known.delete(id);
             notify("info", `On ${branch} now.`);
             closeSheet();
         }).then(() => setSwitching(false));
@@ -236,13 +340,9 @@ export function BranchPicker() {
             ${each.kind === "local" && branch.current && html`<${Icon} name="check" size=${14} />`}`;
     };
 
-    // Arrows and Enter move through the rows from the search box or the picker itself, not from its other buttons.
+    // Arrows and Enter move through the rows from the search box.
     const onKeyDown = (event) => {
-        if (
-            event.isComposing ||
-            rows.length === 0 ||
-            (event.target !== search.current && event.target !== box.current)
-        ) {
+        if (event.isComposing || rows.length === 0) {
             return;
         }
 
@@ -277,77 +377,76 @@ export function BranchPicker() {
         ${body}
     </button>`;
 
-    return html`<div
-        class="overlay pop-overlay"
-        onMouseDown=${scrimPress(closeSheet)}
+    const checkedOut = html`<span
+        class="branch-head mono"
+        title=${view.branch?.detached ? "No branch: a commit" : "Checked out"}
     >
-        <section
-            class=${`pop-menu branch-picker ${anchor ? (anchor.down ? "down" : "") : "free"}`}
-            style=${anchorStyle(anchor)}
-            ref=${box}
-            role="dialog"
-            aria-modal="true"
-            aria-label="Branch"
-            tabindex="-1"
-            onKeyDown=${onKeyDown}
-        >
-            <div class="grip" aria-hidden="true"></div>
-            <header class="pop-menu-head">
-                <span>Branch</span>
-                <span class="branch-head mono" title=${view.branch?.detached ? "No branch: a commit" : "Checked out"}>
-                    <${Icon} name="fork" size=${12} /> ${headLabel(view.branch) || "none"}
-                </span>
-            </header>
-            <label class="search pop-menu-search">
-                <${Icon} name="search" size=${15} />
-                <input
-                    ref=${search}
-                    placeholder="Switch to or make a branch"
-                    value=${query}
-                    autocapitalize="off"
-                    autocomplete="off"
-                    spellcheck="false"
-                    onInput=${(event) => {
-                        setQuery(event.currentTarget.value);
-                        setPicked(0);
-                    }}
-                />
-            </label>
-            <div class="pop-menu-list" ref=${list} role="listbox" aria-label="Branches">
-                ${error && html`<p class="muted pop-menu-note">${error}</p>`}
-                ${!branches && !error && html`<p class="muted pop-menu-note">Asking git…</p>`}
+        <${Icon} name="fork" size=${12} /> ${headLabel(view.branch) || "none"}
+    </span>`;
+
+    return html`<${Sheet}
+        title="Branch"
+        onClose=${closeSheet}
+        className="branch-sheet"
+        actions=${checkedOut}
+    >
+        <div class="branch-split">
+            <div class="branch-picker branch-list">
+                <div class="branch-search">
+                    <label class="search pop-menu-search">
+                        <${Icon} name="search" size=${15} />
+                        <input
+                            autofocus
+                            placeholder="Switch to or make a branch"
+                            value=${query}
+                            autocapitalize="off"
+                            autocomplete="off"
+                            spellcheck="false"
+                            onKeyDown=${onKeyDown}
+                            onInput=${(event) => {
+                                setQuery(event.currentTarget.value);
+                                setPicked(0);
+                            }}
+                        />
+                    </label>
+                </div>
+                <div class="pop-menu-list" ref=${list} role="listbox" aria-label="Branches">
+                    ${error && html`<p class="muted pop-menu-note">${error}</p>`}
+                    ${!branches && !error && html`<p class="muted pop-menu-note">Asking git…</p>`}
+                    ${
+                        branches &&
+                        rows.length === 0 &&
+                        html`<p class="muted pop-menu-note">No branch matches “${query.trim()}”.</p>`
+                    }
+                    ${rows.flatMap((each, index) => [
+                        each.kind === "remote" &&
+                            rows[index - 1]?.kind !== "remote" &&
+                            html`<div class="pop-menu-label" key="remote">Remote</div>`,
+                        row(each, index, rowBody(each)),
+                    ])}
+                </div>
                 ${
                     branches &&
-                    rows.length === 0 &&
-                    html`<p class="muted pop-menu-note">No branch matches “${query.trim()}”.</p>`
+                    (blocked || branches.changed > 0 || branches.more > 0) &&
+                    html`<div class="pop-menu-foot small">
+                        ${blocked && html`<p class="warn">${blocked}</p>`}
+                        ${
+                            !blocked &&
+                            branches.changed > 0 &&
+                            html`<p class="muted">
+                                ${branches.changed} ${branches.changed === 1 ? "file has" : "files have"} uncommitted changes: they come along, unless the other branch changes them too.
+                            </p>`
+                        }
+                        ${
+                            branches.more > 0 &&
+                            html`<p class="muted">
+                                ${`${branches.more.toLocaleString()} older branches are not listed.`}
+                            </p>`
+                        }
+                    </div>`
                 }
-                ${rows.flatMap((each, index) => [
-                    each.kind === "remote" &&
-                        rows[index - 1]?.kind !== "remote" &&
-                        html`<div class="pop-menu-label" key="remote">Remote</div>`,
-                    row(each, index, rowBody(each)),
-                ])}
             </div>
-            ${
-                branches &&
-                (blocked || branches.changed > 0 || branches.more > 0) &&
-                html`<div class="pop-menu-foot small">
-                    ${blocked && html`<p class="warn">${blocked}</p>`}
-                    ${
-                        !blocked &&
-                        branches.changed > 0 &&
-                        html`<p class="muted">
-                            ${branches.changed} ${branches.changed === 1 ? "file has" : "files have"} uncommitted changes: they come along, unless the other branch changes them too.
-                        </p>`
-                    }
-                    ${
-                        branches.more > 0 &&
-                        html`<p class="muted">
-                            ${`${branches.more.toLocaleString()} older branches are not listed.`}
-                        </p>`
-                    }
-                </div>`
-            }
-        </section>
-    </div>`;
+            <${WorktreeMaps} />
+        </div>
+    <//>`;
 }
