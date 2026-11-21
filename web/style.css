@@ -8313,44 +8313,53 @@ div.group-head {
 }
 
 /*
- * The branch sheet (`sheets/branch.js`): wide, as the pages sheets are, with the branches on the left and the worktree
- * maps on the right; on a phone the two stack, the list first. The whole body scrolls; the list scrolls inside it too.
+ * The Branches board (`branch-board.js`), in the conversation's place as Running now is: the branches on the left, the
+ * worktree maps on the right. Below 900px the two stack, the list first, and the board scrolls as one.
  */
-.sheet.branch-sheet {
-    max-width: min(1180px, calc(100vw - 32px));
+.branch-board .board-sub b {
+    font-weight: 500;
+    color: var(--text);
 }
 
-.branch-sheet .sheet-body {
-    padding: 0;
-    gap: 0;
+.branch-board-asking {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin-left: 10px;
+    color: var(--faint);
 }
 
-.branch-sheet .sheet-head .branch-head {
-    flex: 0 1 auto;
-    max-width: 40%;
+.branch-board-asking .spinner {
+    width: 10px;
+    height: 10px;
 }
 
-.branch-split {
+.branch-board-body {
+    flex: 1;
+    min-height: 0;
     display: grid;
-    grid-template-columns: minmax(300px, 380px) minmax(0, 1fr);
-    min-height: min(640px, 76dvh);
+    grid-template-columns: minmax(300px, 400px) minmax(0, 1fr);
 }
 
 .branch-list {
     display: flex;
     flex-direction: column;
     min-height: 0;
-    max-height: min(640px, 76dvh);
     border-right: 1px solid var(--hair);
+    background: var(--bg);
 }
 
 .branch-search {
     flex: none;
-    padding: 4px 0;
+    padding: 6px 6px 2px;
 }
 
 .branch-picker .pop-menu-list {
-    padding: 6px;
+    padding: 6px 10px 10px;
+}
+
+.branch-picker .pop-menu-note .loader {
+    padding: 4px 0;
 }
 
 .branch-maps {
@@ -8358,14 +8367,15 @@ div.group-head {
     flex-direction: column;
     gap: 8px;
     min-width: 0;
-    padding: 10px 12px 12px;
+    min-height: 0;
+    padding: 12px calc(16px + var(--inset-r)) 12px 16px;
 }
 
 .branch-maps-head {
+    flex: none;
     display: flex;
     align-items: center;
     gap: 8px;
-    flex-wrap: wrap;
 }
 
 /* One row of tabs: on a phone it scrolls sideways rather than wrapping. */
@@ -8387,34 +8397,61 @@ div.group-head {
     padding: 8px 2px;
 }
 
-/* A map is a page of its own: tall enough to read, and the sheet scrolls to show the rest of it. */
+/* Each map is a page of its own; one shows, those opened before wait behind it, loaded. */
+.branch-map-frames {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+}
+
+.branch-map-slot {
+    flex: 1;
+    display: flex;
+    min-width: 0;
+}
+
+.branch-map-slot[hidden] {
+    display: none;
+}
+
 .branch-map-frame {
+    flex: 1;
     width: 100%;
-    height: max(560px, 72dvh);
+    min-height: 0;
     border: 1px solid var(--hair);
     border-radius: var(--r-card);
     background: var(--bg);
 }
 
 .branch-maps-foot {
+    flex: none;
     margin: 0;
 }
 
-@media (max-width: 719px) {
-    .branch-split {
-        grid-template-columns: minmax(0, 1fr);
+@media (max-width: 899px) {
+    .branch-board-body {
+        display: block;
+        overflow-y: auto;
+        overscroll-behavior: contain;
     }
 
     .branch-list {
-        max-height: 52dvh;
+        max-height: 55dvh;
         border-right: 0;
         border-bottom: 1px solid var(--hair);
     }
 
-    .branch-map-frame {
-        height: 70dvh;
+    .branch-maps {
+        padding: 10px calc(12px + var(--inset-r)) 16px calc(12px + var(--inset-l));
     }
 
+    .branch-map-frames {
+        flex: none;
+        height: 75dvh;
+    }
+}
+
+@media (max-width: 699px) {
     .branch-maps-head .button {
         display: none;
     }
@@ -8444,22 +8481,6 @@ div.group-head {
 .branch-picker .pop-menu-row-sub {
     font-size: 11.5px;
     color: var(--faint);
-}
-
-.branch-head {
-    display: inline-flex;
-    padding: 2px 8px;
-    border-radius: calc(var(--r-tag) + 1px);
-    background: var(--card);
-    font-size: 12px;
-    align-items: center;
-    gap: 0.3rem;
-    min-width: 0;
-    overflow: hidden;
-    font-weight: 400;
-    color: var(--muted);
-    white-space: nowrap;
-    text-overflow: ellipsis;
 }
 
 .branch-track {

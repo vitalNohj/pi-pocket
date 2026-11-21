@@ -18,7 +18,7 @@ import { togglePeeks } from "./peeks.js";
 import { modelRefreshAvailable, refreshModels } from "./model-refresh.js";
 import { openPip, pipAvailable } from "./pip.js";
 import { setArchived, toggleBoard } from "./sessions.js";
-import { branchAvailable, headLabel } from "./sheets/branch.js";
+import { branchAvailable, headLabel } from "./branch-board.js";
 import { recentLabels } from "./sheets/folder.js";
 import { canShare, sharedHint } from "./sheets/session-share.js";
 import { galleryAvailable } from "./sheets/gallery.js";
@@ -35,6 +35,7 @@ import {
     collab,
     navigate,
     notify,
+    openBranches,
     openSheet,
     scoped,
     sessionOrder,
@@ -269,7 +270,7 @@ function actionItems() {
                 label: "Switch branch",
                 detail: `on ${headLabel(view.branch)}`,
                 icon: "fork",
-                run: () => openSheet({ type: "branch" }),
+                run: () => openBranches(),
             },
         conversation &&
             collab() && {

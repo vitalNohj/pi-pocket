@@ -8,8 +8,8 @@ import { jumpToEntry } from "./chat.js";
 import { fingerprint, firstLine, hunkRows, markRanges, parseDiff } from "./diff-parse.js";
 import { highlight, highlightLines, langOf } from "./highlight.js";
 import { personStorage } from "./person-storage.js";
-import { branchAvailable, prefetchBranches } from "./sheets/branch.js";
-import { actions, attempt, canSteer, notify, openSheet, store } from "./store.js";
+import { branchAvailable, prefetchBranches } from "./branch-board.js";
+import { actions, attempt, canSteer, notify, openBranches, store } from "./store.js";
 import { html, Icon, Loader, openFile, shortPath } from "./ui.js";
 
 // ─── Preferences ────────────────────────────────────────────────────────────────────
@@ -1553,7 +1553,7 @@ export function DiffReview({ active = true, autoFocus = false, covering = false 
                                         title="Switch or make a branch"
                                         onPointerEnter=${prefetchBranches}
                                         onPointerDown=${prefetchBranches}
-                                        onClick=${() => openSheet({ type: "branch" })}
+                                        onClick=${() => openBranches()}
                                     >
                                         <${Icon} name="fork" size=${12} />
                                         ${changes.repo.branch}
