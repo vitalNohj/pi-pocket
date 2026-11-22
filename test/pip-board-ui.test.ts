@@ -466,17 +466,104 @@ test("PiP's one box: its words, file, quote, and send on its way move with it", 
         await see(`window.sends === 1`, "the send on its way");
         await place("floating");
         await floating("in the corner");
-        assert.deepEqual(await shown(".pip-panel"), ["", "notes.txt", null, true], "on its way");
+        // Its words stay in the box, read only, while they go: nothing seems lost, and Enter sends nothing twice.
+        assert.deepEqual(
+            await shown(".pip-panel"),
+            ["half a thought", "notes.txt", null, true],
+            "on its way",
+        );
+        assert.equal(
+            await inPage(`document.querySelector('.pip-panel .pip-composer textarea').readOnly`),
+            true,
+        );
+        await see(
+            `document.querySelector('.pip-panel .pip-steps.working')?.textContent.includes('Sending…')`,
+            "Sending… where PiP says Thinking",
+        );
         await page.press("Enter");
         await page.evaluate(`${STORE}.quoteReply('still red'); window.release()`);
     });
     await until(async () => lastAsked.includes("still red"), "PiP asked");
     await see(`document.querySelector('.pip-attachment') === null`, "sent with its file");
+    await see(
+        `document.querySelector('.pip-panel .pip-composer textarea').value === ''`,
+        "the words leave the box once they went",
+    );
     assert.equal(await inPage(`window.sends`), 1, "once");
     await see(
         `document.querySelector('.composer textarea')?.value === '> still red\\n'`,
         "Reply's, in the session's box",
     );
+    await page.evaluate(`${PIP}.closePip()`);
+});
+
+test("Sending… shows in the status line from Send until the message shows", real, async () => {
+    await fresh("board");
+    await holdingSends(async () => {
+        await type(BOX, "show me going");
+        await page.evaluate(`document.querySelector('${BOX}').focus()`);
+        await page.press("Enter");
+        await see(`window.sends === 1`, "the send on its way");
+        await see(
+            `document.querySelector('.pane .live-line .live-state')?.textContent.trim() === 'Sending…'`,
+            "Sending… where Thinking shows",
+        );
+        assert.equal(await inPage(`document.querySelector('${BOX}').value`), "show me going");
+        await page.evaluate(`window.release()`);
+    });
+    await see(`document.querySelector('${BOX}').value === ''`, "the box empties once it went");
+    await see(
+        `!document.querySelector('.pane .live-line')?.textContent.includes('Sending…')`,
+        "the line moves on once the message shows",
+    );
+});
+
+test("PiP sends a message again under its first request id after a lost answer", real, async () => {
+    await fresh("floating");
+    await page.evaluate(`${PIP}.openPip()`);
+    await floating("in the corner");
+    await page.evaluate(`const real = window.fetch;
+        window.ids = [];
+        window.fetch = async (url, init) => {
+            if (!String(url).endsWith('/submit')) {
+                return real(url, init);
+            }
+
+            window.ids.push(JSON.parse(init.body).requestId);
+            const answer = await real(url, init);
+
+            if (window.ids.length === 1) {
+                throw new TypeError('Failed to fetch');
+            }
+
+            return answer;
+        };
+        window.unlose = () => { window.fetch = real; };`);
+
+    try {
+        await type(".pip-composer textarea", "only once please");
+        await page.press("Enter");
+        await see(`window.ids.length === 1`, "the first try");
+        await see(
+            `document.querySelector('.pip-composer textarea').value === 'only once please' && !document.querySelector('.pip-composer textarea').readOnly`,
+            "the words stay after the lost answer",
+        );
+        await page.press("Enter");
+        await see(`document.querySelector('.pip-composer textarea').value === ''`, "sent again");
+        const ids = await inPage<string[]>(`window.ids`);
+
+        assert.equal(ids.length, 2);
+        assert.equal(ids[0], ids[1], "the same request id");
+    } finally {
+        await page.evaluate(`window.unlose?.()`);
+    }
+
+    // PiP's run ends here: the next test holds the model, and a run of PiP's left over would wait on it.
+    await see(
+        `document.querySelector('.pip-panel')?.textContent.includes('PiP heard: only once please')`,
+        "PiP answered",
+    );
+
     await page.evaluate(`${PIP}.closePip()`);
 });
 

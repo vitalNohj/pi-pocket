@@ -11,6 +11,7 @@ import { useDragToClose } from "./gestures.js";
 import { createPipDraft } from "./pip-attachments.js";
 import { personStorage } from "./person-storage.js";
 import { splitQuote, withQuote } from "./quote-text.js";
+import { sendEnded, sendStarted, sendStatus } from "./send-status.js";
 import { usePipResize } from "./pip-window.js";
 import {
     api,
@@ -505,8 +506,23 @@ export async function askPipFrom(source, text, send) {
     return { ok: true, sent: await askPip(words) };
 }
 
+/**
+ * The request id of the last message from PiP's box that did not surely go, and what it was: sent again unchanged
+ * (after a lost answer, say), it goes with the same id, and the server gives back the first instead of a second.
+ */
+let unsent = null;
+
+/** The request id for a message of PiP's box: the one before, if it is the same message sent again. */
+function requestFor(what) {
+    if (unsent?.what !== what) {
+        unsent = { what, requestId: uid() };
+    }
+
+    return unsent.requestId;
+}
+
 /** Send PiP a message; false when it did not go (a notice says why). PiP made just now is waited for. */
-async function send(id, text, busy, attachments = [], about = undefined) {
+async function send(id, text, busy, attachments = [], about = undefined, requestId = uid()) {
     const account = store.state.me?.id;
     const target = id ?? store.state.pip?.id ?? (await opening)?.id;
 
@@ -520,16 +536,19 @@ async function send(id, text, busy, attachments = [], about = undefined) {
         return false;
     }
 
+    const status = sendStarted(target);
     const sent = await attempt(() =>
         api(`c/${target}/submit`, {
             text,
             ...(attachments.length > 0 ? { attachments } : {}),
             ...(about === undefined ? {} : { about }),
-            requestId: uid(),
+            requestId,
             // Words for PiP while it works change what it does now, rather than wait for it.
             ...(busy ? { mode: "steer" } : {}),
         }),
     );
+
+    sendEnded(target, status, sent?.submissionId);
 
     return sent !== undefined;
 }
@@ -975,16 +994,25 @@ function Composer({ id, busy, board = false }) {
         let success = false;
 
         try {
+            const text = quoted ? withQuote(quoted.text, message) : message;
+            const attachments = token.files.map((file) => file.attachment);
+            const what = JSON.stringify([id, text, attachments.map((file) => file.path)]);
+
             // Compact never sends or removes the attachments waiting in the box.
             success = compact
                 ? (await compactPip(id, compact[1]?.trim())) !== undefined
                 : await send(
                       id,
-                      quoted ? withQuote(quoted.text, message) : message,
+                      text,
                       busy,
-                      token.files.map((file) => file.attachment),
+                      attachments,
                       quoted?.session === undefined ? undefined : { session: quoted.session },
+                      requestFor(what),
                   );
+
+            if (success && unsent?.what === what) {
+                unsent = null;
+            }
         } finally {
             composerDraft.finish(token, success);
         }
@@ -997,8 +1025,8 @@ function Composer({ id, busy, board = false }) {
     const onPaste = (event) => {
         const pasted = [...(event.clipboardData?.files ?? [])];
 
-        if (pasted.length === 0) {
-            return; // Normal text paste retains the browser's caret/selection behavior.
+        if (pasted.length === 0 || composerDraft.state.pending) {
+            return; // Normal text paste retains the browser's caret/selection behavior; a box on its way takes none.
         }
 
         event.preventDefault();
@@ -1114,6 +1142,7 @@ function Composer({ id, busy, board = false }) {
                 placeholder=${dictation.listening ? "Listening…" : busy ? "Tell PiP more…" : "Ask PiP…"}
                 aria-label="Message to PiP"
                 enterkeyhint="send"
+                readonly=${Boolean(pending)}
                 onInput=${(event) => change(event.currentTarget.value)}
                 onPaste=${onPaste}
                 onKeyDown=${(event) => {
@@ -1139,9 +1168,10 @@ function Composer({ id, busy, board = false }) {
                     }
                 }}
             ></textarea>
-            <${MicButton} dictation=${dictation} class="pip-mic" size=${18} />
+            <${MicButton} dictation=${dictation} disabled=${Boolean(pending)} class="pip-mic" size=${18} />
             ${
-                busy && !hasMessage && !pending
+                // While a message goes, its words stay in the box, and Stop stays for the run it may join.
+                busy && (!hasMessage || pending)
                     ? html`<button
                           type="button"
                           class="icon-button pip-send"
@@ -1239,6 +1269,7 @@ function PipPanel({ leaving, scrim }) {
     const items = itemsOf(rows, blocks.length > 0 ? { kind: "assistant", blocks } : null);
     const speaking = blocks.some(says);
     const busy = live.busy === true;
+    const sending = ready && sendStatus(id) !== undefined;
     const model = modelLabel(view.agent);
     const thinking = view.agent?.thinkingLevel === "off" ? "" : (view.agent?.thinkingLevel ?? "");
     // Calls of PiP's held for approval: the panel cannot answer them, so it says so and leads to where they can be.
@@ -1390,12 +1421,10 @@ function PipPanel({ leaving, scrim }) {
             }
             ${
                 ready &&
-                busy &&
-                !speaking &&
-                items.at(-1)?.type !== "activity" &&
+                ((busy && !speaking && items.at(-1)?.type !== "activity") || sending) &&
                 html`<div class="pip-steps working">
                     <${Spinner} hidden=${true} />
-                    <span>Thinking</span>
+                    <span role="status">${sending ? "Sending…" : "Thinking"}</span>
                 </div>`
             }
             ${ready && html`<${Waiting} id=${id} view=${view} busy=${busy} />`}

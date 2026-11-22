@@ -48,6 +48,7 @@ import {
 } from "./store.js";
 import { useDock } from "./dock.js";
 import { fromServer } from "./seen.js";
+import { sendEnded, sendStarted } from "./send-status.js";
 import { defineItem, slotItems } from "./slots.js";
 import { SubagentsBar } from "./subagents.js";
 import { TrustBar } from "./trust.js";
@@ -1438,6 +1439,7 @@ export function Composer() {
             return;
         }
 
+        const status = sendStarted(conversationId);
         const ok = await attempt(() =>
             actions.submit(
                 message,
@@ -1454,6 +1456,7 @@ export function Composer() {
             ),
         );
 
+        sendEnded(conversationId, status, ok?.submissionId);
         // Files pasted while it went stay for the next message.
         endSend(conversationId, record, Boolean(ok));
 

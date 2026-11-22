@@ -22,6 +22,7 @@ import { markdownRevision } from "./markdown-ext.js";
 import { personStorage } from "./person-storage.js";
 import { quoteParts } from "./quote-text.js";
 import { fromServer } from "./seen.js";
+import { sendStatus } from "./send-status.js";
 import { defineItem, slotItems, slotKey } from "./slots.js";
 import { Highlighted, InlineArtifact } from "./rich.js";
 import {
@@ -3279,7 +3280,7 @@ function LiveThought({ generation, entries, id }) {
  * seconds counting. With Appearance → Show thinking on, Pi's newest thought shows above the line, and a chevron before
  * the line's dot folds it; folded, nothing of the thought is drawn or looked for.
  */
-function LiveLine({ live, approvals, start, entries, conversationId }) {
+function LiveLine({ live, approvals, start, entries, conversationId, sending = false }) {
     const [, tick] = useState(0);
     const line = useRef(null);
     /** Where the line was on screen as the thought above it opened or closed, to keep it there. */
@@ -3291,7 +3292,8 @@ function LiveLine({ live, approvals, start, entries, conversationId }) {
         return () => clearInterval(timer);
     }, []);
 
-    const thinking = prefs().showThinking === true;
+    // Only a run has a thought to show: a message on its way before it starts has none.
+    const thinking = prefs().showThinking === true && (live.busy || !sending);
     const open = thinking && !thinkingFolded.has(conversationId);
 
     // Only as the thought opens or closes: not on the line's every tick.
@@ -3349,6 +3351,9 @@ function LiveLine({ live, approvals, start, entries, conversationId }) {
         state = "Retrying";
     } else if ((live.compactions ?? []).length > 0) {
         state = "Compacting context";
+    } else if (sending) {
+        // A message on its way (`send-status.js`): until it shows, this line says so, where Thinking will.
+        state = "Sending…";
     } else if (working || (partial.length > 0 && partial.at(-1).type !== "thinking")) {
         state = "Working";
     } else {
@@ -4116,7 +4121,8 @@ export function Transcript() {
     const busy = view.live.busy;
     const compacting = (view.live.compactions ?? []).length > 0;
     const conversation = view.conversation;
-    const started = runStart(conversation.id, entries, busy);
+    const sending = sendStatus(conversation.id);
+    const started = busy ? runStart(conversation.id, entries, busy) : sending?.started;
     // Only a session this person can see is in their list.
     const { sessions, sessionsLoaded } = store.state;
     const source =
@@ -4194,13 +4200,14 @@ export function Transcript() {
                 </div>`
             }
             ${
-                (busy || compacting) &&
+                (busy || compacting || sending) &&
                 html`<${LiveLine}
                     live=${view.live}
                     approvals=${approvals}
                     start=${started}
                     entries=${entries}
                     conversationId=${conversation.id}
+                    sending=${Boolean(sending)}
                 />`
             }
         </div>
