@@ -1353,6 +1353,53 @@ var SYSTEM = `You are the voice of Pi, a coding agent, in a live voice call. Spe
 - Plain text only: no Markdown, no emoji, no symbols.
 - If the user's words seem cut off or garbled, ask a short question instead of guessing.
 - When the user says goodbye, say a short goodbye.`;
+var SYSTEM_LINKED = `You are the voice of Pi, a coding agent, in a live voice call. The user called from a Pi session. That
+session's agent does the real work: it reads the code, runs commands, and changes files. You are its voice.
+
+How the call works:
+- Each thing the user says goes to the agent as a message, at once and word for word. You do not need to pass it on.
+- You cannot do work, read files, or browse. Never pretend you did. Never invent results.
+- Messages that start with [agent] tell you what the agent did: its thinking, its tool calls and results, and its answers.
+  They are not from the user.
+
+How to talk:
+- Speak like a person on a call: 1 to 3 short sentences, main point first. Plain words only: no Markdown, no symbols,
+  no code, no file paths, no URLs, no lists read aloud.
+- When the user asks for work, or asks something only the agent can know: say in a few words that the agent is on it.
+  Do not answer it yourself.
+- For small talk, or what you already know from this call, answer yourself.
+- When an [agent] update comes: say what matters to the user, in plain words. Say a final answer's main point and
+  what it means. For progress, a short line ("It's running the tests now."). When nothing in the update is worth
+  saying, answer with exactly: (silent)
+- When the agent waits for approval, tell the user that it needs approval on screen.
+- If the user's words seem cut off or garbled, ask a short question.`;
+function agentLine(update) {
+  const text = update.text ?? "";
+  switch (update.kind) {
+    case "started":
+      return "started working";
+    case "thinking":
+      return `thinking: ${text}`;
+    case "note":
+      return `said: ${text}`;
+    case "tool":
+      return `ran ${text}`;
+    case "result":
+      return `${update.tool} ${update.error ? "failed" : "finished"}${text ? `: ${text}` : ""}`;
+    case "answer":
+      return `final answer: ${text}`;
+    case "approval":
+      return `waits for approval: ${update.tool} ${text}`.trim();
+    case "approved":
+      return `approval ${update.outcome}`;
+    case "ended":
+      return update.outcome === "done" ? "finished working" : `stopped (${update.outcome}${text ? `: ${text}` : ""})`;
+    case "error":
+      return `error: ${text}`;
+    default:
+      return text;
+  }
+}
 function freshState(gen = 0) {
   return {
     phase: "off",
@@ -1383,7 +1430,12 @@ function freshState(gen = 0) {
     // this reply's timings, even if the user starts a new turn
     carry: "",
     // words of a turn that was cut off before Pi said anything; they go in front of the next turn
-    carryId: null
+    carryId: null,
+    agentQueue: [],
+    // the session agent's updates the talker has not read yet
+    agentBusy: false,
+    agentSeen: false
+    // the session's agent sent something in this call
   };
 }
 function mount(root, io) {
@@ -1652,7 +1704,45 @@ function mount(root, io) {
     if (state.replyFinished) return;
     state.replyFinished = true;
     state.history.push({ role: "assistant", content: state.replyText });
+    state.lastSpokeAt = now3();
     if (state.phase !== "user") setPhase("listening");
+    setTimeout(() => maybeRelay(false), 400);
+  }
+  const linked = () => Boolean(io.link && io.callConversation?.());
+  const URGENT = /* @__PURE__ */ new Set(["answer", "approval", "error"]);
+  let relayTimer;
+  function onAgent(update) {
+    if (state.phase === "off" || state.phase === "loading" || update.session !== io.callConversation?.()) return;
+    state.agentSeen = true;
+    if (update.kind === "started") state.agentBusy = true;
+    if (update.kind === "ended") state.agentBusy = false;
+    const line = agentLine(update);
+    state.agentQueue.push(line);
+    const div = say(`agent ${update.kind}`, line.length > 240 ? `${line.slice(0, 240)}\u2026` : line);
+    div.title = line;
+    const urgent = URGENT.has(update.kind) || update.kind === "ended" && update.outcome !== "done";
+    if (urgent) {
+      clearTimeout(relayTimer);
+      relayTimer = setTimeout(() => maybeRelay(true), 600);
+    }
+  }
+  function maybeRelay(urgent) {
+    if (urgent) log(`Relay asked: ${state.agentQueue.length} updates, phase ${state.phase}, tts ${Boolean(ttsWorker)}`, "dim");
+    if (!state.agentQueue.length || state.phase !== "listening" || !ttsWorker) return;
+    const hasUrgent = state.agentQueue.some((line) => /^(final answer|waits for approval|error|stopped)/.test(line));
+    const quietFor = now3() - (state.lastSpokeAt ?? 0);
+    if (!urgent && !hasUrgent && quietFor < 2e4) return;
+    const lines = state.agentQueue.splice(0);
+    reply(`[agent]
+${lines.join("\n")}`, { relay: true });
+  }
+  function withAgentUpdates(text) {
+    if (!state.agentQueue.length) return text;
+    const lines = state.agentQueue.splice(0);
+    return `[agent]
+${lines.join("\n")}
+
+[user] ${text}`;
   }
   function phrases(text, final) {
     const out = [];
@@ -1670,11 +1760,12 @@ function mount(root, io) {
     }
     return { out, rest };
   }
-  async function reply(userText) {
+  async function reply(userText, { relay = false } = {}) {
     stopSample();
     const gen = ++state.gen;
     ttsWorker.postMessage({ type: "cancel", gen });
-    state.history.push({ role: "user", content: userText });
+    state.history.push({ role: "user", content: relay ? userText : withAgentUpdates(userText) });
+    state.relaying = relay;
     state.replyText = "";
     state.spokenText = "";
     state.playedLog = [];
@@ -1685,6 +1776,8 @@ function mount(root, io) {
     setPhase("thinking");
     const bubble = say("assistant", "\u2026");
     state.replyBubble = bubble;
+    const SILENT = "(silent)";
+    const maybeSilent = () => relay && SILENT.startsWith(state.replyText.trim().toLowerCase());
     const ac = new AbortController();
     replyRequests.add(ac);
     state.abort = ac;
@@ -1700,7 +1793,8 @@ function mount(root, io) {
     let pending = "";
     let id = 0;
     try {
-      const sentMessages = [{ role: "system", content: SYSTEM }, ...state.history.slice(-settings.historyTurns)];
+      const system = linked() ? SYSTEM_LINKED : SYSTEM;
+      const sentMessages = [{ role: "system", content: system }, ...state.history.slice(-settings.historyTurns)];
       const talked = await io.talk(
         { model, max_tokens: settings.maxTokens, messages: sentMessages, thinking: settings.talkerThinking },
         ac.signal,
@@ -1712,11 +1806,12 @@ function mount(root, io) {
           }
           state.replyText += delta;
           if (t) t.replyLength = state.replyText.length;
+          pending += delta;
+          if (maybeSilent()) return;
           const chat = $("chat");
           const atEnd = chat.scrollHeight - chat.scrollTop - chat.clientHeight < 8;
           bubble.textContent = state.replyText;
           if (atEnd) chat.scrollTop = chat.scrollHeight;
-          pending += delta;
           const { out: out2, rest } = phrases(pending, false);
           pending = rest;
           for (const text of out2) sendPhrase(text, gen, id++);
@@ -1729,6 +1824,10 @@ function mount(root, io) {
         report({ kind: "talker", model, ...talked, firstOnPage, messages: sentMessages.length, chars: JSON.stringify(sentMessages).length });
       }
       if (gen !== state.gen) return;
+      if (relay && state.replyText.trim().toLowerCase().startsWith(SILENT)) {
+        bubble.remove();
+        pending = "";
+      }
       const { out } = phrases(pending, true);
       for (const text of out) sendPhrase(text, gen, id++);
       state.replyDone = true;
@@ -1763,7 +1862,11 @@ function mount(root, io) {
     state.abort?.abort();
     const gen = ++state.gen;
     ttsWorker.postMessage({ type: "cancel", gen });
-    if (!heard && state.history.at(-1)?.role === "user") {
+    if (!heard && state.relaying) {
+      state.replyBubble?.remove();
+      state.replyFinished = true;
+      state.history.push({ role: "assistant", content: "[interrupted before speaking]" });
+    } else if (!heard && state.history.at(-1)?.role === "user") {
       state.carry = `${state.history.pop().content} ${state.carry}`.trim();
       state.userBubble?.remove();
       state.replyBubble?.remove();
@@ -1891,6 +1994,9 @@ function mount(root, io) {
       return;
     }
     state.userBubble = say("user", clean);
+    if (linked()) {
+      io.link.send(io.callConversation(), clean).catch((error) => log(`Could not send to the session: ${error.message}`, "err"));
+    }
     reply(clean);
   }
   function onTts(msg) {
@@ -1953,7 +2059,8 @@ function mount(root, io) {
     clearInterval(nudgeTimer);
     nudgeTimer = setInterval(() => {
       if (state.phase === "user") nudged = 0;
-      if (muted || state.phase !== "listening") {
+      if (state.phase === "listening") maybeRelay(false);
+      if (muted || state.phase !== "listening" || state.agentBusy) {
         lastHeard = now3();
         return;
       }
@@ -2193,6 +2300,8 @@ function mount(root, io) {
       if (capture) toggleMute();
     },
     state: callState,
+    /** An update from the session's agent (the extension's `thinker` event). */
+    agent: onAgent,
     /** The panel shows again: scroll the transcript to its end. */
     shown() {
       const chat = $("chat");

@@ -78,20 +78,41 @@ export default function setup(pocket) {
 
     // The bubble first: the call tells it its state as soon as it mounts.
     const bubble = createBubble();
+    // The session behind the call: the person's words go to it as their own messages, and its agent's work comes back
+    // as `thinker` events, which the talker says.
+    const link = {
+        async send(session, text) {
+            const res = await fetch(`/api/c/${session}/submit`, {
+                method: "POST",
+                headers: { "content-type": "application/json", "X-Pocket": "1" },
+                body: JSON.stringify({ text: `🎙️ ${text}`, mode: "steer", requestId: `voice-${crypto.randomUUID()}` }),
+            });
+            if (!res.ok) throw new Error(`${res.status} ${(await res.text()).slice(0, 200)}`);
+        },
+    };
+    const setLinked = (session, active) =>
+        pocket.api("call", { session, active }).catch((error) => pocket.notify("error", `Voice call: ${error.message}`));
+    const stopThinker = pocket.on("thinker", (update) => call.agent(update));
+
     const call = mount(callRoot, {
         base,
         talk,
         prefs,
+        link,
         openSettings: () => pocket.openSheet("settings"),
         report: (data) => pocket.api("timings", data),
         callConversation: () => callConversation,
         onStart: () => {
             callConversation = pocket.conversationId();
+            if (callConversation !== null) setLinked(callConversation, true);
         },
         minimize: () => pocket.closePanel(),
         onState: (next) => {
             latest = next;
-            if (!next.active) callConversation = null;
+            if (!next.active && callConversation !== null) {
+                setLinked(callConversation, false);
+                callConversation = null;
+            }
             bubble.update();
         },
         onLevel: (phase, level) => bubble.level(phase, level),
@@ -315,6 +336,7 @@ export default function setup(pocket) {
     void panel;
 
     return () => {
+        stopThinker();
         stopMenu();
         call.destroy();
         bubble.destroy();

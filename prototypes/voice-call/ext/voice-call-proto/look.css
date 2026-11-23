@@ -557,3 +557,14 @@
     .vcp-bubble.entering, .vcp-bubble.leaving { animation: none; }
     .vcp-call .vcp-orb, .vcp-call .vcp-hero { transition: none; }
 }
+
+/* What the session's agent did, as small lines between the turns. */
+.vcp-call .msg.agent {
+    align-self: stretch; max-width: none; padding: 2px 10px; border-radius: 0; background: none;
+    border-left: 2px solid color-mix(in srgb, var(--accent) 45%, transparent);
+    color: var(--muted); font-size: 12px; line-height: 1.4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.vcp-call .msg.agent.answer, .vcp-call .msg.agent.approval, .vcp-call .msg.agent.error {
+    white-space: pre-wrap; color: var(--fg); border-left-color: var(--accent);
+}
+.vcp-call .msg.agent.error { border-left-color: var(--danger, #e5484d); }

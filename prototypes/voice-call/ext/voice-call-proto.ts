@@ -11,6 +11,7 @@ import { appendFile, mkdir, readFile, rename, rm, writeFile } from "node:fs/prom
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { defineExtension, GenerationTask, hook, ToolTask } from "@earendil-works/pi-durable";
 import type { Host, Web } from "./_pocket.d.ts";
 
 const PROVIDER = "codex-lb";
@@ -63,8 +64,97 @@ function cachedProvider(): Promise<Provider> {
 
 type Message = { role: "system" | "user" | "assistant"; content: string };
 
-export default function createVoiceCallProto(_host: Host, web: Web) {
+/** A short line for a tool call: its name and its main argument. */
+function callLine(name: string, args: unknown): string {
+    const a = (args ?? {}) as Record<string, unknown>;
+    const main = [a.command, a.path, a.query, a.url, a.name, a.action, a.code]
+        .find((value) => typeof value === "string" && value !== "") as string | undefined;
+    const text = main ?? JSON.stringify(a);
+
+    return `${name}: ${text.replace(/\s+/g, " ").slice(0, 160)}`;
+}
+
+const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0, max)}…` : text);
+
+export default function createVoiceCallProto(host: Host, web: Web) {
     web.client("voice-call-proto");
+
+    // ---------- the link to the session: who is in a call with which session ----------
+
+    /** Session id -> the people in a call with it, and how to stop their approval watch. */
+    const calls = new Map<number, Map<string, () => void>>();
+
+    function stopCall(session: number, userId: string) {
+        const people = calls.get(session);
+        people?.get(userId)?.();
+        people?.delete(userId);
+        if (people?.size === 0) calls.delete(session);
+    }
+
+    /** What the session's agent did, to the tabs of each person in a call with it. Small: the talker reads it. */
+    function tell(session: number, update: Record<string, unknown>) {
+        const people = calls.get(session);
+        if (people === undefined) return;
+        for (const userId of people.keys()) {
+            web.send("thinker", { session, at: Date.now(), ...update }, { to: userId });
+        }
+    }
+
+    web.route("POST", "call", async (request) => {
+        const session = Number(request.body.session);
+        const active = request.body.active === true;
+        const userId = request.user.id;
+
+        if (!active) {
+            stopCall(session, userId);
+            return { active: false };
+        }
+
+        if (!request.sessions().some((each) => each.id === session)) {
+            throw web.error(404, "No such session");
+        }
+
+        stopCall(session, userId);
+        let stopApprovals = () => {};
+        try {
+            const source = session as unknown as Parameters<typeof host.pendingApprovals.list>[0];
+            const offCreated = host.pendingApprovals.on(source, "created", (approval) => {
+                tell(session, { kind: "approval", tool: approval.tool, text: approval.summary });
+            });
+            const offResolved = host.pendingApprovals.on(source, "resolved", (approval) => {
+                tell(session, { kind: "approved", tool: approval.tool, outcome: approval.outcome });
+            });
+            stopApprovals = () => {
+                offCreated();
+                offResolved();
+            };
+        } catch {
+            // No approval events here (an older server, or nobody Pi works for yet): the call goes on without them.
+        }
+
+        let people = calls.get(session);
+        if (people === undefined) calls.set(session, (people = new Map()));
+        people.set(userId, stopApprovals);
+
+        return { active: true };
+    });
+
+    web.onDispose(() => {
+        for (const [session, people] of calls) {
+            for (const userId of [...people.keys()]) stopCall(session, userId);
+        }
+    });
+
+    web.onDispose(
+        host.on("run.started", ({ conversationId, session }) => {
+            if (conversationId === session) tell(session, { kind: "started" });
+        }),
+    );
+    web.onDispose(
+        host.on("run.ended", ({ conversationId, session, outcome, failure }) => {
+            if (conversationId === session) tell(session, { kind: "ended", outcome, text: failure ?? "" });
+        }),
+    );
 
     web.route("GET", "models", async () => (await provider()).models);
 
@@ -238,5 +328,58 @@ export default function createVoiceCallProto(_host: Host, web: Web) {
         };
 
         return { text, server };
+    });
+
+    // Each answer and tool result of a session in a call goes to the talker. Only the session itself, not its subagents.
+    const inCall = (id: unknown) => calls.has(Number(id));
+
+    return defineExtension({
+        name: "voice-call-proto",
+        hooks: [
+            hook(GenerationTask, {
+                afterResponse: (message, api) => {
+                    if (!inCall(api.conversationId)) return;
+                    const session = Number(api.conversationId);
+                    const toolCalls = message.content.filter((part) => part.type === "toolCall");
+                    for (const part of message.content) {
+                        if (part.type === "thinking" && !part.redacted && part.thinking.trim() !== "") {
+                            tell(session, { kind: "thinking", text: clip(part.thinking.trim(), 700) });
+                        }
+                    }
+                    const text = message.content
+                        .filter((part) => part.type === "text")
+                        .map((part) => (part as { text: string }).text)
+                        .join("\n")
+                        .trim();
+                    if (text !== "") {
+                        // No tool calls: the final answer of this run. Else words it said on the way.
+                        tell(session, { kind: toolCalls.length === 0 ? "answer" : "note", text: clip(text, toolCalls.length === 0 ? 4000 : 700) });
+                    }
+                    for (const call of toolCalls) {
+                        const each = call as { name: string; arguments: unknown };
+                        tell(session, { kind: "tool", text: callLine(each.name, each.arguments) });
+                    }
+                    if (message.stopReason === "error") {
+                        tell(session, { kind: "error", text: clip(String(message.errorMessage ?? ""), 300) });
+                    }
+                },
+            }),
+            hook(ToolTask, {
+                afterTool: (call, result, api) => {
+                    if (call.parent !== undefined || !inCall(api.conversationId)) return undefined;
+                    const text = (result.output ?? [])
+                        .map((part) => (part.type === "text" ? part.text : ""))
+                        .join("\n")
+                        .trim();
+                    tell(Number(api.conversationId), {
+                        kind: "result",
+                        tool: call.name,
+                        error: result.isError === true,
+                        text: clip(text, 400),
+                    });
+                    return undefined;
+                },
+            }),
+        ],
     });
 }
