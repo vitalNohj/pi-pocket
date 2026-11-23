@@ -1,12 +1,13 @@
-// A person's message on its way, for both message boxes (the session's and PiP's): the request id a retry goes with,
-// the send itself, and "Sending…" in the status line from Send until the message shows in its conversation's view.
+// A person's message on its way, for both message boxes (the session's and PiP's): the request id it goes with, the
+// send itself, tried again by itself while the server does not take it, and "Sending…" in the status line from Send
+// until the message shows in its conversation's view.
 import { personStorage } from "./person-storage.js";
 import { api, store, uid } from "./store.js";
 import { fingerprint } from "./text-hash.js";
 
 // ─── Request ids ────────────────────────────────────────────────────────
 
-/** The request id kept under `key` (a box's), `{ what, requestId }`, or null. */
+/** The request id kept under `key` (a box's), `{ what, requestId, … }`, or null. */
 export function keptRequest(key) {
     try {
         const kept = JSON.parse(personStorage.get(key) ?? "null");
@@ -22,9 +23,9 @@ export function keptRequest(key) {
  * The request id of `message` (what goes: its kind, words, files, and quote), kept under `key` in the person's storage
  * until the send went (`forgetRequest`), or the person changes the words. Sent again before, after a lost answer or a
  * reload, it goes with the same id, and the server gives back its first send instead of a second; a refusal stored
- * nothing, so the same id goes as new.
+ * nothing, so the same id goes as new. `more` is kept with a new id, for the box to know its message by.
  */
-export function requestFor(key, message) {
+export function requestFor(key, message, more = {}) {
     const what = fingerprint(JSON.stringify(message));
     const kept = keptRequest(key);
 
@@ -34,7 +35,7 @@ export function requestFor(key, message) {
 
     const requestId = uid();
 
-    personStorage.set(key, JSON.stringify({ what, requestId }));
+    personStorage.set(key, JSON.stringify({ ...more, what, requestId }));
 
     return requestId;
 }
@@ -49,18 +50,25 @@ export function forgetRequest(key, requestId) {
 // ─── Sending ────────────────────────────────────────────────────────────
 
 /**
- * How long a message the server took can wait for its view before the line lets go. Its row names its submission only
- * when the server saw it placed: one placed before the server started again does not.
+ * How long a send goes on, in milliseconds. Tests shorten them.
+ *
+ * - `total`: from Send until it gives up and the box has its words back, to change or send again.
+ * - `answer`: how long one try waits for the server's answer before the next goes, on a new connection. An Interrupt
+ *   waits for the run to stop, and a message with images for those to be made ready, which can take a while.
+ * - `waits`: the wait before each next try; the last one repeats.
+ * - `shown`: how long a message the server took waits for its view before the line lets go: a view that stopped
+ *   following (a connection lost just then) would hold it for good.
  */
-const SHOWN_MS = 15_000;
-/**
- * How long a send waits for the server's answer before it lets the box go, so the words can be sent again (under the
- * same request id, so they go once). An Interrupt waits for the run to stop, which can take a while.
- */
-const ANSWER_MS = 90_000;
+export const sendLimits = {
+    total: 90_000,
+    answer: 30_000,
+    waits: [1000, 2000, 4000, 8000],
+    shown: 15_000,
+};
+
 /** How many of a view's newest rows are looked through for the message. */
 const NEWEST = 40;
-/** Each conversation's message on its way, by the conversation's id. */
+/** Each conversation's messages on their way, oldest first, by the conversation's id. */
 const sends = new Map();
 
 /** The view of conversation `id` in this tab: the session's place, or PiP's panel. */
@@ -72,84 +80,168 @@ function viewOf(id, state = store.state) {
     return state.pipView?.conversation?.id === id ? state.pipView : undefined;
 }
 
-/** Submission `submissionId` shows in `view`: waiting in its queue, or as the person's message that names it. */
-function shown(view, submissionId) {
-    if ((view.inbox ?? []).some((item) => item.id === submissionId)) {
+/**
+ * The message the server answered `took` for shows in `view`: waiting in its queue, as the row that names its
+ * submission, or, when the answer says which entry it is, once the view has that entry.
+ */
+function shown(view, took) {
+    if ((view.inbox ?? []).some((item) => item.id === took.submissionId)) {
+        return true;
+    }
+
+    if (
+        took.entry !== undefined &&
+        (view.entries.has(took.entry) || view.order.at(-1) >= took.entry)
+    ) {
         return true;
     }
 
     return view.order
         .slice(-NEWEST)
-        .some((id) => view.entries.get(id)?.submission === submissionId);
+        .some((id) => view.entries.get(id)?.submission === took.submissionId);
 }
 
 function drop(id, send) {
-    if (sends.get(id) === send) {
-        clearTimeout(send.timer);
-        sends.delete(id);
-        store.set({});
+    const list = sends.get(id);
+
+    if (!list?.includes(send)) {
+        return;
     }
+
+    clearTimeout(send.timer);
+
+    if (list.length === 1) {
+        sends.delete(id);
+    } else {
+        list.splice(list.indexOf(send), 1);
+    }
+
+    store.set({});
 }
 
 store.subscribe((state) => {
-    for (const [id, send] of sends) {
-        const view = send.submissionId === undefined ? undefined : viewOf(id, state);
+    for (const [id, list] of sends) {
+        const view = viewOf(id, state);
 
-        if (view && shown(view, send.submissionId)) {
-            drop(id, send);
+        for (const send of view ? [...list] : []) {
+            if (send.took !== undefined && shown(view, send.took)) {
+                drop(id, send);
+            }
         }
     }
 });
 
-/** The message on its way from conversation `id`, `{ started }`, or undefined. */
-export const sendStatus = (id) => sends.get(id);
+/**
+ * The oldest message on its way from conversation `id`, `{ started, error }`, or undefined. `error` says why its last
+ * try did not go, while the next one waits or runs.
+ */
+export const sendStatus = (id) => sends.get(id)?.[0];
+
+/** Whether a try that failed with `error` goes again: the server did not answer, or it says to come back. */
+const again = (error) =>
+    error?.status === undefined ||
+    error.status === 408 ||
+    error.status === 429 ||
+    (error.status >= 500 && error.status !== 501);
+
+/** Wait `ms`, or less when the browser says the network is back. */
+const pause = (ms) =>
+    new Promise((resolve) => {
+        const done = () => {
+            clearTimeout(timer);
+            removeEventListener("online", done);
+            resolve();
+        };
+
+        const timer = setTimeout(done, ms);
+
+        addEventListener("online", done);
+    });
 
 /**
- * Send `body` (`text`, `requestId`, and what else `/submit` takes) to conversation `id` as the person's message, and
- * resolve with the server's answer, `{ submissionId }`. "Sending…" shows from now until the message shows in the view.
- * Rejects when it did not go, or the answer does not say it went: sent again with the same request id, it goes once.
+ * One try: the server's answer, or an error. One that hears nothing for `sendLimits.answer` is given up, and so is an
+ * answer that does not say which submission it is (a page from something between here and the server): the server may
+ * have the message, and the next try finds out.
  */
-export async function submitMessage(id, body) {
-    const previous = sends.get(id);
-
-    clearTimeout(previous?.timer);
-    const send = { started: Date.now() };
-
-    sends.set(id, send);
-    store.set({});
-
+async function once(id, body, left) {
+    const quiet = new AbortController();
+    const timer = setTimeout(() => quiet.abort(), Math.max(1, Math.min(sendLimits.answer, left)));
     let answer;
 
-    const timeout = new AbortController();
-    const timer = setTimeout(() => timeout.abort(), ANSWER_MS);
-
     try {
-        answer = await api(`c/${id}/submit`, body, { signal: timeout.signal });
+        answer = await api(`c/${id}/submit`, body, { signal: quiet.signal });
     } catch (error) {
-        drop(id, send);
-
-        throw timeout.signal.aborted
-            ? new Error("No answer came from the server. Send it again: it goes once.")
-            : error;
+        throw quiet.signal.aborted ? new Error("the server did not answer") : error;
     } finally {
         clearTimeout(timer);
     }
 
     if (typeof answer?.submissionId !== "number") {
-        drop(id, send);
-
-        throw new Error("The answer could not be read. Send it again: it goes once.");
+        throw new Error("the answer could not be read");
     }
 
-    if (sends.get(id) === send) {
-        const view = viewOf(id);
+    return answer;
+}
 
-        if (!view || shown(view, answer.submissionId)) {
-            drop(id, send);
-        } else {
-            send.submissionId = answer.submissionId;
-            send.timer = setTimeout(() => drop(id, send), SHOWN_MS);
+/**
+ * Send `body` (`text`, `requestId`, and what else `/submit` takes) to conversation `id` as the person's message, and
+ * resolve with the server's answer, `{ submissionId, status, entry }`. "Sending…" shows from now until the message
+ * shows in the view.
+ *
+ * A try the server did not answer, or answered with "come back" (`again`), goes again by itself, each time as the same
+ * `body` under its request id, so the message goes once however many tries reach the server. A refusal (the server
+ * said why) rejects at once. After `sendLimits.total` it rejects too: the box that sent it has its words still, and
+ * sent again with the same request id they go once.
+ */
+export async function submitMessage(id, body) {
+    const send = { started: Date.now() };
+
+    sends.set(id, [...(sends.get(id) ?? []), send]);
+    store.set({});
+
+    const until = send.started + sendLimits.total;
+    let answer;
+
+    for (let tries = 0; answer === undefined; tries++) {
+        try {
+            answer = await once(id, body, until - Date.now());
+        } catch (error) {
+            const wait = sendLimits.waits[Math.min(tries, sendLimits.waits.length - 1)];
+
+            if (!again(error)) {
+                drop(id, send);
+
+                throw error;
+            }
+
+            if (Date.now() + wait >= until) {
+                drop(id, send);
+
+                throw new Error(
+                    `Not sent: ${error.message ?? String(error)}. Your message is back in its box; sent again, it goes once.`,
+                );
+            }
+
+            send.error = error.message ?? String(error);
+            store.set({});
+            await pause(wait);
         }
+    }
+
+    const took = {
+        submissionId: answer.submissionId,
+        ...(typeof answer.entry === "number" ? { entry: answer.entry } : {}),
+    };
+    const view = viewOf(id);
+
+    // Answered already (a message sent again long after it went), or no view of it here to wait for.
+    if (answer.status === "done" || answer.status === "unanswered" || !view || shown(view, took)) {
+        drop(id, send);
+    } else {
+        delete send.error;
+        send.took = took;
+        send.timer = setTimeout(() => drop(id, send), sendLimits.shown);
+        store.set({});
     }
 
     return answer;

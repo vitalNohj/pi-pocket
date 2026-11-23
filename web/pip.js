@@ -11,7 +11,8 @@ import { useDragToClose } from "./gestures.js";
 import { createPipDraft } from "./pip-attachments.js";
 import { personStorage } from "./person-storage.js";
 import { splitQuote, withQuote } from "./quote-text.js";
-import { forgetRequest, requestFor, sendStatus, submitMessage } from "./outbox.js";
+import { forgetRequest, keptRequest, requestFor, sendStatus, submitMessage } from "./outbox.js";
+import { fingerprint } from "./text-hash.js";
 import { usePipResize } from "./pip-window.js";
 import {
     api,
@@ -508,6 +509,24 @@ export async function askPipFrom(source, text, send) {
 
 /** Where the request id of PiP's box's message waits for a retry, in the person's storage (`outbox.js`). */
 const PIP_REQUEST = "pipRequest";
+/** What tells the words of PiP's box, to PiP `id`, from other words. */
+const wordsMark = (id, words) => fingerprint(JSON.stringify([id, words.trim()]));
+
+/**
+ * The request id of the message PiP's box sends: `words` as typed, and `text`, `paths`, and `about` as they go (the
+ * words with their quote, the files, the quote's session). Kept until it went, so the same message sent again goes
+ * once. A reload keeps the box's words, but not its quote or files: the same words alone, sent again, are still that
+ * message, and go under its id.
+ */
+function pipRequest(id, words, text, paths, about) {
+    const mark = wordsMark(id, words);
+
+    if (text === words && paths.length === 0 && keptRequest(PIP_REQUEST)?.words === mark) {
+        return keptRequest(PIP_REQUEST).requestId;
+    }
+
+    return requestFor(PIP_REQUEST, [id, text, paths, about], { words: mark });
+}
 
 /** Send PiP a message; false when it did not go (a notice says why). PiP made just now is waited for. */
 async function send(id, text, busy, attachments = [], about = undefined, requestId = uid()) {
@@ -880,6 +899,8 @@ function Composer({ id, busy, board = false }) {
     const { text, files, pending } = saved;
     const ref = useRef(null);
     const picker = useRef(null);
+    /** Whether the box's words were on their way at the last look: a text that waited for them goes after them. */
+    const sentBefore = useRef(false);
     const draft = store.state.pipDraft;
     // A passage to ask about (Ask PiP by a selection): it goes quoted before the next message.
     const quote = store.state.pipQuote;
@@ -920,25 +941,27 @@ function Composer({ id, busy, board = false }) {
         }
     }, []);
     useEffect(() => {
-        if (draft) {
-            const current = composerDraft.state;
+        // Words on their way are the box's until that send ended: what comes meanwhile waits, so the message that goes
+        // again by itself is the one that went, and a send that failed loses neither (its words stay, and these
+        // go after them).
+        if (draft && !pending) {
+            const kept = sentBefore.current ? composerDraft.state.text.replace(/\s+$/, "") : "";
 
-            // Words on their way stay: what comes meanwhile goes after them, so a failed send loses neither.
-            change(
-                current.pending && current.text.trim() !== ""
-                    ? `${current.text.replace(/\s+$/, "")}\n\n${draft.text}`
-                    : draft.text,
-            );
+            change(kept === "" ? draft.text : `${kept}\n\n${draft.text}`);
             ref.current?.focus();
             // Used: opened again later, the box keeps what was typed since.
             store.set({ pipDraft: null });
         }
-    }, [draft?.n]);
+
+        sentBefore.current = Boolean(pending);
+    }, [draft?.n, Boolean(pending)]);
 
     const insert = board ? store.state.composerInsert : null;
 
     useEffect(() => {
-        const taken = insert && takeInsert(composerDraft.state.text, store.state.conversationId);
+        // An insert waits too while the box's words are on their way.
+        const taken =
+            insert && !pending && takeInsert(composerDraft.state.text, store.state.conversationId);
 
         if (taken?.files.length > 0) {
             composerDraft.addFiles(taken.files);
@@ -948,7 +971,7 @@ function Composer({ id, busy, board = false }) {
             change(taken.text);
             ref.current?.focus();
         }
-    }, [insert?.n]);
+    }, [insert?.n, Boolean(pending)]);
 
     const submit = async (event) => {
         event?.preventDefault();
@@ -992,7 +1015,13 @@ function Composer({ id, busy, board = false }) {
             // Kept with the draft across a reload: sent again unchanged, it goes once.
             const requestId = compact
                 ? undefined
-                : requestFor(PIP_REQUEST, [id, text, attachments.map((file) => file.path), about]);
+                : pipRequest(
+                      id,
+                      message,
+                      text,
+                      attachments.map((file) => file.path),
+                      about,
+                  );
 
             // Compact never sends or removes the attachments waiting in the box.
             success = compact
@@ -1133,8 +1162,12 @@ function Composer({ id, busy, board = false }) {
                 enterkeyhint="send"
                 readonly=${Boolean(pending)}
                 onInput=${(event) => {
-                    // Changed words are a new message, also when typed again the same: not one sent again.
-                    forgetRequest(PIP_REQUEST);
+                    // Changed words are a new message, also when typed again the same: not one sent again. Only the
+                    // id of this box's words goes: another tab's box may wait to send its own again.
+                    if (keptRequest(PIP_REQUEST)?.words === wordsMark(id, text)) {
+                        forgetRequest(PIP_REQUEST);
+                    }
+
                     change(event.currentTarget.value);
                 }}
                 onPaste=${onPaste}
@@ -1262,7 +1295,9 @@ function PipPanel({ leaving, scrim }) {
     const items = itemsOf(rows, blocks.length > 0 ? { kind: "assistant", blocks } : null);
     const speaking = blocks.some(says);
     const busy = live.busy === true;
-    const sending = ready && sendStatus(id) !== undefined;
+    // PiP's message on its way (`outbox.js`), and why its last try did not go while the next one comes.
+    const going = ready ? sendStatus(id) : undefined;
+    const sending = going !== undefined;
     const model = modelLabel(view.agent);
     const thinking = view.agent?.thinkingLevel === "off" ? "" : (view.agent?.thinkingLevel ?? "");
     // Calls of PiP's held for approval: the panel cannot answer them, so it says so and leads to where they can be.
@@ -1417,7 +1452,9 @@ function PipPanel({ leaving, scrim }) {
                 ((busy && !speaking && items.at(-1)?.type !== "activity") || sending) &&
                 html`<div class="pip-steps working">
                     <${Spinner} hidden=${true} />
-                    <span role="status">${sending ? "Sending…" : "Thinking"}</span>
+                    <span role="status" title=${going?.error}>
+                        ${sending ? (going.error ? "Sending… trying again" : "Sending…") : "Thinking"}
+                    </span>
                 </div>`
             }
             ${ready && html`<${Waiting} id=${id} view=${view} busy=${busy} />`}

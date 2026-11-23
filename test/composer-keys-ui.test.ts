@@ -242,7 +242,10 @@ test(
                     globalThis.modes.push(JSON.parse(init.body).mode);
                 }
 
-                return new Response("{}", { headers: { "content-type": "application/json" } });
+                // An answer that says what the send made, as the server's does.
+                return new Response(JSON.stringify({ submissionId: 1 }), {
+                    headers: { "content-type": "application/json" },
+                });
             };
             return "null";
         `);

@@ -3280,7 +3280,7 @@ function LiveThought({ generation, entries, id }) {
  * seconds counting. With Appearance → Show thinking on, Pi's newest thought shows above the line, and a chevron before
  * the line's dot folds it; folded, nothing of the thought is drawn or looked for.
  */
-function LiveLine({ live, approvals, start, entries, conversationId, sending = false }) {
+function LiveLine({ live, approvals, start, entries, conversationId, sending }) {
     const [, tick] = useState(0);
     const line = useRef(null);
     /** Where the line was on screen as the thought above it opened or closed, to keep it there. */
@@ -3333,6 +3333,7 @@ function LiveLine({ live, approvals, start, entries, conversationId, sending = f
     const waiting = approvals.length > 0;
     const seconds = retry ? Math.ceil((fromServer(retry.at) - Date.now()) / 1000) : 0;
     let state;
+    let trying;
 
     if (waiting) {
         // Questions from extensions (`host.ask`) wait for an answer, not an approval.
@@ -3354,6 +3355,8 @@ function LiveLine({ live, approvals, start, entries, conversationId, sending = f
     } else if (sending) {
         // A message on its way (`outbox.js`): until it shows, this line says so, where Thinking will.
         state = "Sending…";
+        // Its last try did not go: the next one comes by itself, and this says why meanwhile.
+        trying = sending.error;
     } else if (working || (partial.length > 0 && partial.at(-1).type !== "thinking")) {
         state = "Working";
     } else {
@@ -3394,6 +3397,12 @@ function LiveLine({ live, approvals, start, entries, conversationId, sending = f
             </span>`
         }
         ${start !== undefined && html`<span class="live-time" aria-hidden="true">${span(Date.now() - start)}</span>`}
+        ${
+            trying !== undefined &&
+            html`<span class="live-why" data-part="live-sending" title=${`Trying again, after: ${trying}`}>
+                Trying again: ${trying}
+            </span>`
+        }
         ${
             limit &&
             !waiting &&
@@ -4209,7 +4218,7 @@ export function Transcript() {
                     start=${started}
                     entries=${entries}
                     conversationId=${conversation.id}
-                    sending=${Boolean(sending)}
+                    sending=${sending}
                 />`
             }
         </div>

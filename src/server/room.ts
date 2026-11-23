@@ -13,6 +13,7 @@ import type {
     InboxItem,
     InboxState,
     LiveState,
+    SubmissionId,
     UsageState,
 } from "@earendil-works/pi-durable";
 import type { PocketApp } from "./app.ts";
@@ -109,6 +110,8 @@ const PEEK_REASON = 300;
  * can be megabytes, which every open tab would download each time the queue changes.
  */
 const QUEUED_TEXT = 500;
+/** How many of the newest messages keep which submission placed them (`Room.submissionPlaced`). */
+const LINKS = 256;
 
 /** What a peek tile shows of a session: its last steps, the subagents at work there, and the calls waiting. */
 export type PeekSummary = {
@@ -370,7 +373,10 @@ export class Room {
     #live: { from: LiveState | undefined; limit: string; projected: ClientLive } | undefined;
     /** Each waiting message's text for the queue, and the subagents it reports from: what it says does not change. */
     readonly #queued = new Map<number, { text: string; reports: string[] | undefined }>();
-    /** The submission each person's message was placed from, by its entry, as seen while this view is open. */
+    /**
+     * The submission each of the newest messages was placed from, by its entry (`LINKS` of them): from the commits
+     * heard while this view is open, and, for the run under way as it opened, from Pi Durable's records.
+     */
     readonly #submissions = new Map<number, number>();
     authors: Record<string, string> = {};
     artifacts: Record<string, ArtifactMeta> = {};
@@ -433,6 +439,18 @@ export class Room {
             }
         });
         const harness = this.#app.harness;
+
+        // The messages of the run under way were placed before this view opened (PiP's, asked as its panel opens): their
+        // records say which entries they are.
+        const run = (watch.value.docs["pi.live"] as LiveState | undefined)?.run;
+
+        for (const input of run?.inputs ?? []) {
+            const record = await (await harness.submission(input, context))?.status(context);
+
+            if (record?.entry !== undefined) {
+                this.submissionPlaced(Number(record.entry), Number(input satisfies SubmissionId));
+            }
+        }
 
         this.authors = {
             ...((await harness.snapshot(AuthorsDoc, this.id, context))?.entries ?? {}),
@@ -741,7 +759,9 @@ export class Room {
 
     /**
      * A message was placed as `entry` from `submission`: its row carries the submission's id, so the tab that sent it
-     * knows the row is its message (`web/outbox.js`). The commit and the view's watch come in either order.
+     * knows the row is its message (`web/outbox.js`). The commit and the view's watch come in either order: a row sent
+     * already goes again, with the id. Only that row is touched, and only the newest links are kept: a tab waits for a
+     * message it just sent, and a compaction's old rows need none.
      */
     submissionPlaced(entry: number, submission: number): void {
         if (this.#submissions.get(entry) === submission) {
@@ -750,9 +770,27 @@ export class Room {
 
         this.#submissions.set(entry, submission);
 
-        if (this.#projected.has(entry)) {
-            this.#reprojectEntries(new Set([entry]));
+        for (const oldest of this.#submissions.keys()) {
+            if (this.#submissions.size <= LINKS) {
+                break;
+            }
+
+            this.#submissions.delete(oldest);
         }
+
+        const shown = this.#projected.get(entry);
+
+        if (shown?.kind !== "user") {
+            return;
+        }
+
+        this.#projected.set(entry, { ...shown, submission });
+
+        for (const client of this.clients) {
+            client.sentEntries.delete(entry);
+        }
+
+        this.schedule();
     }
 
     /**

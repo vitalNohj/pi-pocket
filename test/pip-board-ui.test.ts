@@ -141,7 +141,9 @@ async function holdingSends(steps: () => Promise<void>, fail = false) {
 
 /** Send `words` from the session's box: its request reaches the server (`path`), not its answer. */
 async function lost(path: string, words: string) {
-    await page.evaluate(`const real = window.fetch;
+    // A message is not tried again here: as after its 90 seconds, the box has its words back.
+    await page.evaluate(`(await import('/outbox.js')).sendLimits.waits = [1e6];
+        const real = window.fetch;
         window.fetch = async (url, init) => {
             if (!String(url).endsWith('${path}')) {
                 return real(url, init);
@@ -156,7 +158,9 @@ async function lost(path: string, words: string) {
     await type(BOX, words);
     await page.press("Enter");
     await see(`window.lost && !document.querySelector('.pane .send-button').disabled`, "lost");
-    await page.evaluate(`window.lost = false`);
+    await page.evaluate(
+        `window.lost = false; (await import('/outbox.js')).sendLimits.waits = [1000, 2000, 4000, 8000]`,
+    );
 }
 
 /** A fresh tab on the background session, PiP closed, in `mode`. */
@@ -257,7 +261,8 @@ test("Board: the ways in open it, and Back, Alt+A, and its × close it", real, a
     await type(BOARD_BOX, "");
     await page.evaluate(`${PIP}.closePip()`);
     await backTo(background, "the session");
-    assert.equal(await inPage(`document.querySelector('.pane .composer textarea').value`), "");
+    await see(`document.querySelector('${BOX}') !== null`, "the session's box, drawn again");
+    assert.equal(await inPage(`document.querySelector('${BOX}').value`), "");
 
     // A notification's link, from a fresh tab at home.
     await page.navigate(`${base}/?pip=1`);
@@ -534,6 +539,67 @@ test("Sending… shows in the status line from Send until the message shows", re
     );
 });
 
+test(
+    "A send the server did not answer goes again by itself, as the same message",
+    real,
+    async () => {
+        const sent = async () =>
+            (await app.transcripts.allEntries(background, true)).filter(
+                (entry) => entry.kind === "user" && entry.text.includes("try me again"),
+            ).length;
+
+        await fresh("board");
+        // The first try reaches the server and its answer is lost; the second gets a 502; the third goes through.
+        await page.evaluate(`const real = window.fetch;
+        window.ids = [];
+        window.fetch = async (url, init) => {
+            if (!String(url).endsWith('/submit')) {
+                return real(url, init);
+            }
+
+            window.ids.push(JSON.parse(init.body).requestId);
+
+            if (window.ids.length === 1) {
+                await real(url, init);
+
+                throw new TypeError('Failed to fetch');
+            }
+
+            return window.ids.length === 2 ? new Response('{}', { status: 502 }) : real(url, init);
+        };
+        window.unlose = () => { window.fetch = real; };`);
+
+        try {
+            await type(BOX, "try me again");
+            await page.evaluate(`document.querySelector('${BOX}').focus()`);
+            await page.press("Enter");
+            await see(
+                `document.querySelector('.pane .live-line [data-part="live-sending"]')?.textContent.includes('Trying again')`,
+                "the line says it tries again",
+            );
+            assert.deepEqual(
+                await inPage(
+                    `[document.querySelector('${BOX}').value, document.querySelector('${BOX}').readOnly]`,
+                ),
+                ["try me again", true],
+                "the words stay in the box, read only, meanwhile",
+            );
+            await see(`document.querySelector('${BOX}').value === ''`, "it went, by itself");
+            const ids = await inPage<string[]>(`window.ids`);
+
+            assert.equal(ids.length, 3, "three tries");
+            assert.equal(new Set(ids).size, 1, "one request id");
+            assert.equal(await sent(), 1, "once");
+            await see(
+                `!document.querySelector('.pane .live-line')?.textContent.includes('Sending…')`,
+                "the line moves on once the message shows",
+            );
+        } finally {
+            await page.evaluate(`window.unlose?.()`);
+        }
+    },
+);
+
 test("PiP sends a message again under its first request id after a lost answer", real, async () => {
     await fresh("floating");
     await page.evaluate(`${PIP}.openPip()`);
@@ -546,23 +612,21 @@ test("PiP sends a message again under its first request id after a lost answer",
             }
 
             window.ids.push(JSON.parse(init.body).requestId);
-            const answer = await real(url, init);
+            await real(url, init);
+            window.reached = true;
 
-            if (window.ids.length === 1) {
-                throw new TypeError('Failed to fetch');
-            }
-
-            return answer;
+            // The server has it, and its answer never comes.
+            return new Promise(() => {});
         };
         window.unlose = () => { window.fetch = real; };`);
 
     try {
         await type(".pip-composer textarea", "only once please");
         await page.press("Enter");
-        await see(`window.ids.length === 1`, "the first try");
+        await see(`window.reached && window.ids.length === 1`, "the first try, on the server");
         await see(
-            `document.querySelector('.pip-composer textarea').value === 'only once please' && !document.querySelector('.pip-composer textarea').readOnly`,
-            "the words stay after the lost answer",
+            `document.querySelector('.pip-composer textarea').value === 'only once please'`,
+            "the words stay while no answer comes",
         );
         // A reload keeps the words and their request id: sent again, they go once.
         const first = await inPage<string>(`window.ids[0]`);
