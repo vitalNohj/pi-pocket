@@ -1,0 +1,22 @@
+{
+  "name": "voice-call-prototype",
+  "private": true,
+  "description": "PROTOTYPE, throwaway: a voice call in the browser (Silero VAD, Smart Turn, Moonshine/Whisper, Kokoro) to measure latency.",
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "start": "node server.mjs"
+  },
+  "dependencies": {
+    "@huggingface/transformers": "3.8.1",
+    "@ricky0123/vad-web": "0.0.31",
+    "kokoro-js": "1.2.1",
+    "onnxruntime-web": "1.22.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.12"
+  },
+  "overrides": {
+    "onnxruntime-web": "1.22.0"
+  }
+}

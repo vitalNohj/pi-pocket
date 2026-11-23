@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Voice call prototype · local check</title>
+    <link rel="icon" href="data:,">
+    <style>
+        @layer pocket, palette, theme;
+        @import url("/pocket/style.css") layer(pocket);
+        body { margin: 0; }
+        #demo { display: flex; flex-direction: column; height: 100dvh; }
+        .demo-bar { display: flex; align-items: center; gap: 12px; padding: 4px 16px; border-bottom: 1px solid var(--line); }
+        .demo-title { flex: 1; min-width: 0; }
+        .demo-bar button, .demo-menu button { min-height: 44px; }
+        .demo-body { display: flex; flex: 1; min-height: 0; }
+        .demo-conversation { flex: 1; padding: 24px 16px; color: var(--muted); }
+        .demo-panel { width: min(100%, 544px); display: flex; flex-direction: column; min-height: 0; background: var(--card); border-inline-start: 1px solid var(--line); }
+        .demo-panel[hidden], .demo-menu[hidden] { display: none; }
+        .demo-menu { position: absolute; z-index: 3; top: 52px; right: 16px; padding: 8px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); }
+        .demo-menu .list-item { gap: 16px; }
+        @media (max-width: 699px) { .demo-conversation { display: none; } }
+    </style>
+    <script type="importmap">{"imports":{"preact":"/pocket/preact.mjs","preact/hooks":"/pocket/hooks.mjs","htm":"/pocket/htm.mjs"}}</script>
+    <script type="module" src="./demo.js"></script>
+</head>
+<body>
+    <div id="demo">
+        <header class="demo-bar">
+            <strong class="demo-title">Pi Pocket · Voice call prototype</strong>
+            <button class="button" type="button" id="panel-toggle">Call</button>
+            <button class="button" type="button" id="menu-toggle" aria-expanded="false">Menu</button>
+        </header>
+        <div class="demo-body">
+            <div class="demo-conversation">On a wide screen the conversation stays here, beside the call.</div>
+            <section class="demo-panel" aria-label="Voice call">
+                <header class="ext-panel-bar"><div class="ext-panel-title"><h2>Voice call</h2></div></header>
+                <div id="panel" class="ext-panel-body"></div>
+            </section>
+        </div>
+    </div>
+    <nav class="demo-menu" id="demo-menu" aria-label="Menu" hidden></nav>
+    <div id="demo-sheet"></div>
+</body>
+</html>

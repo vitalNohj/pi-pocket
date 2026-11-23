@@ -1,0 +1,190 @@
+// PROTOTYPE: one set of defaults for the panel, sheet, and workers.
+export const DEFAULTS = Object.freeze({
+    threshold: 0.6,
+    startFrames: 6,
+    stopFrames: 6,
+    smartTurn: true,
+    turnProbability: 0.5,
+    fallbackMs: 3000,
+    silenceMs: 800,
+    sttModel: "moonshine-base",
+    sttDevice: "webgpu",
+    startEarly: true,
+    ttsDevice: "webgpu",
+    voice: "af_heart",
+    speed: 1,
+    firstCut: "comma",
+    talkerModel: "claude-haiku-5-5",
+    maxTokens: 300,
+    historyTurns: 20,
+    bargeIn: true,
+    nudge: 15,
+    showTimings: false,
+    saveTimings: true,
+});
+
+export const FRAME_MS = 32;
+export const SAMPLE_TEXT = "Hi, I'm here. What should we work on?";
+
+export const STT = {
+    "moonshine-base": { label: "Moonshine base", short: "Moonshine", model: "onnx-community/moonshine-base-ONNX" },
+    "moonshine-tiny": { label: "Moonshine tiny", short: "Moonshine tiny", model: "onnx-community/moonshine-tiny-ONNX" },
+    "whisper-base.en": { label: "Whisper base.en", short: "Whisper", model: "onnx-community/whisper-base.en" },
+};
+export const DEVICES = { webgpu: "WebGPU", wasm: "WASM" };
+export const CUTS = { comma: "At a comma after 24 characters", sentence: "At the end of a sentence" };
+export const NUDGES = { 0: "Off", 8: "8 s", 15: "15 s", 30: "30 s" };
+export const TOKEN_LIMITS = [150, 300, 600];
+export const HISTORY_LIMITS = [20, 40];
+
+// Kokoro 1.2.1's tts.voices list. A person can pick a voice without loading the model first.
+export const VOICES = [
+    "af_heart", "af_alloy", "af_aoede", "af_bella", "af_jessica", "af_kore", "af_nicole", "af_nova",
+    "af_river", "af_sarah", "af_sky", "am_adam", "am_echo", "am_eric", "am_fenrir", "am_liam",
+    "am_michael", "am_onyx", "am_puck", "am_santa", "bf_alice", "bf_emma", "bf_isabella", "bf_lily",
+    "bm_daniel", "bm_fable", "bm_george", "bm_lewis",
+];
+
+export const RANGES = {
+    threshold: [0.3, 0.9, 0.05],
+    startFrames: [2, 16, 1],
+    stopFrames: [2, 25, 1],
+    turnProbability: [0.3, 0.9, 0.05],
+    fallbackMs: [1000, 6000, 250],
+    silenceMs: [200, 2000, 100],
+    speed: [0.8, 1.4, 0.05],
+};
+
+const CHOICES = {
+    sttModel: Object.keys(STT),
+    sttDevice: Object.keys(DEVICES),
+    ttsDevice: Object.keys(DEVICES),
+    voice: VOICES,
+    firstCut: Object.keys(CUTS),
+    nudge: Object.keys(NUDGES).map(Number),
+    maxTokens: TOKEN_LIMITS,
+    historyTurns: HISTORY_LIMITS,
+};
+
+export function mergePrefs(saved) {
+    const settings = { ...DEFAULTS };
+    for (const key of Object.keys(settings)) {
+        const value = saved?.[key];
+        if (Object.hasOwn(RANGES, key)) {
+            const [min, max, step] = RANGES[key];
+            if (typeof value === "number" && value >= min && value <= max) {
+                settings[key] = Number((min + Math.round((value - min) / step) * step).toFixed(2));
+            }
+        } else if (Object.hasOwn(CHOICES, key)) {
+            if (CHOICES[key].includes(value)) settings[key] = value;
+        } else if (typeof value === "boolean" || typeof value === "string") {
+            if (typeof value === typeof DEFAULTS[key] && (typeof value !== "string" || value.trim())) {
+                settings[key] = value;
+            }
+        }
+    }
+    return settings;
+}
+
+export const voiceLabel = (id) => id[3].toUpperCase() + id.slice(4);
+export const talkerLabel = (id) => id === DEFAULTS.talkerModel ? "Haiku 5.5" : id;
+export const resolveTalker = (id, models) => models.includes(id) ? id : (models[0] ?? id);
+export const menuHint = ({ settings }) => `This browser · ${STT[settings.sttModel].short} · Kokoro`;
+
+export function engineChip(settings, models, actual = {}) {
+    const stt = DEVICES[actual.stt ?? settings.sttDevice];
+    const tts = DEVICES[actual.tts ?? settings.ttsDevice];
+    const device = stt === tts ? stt : `${stt} STT / ${tts} voice`;
+    return [
+        "This browser", device, STT[settings.sttModel].short, "Kokoro",
+        talkerLabel(resolveTalker(settings.talkerModel, models)),
+    ].join(" · ");
+}
+
+export function createPrefs({ get, put, models, onError } = {}) {
+    let data = { settings: DEFAULTS, models: [], sample: null, prefsError: "", modelsError: "" };
+    const listeners = new Set();
+    let read, modelRead, saveTimer, queued;
+    let revision = 0;
+    let dirty = false;
+    let writer = Promise.resolve();
+
+    function publish(patch) {
+        data = { ...data, ...patch };
+        for (const listener of listeners) listener(data);
+    }
+
+    // A refresh (also done at Start) must not replace edits made during the read or a pending save.
+    function refresh() {
+        if (!get || dirty) return Promise.resolve();
+        if (read) return read;
+        const started = revision;
+        read = Promise.resolve().then(get).then((saved) => {
+            if (started === revision) publish({ settings: mergePrefs(saved), prefsError: "" });
+        }, (error) => {
+            if (started === revision) publish({ prefsError: `Cannot read settings: ${error.message}` });
+        }).finally(() => { read = null; });
+        return read;
+    }
+
+    function loadModels() {
+        if (!models || data.models.length) return Promise.resolve();
+        if (modelRead) return modelRead;
+        modelRead = Promise.resolve().then(models).then((items) => {
+            const list = Array.isArray(items) ? [...new Set(items.filter((id) => typeof id === "string" && id.trim()))] : [];
+            publish({ models: list, modelsError: list.length ? "" : "No talker models are available." });
+        }, (error) => {
+            publish({ modelsError: `Cannot read talker models: ${error.message}` });
+        }).finally(() => { modelRead = null; });
+        return modelRead;
+    }
+
+    function save(settings) {
+        const edited = ++revision;
+        publish({ settings });
+        if (!put) return;
+        dirty = true;
+        queued = { settings, edited };
+        clearTimeout(saveTimer);
+        saveTimer = setTimeout(flush, 160);
+    }
+
+    function flush() {
+        clearTimeout(saveTimer);
+        if (!queued) return writer;
+        const { settings, edited } = queued;
+        queued = null;
+        // Write in order so an older PUT cannot replace a newer edit. Coalesce slider moves.
+        writer = writer.then(async () => {
+            if (edited !== revision) return;
+            try {
+                await put(settings);
+                if (edited === revision) {
+                    dirty = false;
+                    if (data.prefsError) publish({ prefsError: "" });
+                }
+            } catch (error) {
+                if (edited === revision) {
+                    const prefsError = `Cannot save settings: ${error.message}`;
+                    publish({ prefsError });
+                    onError?.(prefsError);
+                }
+            }
+        });
+        return writer;
+    }
+
+    return {
+        get: () => data,
+        subscribe(listener) {
+            listeners.add(listener);
+            return () => listeners.delete(listener);
+        },
+        refresh,
+        loadModels,
+        flush,
+        set: (patch) => save(mergePrefs({ ...data.settings, ...patch })),
+        reset: () => save({ ...DEFAULTS }),
+        setSample: (sample) => publish({ sample }),
+    };
+}

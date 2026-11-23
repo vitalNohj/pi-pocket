@@ -1,0 +1,554 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Voice calls: settings</title>
+<link rel="stylesheet" href="ds/tokens.css">
+<style>
+:root {
+    --sheet-width: 520px;
+    --line: 1px solid var(--color-border-subtle);
+}
+* { box-sizing: border-box; }
+body {
+    margin: 0;
+    background: var(--color-bg-desk);
+    color: var(--color-text-body);
+    font-family: var(--font-family-sans);
+    font-size: var(--font-size-sm);
+    line-height: var(--font-leading-sm);
+}
+button, select, input { font: inherit; color: inherit; }
+button { cursor: pointer; }
+:focus-visible { outline: 2px solid var(--color-accent-default); outline-offset: 2px; }
+svg { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+
+/* ---------- the app behind ---------- */
+.app { display: grid; grid-template-columns: minmax(0, 1fr); min-height: 100vh; }
+.session { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr; min-height: 100vh; min-width: 0; }
+.topbar h1 { min-width: 0; }
+.topbar {
+    display: flex; align-items: center; gap: var(--space-50);
+    padding: var(--space-75) var(--space-200); border-bottom: var(--line); background: var(--color-bg-surface);
+}
+.topbar h1 { margin: 0; flex: 1; font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); color: var(--color-text-heading); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.icon-btn {
+    display: inline-grid; place-items: center; min-width: var(--size-tap); min-height: var(--size-tap);
+    border: 0; border-radius: var(--radius-lg); background: transparent; color: var(--color-text-muted);
+    transition: background var(--duration-hover) var(--easing-out);
+}
+.icon-btn:hover { background: var(--color-bg-control); color: var(--color-text-heading); }
+.icon-btn:active { background: var(--color-bg-raised); }
+.icon-btn[aria-pressed="true"] { color: var(--color-accent-default); background: var(--color-bg-control); }
+.body { display: grid; grid-template-columns: minmax(0, 1fr); min-height: 0; }
+.engines-chip { max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chat { padding: var(--space-300) var(--space-200); color: var(--color-text-muted); display: none; }
+
+/* ---------- the call panel ---------- */
+.panel { background: var(--color-bg-surface); display: flex; flex-direction: column; min-height: 0; }
+.panel-head { display: flex; align-items: center; gap: var(--space-75); padding: var(--space-75) var(--space-200); border-bottom: var(--line); }
+.panel-head h2 { margin: 0; flex: 1; font-size: var(--font-size-sm); color: var(--color-text-heading); font-weight: var(--font-weight-semibold); }
+.call { flex: 1; display: grid; align-content: center; justify-items: center; gap: var(--space-200); padding: var(--space-400) var(--space-200); text-align: center; }
+.orb { width: 120px; height: 120px; border-radius: var(--radius-full); background: radial-gradient(circle at 35% 30%, var(--color-accent-fill), var(--color-bg-control) 70%); box-shadow: 0 0 0 10px var(--color-bg-raised); animation: breathe 3s var(--easing-out) infinite; }
+@keyframes breathe { 50% { box-shadow: 0 0 0 18px var(--color-bg-raised); } }
+@media (prefers-reduced-motion: reduce) { .orb { animation: none; } }
+.phase { font-size: var(--font-size-lg); color: var(--color-text-heading); font-weight: var(--font-weight-medium); }
+.engines-chip {
+    display: inline-flex; align-items: center; gap: var(--space-75); min-height: var(--size-tap); padding: 0 var(--space-200);
+    border: var(--line); border-radius: var(--radius-full); background: var(--color-bg-raised); color: var(--color-text-muted); font-size: var(--font-size-xs);
+}
+.engines-chip:hover { color: var(--color-text-heading); border-color: var(--color-border-strong); }
+.call-controls { display: flex; gap: var(--space-200); }
+.round { width: 56px; height: 56px; border-radius: var(--radius-full); border: 0; display: grid; place-items: center; background: var(--color-bg-control); color: var(--color-text-heading); }
+.round.end { background: var(--color-status-err); color: var(--color-bg-deep); }
+.round:hover { filter: brightness(1.1); }
+
+/* ---------- the menu ---------- */
+.menu {
+    position: fixed; top: var(--space-500); right: var(--space-200); width: min(360px, calc(100vw - var(--space-400)));
+    background: var(--color-bg-surface); border: var(--line); border-radius: var(--radius-xl);
+    box-shadow: 0 var(--space-200) var(--space-500) var(--color-bg-deep); padding-bottom: var(--space-75); display: none; z-index: 5;
+}
+.menu.open { display: block; }
+.menu-head { display: flex; align-items: center; justify-content: space-between; padding: var(--space-50) var(--space-50) var(--space-50) var(--space-200); border-bottom: var(--line); font-weight: var(--font-weight-semibold); color: var(--color-text-heading); }
+.menu-group { padding: var(--space-75) var(--space-200) var(--space-25); color: var(--color-text-muted); font-size: var(--font-size-xs); }
+.menu-row { display: flex; justify-content: space-between; align-items: center; gap: var(--space-200); width: 100%; min-height: 40px; padding: 0 var(--space-200); border: 0; background: transparent; text-align: left; color: var(--color-text-heading); }
+.menu-row:hover { background: var(--color-bg-control); }
+.menu-row .hint { color: var(--color-text-muted); font-size: var(--font-size-xs); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.menu-row.new { box-shadow: inset 3px 0 0 var(--color-accent-fill); }
+
+/* ---------- the sheet ---------- */
+.scrim { position: fixed; inset: 0; background: var(--color-bg-glass); display: none; place-items: center; z-index: 10; padding: var(--space-400) var(--space-200); }
+.scrim.open { display: grid; }
+.sheet {
+    width: min(var(--sheet-width), 100%); max-height: 100%; display: flex; flex-direction: column;
+    background: var(--color-bg-surface); border: var(--line); border-radius: var(--radius-xl); overflow: hidden;
+    box-shadow: 0 var(--space-300) var(--space-700) var(--color-bg-deep);
+}
+.sheet-head { display: flex; align-items: center; gap: var(--space-50); padding: var(--space-50); border-bottom: var(--line); }
+.sheet-head h2 { margin: 0; flex: 1; font-size: var(--font-size-base); color: var(--color-text-heading); font-weight: var(--font-weight-semibold); }
+.sheet-body { overflow: auto; padding: var(--space-200) var(--space-200) var(--space-300); display: grid; grid-template-columns: minmax(0, 1fr); grid-auto-rows: max-content; align-content: start; gap: var(--space-100); flex: 1; min-height: 0; }
+.lead { margin: 0; color: var(--color-text-body); }
+.label { margin: var(--space-200) 0 0; padding: 0 var(--space-25); color: var(--color-text-muted); font-size: var(--font-size-xs); font-weight: var(--font-weight-regular); display: flex; align-items: center; gap: var(--space-75); }
+.card { border: var(--line); border-radius: var(--radius-lg); background: var(--color-bg-surface); overflow: hidden; }
+.row { display: flex; align-items: center; gap: var(--space-200); padding: var(--space-100) var(--space-200); min-height: 60px; }
+.row + .row, .row + .stack, .stack + .row, .stack + .stack { border-top: var(--line); }
+.row .text { flex: 1; min-width: 0; }
+.row .title { color: var(--color-text-heading); font-size: var(--font-size-base); line-height: var(--font-leading-base); }
+.row .sub { color: var(--color-text-muted); font-size: var(--font-size-sm); }
+.stack { padding: var(--space-100) var(--space-200) var(--space-200); display: grid; gap: var(--space-75); }
+.stack .title { color: var(--color-text-heading); font-size: var(--font-size-base); line-height: var(--font-leading-base); }
+.stack .sub { color: var(--color-text-muted); }
+button.row { width: 100%; border: 0; background: transparent; text-align: left; }
+button.row:hover { background: var(--color-bg-raised); }
+.value { color: var(--color-text-muted); white-space: nowrap; display: inline-flex; align-items: center; gap: var(--space-50); }
+
+/* resolved engines summary */
+.summary { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-25); padding: var(--space-75); background: var(--color-bg-raised); }
+.cell { padding: var(--space-75) var(--space-100); border-radius: var(--radius-md); background: var(--color-bg-surface); min-width: 0; }
+.cell .k { font-size: var(--font-size-xs); color: var(--color-text-muted); }
+.cell .v { color: var(--color-text-heading); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cell .h { font-size: var(--font-size-xs); color: var(--color-text-muted); display: flex; align-items: center; gap: var(--space-50); }
+.dot { width: 8px; height: 8px; border-radius: var(--radius-full); background: var(--color-status-ok); flex: none; }
+.dot.warn { background: var(--color-status-warn); }
+.dot.off { background: var(--color-border-strong); }
+
+/* switch: a 52×44 target, the track drawn inside it */
+.switch { position: relative; width: 52px; height: var(--size-tap); flex: none; border: 0; background: transparent; padding: 0; border-radius: var(--radius-full); }
+.switch::before { content: ""; position: absolute; left: 6px; top: 10px; width: 40px; height: 24px; border-radius: var(--radius-full); background: var(--color-bg-control); transition: background 200ms var(--easing-out); }
+.switch::after { content: ""; position: absolute; top: 13px; left: 9px; width: 18px; height: 18px; border-radius: var(--radius-full); background: var(--color-border-strong); transition: transform 200ms var(--easing-out), background 200ms var(--easing-out); }
+.switch[aria-checked="true"]::before { background: var(--color-accent-fill); }
+.switch[aria-checked="true"]::after { transform: translateX(16px); background: var(--color-bg-deep); }
+.switch:disabled { opacity: .45; cursor: not-allowed; }
+.switch-hit { display: contents; }
+@media (prefers-reduced-motion: reduce) { .switch::before, .switch::after { transition: none; } }
+
+/* segmented */
+.seg { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-25); padding: var(--space-25); border-radius: var(--radius-lg); background: var(--color-bg-raised); }
+.seg button { min-height: var(--size-tap); border: 0; border-radius: var(--radius-md); background: transparent; color: var(--color-text-muted); padding: 0 var(--space-75); white-space: nowrap; }
+.seg button:hover { color: var(--color-text-heading); }
+.seg button[aria-checked="true"] { background: var(--color-bg-control); color: var(--color-text-heading); font-weight: var(--font-weight-medium); }
+.seg-note { color: var(--color-text-muted); font-size: var(--font-size-xs); }
+
+.badge { display: inline-flex; align-items: center; padding: 0 var(--space-75); border-radius: var(--radius-full); font-size: var(--font-size-xs); line-height: var(--font-leading-xs); border: var(--line); color: var(--color-text-muted); white-space: nowrap; }
+.badge.later { color: var(--color-status-warn); border-color: currentColor; }
+.badge.owner { color: var(--color-accent-default); border-color: currentColor; }
+.badge.work { color: var(--color-brand); border-color: currentColor; }
+
+.sheet-head, .tabs, .sheet-foot { flex: none; }
+.field select.pick { width: 100%; min-width: 0; text-overflow: ellipsis; }
+select.pick { min-height: var(--size-tap); font-size: var(--font-size-base); max-width: 100%; padding: 0 var(--space-300) 0 var(--space-100); border: var(--line); border-radius: var(--radius-md); background: var(--color-bg-raised); color: var(--color-text-heading); appearance: none;
+    background-image: linear-gradient(45deg, transparent 50%, var(--color-text-muted) 50%), linear-gradient(135deg, var(--color-text-muted) 50%, transparent 50%);
+    background-position: calc(100% - 14px) 50%, calc(100% - 9px) 50%; background-size: 5px 5px; background-repeat: no-repeat; }
+select.pick:hover { border-color: var(--color-border-strong); }
+.range { display: flex; align-items: center; gap: var(--space-100); }
+.range input { flex: 1; accent-color: var(--color-accent-fill); min-height: var(--size-tap); }
+.range output { min-width: 56px; text-align: right; color: var(--color-text-heading); font-variant-numeric: tabular-nums; }
+
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: var(--space-50); min-height: var(--size-tap); padding: 0 var(--space-200); border-radius: var(--radius-md); border: var(--line); background: var(--color-bg-raised); color: var(--color-text-heading); white-space: nowrap; }
+.btn:hover { border-color: var(--color-border-strong); }
+.btn:active { background: var(--color-bg-control); }
+.btn.primary { background: var(--color-accent-fill); color: var(--color-accent-ink); border-color: transparent; }
+.btn.quiet { border-color: transparent; background: transparent; color: var(--color-text-muted); }
+.btn.quiet:hover { color: var(--color-text-heading); }
+.btn:disabled { opacity: .5; cursor: not-allowed; }
+
+/* advanced */
+.tabs { display: flex; gap: var(--space-25); overflow-x: auto; padding: var(--space-75) var(--space-200) 0; border-bottom: var(--line); scrollbar-width: none; }
+.tabs button { min-height: var(--size-tap); padding: 0 var(--space-100); border: 0; background: transparent; color: var(--color-text-muted); border-bottom: 2px solid transparent; white-space: nowrap; }
+.tabs button:hover { color: var(--color-text-heading); }
+.tabs button[aria-selected="true"] { color: var(--color-text-heading); border-bottom-color: var(--color-accent-fill); }
+.grid2 { display: grid; grid-template-columns: 1fr; gap: var(--space-100); }
+.field { display: grid; gap: var(--space-50); min-width: 0; }
+.field > span { color: var(--color-text-muted); font-size: var(--font-size-xs); }
+.chain { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-50); }
+.chip { display: inline-flex; align-items: center; gap: var(--space-50); min-height: 32px; padding: 0 var(--space-100); border-radius: var(--radius-full); background: var(--color-bg-raised); border: var(--line); color: var(--color-text-heading); font-size: var(--font-size-xs); }
+.chip .n { color: var(--color-text-muted); }
+.arrow { color: var(--color-text-muted); }
+.host { display: flex; align-items: center; gap: var(--space-100); }
+.host .text { flex: 1; min-width: 0; }
+.mono { font-family: var(--font-family-mono); font-size: var(--font-size-xs); }
+.note { padding: var(--space-100) var(--space-200); border-radius: var(--radius-lg); background: var(--color-bg-raised); color: var(--color-text-muted); font-size: var(--font-size-xs); line-height: var(--font-leading-xs); display: flex; gap: var(--space-75); }
+.note svg { width: 16px; height: 16px; color: var(--color-accent-default); }
+.sheet-foot { display: flex; gap: var(--space-75); justify-content: space-between; align-items: center; padding: var(--space-100) var(--space-200); border-top: var(--line); background: var(--color-bg-surface); }
+.foot-note { color: var(--color-text-muted); font-size: var(--font-size-xs); }
+[hidden] { display: none !important; }
+
+@media (min-width: 700px) {
+    .body { grid-template-columns: 1fr minmax(360px, 420px); }
+    .chat { display: block; border-right: var(--line); }
+    .grid2 { grid-template-columns: 1fr 1fr; }
+    .seg { grid-auto-flow: column; grid-template-columns: none; grid-auto-columns: minmax(0, 1fr); }
+}
+.seg[aria-label="When you pause"] { grid-auto-flow: column; grid-template-columns: none; grid-auto-columns: minmax(0, 1fr); }
+@media (max-width: 699px) {
+    .scrim { padding: 0; }
+    .sheet { width: 100%; height: 100%; border-radius: 0; border: 0; }
+}
+</style>
+</head>
+<body>
+<main class="app" data-pid="app">
+    <div class="session">
+        <header class="topbar" data-pid="session-topbar">
+            <h1>Pipecat Voice Integration for Pi Pocket</h1>
+            <button class="icon-btn" id="callBtn" aria-pressed="true" aria-label="Voice call" title="Voice call" data-pid="topbar-call-button">
+                <svg viewBox="0 0 24 24"><path d="M5 4h4l2 5-2.5 1.5a11 11 0 005 5L15 13l5 2v4a2 2 0 01-2 2A16 16 0 013 6a2 2 0 012-2"/></svg>
+            </button>
+            <button class="icon-btn" aria-label="Files" title="Files"><svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z"/></svg></button>
+            <button class="icon-btn" id="menuBtn" aria-label="Menu" title="Menu" aria-expanded="false" data-pid="topbar-menu-button">
+                <svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg>
+            </button>
+        </header>
+        <div class="body">
+            <div class="chat">On a wide screen the conversation stays here, beside the call.</div>
+            <section class="panel" data-pid="call-panel" aria-label="Voice call">
+                <div class="panel-head">
+                    <h2>Voice call</h2>
+                    <button class="icon-btn" id="gearBtn" aria-label="Voice call settings" title="Voice call settings" data-pid="call-settings-button">
+                        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 00.3 1.8l.1.1a2 2 0 11-2.8 2.8l-.1-.1a1.7 1.7 0 00-1.8-.3 1.7 1.7 0 00-1 1.5V21a2 2 0 11-4 0v-.1a1.7 1.7 0 00-1.1-1.5 1.7 1.7 0 00-1.8.3l-.1.1a2 2 0 11-2.8-2.8l.1-.1a1.7 1.7 0 00.3-1.8 1.7 1.7 0 00-1.5-1H3a2 2 0 110-4h.1a1.7 1.7 0 001.5-1.1 1.7 1.7 0 00-.3-1.8l-.1-.1a2 2 0 112.8-2.8l.1.1a1.7 1.7 0 001.8.3H9a1.7 1.7 0 001-1.5V3a2 2 0 114 0v.1a1.7 1.7 0 001 1.5 1.7 1.7 0 001.8-.3l.1-.1a2 2 0 112.8 2.8l-.1.1a1.7 1.7 0 00-.3 1.8V9a1.7 1.7 0 001.5 1H21a2 2 0 110 4h-.1a1.7 1.7 0 00-1.5 1z"/></svg>
+                    </button>
+                </div>
+                <div class="call">
+                    <div class="orb" aria-hidden="true"></div>
+                    <div class="phase" data-pid="call-phase">Listening</div>
+                    <button class="engines-chip" id="chipBtn" data-pid="call-engines-chip" title="Change engines">
+                        <span class="dot"></span> This browser · WebGPU · Kokoro · Haiku 5.5
+                    </button>
+                    <div class="call-controls">
+                        <button class="round" aria-label="Mute" title="Mute"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0014 0M12 18v3"/></svg></button>
+                        <button class="round end" aria-label="End call" title="End call"><svg viewBox="0 0 24 24"><path d="M3 14c5-5 13-5 18 0l-2 3-4-1.5v-3a10 10 0 00-6 0v3L5 17z"/></svg></button>
+                    </div>
+                </div>
+            </section>
+        </div>
+    </div>
+</main>
+
+<!-- The app's menu, with the extension's row -->
+<nav class="menu" id="menu" aria-label="Menu" data-pid="menu">
+    <div class="menu-head">Menu <button class="icon-btn" id="menuClose" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+    <div class="menu-group">App</div>
+    <button class="menu-row"><span>Appearance</span><span class="hint">Reader · Lantern</span></button>
+    <button class="menu-row"><span>Notifications</span><span class="hint">Pi finished, approvals, chat</span></button>
+    <button class="menu-row new" id="menuVoice" data-pid="menu-voice-row"><span>Voice calls</span><span class="hint">This browser · Kokoro</span></button>
+    <button class="menu-row"><span>Runners</span><span class="hint">2 of 2 online</span></button>
+    <button class="menu-row"><span>Extensions</span><span class="hint"></span></button>
+</nav>
+
+<!-- The settings sheet -->
+<div class="scrim open" id="scrim">
+<section class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheetTitle" data-pid="voice-sheet">
+
+    <!-- ===== main view ===== -->
+    <div id="main" style="display:contents">
+        <div class="sheet-head">
+            <button class="icon-btn" aria-label="Back" data-close><svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg></button>
+            <h2 id="sheetTitle">Voice calls</h2>
+            <button class="icon-btn" aria-label="Close" data-close><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+        </div>
+        <div class="sheet-body">
+            <p class="lead">Talk with Pi in a session. A fast model talks with you, and the session does the work. These are your settings; a call uses them when it starts.</p>
+
+            <!-- What a call will use, resolved -->
+            <div class="card" data-pid="resolved-card">
+                <div class="row">
+                    <div class="text"><div class="title">Your next call</div><div class="sub">What each part will use on this device</div></div>
+                    <span class="badge">Auto</span>
+                </div>
+                <div class="summary">
+                    <div class="cell" data-pid="resolved-listen"><div class="k">Listening</div><div class="v">Silero + Smart Turn</div><div class="h"><span class="dot"></span>This browser</div></div>
+                    <div class="cell" data-pid="resolved-stt"><div class="k">Speech to text</div><div class="v">Moonshine base</div><div class="h"><span class="dot"></span>WebGPU</div></div>
+                    <div class="cell" data-pid="resolved-tts"><div class="k">Voice</div><div class="v">Kokoro · Heart</div><div class="h"><span class="dot"></span>WebGPU</div></div>
+                    <div class="cell" data-pid="resolved-talker"><div class="k">Talker</div><div class="v">Claude Haiku 5.5</div><div class="h"><span class="dot"></span>codex-lb</div></div>
+                </div>
+            </div>
+
+            <h3 class="label">Where speech runs</h3>
+            <div class="card" data-pid="where-card">
+                <div class="stack">
+                    <div class="seg" role="radiogroup" aria-label="Where speech runs" data-pid="where-seg">
+                        <button role="radio" aria-checked="true" data-where="auto">Auto</button>
+                        <button role="radio" aria-checked="false" data-where="browser">This browser</button>
+                        <button role="radio" aria-checked="false" data-where="host">Monolith</button>
+                        <button role="radio" aria-checked="false" data-where="cloud">Cloud</button>
+                    </div>
+                    <div class="seg-note" id="whereNote">Auto: Monolith when it is online, else this browser. You hear which one at the start of a call.</div>
+                </div>
+                <div class="row" data-pid="desktop-override-row">
+                    <div class="text">
+                        <div class="title">Use this computer's engines</div>
+                        <div class="sub">In the desktop app: run speech on this computer, before anything above. <span class="badge later">Desktop app, later</span></div>
+                    </div>
+                    <span class="switch-hit"><button class="switch" role="switch" aria-checked="false" aria-label="Use this computer's engines" disabled></button></span>
+                </div>
+            </div>
+
+            <h3 class="label">Voice</h3>
+            <div class="card" data-pid="voice-card">
+                <button class="row" id="voicePick" data-pid="voice-row">
+                    <div class="text"><div class="title">Kokoro · Heart</div><div class="sub">Warm, American English · free, local</div></div>
+                    <span class="value">Change <svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></span>
+                </button>
+                <div class="stack" data-pid="speed-row">
+                    <div class="title">Speed</div>
+                    <div class="range"><input type="range" id="speed" min="0.8" max="1.4" step="0.05" value="1" aria-label="Speed"><output id="speedOut">1.00×</output></div>
+                </div>
+                <div class="row">
+                    <div class="text"><div class="title">Hear a sample</div><div class="sub">"Hi, I'm here. What should we work on?"</div></div>
+                    <button class="btn" data-pid="voice-sample"><svg viewBox="0 0 24 24"><path d="M7 5v14l12-7z"/></svg>Play</button>
+                </div>
+            </div>
+
+            <h3 class="label">Conversation</h3>
+            <div class="card" data-pid="conversation-card">
+                <button class="row" data-pid="talker-row">
+                    <div class="text"><div class="title">Talker</div><div class="sub">The fast model that answers you. The session keeps its own model.</div></div>
+                    <span class="value">Haiku 5.5 <svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></span>
+                </button>
+                <div class="stack" data-pid="turn-row">
+                    <div class="title">When you pause</div>
+                    <div class="seg" role="radiogroup" aria-label="When you pause">
+                        <button role="radio" aria-checked="false" data-turn="0">Answer fast</button>
+                        <button role="radio" aria-checked="true" data-turn="1">Balanced</button>
+                        <button role="radio" aria-checked="false" data-turn="2">Wait for me</button>
+                    </div>
+                    <div class="seg-note" id="turnNote">Smart Turn decides if you are done. If it is not sure, Pi waits up to 3 s.</div>
+                </div>
+                <div class="row" data-pid="bargein-row">
+                    <div class="text"><div class="title">Talking over Pi stops it</div><div class="sub">Pi keeps only the words you heard</div></div>
+                    <span class="switch-hit"><button class="switch" role="switch" aria-checked="true" aria-label="Talking over Pi stops it"></button></span>
+                </div>
+                <div class="row" data-pid="nudge-row">
+                    <div class="text"><div class="title">Check in when it is quiet</div><div class="sub">A short line, no model: "I'm here whenever you're ready."</div></div>
+                    <select class="pick" aria-label="Check in after"><option>Off</option><option selected>After 15 s</option><option>After 30 s</option><option>After 1 min</option></select>
+                </div>
+            </div>
+
+            <div class="card" style="margin-top: var(--space-200)">
+                <button class="row" id="openAdvanced" data-pid="advanced-row">
+                    <div class="text"><div class="title">Advanced</div><div class="sub">Engines, models, and options for each part · hosts · API keys · timings</div></div>
+                    <span class="value"><svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></span>
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- ===== advanced view ===== -->
+    <div id="advanced" style="display:contents" hidden>
+        <div class="sheet-head">
+            <button class="icon-btn" id="backMain" aria-label="Back to Voice calls"><svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg></button>
+            <h2>Advanced</h2>
+            <button class="icon-btn" aria-label="Close" data-close><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+        </div>
+        <div class="tabs" role="tablist" aria-label="Advanced sections" data-pid="advanced-tabs">
+            <button role="tab" aria-selected="true" data-tab="parts">Parts</button>
+            <button role="tab" aria-selected="false" data-tab="hosts">Hosts</button>
+            <button role="tab" aria-selected="false" data-tab="models">Models</button>
+            <button role="tab" aria-selected="false" data-tab="keys">API keys</button>
+            <button role="tab" aria-selected="false" data-tab="timings">Timings</button>
+        </div>
+
+        <!-- Parts: one card per part, every option -->
+        <div class="sheet-body" data-panel="parts">
+            <div class="note"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16h0"/></svg><span>Each part picks an engine, a model, and where it runs. "Auto" follows <b>Where speech runs</b>. If a part fails, the call moves down its fallbacks and says so once.</span></div>
+
+            <h3 class="label">Voice detection</h3>
+            <div class="card" data-pid="part-vad">
+                <div class="stack">
+                    <div class="grid2">
+                        <label class="field"><span>Engine</span><select class="pick"><option>Silero VAD v6</option><option>Browser energy gate</option></select></label>
+                        <label class="field"><span>Runs on</span><select class="pick"><option>Auto</option><option>This browser</option><option>Monolith</option><option>This server</option></select></label>
+                    </div>
+                    <div class="field"><span>Speech threshold</span><div class="range"><input type="range" min="0.3" max="0.9" step="0.05" value="0.6" data-out="vadT" aria-label="Speech threshold"><output id="vadT">0.60</output></div></div>
+                    <div class="grid2">
+                        <div class="field"><span>Speech starts after</span><div class="range"><input type="range" min="64" max="512" step="32" value="192" data-out="vadS" data-unit=" ms" aria-label="Speech starts after"><output id="vadS">192 ms</output></div></div>
+                        <div class="field"><span>Speech stops after</span><div class="range"><input type="range" min="64" max="800" step="32" value="192" data-out="vadE" data-unit=" ms" aria-label="Speech stops after"><output id="vadE">192 ms</output></div></div>
+                    </div>
+                </div>
+            </div>
+
+            <h3 class="label">Turn end</h3>
+            <div class="card" data-pid="part-turn">
+                <div class="stack">
+                    <div class="grid2">
+                        <label class="field"><span>Engine</span><select class="pick"><option>Smart Turn v3.2</option><option>Silence timer</option><option>Deepgram Flux (with its STT)</option></select></label>
+                        <label class="field"><span>Runs on</span><select class="pick"><option>Auto</option><option>This browser</option><option>Monolith</option></select></label>
+                        <label class="field"><span>Device</span><select class="pick"><option>GPU (WebGPU)</option><option>CPU (WASM)</option></select></label>
+                        <div class="field"><span>Done when sure above</span><div class="range"><input type="range" min="0.3" max="0.9" step="0.05" value="0.5" data-out="stP" aria-label="Done when sure above"><output id="stP">0.50</output></div></div>
+                    </div>
+                    <div class="grid2">
+                        <div class="field"><span>If not sure, end anyway after</span><div class="range"><input type="range" min="1000" max="6000" step="250" value="3000" data-out="stF" data-unit=" ms" aria-label="End anyway after"><output id="stF">3000 ms</output></div></div>
+                        <div class="field"><span>Silence timer (without Smart Turn)</span><div class="range"><input type="range" min="200" max="2000" step="100" value="800" data-out="stS" data-unit=" ms" aria-label="Silence timer"><output id="stS">800 ms</output></div></div>
+                    </div>
+                </div>
+            </div>
+
+            <h3 class="label">Speech to text</h3>
+            <div class="card" data-pid="part-stt">
+                <div class="stack">
+                    <div class="grid2">
+                        <label class="field"><span>Engine</span><select class="pick"><option>Transformers.js</option><option>sherpa-onnx</option><option>Browser speech (Google in Chrome)</option><option>Deepgram</option></select></label>
+                        <label class="field"><span>Model</span><select class="pick"><option>Moonshine base · 65 MB</option><option>Moonshine tiny · 30 MB</option><option>Whisper base.en · 80 MB</option><option>Parakeet TDT v3 · 640 MB</option></select></label>
+                        <label class="field"><span>Runs on</span><select class="pick"><option>Auto</option><option>This browser</option><option>Monolith</option><option>Cloud</option></select></label>
+                        <label class="field"><span>Device and precision</span><select class="pick"><option>WebGPU · fp32</option><option>WebGPU · fp16</option><option>WASM · q8</option></select></label>
+                    </div>
+                    <div class="row" style="padding:0;min-height:var(--size-tap);border:0">
+                        <div class="text"><div class="title">Start early</div><div class="sub">Transcribe when you pause, before the turn ends</div></div>
+                        <span class="switch-hit"><button class="switch" role="switch" aria-checked="true" aria-label="Start early"></button></span>
+                    </div>
+                    <div class="field"><span>Fallbacks, in order</span>
+                        <div class="chain" data-pid="stt-fallbacks"><span class="chip"><span class="n">1</span>Moonshine · Monolith</span><span class="arrow">→</span><span class="chip"><span class="n">2</span>Moonshine · this browser</span><span class="arrow">→</span><span class="chip"><span class="n">3</span>Browser speech</span><button class="btn quiet">+ Add</button></div>
+                    </div>
+                </div>
+            </div>
+
+            <h3 class="label">Voice (text to speech)</h3>
+            <div class="card" data-pid="part-tts">
+                <div class="stack">
+                    <div class="grid2">
+                        <label class="field"><span>Engine</span><select class="pick"><option>kokoro-js</option><option>sherpa-onnx</option><option>Browser voices</option><option>Cartesia Sonic</option><option>ElevenLabs</option><option>OpenAI</option><option>Google Chirp 3 HD</option></select></label>
+                        <label class="field"><span>Model</span><select class="pick"><option>Kokoro-82M · 82 MB q8</option><option>KittenTTS nano · 31 MB</option><option>Pocket TTS · 98 MB</option><option>Piper (pick a voice pack)</option></select></label>
+                        <label class="field"><span>Runs on</span><select class="pick"><option>Auto</option><option>This browser</option><option>Monolith</option><option>Cloud</option></select></label>
+                        <label class="field"><span>Device and precision</span><select class="pick"><option>WebGPU · fp32</option><option>WASM · q8</option><option>WASM · q4</option></select></label>
+                        <label class="field"><span>Voice</span><select class="pick"><option>af_heart</option><option>af_bella</option><option>am_michael</option><option>bf_emma</option></select></label>
+                        <div class="field"><span>Speed</span><div class="range"><input type="range" min="0.8" max="1.4" step="0.05" value="1" data-out="ttsS" data-unit="×" aria-label="Voice speed"><output id="ttsS">1.00×</output></div></div>
+                    </div>
+                    <div class="field"><span>First phrase cut</span><select class="pick" aria-label="First phrase cut"><option>At a comma after 24 characters</option><option>At the end of a sentence</option></select></div>
+                </div>
+            </div>
+
+            <h3 class="label">Talker</h3>
+            <div class="card" data-pid="part-talker">
+                <div class="stack">
+                    <div class="grid2">
+                        <label class="field"><span>Model</span><select class="pick"><option>Claude Haiku 5.5 · codex-lb</option><option>Grok 4.7 build fast · codex-lb</option><option>GPT-6 Luna · codex-lb</option></select></label>
+                        <label class="field"><span>Thinking</span><select class="pick"><option>Off</option><option>Minimal</option><option>Low</option></select></label>
+                        <label class="field"><span>Longest answer</span><select class="pick"><option>300 tokens</option><option>150 tokens</option><option>600 tokens</option></select></label>
+                        <label class="field"><span>Turns of history it reads</span><select class="pick"><option>Last 20</option><option>Last 40</option><option>Whole call</option></select></label>
+                    </div>
+                    <div class="field"><span>How it speaks</span><select class="pick" aria-label="How it speaks"><option>Short: 1 to 3 sentences</option><option>Chatty</option><option>Only milestones</option></select></div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Hosts -->
+        <div class="sheet-body" data-panel="hosts" hidden>
+            <p class="lead">The machines that can run speech for calls. A runner serves calls only when its owner allows it here. <span class="badge owner">Owner</span> <span class="badge work">Needs server work</span></p>
+            <div class="card" data-pid="hosts-card">
+                <div class="row host"><span class="dot"></span><div class="text"><div class="title">This browser</div><div class="sub">WebGPU available · 1 CPU thread in the app</div></div><span class="badge">Always</span></div>
+                <div class="row host" data-pid="host-monolith"><span class="dot"></span><div class="text"><div class="title">Monolith</div><div class="sub">Runner · Windows · GPU: DirectML · 0 calls now</div></div><span class="switch-hit"><button class="switch" role="switch" aria-checked="true" aria-label="Monolith serves calls"></button></span></div>
+                <div class="row host"><span class="dot"></span><div class="text"><div class="title">Macbook</div><div class="sub">Runner · macOS · GPU: CoreML</div></div><span class="switch-hit"><button class="switch" role="switch" aria-checked="false" aria-label="Macbook serves calls"></button></span></div>
+                <div class="row host"><span class="dot warn"></span><div class="text"><div class="title">This server (opti-nohj)</div><div class="sub">No GPU, 6 cores, busy: slow for speech</div></div><span class="switch-hit"><button class="switch" role="switch" aria-checked="false" aria-label="This server serves calls"></button></span></div>
+            </div>
+            <h3 class="label">Default host for Auto</h3>
+            <div class="card"><div class="stack"><select class="pick" aria-label="Default host"><option>Monolith, then this browser</option><option>This browser only</option><option>Macbook, then this browser</option></select><div class="seg-note">Calls at the same time on one host</div><div class="range"><input type="range" min="1" max="8" step="1" value="4" data-out="cap" aria-label="Calls at the same time"><output id="cap">4</output></div></div></div>
+        </div>
+
+        <!-- Models -->
+        <div class="sheet-body" data-panel="models" hidden>
+            <p class="lead">Models download on the host that runs them, the first time a call needs them.</p>
+            <h3 class="label">This browser</h3>
+            <div class="card">
+                <div class="row"><div class="text"><div class="title">Kokoro-82M</div><div class="sub">Voice · fp32 · 326 MB</div></div><button class="btn quiet">Remove</button></div>
+                <div class="row"><div class="text"><div class="title">Moonshine base</div><div class="sub">Speech to text · fp32 · 245 MB</div></div><button class="btn quiet">Remove</button></div>
+                <div class="row"><div class="text"><div class="title">Smart Turn v3.2 + Silero v6</div><div class="sub">Listening · 10 MB</div></div><button class="btn quiet">Remove</button></div>
+            </div>
+            <h3 class="label">Monolith <span class="badge work">Needs server work</span></h3>
+            <div class="card">
+                <div class="row"><div class="text"><div class="title">Parakeet TDT v3</div><div class="sub">Speech to text · int8 · 640 MB · not downloaded</div></div><button class="btn">Download</button></div>
+                <div class="row"><div class="text"><div class="title">Kokoro-82M</div><div class="sub">Voice · int8 · 132 MB · not downloaded</div></div><button class="btn">Download</button></div>
+            </div>
+        </div>
+
+        <!-- Keys -->
+        <div class="sheet-body" data-panel="keys" hidden>
+            <p class="lead">Cloud voices and speech to text. Keys stay on the server; the browser never sees them. <span class="badge owner">Owner</span></p>
+            <div class="card" data-pid="keys-card">
+                <div class="row"><div class="text"><div class="title">Cartesia</div><div class="sub">Voice · fastest first audio</div></div><button class="btn">Add key</button></div>
+                <div class="row"><div class="text"><div class="title">ElevenLabs</div><div class="sub">Voice</div></div><button class="btn">Add key</button></div>
+                <div class="row"><div class="text"><div class="title">Deepgram</div><div class="sub">Speech to text, with turn end</div></div><button class="btn">Add key</button></div>
+                <div class="row"><div class="text"><div class="title">OpenAI</div><div class="sub">Voice, speech to text</div></div><button class="btn">Add key</button></div>
+                <div class="row"><div class="text"><div class="title">Google Cloud</div><div class="sub">Voice (Chirp 3 HD), speech to text</div></div><button class="btn">Add key</button></div>
+            </div>
+            <div class="row" style="padding:0 var(--space-25)"><div class="text"><div class="title">Ask before a call uses the cloud</div><div class="sub">When a local engine fails and the next fallback is a cloud one</div></div><span class="switch-hit"><button class="switch" role="switch" aria-checked="true" aria-label="Ask before using the cloud"></button></span></div>
+        </div>
+
+        <!-- Timings -->
+        <div class="sheet-body" data-panel="timings" hidden>
+            <p class="lead">Each turn's times, from when you stop talking to when you hear Pi. They are saved on the server so problems can be found.</p>
+            <div class="card">
+                <div class="row"><div class="text"><div class="title">Save turn timings</div><div class="sub">Times and engine names only, never audio or words</div></div><span class="switch-hit"><button class="switch" role="switch" aria-checked="true" aria-label="Save turn timings"></button></span></div>
+                <div class="row"><div class="text"><div class="title">Show timings in the call</div><div class="sub">A table under the call, for each turn</div></div><span class="switch-hit"><button class="switch" role="switch" aria-checked="false" aria-label="Show timings in the call"></button></span></div>
+                <div class="row"><div class="text"><div class="title">Turns measured</div><div class="sub">No calls measured yet</div></div><button class="btn" disabled>Open log</button></div>
+            </div>
+        </div>
+
+        <div class="sheet-foot"><span class="foot-note">Changes apply to your next call.</span><button class="btn quiet" data-pid="reset">Reset to defaults</button></div>
+    </div>
+</section>
+</div>
+
+<script type="application/json" id="pocket-tweaks">[
+{ "name": "--color-accent-fill", "label": "Accent", "type": "color", "value": "#d8a657" },
+{ "name": "--color-accent-default", "label": "Accent text", "type": "color", "value": "#d8a657" },
+{ "name": "--radius-xl", "label": "Sheet corners", "type": "range", "min": 0, "max": 24, "step": 1, "unit": "px", "value": 12 },
+{ "name": "--sheet-width", "label": "Sheet width", "type": "range", "min": 440, "max": 680, "step": 20, "unit": "px", "value": 520 },
+{ "name": "view", "label": "Show", "type": "select", "options": ["Settings", "Advanced", "Menu", "Call panel"], "value": "Settings" }
+]</script>
+<script>
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const scrim = $("#scrim"), menu = $("#menu");
+
+function show(view) {
+    menu.classList.toggle("open", view === "Menu");
+    $("#menuBtn").setAttribute("aria-expanded", String(view === "Menu"));
+    scrim.classList.toggle("open", view === "Settings" || view === "Advanced");
+    $("#main").hidden = view === "Advanced";
+    $("#advanced").hidden = view !== "Advanced";
+}
+addEventListener("pocket:tweak", (e) => { if (e.detail.name === "view") show(e.detail.value); });
+
+$("#menuBtn").onclick = () => show(menu.classList.contains("open") ? "Call panel" : "Menu");
+$("#menuClose").onclick = () => show("Call panel");
+$("#menuVoice").onclick = () => show("Settings");
+$("#gearBtn").onclick = () => show("Settings");
+$("#chipBtn").onclick = () => show("Settings");
+$("#openAdvanced").onclick = () => show("Advanced");
+$("#backMain").onclick = () => show("Settings");
+$$("[data-close]").forEach((b) => (b.onclick = () => show("Call panel")));
+scrim.addEventListener("click", (e) => { if (e.target === scrim) show("Call panel"); });
+addEventListener("keydown", (e) => { if (e.key === "Escape") show($("#advanced").hidden ? "Call panel" : "Settings"); });
+
+$$(".switch").forEach((s) => s.addEventListener("click", () => s.setAttribute("aria-checked", String(s.getAttribute("aria-checked") !== "true"))));
+$$(".seg").forEach((g) => g.addEventListener("click", (e) => {
+    const b = e.target.closest("button"); if (!b) return;
+    $$("button", g).forEach((x) => x.setAttribute("aria-checked", String(x === b)));
+}));
+const whereNotes = {
+    auto: "Auto: Monolith when it is online, else this browser. You hear which one at the start of a call.",
+    browser: "Everything runs in this browser. Works everywhere; slower on a phone.",
+    host: "Monolith runs speech on its GPU and streams it to you. Falls back to this browser when it is offline.",
+    cloud: "Cloud engines need an API key (Advanced → API keys). Fastest; costs money.",
+};
+$$("[data-where]").forEach((b) => b.addEventListener("click", () => ($("#whereNote").textContent = whereNotes[b.dataset.where])));
+const turnNotes = [
+    "Smart Turn decides if you are done. If it is not sure, Pi waits up to 1.5 s.",
+    "Smart Turn decides if you are done. If it is not sure, Pi waits up to 3 s.",
+    "Pi waits for you longer, for slow thinking out loud. If it is not sure, up to 5 s.",
+];
+$$("[data-turn]").forEach((b) => b.addEventListener("click", () => ($("#turnNote").textContent = turnNotes[b.dataset.turn])));
+$$(".tabs button").forEach((t) => t.addEventListener("click", () => {
+    $$(".tabs button").forEach((x) => x.setAttribute("aria-selected", String(x === t)));
+    $$("[data-panel]").forEach((p) => (p.hidden = p.dataset.panel !== t.dataset.tab));
+}));
+$("#speed").oninput = (e) => ($("#speedOut").textContent = `${Number(e.target.value).toFixed(2)}×`);
+$$("input[data-out]").forEach((i) => (i.oninput = () => {
+    const v = Number(i.value), unit = i.dataset.unit ?? "";
+    $(`#${i.dataset.out}`).textContent = (unit === "×" ? v.toFixed(2) : Number.isInteger(v) ? v : v.toFixed(2)) + unit;
+}));
+</script>
+</body>
+</html>

@@ -1,0 +1,107 @@
+// Use the built drop-in entry point. It imports app.js and mounts the real panel with this stub Pocket.
+import { h, render } from "preact";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import htm from "htm";
+import setup from "../ext/voice-call-proto/index.js";
+
+const html = htm.bind(h);
+const $ = (id) => document.getElementById(id);
+const reports = [];
+const turns = [];
+let saved = {};
+let panelSpec, sheetSpec;
+let eventListener;
+let opener;
+
+function Switch({ on, disabled, label, onChange }) {
+    return html`<button type="button" role="switch" aria-checked=${String(on)} aria-label=${label}
+        class=${`switch ${on ? "on" : ""}`} disabled=${disabled} onClick=${onChange}><span></span></button>`;
+}
+
+function close() {
+    render(null, $("demo-sheet"));
+    $("demo").inert = false;
+    opener?.focus();
+}
+
+const pocket = {
+    html, useEffect, useLayoutEffect, useRef, useState, Switch,
+    style(path) {
+        const style = document.createElement("style");
+        style.textContent = `@import url("/ext/voice-call-proto/${path}") layer(pocket);`;
+        document.head.append(style);
+    },
+    panel: (spec) => { panelSpec = spec; },
+    sheet: (spec) => { sheetSpec = spec; },
+    launcher() {},
+    notify(level, message) { console[level](message); },
+    menu(spec) {
+        function open() {
+            toggleMenu(false);
+            $("menu-toggle").focus();
+            pocket.openSheet(spec.sheet);
+        }
+        function draw() {
+            render(html`<button type="button" class="list-item" onClick=${open}>
+                <span>${spec.label}</span><span class="muted small">${spec.hint}</span>
+            </button>`, $("demo-menu"));
+        }
+        draw();
+        return { update(patch) { Object.assign(spec, patch); draw(); } };
+    },
+    openSheet(id) {
+        if (id !== sheetSpec.id) throw new Error("Unknown sheet");
+        opener = document.activeElement;
+        $("demo").inert = true;
+        const scrimPress = (event) => { if (event.target === event.currentTarget) close(); };
+        render(html`<div class="overlay" onMouseDown=${scrimPress}>
+            <section class=${`sheet ${sheetSpec.wide ? "wide" : ""}`} role="dialog" aria-modal="true"
+                aria-label=${sheetSpec.title} tabIndex="-1">
+                <header class="sheet-head"><h2>${sheetSpec.title}</h2><button onClick=${close}>Close</button></header>
+                <div class="sheet-body"><${sheetSpec.component} close=${close} pocket=${pocket} /></div>
+            </section>
+        </div>`, $("demo-sheet"));
+        $("demo-sheet").querySelector("[role=dialog]").focus();
+    },
+    on(type, listener) {
+        eventListener = listener;
+        return () => { eventListener = null; };
+    },
+    async api(path, body, { method } = {}) {
+        if (path === "prefs" && method === "PUT") saved = structuredClone(body);
+        if (path === "prefs") return structuredClone(saved);
+        if (path === "models") return ["claude-haiku-5-5", "grok-4-7-build-fast", "gpt-6-luna"];
+        if (path === "timings") reports.push(body);
+        if (path === "talk") {
+            turns.push(body);
+            const text = "I am here. What should we work on?";
+            eventListener?.({ id: body.id, text });
+            return { text, server: { firstDelta: 10, headers: 5 } };
+        }
+        return {};
+    },
+};
+
+function toggleMenu(open) {
+    $("demo-menu").hidden = !open;
+    $("menu-toggle").setAttribute("aria-expanded", String(open));
+}
+
+let panelOpen = true;
+function showPanel() {
+    $("panel").closest("section").hidden = !panelOpen;
+    render(panelOpen ? h(panelSpec.component, { pocket }) : null, $("panel"));
+}
+
+// Do not open a microphone in the preview. The automated check replaces this guard with a media stub.
+if (!window.voiceMediaStub) {
+    navigator.mediaDevices.getUserMedia = async () => { throw new Error("No microphone in this preview."); };
+}
+setup(pocket);
+showPanel();
+$("panel-toggle").onclick = () => { panelOpen = !panelOpen; showPanel(); };
+$("menu-toggle").onclick = () => toggleMenu($("demo-menu").hidden);
+window.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !event.defaultPrevented && $("demo-sheet").firstElementChild) close();
+});
+window.voiceHarness = { reports, turns, get saved() { return saved; } };

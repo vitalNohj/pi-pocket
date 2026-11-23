@@ -1,0 +1,341 @@
+// PROTOTYPE: content of Pi Pocket's Voice calls sheet. The app supplies the dialog and the switches.
+import {
+    CUTS, DEVICES, FRAME_MS, HISTORY_LIMITS, NUDGES, RANGES, SAMPLE_TEXT, STT, TOKEN_LIMITS, VOICES,
+    resolveTalker, talkerLabel, voiceLabel,
+} from "./prefs.js";
+
+const TABS = [
+    ["parts", "Parts"], ["hosts", "Hosts"], ["models", "Models"], ["keys", "API keys"], ["timings", "Timings"],
+];
+const PAUSES = [[1500, "Answer fast"], [3000, "Balanced"], [5000, "Wait for me"]];
+const ICONS = {
+    back: "M15 6l-6 6 6 6",
+    close: "M6 6l12 12M18 6L6 18",
+    next: "M9 6l6 6-6 6",
+    play: "M7 5v14l12-7z",
+    info: "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0zM12 11v5m0-8h.01",
+};
+const ms = (n) => `${n} ms`;
+const decimal = (n) => n.toFixed(2);
+const speed = (n) => `${decimal(n)}×`;
+
+export function createSettingsSheet(pocket, prefs) {
+    const { html, useState, useEffect, useLayoutEffect, useRef, Switch } = pocket;
+    const icon = (name) => html`<svg aria-hidden="true" viewBox="0 0 24 24"><path d=${ICONS[name]} /></svg>`;
+    const heading = (label) => html`<h3 class="vcp-label">${label}</h3>`;
+    const badge = (label, tone = "") => html`<span class=${`vcp-badge ${tone}`}>${label}</span>`;
+    const card = (...rows) => html`<div class="vcp-card">${rows}</div>`;
+    const stack = (...fields) => html`<div class="vcp-stack">${fields}</div>`;
+    const grid = (...fields) => html`<div class="vcp-grid">${fields}</div>`;
+    const field = (label, control) => html`<label class="vcp-field"><span>${label}</span>${control}</label>`;
+    const rowText = (title, sub) => html`<div class="vcp-row-text">
+        <div class="vcp-title">${title}</div>
+        ${sub && html`<div class="vcp-sub">${sub}</div>`}
+    </div>`;
+    const row = (title, sub, control, dot) => html`<div class="vcp-row">
+        ${dot && html`<span class=${`vcp-dot ${dot}`} aria-hidden="true"></span>`}
+        ${rowText(title, sub)}${control}
+    </div>`;
+    const cell = (kind, engine, host) => html`<div class="vcp-cell">
+        <div class="vcp-sub">${kind}</div>
+        <div>${engine}</div>
+        <div class="vcp-cell-host vcp-sub"><span class="vcp-dot" aria-hidden="true"></span>${host}</div>
+    </div>`;
+    const note = (text) => html`<p class="vcp-note">${icon("info")}${text}</p>`;
+    const switchFor = (label, on, onChange, disabled = false) => html`
+        <span class="vcp-switch-target">
+            <${Switch} on=${on} label=${label} onChange=${onChange} disabled=${disabled} />
+        </span>`;
+    const pick = (label, value, choices, change, disabled = false) => html`
+        <select class="vcp-pick" aria-label=${label} value=${value} disabled=${disabled}
+            title=${choices.find(([id]) => String(id) === String(value))?.[1]}
+            onChange=${(event) => change?.(event.currentTarget.value)}>
+            ${choices.map(([id, name]) => html`<option key=${id} value=${id}>${name}</option>`)}
+        </select>`;
+    const range = (label, value, [min, max, step], change, show, disabled = false) => html`
+        <div class="vcp-range">
+            <input type="range" min=${min} max=${max} step=${step} value=${value} aria-label=${label}
+                aria-valuetext=${show(value)} data-no-swipe disabled=${disabled}
+                onInput=${(event) => change?.(Number(event.currentTarget.value))} />
+            <output aria-hidden="true">${show(value)}</output>
+        </div>`;
+    const segments = (label, name, choices, value, change) => html`
+        <div class=${`vcp-segments ${name}`} role="radiogroup" aria-label=${label}>
+            ${choices.map(([id, text, disabled = false]) => html`<label key=${id}>
+                <input type="radio" name=${name} value=${id} checked=${id === value} disabled=${disabled}
+                    onChange=${() => change?.(id)} />
+                <span>${text}</span>
+            </label>`)}
+        </div>`;
+    const unavailableButton = (label) => html`<button type="button" class="button" disabled>${label}</button>`;
+
+    function hosts() {
+        const hostSwitch = (host, on = false) => switchFor(`${host} serves calls`, on, undefined, true);
+        return [
+            note("Coming with the speech host."),
+            html`<p>The machines that can run speech for calls. ${badge("Owner", "owner")}</p>`,
+            card(
+                row("This browser", "Local speech engines", badge("Always"), "off"),
+                row("Monolith", "Runner · Windows · DirectML", hostSwitch("Monolith", true), "off"),
+                row("Macbook", "Runner · macOS · CoreML", hostSwitch("Macbook"), "off"),
+                row("This server (opti-nohj)", "No GPU · 6 cores", hostSwitch("This server"), "off"),
+            ),
+            heading("Default host for Auto"),
+            card(stack(
+                pick("Default host", "monolith", [
+                    ["monolith", "Monolith, then this browser"], ["browser", "This browser only"],
+                    ["macbook", "Macbook, then this browser"],
+                ], undefined, true),
+                field("Calls at the same time on one host", range("Calls at the same time", 4, [1, 8, 1], undefined, String, true)),
+            )),
+        ];
+    }
+
+    function models() {
+        return [
+            note("Coming with the speech host."),
+            html`<p>Models download on the host that runs them, the first time a call needs them.</p>`,
+            heading("This browser"),
+            card(
+                row("Kokoro-82M", "Voice · fp32 · 326 MB", unavailableButton("Remove")),
+                row("Moonshine base", "Speech to text · fp32 · 245 MB", unavailableButton("Remove")),
+                row("Smart Turn v3.2 + Silero v6", "Listening · 10 MB", unavailableButton("Remove")),
+            ),
+            heading(html`Monolith ${badge("Needs server work", "later")}`),
+            card(
+                row("Parakeet TDT v3", "Speech to text · int8 · 640 MB", unavailableButton("Download")),
+                row("Kokoro-82M", "Voice · int8 · 132 MB", unavailableButton("Download")),
+            ),
+        ];
+    }
+
+    function keys() {
+        return [
+            note("Coming with the speech host."),
+            html`<p>Cloud voices and speech to text. Keys stay on the server. ${badge("Owner", "owner")}</p>`,
+            card(
+                ...[
+                    ["Cartesia", "Voice · fast first audio"], ["ElevenLabs", "Voice"],
+                    ["Deepgram", "Speech to text, with turn end"], ["OpenAI", "Voice, speech to text"],
+                    ["Google Cloud", "Voice (Chirp 3 HD), speech to text"],
+                ].map(([title, sub]) => row(title, sub, unavailableButton("Add key"))),
+            ),
+            row("Ask before a call uses the cloud", "When a local engine fails and the next one is in the cloud",
+                switchFor("Ask before using the cloud", true, undefined, true)),
+        ];
+    }
+
+    return function Settings({ close }) {
+        const [data, setData] = useState(prefs.get);
+        const [advanced, setAdvanced] = useState(false);
+        const [tab, setTab] = useState("parts");
+        const body = useRef(null);
+        const back = useRef(null);
+        const next = useRef(null);
+        const mainScroll = useRef(null);
+        const { settings: s, models: talkers, sample, prefsError, modelsError } = data;
+        const set = (key, value) => prefs.set({ [key]: value });
+        const talker = resolveTalker(s.talkerModel, talkers);
+
+        useEffect(() => {
+            const unsubscribe = prefs.subscribe(setData);
+            setData(prefs.get());
+            prefs.refresh();
+            prefs.loadModels();
+            return () => {
+                unsubscribe();
+                prefs.flush();
+            };
+        }, []);
+
+        useLayoutEffect(() => {
+            if (advanced) {
+                back.current?.focus({ preventScroll: true });
+            } else if (mainScroll.current !== null) {
+                body.current.scrollTop = mainScroll.current;
+                next.current?.focus({ preventScroll: true });
+            }
+        }, [advanced]);
+
+        useLayoutEffect(() => {
+            if (advanced) body.current.scrollTop = 0;
+        }, [advanced, tab]);
+
+        useEffect(() => {
+            if (!advanced) return;
+            function escape(event) {
+                const sheet = body.current?.closest('[role="dialog"]');
+                if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
+                    !sheet?.contains(document.activeElement)) return;
+                event.stopPropagation();
+                event.preventDefault();
+                setAdvanced(false);
+            }
+            window.addEventListener("keydown", escape, true);
+            return () => window.removeEventListener("keydown", escape, true);
+        }, [advanced]);
+
+        const select = (key, label, choices) => pick(label, s[key], choices,
+            (value) => set(key, typeof s[key] === "number" ? Number(value) : value));
+        const toggle = (key, label) => switchFor(label, s[key], () => set(key, !s[key]));
+        const slide = (key, label, show, units = 1) => range(
+            label, s[key] * units, RANGES[key].map((n) => n * units), (value) => set(key, value / units), show,
+        );
+        const voice = select("voice", "Voice", VOICES.map((id) => [id, voiceLabel(id)]));
+        const model = pick("Talker model", talker, (talkers.length ? talkers : [talker]).map((id) => [id, talkerLabel(id)]),
+            (id) => set("talkerModel", id), !talkers.length);
+        const pauseNote = s.smartTurn
+            ? `Smart Turn decides if you are done. If it is not sure, Pi waits up to ${s.fallbackMs / 1000} s.`
+            : `Smart Turn is off. Pi waits for ${ms(s.silenceMs)} of quiet.`;
+        const modelError = modelsError && html`<p class="vcp-inline-error" role="status">${modelsError}</p>`;
+
+        function main() {
+            return [
+                html`<p>Talk with Pi in a session. A fast model answers you. A new call uses these settings.</p>`,
+                card(
+                    row("Your next call", "What each part will use on this device", badge("This browser")),
+                    html`<div class="vcp-engines">
+                        ${cell("Listening", s.smartTurn ? "Silero + Smart Turn" : "Silero + silence timer", "This browser")}
+                        ${cell("Speech to text", STT[s.sttModel].label, `This browser · ${DEVICES[s.sttDevice]}`)}
+                        ${cell("Voice", `Kokoro · ${voiceLabel(s.voice)}`, `This browser · ${DEVICES[s.ttsDevice]}`)}
+                        ${cell("Talker", talkerLabel(talker), "Server · codex-lb")}
+                    </div>`,
+                ),
+                heading("Where speech runs"),
+                card(
+                    stack(
+                        segments("Where speech runs", "vcp-where", [
+                            ["auto", "Auto", true], ["browser", "This browser"],
+                            ["monolith", "Monolith", true], ["cloud", "Cloud", true],
+                        ], "browser"),
+                        html`<div class="vcp-hint">Needs the speech host: coming</div>`,
+                    ),
+                    row("Use this computer's engines", html`Run speech on this computer, before any other host.
+                        ${badge("Desktop app, later", "later")}`,
+                        switchFor("Use this computer's engines", false, undefined, true)),
+                ),
+                heading("Voice"),
+                card(
+                    row("Kokoro voice", "Runs in this browser", voice),
+                    stack(html`<div class="vcp-title">Speed</div>`, slide("speed", "Speed", speed)),
+                    row("Hear a sample", `“${SAMPLE_TEXT}”`, html`
+                        <button type="button" class="button" onClick=${sample} disabled=${!sample}>
+                            ${icon("play")}Play sample
+                        </button>`),
+                ),
+                heading("Conversation"),
+                card(
+                    row("Talker", "The fast model that answers you. The session keeps its own model.", model),
+                    modelError,
+                    stack(html`<div class="vcp-title">When you pause</div>`,
+                        segments("When you pause", "vcp-pause", PAUSES, s.fallbackMs, (n) => set("fallbackMs", n)),
+                        html`<div class="vcp-hint">${pauseNote}</div>`),
+                    row("Talking over Pi stops it", "Pi keeps only the words you heard",
+                        toggle("bargeIn", "Talking over Pi stops it")),
+                    row("Check in when it is quiet", "A short line, no model: “I'm here whenever you're ready.”",
+                        select("nudge", "Check in when it is quiet", Object.entries(NUDGES))),
+                ),
+                html`<div class="vcp-card vcp-advanced-row">
+                    <button type="button" class="vcp-row" ref=${next} onClick=${() => {
+                        mainScroll.current = body.current.scrollTop;
+                        setAdvanced(true);
+                    }}>
+                        ${rowText("Advanced", "Engines, models, and options for each part · hosts · API keys · timings")}
+                        ${icon("next")}
+                    </button>
+                </div>`,
+            ];
+        }
+
+        function parts() {
+            return [
+                note("Listening, speech to text, and voice run in this browser. The talker runs on the server."),
+                heading("Voice detection"),
+                card(stack(
+                    field("Speech threshold", slide("threshold", "Speech threshold", decimal)),
+                    grid(
+                        field("Speech starts after", slide("startFrames", "Speech starts after", ms, FRAME_MS)),
+                        field("Speech stops after", slide("stopFrames", "Speech stops after", ms, FRAME_MS)),
+                    ),
+                )),
+                heading("Turn end"),
+                card(
+                    row("Smart Turn", "Use Smart Turn to decide when you are done", toggle("smartTurn", "Smart Turn")),
+                    stack(
+                        field("Done when sure above", slide("turnProbability", "Done when sure above", decimal)),
+                        grid(
+                            field("If not sure, end anyway after", slide("fallbackMs", "If not sure, end anyway after", ms)),
+                            field("Silence timer (without Smart Turn)", slide("silenceMs", "Silence timer", ms)),
+                        ),
+                    ),
+                ),
+                heading("Speech to text"),
+                card(
+                    stack(grid(
+                        field("Model", select("sttModel", "Speech to text model", Object.entries(STT).map(([id, stt]) => [id, stt.label]))),
+                        field("Device", select("sttDevice", "Speech to text device", Object.entries(DEVICES))),
+                    )),
+                    row("Start early", "Transcribe when you pause, before the turn ends", toggle("startEarly", "Start early")),
+                ),
+                heading("Voice (text to speech)"),
+                card(stack(
+                    grid(field("Device", select("ttsDevice", "Voice device", Object.entries(DEVICES))), field("Voice", voice)),
+                    field("Speed", slide("speed", "Speed", speed)),
+                    field("First phrase cut", select("firstCut", "First phrase cut", Object.entries(CUTS))),
+                )),
+                heading("Talker"),
+                card(stack(
+                    field("Model", model), modelError,
+                    grid(
+                        field("Longest answer", select("maxTokens", "Longest answer", TOKEN_LIMITS.map((n) => [n, `${n} tokens`]))),
+                        field("Turns of history it reads", select("historyTurns", "Turns of history it reads", HISTORY_LIMITS.map((n) => [n, `Last ${n}`]))),
+                    ),
+                )),
+            ];
+        }
+
+        function timings() {
+            return [
+                html`<p>See the time from when you stop talking to when you hear Pi.</p>`,
+                card(
+                    row("Save turn timings", "Times and engine names only, never audio or words",
+                        toggle("saveTimings", "Save turn timings")),
+                    row("Show timings in the call", "Open Diagnostics by default", toggle("showTimings", "Show timings in the call")),
+                ),
+            ];
+        }
+
+        function tabKey(event) {
+            const index = TABS.findIndex(([id]) => id === tab);
+            const target = { ArrowRight: (index + 1) % TABS.length, ArrowLeft: (index + TABS.length - 1) % TABS.length,
+                Home: 0, End: TABS.length - 1 }[event.key];
+            if (target === undefined) return;
+            event.preventDefault();
+            setTab(TABS[target][0]);
+            event.currentTarget.querySelectorAll('[role="tab"]')[target].focus();
+        }
+
+        return html`<div class="vcp-settings" data-view=${advanced ? "advanced" : "main"}>
+            <header class="vcp-sheet-head">
+                <button type="button" class="vcp-icon" aria-label=${advanced ? "Back to Voice calls" : "Back"}
+                    ref=${back} onClick=${advanced ? () => setAdvanced(false) : close}>${icon("back")}</button>
+                <h2>${advanced ? "Advanced" : "Voice calls"}</h2>
+                <button type="button" class="vcp-icon" aria-label="Close" onClick=${close}>${icon("close")}</button>
+            </header>
+            ${advanced && html`<div class="vcp-tabs" role="tablist" aria-label="Advanced sections" onKeyDown=${tabKey}>
+                ${TABS.map(([id, label]) => html`<button type="button" role="tab" id=${`vcp-tab-${id}`} key=${id}
+                    aria-selected=${id === tab ? "true" : "false"} aria-controls="vcp-tab-content"
+                    tabIndex=${id === tab ? 0 : -1} onClick=${() => setTab(id)}>${label}</button>`)}
+            </div>`}
+            <div class="vcp-sheet-body" id=${advanced ? "vcp-tab-content" : undefined} ref=${body}
+                role=${advanced ? "tabpanel" : undefined} aria-labelledby=${advanced ? `vcp-tab-${tab}` : undefined}>
+                ${prefsError && html`<p class="vcp-inline-error" role="status">${prefsError}</p>`}
+                ${advanced ? ({ parts, hosts, models, keys, timings })[tab]() : main()}
+            </div>
+            ${advanced && html`<footer class="vcp-sheet-foot">
+                <span>Changes apply to your next call</span>
+                <button type="button" class="button vcp-quiet" onClick=${prefs.reset}>Reset to defaults</button>
+            </footer>`}
+        </div>`;
+    };
+}
