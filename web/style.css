@@ -8423,6 +8423,145 @@ div.group-head {
     background: var(--bg);
 }
 
+/* The picker: Sessions or Branches, then folded groups of rows, each with a tick that puts it on the map. */
+.work-modes {
+    margin: 0 0 6px;
+}
+
+.work-modes button {
+    flex: 1;
+}
+
+.work-list {
+    padding: 4px 6px 12px;
+}
+
+.work-group + .work-group {
+    border-top: 1px solid var(--line);
+}
+
+.work-row,
+.work-repo-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 44px;
+    padding: 2px 4px 2px 6px;
+    border-radius: var(--r-control);
+}
+
+.work-row.on {
+    background: var(--card-2);
+}
+
+.work-row.child {
+    min-height: 38px;
+}
+
+.work-children {
+    padding-left: 18px;
+}
+
+.work-row-main,
+.work-repo-name {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 0;
+    text-align: left;
+    color: var(--text);
+}
+
+.work-row-main:disabled {
+    cursor: default;
+    opacity: 1;
+}
+
+.work-row-main:disabled > .icon {
+    visibility: hidden;
+}
+
+.work-row-main > .icon,
+.work-repo-name > .icon {
+    flex: none;
+    color: var(--faint);
+    transition: transform var(--t-fade) var(--ease-almost);
+}
+
+.work-row-main > .icon.open,
+.work-repo-name > .icon.open {
+    transform: rotate(90deg);
+}
+
+.work-repo-title {
+    font-size: 0.9rem;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.work-repo-path {
+    flex: 1;
+    min-width: 0;
+    font-size: 0.7rem;
+    color: var(--faint);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.work-count {
+    flex: none;
+    min-width: 1.6em;
+    padding: 0 6px;
+    border-radius: 999px;
+    background: var(--card-2);
+    font-size: 0.7rem;
+    text-align: center;
+    color: var(--muted);
+}
+
+.work-main {
+    margin-left: 4px;
+    font-family: var(--font);
+    font-size: 0.68rem;
+    color: var(--accent);
+}
+
+.check.work-tick {
+    margin: 0;
+    padding: 6px 2px;
+}
+
+.work-tick-space {
+    flex: none;
+    width: 18px;
+}
+
+.work-switch {
+    flex: none;
+    font-size: 0.72rem;
+    color: var(--accent);
+}
+
+.work-own .pop-menu-row {
+    gap: 8px;
+}
+
+/* Over the maps: whether connected sessions come along, how many are on the map, and Clear. */
+.work-map-bar {
+    flex: none;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px 14px;
+}
+
+.work-map-bar .check {
+    margin: 0;
+}
+
 .branch-maps-foot {
     flex: none;
     margin: 0;

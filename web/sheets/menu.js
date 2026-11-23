@@ -4,7 +4,7 @@ import { browserAvailable, displayUrl, setBrowserOpen } from "../browser.js";
 import { chatUnread } from "../chat.js";
 import { schedulesAvailable, triggersOn, watchAvailable, watchPr } from "../commands.js";
 import { extensionMenuItems, safeMode } from "../extension-ui.js";
-import { branchAvailable } from "../branch-board.js";
+import { workAvailable } from "../branch-board.js";
 import { hostMenu } from "../embedder.js";
 import { useChanges } from "../diff.js";
 import { filesAvailable, setFilesOpen } from "../files-panel.js";
@@ -186,8 +186,8 @@ const PLACES = [
     },
     {
         id: "core:branch",
-        label: "Branch",
-        place: () => branchAvailable() && { icon: "fork", run: () => openBranches() },
+        label: "Work map",
+        place: () => workAvailable() && { icon: "fork", run: () => openBranches() },
     },
     {
         id: "core:pip",

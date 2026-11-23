@@ -49,7 +49,7 @@ import { takeShare } from "./share.js";
 import { QuoteReplyButton } from "./quote-reply.js";
 import { Sheets } from "./sheets.js";
 import { defineItem, slotItems } from "./slots.js";
-import { BranchBoard, branchAvailable, headLabel, prefetchBranches } from "./branch-board.js";
+import { BranchBoard, headLabel, prefetchBranches, workAvailable } from "./branch-board.js";
 import { SignIn } from "./signin.js";
 import { openSubagents } from "./subagents.js";
 import { RunningBoard } from "./running-board.js";
@@ -315,11 +315,11 @@ function Topbar() {
                           }
                           ${
                               branch &&
-                              (branchAvailable()
+                              (workAvailable()
                                   ? html`<button
                                         class="title-branch"
-                                        aria-label=${view.branch?.detached ? `No branch, at ${branch}: switch to one` : `Branch ${branch}: switch or make a branch`}
-                                        title=${view.branch?.detached ? "No branch: switch to one" : "Switch or make a branch"}
+                                        aria-label=${view.branch?.detached ? `No branch, at ${branch}: the work map` : `Branch ${branch}: the work map`}
+                                        title="Branches, sessions, and what they work in"
                                         onPointerEnter=${prefetchBranches}
                                         onPointerDown=${prefetchBranches}
                                         onClick=${() => openBranches()}

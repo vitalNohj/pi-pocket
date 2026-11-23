@@ -1,10 +1,12 @@
-// The Branches board, in the conversation's place as Running now is: on the left the git branches of the session's
-// folder, to switch to or make; on the right, maps of the worktrees and the sessions that touched them, as tabs. Both
-// show what this device last had at once, and ask the server again behind it: a busy server takes its time with git.
-import { useEffect, useRef, useState } from "preact/hooks";
+// The Work board, in the conversation's place as Running now is. On the left, a picker: by Sessions (the default),
+// each repository and folder a session worked in, or by Branches, each repository's worktrees and the sessions in
+// them, with this folder's own branches to switch to or make. What is ticked there is what the maps on the right show,
+// as tabs, with the sessions connected to it. Everything shows what this device last had at once, and asks the server
+// again behind it: a busy server takes its time with git.
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { useBack } from "./back.js";
 import { personStorage } from "./person-storage.js";
-import { actions, api, attempt, canSteer, notify, scoped, store } from "./store.js";
+import { actions, api, attempt, canSteer, navigate, notify, scoped, store } from "./store.js";
 import { html, Icon, Loader, shortPath, Spinner, timeAgo } from "./ui.js";
 
 /** The board is for people who can steer, in a session whose folder is in a git repository. */
@@ -16,6 +18,9 @@ export const headLabel = (head) => head?.branch ?? head?.detached ?? "";
 /** Close the board: back to the conversation it took the place of. */
 export const closeBranches = () =>
     store.set({ board: false, boardAgents: null, branchQuery: null });
+
+/** The board is for the owner, who sees every session's work, and for anyone who can switch this folder's branch. */
+export const workAvailable = () => branchAvailable() || store.state.me?.role === "owner";
 
 /** A name typed for a new branch, as git takes one: spaces become dashes. */
 const asBranchName = (text) => text.trim().replace(/\s+/g, "-");
@@ -105,13 +110,20 @@ function fetchBranches(id, folder) {
     return ask;
 }
 
-/** Start reading the branches before the board opens: on a hover or press of the branch, unless the list is fresh. */
+/** Start reading the branches, and the map, before the board opens: on a hover or press of the branch, unless fresh. */
 export function prefetchBranches() {
     const { conversationId: id } = store.state;
     const folder = folderKey(store.state);
 
     if (id !== null && branchAvailable() && Date.now() - (lastList(folder)?.at ?? 0) > FRESH_MS) {
         fetchBranches(id, folder).catch(() => {});
+    }
+
+    if (
+        store.state.me?.role === "owner" &&
+        Date.now() - Date.parse(keptWork()?.generatedAt ?? 0) > FRESH_MS
+    ) {
+        fetchWork().catch(() => {});
     }
 }
 
@@ -156,184 +168,434 @@ function Track({ upstream }) {
     );
 }
 
-// ─── The maps ───────────────────────────────────────────────────────────────────
+// ─── The work map ───────────────────────────────────────────────────────────────
 
-/** The artifacts that map worktrees and sessions: one group of them, in whichever session made them. */
-const MAP_GROUP = "worktree-session-map";
-/** Where this device last found the maps, for its person: `[{ session, id, title, updatedAt }]`. */
-const MAPS_KEY = "branchMaps";
-/** The map shown last. */
-const MAP_KEY = "branchMap";
-/** The search of every session's artifacts, once while the app is open, and only when nothing says where they are. */
-let mapsAsk = null;
+/** Which sessions worked in which worktrees, from the server (`work-map.ts`): kept on this device, asked again behind. */
+const WORK_KEY = "workMap";
+/** What was ticked, and which tab and picker showed: kept per person on this device. */
+const PICKED_KEY = "workPicked";
+const TAB_KEY = "workTab";
+const MODE_KEY = "workMode";
+const CONNECTED_KEY = "workConnected";
+/** The maps, each a page of `web/work-maps/`. */
+const MAPS = [
+    { id: "trunk", name: "Trunk" },
+    { id: "metro", name: "Metro map" },
+    { id: "timeline", name: "Timeline" },
+    { id: "folders", name: "Folder map" },
+    { id: "orbit", name: "Orbit" },
+];
+let workAsk = null;
+let lastWork;
 
-const byId = (a, b) => a.id.localeCompare(b.id);
+function keptWork() {
+    if (lastWork === undefined) {
+        try {
+            lastWork = JSON.parse(personStorage.get(WORK_KEY) ?? "null");
+        } catch {
+            lastWork = null;
+        }
+    }
 
-/** The maps among the open session's own artifacts, which its view already has: no ask at all. */
-function mapsIn(state) {
-    const found = (state.view.artifacts ?? [])
-        .filter((each) => each.group === MAP_GROUP && each.type === "html")
-        .map((each) => ({
-            session: state.conversationId,
-            id: each.id,
-            title: each.title,
-            updatedAt: each.versions?.at(-1)?.createdAt,
-        }));
-
-    return found.length > 0 ? found.sort(byId) : null;
+    return lastWork;
 }
 
-function keptMaps() {
-    try {
-        const kept = JSON.parse(personStorage.get(MAPS_KEY) ?? "null");
+/** The map from the server, one ask at a time; kept here, and on this device when it fits. */
+function fetchWork() {
+    workAsk ??= api("work-map")
+        .then((map) => {
+            lastWork = map;
 
-        return Array.isArray(kept) && kept.length > 0 ? kept : null;
+            try {
+                personStorage.set(WORK_KEY, JSON.stringify(map));
+            } catch {
+                // Too big for this device's storage: it is asked for again next time.
+            }
+
+            return map;
+        })
+        .finally(() => {
+            workAsk = null;
+        });
+
+    return workAsk;
+}
+
+/** Only the owner sees every session and repository on this computer. */
+const ownsServer = () => store.state.me?.role === "owner";
+
+function keptPicked() {
+    try {
+        const kept = JSON.parse(personStorage.get(PICKED_KEY) ?? "null");
+
+        return Array.isArray(kept) ? new Set(kept) : null;
     } catch {
         return null;
     }
 }
 
-const keepMaps = (maps) => personStorage.set(MAPS_KEY, JSON.stringify(maps));
-
-/** Every session's artifacts, searched for the maps: slow on a server with many sessions, so done once at most. */
-const findMaps = () =>
-    (mapsAsk ??= api("artifacts")
-        .then((all) =>
-            all
-                .filter((each) => each.group === MAP_GROUP && each.type === "html")
-                .map((each) => ({
-                    session: each.session,
-                    id: each.id,
-                    title: each.title,
-                    updatedAt: each.updatedAt,
-                }))
-                .sort(byId),
-        )
-        .catch((error) => {
-            mapsAsk = null;
-
-            throw error;
-        }));
-
-/** A map's name on its tab: "Worktrees × sessions · V2 Metro map" is "Metro map". */
-const mapName = (map) =>
-    map.title
-        .split(" · ")
-        .pop()
-        .replace(/^V\d+\s+/i, "");
-
-/** A map's page, always its newest version. */
-const mapSrc = (map) => `/a/${map.session}/${encodeURIComponent(map.id)}/latest`;
+/** `~/x` for a path in the server's home folder. */
+const tilde = (path, home) =>
+    home && (path === home || path.startsWith(`${home}/`)) ? `~${path.slice(home.length)}` : path;
 
 /**
- * The maps beside the list, as tabs over their pages. A page opened once stays loaded while the board shows, hidden
- * behind the others, so going back to its tab is instant.
+ * What the map holds, joined up for the picker: each session's worktrees, each worktree's sessions and repository,
+ * with reads and writes. Keys are `s:<id>` for a session and `w:<path>` for a worktree.
  */
-function WorktreeMaps() {
-    const here = mapsIn(store.state);
-    const [found, setFound] = useState(() => here ?? keptMaps());
-    const [error, setError] = useState(null);
-    const [shown, setShown] = useState(() => personStorage.get(MAP_KEY));
-    const [opened, setOpened] = useState(() => new Set());
-    const maps = here ?? found;
+function joined(map) {
+    const repoOf = new Map();
+    const worktrees = new Map();
+
+    for (const repo of map.repos) {
+        for (const wt of repo.worktrees) {
+            repoOf.set(wt.id, repo);
+            worktrees.set(wt.id, { ...wt, repo, sessions: [] });
+        }
+    }
+
+    const sessions = new Map();
+
+    for (const session of map.sessions) {
+        const entry = { ...session, wts: [], reads: 0, writes: 0 };
+
+        for (const touch of session.touches) {
+            const wt = worktrees.get(touch.wt);
+
+            if (wt) {
+                entry.wts.push({ wt, r: touch.r, w: touch.w, last: touch.h.at(-1)?.[0] ?? 0 });
+                wt.sessions.push({ session: entry, r: touch.r, w: touch.w });
+                entry.reads += touch.r;
+                entry.writes += touch.w;
+            }
+        }
+
+        sessions.set(session.id, entry);
+    }
+
+    return { repoOf, worktrees, sessions };
+}
+
+/**
+ * What the maps show for what is ticked: those sessions and worktrees, and, with `connected`, the sessions that worked
+ * in those worktrees and the worktrees those sessions worked in. A repository is on the map when any of its worktrees
+ * is; its main copy always is, as the trunk the others branch from.
+ */
+function narrowed(map, data, picked, connected) {
+    const sessionIds = new Set();
+    const wtIds = new Set();
+
+    for (const key of picked) {
+        if (key.startsWith("s:") && data.sessions.has(Number(key.slice(2)))) {
+            sessionIds.add(Number(key.slice(2)));
+        } else if (key.startsWith("w:") && data.worktrees.has(key.slice(2))) {
+            wtIds.add(key.slice(2));
+        }
+    }
+
+    for (const id of [...sessionIds]) {
+        for (const { wt } of data.sessions.get(id).wts) {
+            wtIds.add(wt.id);
+        }
+    }
+
+    if (connected) {
+        for (const id of [...wtIds]) {
+            for (const { session } of data.worktrees.get(id).sessions) {
+                sessionIds.add(session.id);
+            }
+        }
+    }
+
+    const repos = map.repos
+        .map((repo, hue) => ({ repo, hue }))
+        .filter(({ repo }) => repo.worktrees.some((wt) => wtIds.has(wt.id)))
+        .map(({ repo, hue }) => ({
+            ...repo,
+            hue,
+            worktrees: repo.worktrees.filter((wt) => wt.isMain || wtIds.has(wt.id)),
+        }));
+    const onMap = new Set(repos.flatMap((repo) => repo.worktrees.map((wt) => wt.id)));
+
+    return {
+        ...map,
+        repos,
+        sessions: map.sessions
+            .filter((session) => sessionIds.has(session.id))
+            .map((session) => ({
+                ...session,
+                touches: session.touches.filter((touch) => onMap.has(touch.wt)),
+            })),
+        picked: [...picked],
+    };
+}
+
+/** A tick box for a row: the row's own tap does something else (opens it, or switches the branch). */
+function Tick({ on, label, onChange }) {
+    return html`<label class="check work-tick" onClick=${(event) => event.stopPropagation()}>
+        <input type="checkbox" checked=${on} aria-label=${label} onChange=${onChange} />
+    </label>`;
+}
+
+/** A repository's heading in the picker: tap to fold or unfold it, tick to show all of it. */
+function RepoHead({ repo, label, count, open, ticked, onToggle, onTick, home }) {
+    return html`<div class="work-repo-head">
+        <${Tick} on=${ticked === true} label=${`Show ${label}`} onChange=${onTick} />
+        <button class="work-repo-name" aria-expanded=${open} onClick=${onToggle}>
+            <${Icon} name="chevron" size=${12} class=${open ? "open" : ""} />
+            <span class="work-repo-title">${label}</span>
+            <span class="work-repo-path mono">${tilde(repo.main, home)}</span>
+            <span class="work-count">${count}</span>
+        </button>
+    </div>`;
+}
+
+const sessionKind = {
+    firstmate: "Firstmate",
+    supervision: "Supervision",
+    worker: "Worker",
+    linked: "Linked",
+    fork: "Fork",
+    chat: "Chat",
+};
+
+/**
+ * The picker by sessions: each session that worked in a repository, most recent first, under its repositories; open
+ * one to see the folders it worked in. Ticking a session puts it on the map; ticking a folder, that folder.
+ */
+function SessionsPicker({ map, data, picked, setPicked, query, home }) {
+    const [open, setOpen] = useState(() => new Set());
+    const needle = query.trim().toLowerCase();
+    const list = [...data.sessions.values()]
+        .filter(
+            (session) =>
+                needle === "" ||
+                session.title.toLowerCase().includes(needle) ||
+                session.wts.some(({ wt }) =>
+                    `${wt.branch} ${wt.id}`.toLowerCase().includes(needle),
+                ),
+        )
+        .sort((a, b) => b.updated - a.updated);
+    const toggle = (key) =>
+        setPicked((was) => {
+            const next = new Set(was);
+
+            if (!next.delete(key)) {
+                next.add(key);
+            }
+
+            return next;
+        });
+    const ago = (hour) => timeAgo(Date.parse(map.windowStart) + hour * 3_600_000);
+
+    if (list.length === 0) {
+        return html`<p class="muted pop-menu-note">${needle ? `No session matches “${query.trim()}”.` : "No session worked in a git folder in the last 14 days."}</p>`;
+    }
+
+    return list.map((session) => {
+        const key = `s:${session.id}`;
+        const unfolded = open.has(session.id) || needle !== "";
+        const repos = [...new Set(session.wts.map(({ wt }) => wt.repo))];
+
+        return html`<div class="work-group" key=${key}>
+            <div class=${`work-row ${picked.has(key) ? "on" : ""}`}>
+                <${Tick} on=${picked.has(key)} label=${`Show ${session.title}`} onChange=${() => toggle(key)} />
+                <button
+                    class="work-row-main"
+                    aria-expanded=${unfolded}
+                    onClick=${() =>
+                        setOpen((was) => {
+                            const next = new Set(was);
+
+                            if (!next.delete(session.id)) {
+                                next.add(session.id);
+                            }
+
+                            return next;
+                        })}
+                >
+                    <${Icon} name="chevron" size=${12} class=${unfolded ? "open" : ""} />
+                    <span class="pop-menu-row-text">
+                        <span class="pop-menu-row-name">${session.title}</span>
+                        <span class="pop-menu-row-sub">
+                            ${sessionKind[session.kind] ?? "Chat"} · ${repos.map((repo) => repo.name).join(", ")} ·
+                            ${session.writes > 0 ? ` changed files ·` : " read only ·"} ${ago(session.updated)}
+                        </span>
+                    </span>
+                    <span class="work-count" title="Folders">${session.wts.length}</span>
+                </button>
+                <button
+                    class="icon-button small"
+                    title="Open the session"
+                    aria-label=${`Open ${session.title}`}
+                    onClick=${() => navigate(session.id)}
+                >
+                    <${Icon} name="external" size=${14} />
+                </button>
+            </div>
+            ${
+                unfolded &&
+                html`<div class="work-children">
+                    ${session.wts
+                        .slice()
+                        .sort((a, b) => b.w - a.w || b.r - a.r)
+                        .map(({ wt, r, w }) => {
+                            const wkey = `w:${wt.id}`;
+
+                            return html`<div class=${`work-row child ${picked.has(wkey) ? "on" : ""}`} key=${wkey}>
+                                <${Tick} on=${picked.has(wkey)} label=${`Show ${wt.branch || wt.id}`} onChange=${() => toggle(wkey)} />
+                                <span class="pop-menu-row-text">
+                                    <span class="pop-menu-row-name mono">${wt.branch || `at ${wt.head}`}</span>
+                                    <span class="pop-menu-row-sub">
+                                        ${wt.repo.name} · ${tilde(wt.id, home)} · ${w > 0 ? `changed ${w}×, ` : ""}read ${r}×
+                                    </span>
+                                </span>
+                            </div>`;
+                        })}
+                </div>`
+            }
+        </div>`;
+    });
+}
+
+/**
+ * The maps beside the picker, as tabs over their pages. Each page gets the map narrowed to what is ticked, and says
+ * back what to add, take off, or open. A page opened once stays loaded while the board shows, so its tab is instant.
+ */
+function WorkMaps({ map, picked, setPicked, connected, setConnected, data, error, asking }) {
+    const [shown, setShown] = useState(() => {
+        const kept = personStorage.get(TAB_KEY);
+
+        return MAPS.some((each) => each.id === kept) ? kept : MAPS[0].id;
+    });
+    const [opened, setOpened] = useState(() => new Set([shown]));
+    const frames = useRef(new Map());
+    const narrow = useMemo(
+        () => (map && data ? narrowed(map, data, picked, connected) : null),
+        [map, data, picked, connected],
+    );
+
+    // Each page is sent the map when it says it is ready, and again whenever what is ticked changes.
+    useEffect(() => {
+        for (const frame of frames.current.values()) {
+            frame?.contentWindow?.postMessage({ type: "work-map", map: narrow }, location.origin);
+        }
+    }, [narrow]);
 
     useEffect(() => {
-        if (here) {
-            keepMaps(here);
+        const listen = (event) => {
+            const from = [...frames.current.values()].find(
+                (frame) => frame?.contentWindow === event.source,
+            );
 
-            return;
-        }
+            if (!from || event.origin !== location.origin || typeof event.data?.type !== "string") {
+                return;
+            }
 
-        if (found) {
-            return;
-        }
+            const { type, kind, id } = event.data;
+            const key = `${kind}:${id}`;
 
-        let live = true;
+            if (type === "work-map-ready" && narrow) {
+                from.contentWindow.postMessage({ type: "work-map", map: narrow }, location.origin);
+            } else if (type === "work-map-add" && (kind === "s" || kind === "w")) {
+                setPicked((was) => new Set([...was, key]));
+            } else if (type === "work-map-remove") {
+                setPicked((was) => {
+                    const next = new Set(was);
 
-        findMaps().then(
-            (each) => {
-                keepMaps(each);
+                    next.delete(key);
 
-                if (live) {
-                    setFound(each);
-                }
-            },
-            (failure) => live && setError(failure.message),
-        );
-
-        return () => {
-            live = false;
+                    return next;
+                });
+            } else if (
+                type === "work-map-open" &&
+                kind === "s" &&
+                Number.isSafeInteger(Number(id))
+            ) {
+                navigate(Number(id));
+            }
         };
-    }, [here === null]);
 
-    const map = maps?.find((each) => each.id === shown) ?? maps?.[0];
+        addEventListener("message", listen);
+
+        return () => removeEventListener("message", listen);
+    }, [narrow]);
 
     const show = (id) => {
-        setOpened((was) => new Set([...was, map.id, id]));
+        setOpened((was) => new Set([...was, id]));
         setShown(id);
-        personStorage.set(MAP_KEY, id);
+        personStorage.set(TAB_KEY, id);
     };
+
+    const count = narrow ? narrow.sessions.length : 0;
+    const folders = narrow ? narrow.repos.reduce((n, repo) => n + repo.worktrees.length, 0) : 0;
 
     return html`<div class="branch-maps">
         <div class="branch-maps-head">
-            ${
-                maps &&
-                maps.length > 0 &&
-                html`<div class="segmented branch-map-tabs" role="tablist" aria-label="Maps">
-                    ${maps.map(
-                        (each) => html`<button
-                            key=${each.id}
-                            role="tab"
-                            class=${each.id === map?.id ? "on" : ""}
-                            aria-selected=${each.id === map?.id}
-                            onClick=${() => show(each.id)}
-                        >
-                            ${mapName(each)}
-                        </button>`,
-                    )}
-                </div>`
-            }
-            ${
-                map &&
-                html`<a class="button small" href=${mapSrc(map)} target="_blank" rel="noopener">
-                    Open tab
-                </a>`
-            }
+            <div class="segmented branch-map-tabs" role="tablist" aria-label="Maps">
+                ${MAPS.map(
+                    (each) => html`<button
+                        key=${each.id}
+                        role="tab"
+                        class=${each.id === shown ? "on" : ""}
+                        aria-selected=${each.id === shown}
+                        onClick=${() => show(each.id)}
+                    >
+                        ${each.name}
+                    </button>`,
+                )}
+            </div>
+            <a
+                class="button small"
+                href=${`/work-maps/${shown}.html`}
+                target="_blank"
+                rel="noopener"
+                title="Every session and folder, in a tab of its own"
+            >
+                Open tab
+            </a>
         </div>
-        ${error && html`<p class="muted branch-maps-note">${error}</p>`}
-        ${!maps && !error && html`<div class="branch-maps-note"><${Loader} label="Finding the maps" /></div>`}
+        <div class="work-map-bar small">
+            <label class="check">
+                <input
+                    type="checkbox"
+                    checked=${connected}
+                    onChange=${(event) => setConnected(event.currentTarget.checked)}
+                />
+                With connected sessions
+            </label>
+            <span class="muted">
+                ${narrow ? `${count} ${count === 1 ? "session" : "sessions"} · ${folders} ${folders === 1 ? "folder" : "folders"}` : ""}
+            </span>
+            ${picked.size > 0 && html`<button class="link small" onClick=${() => setPicked(new Set())}>Clear</button>`}
+            ${asking && map && html`<span class="branch-board-asking"><${Spinner} hidden=${true} /> updating</span>`}
+        </div>
+        ${error && !map && html`<p class="muted branch-maps-note">${error}</p>`}
+        ${!map && !error && html`<div class="branch-maps-note"><${Loader} label="Reading every session's work" /></div>`}
         ${
-            maps &&
-            maps.length === 0 &&
-            html`<p class="muted branch-maps-note">No worktree maps yet.</p>`
+            map &&
+            picked.size === 0 &&
+            html`<p class="muted branch-maps-note">Tick sessions, folders, or repositories on the left to see them here.</p>`
         }
         ${
             map &&
+            picked.size > 0 &&
             html`<div class="branch-map-frames">
-                ${maps.map(
-                    (each) => html`<div
-                        key=${each.id}
-                        class="branch-map-slot"
-                        hidden=${each.id !== map.id}
-                    >
+                ${MAPS.map(
+                    (
+                        each,
+                    ) => html`<div key=${each.id} class="branch-map-slot" hidden=${each.id !== shown}>
                         ${
-                            (each.id === map.id || opened.has(each.id)) &&
+                            opened.has(each.id) &&
                             html`<iframe
                                 class="branch-map-frame"
-                                src=${mapSrc(each)}
-                                sandbox="allow-scripts allow-forms allow-modals allow-popups allow-pointer-lock allow-downloads"
-                                title=${each.title}
+                                ref=${(frame) => frames.current.set(each.id, frame)}
+                                src=${`/work-maps/${each.id}.html`}
+                                title=${each.name}
                             ></iframe>`
                         }
                     </div>`,
                 )}
             </div>`
-        }
-        ${
-            map?.updatedAt &&
-            html`<p class="muted small branch-maps-foot">
-                A snapshot from ${new Date(map.updatedAt).toLocaleDateString()}: not live yet.
-            </p>`
         }
     </div>`;
 }
@@ -341,55 +603,25 @@ function WorktreeMaps() {
 // ─── The board ──────────────────────────────────────────────────────────────────
 
 /**
- * The Branches board: on the left the folder's branches (the current one first and checked, then the newest), the
- * remote branches it has no local branch for, and, for a name typed that is not a branch yet, a new branch made from
- * what is checked out; on the right, the worktree maps. Arrows and Enter pick, as in the model picker; `/branch fix`
- * opens it already searching; Esc closes it.
+ * This folder's branches, in the Branches picker: the current one first and checked, then the newest, the remote
+ * branches it has no local branch for, and, for a name typed that is not a branch yet, a new branch made from what is
+ * checked out. A row's tick puts its worktree on the map, when it has one; its Switch button switches this session's
+ * folder to it. Arrows and Enter pick from the search, as in the model picker; `/branch fix` opens it searching.
  */
-export function BranchBoard() {
+function BranchSwitcher({ query, setQuery, data, picked, setPicked, setAskingGit, onKeyRef }) {
     const { view, server, conversationId: id, branchQuery } = store.state;
     const folder = folderKey(store.state);
-    const [query, setQuery] = useState(branchQuery?.text ?? "");
     const [branches, setBranches] = useState(() => lastList(folder)?.branches ?? null);
     const [asking, setAsking] = useState(false);
     const [error, setError] = useState(null);
     const [switching, setSwitching] = useState(false);
-    const [picked, setPicked] = useState(0);
+    const [at, setAt] = useState(0);
     const list = useRef(null);
-    const field = useRef(null);
     // Arrows scroll the list to the row they reach; the mouse does not, or the list would run away under it.
     const keyed = useRef(false);
 
-    useBack(true, closeBranches);
-
-    // Esc closes the board, unless something over it, or the search, takes it first.
-    useEffect(() => {
-        const keys = (event) => {
-            if (event.defaultPrevented || store.state.sheet || store.state.launcher) {
-                return;
-            }
-
-            if (event.key === "Escape" && !event.isComposing) {
-                event.preventDefault();
-                closeBranches();
-            }
-        };
-
-        addEventListener("keydown", keys);
-
-        return () => removeEventListener("keydown", keys);
-    }, []);
-
-    // `/branch name` searches, also with the board already open; a keyboard goes to the search, a touch screen's stays
-    // down.
-    useEffect(() => {
-        setQuery(branchQuery?.text ?? "");
-        setPicked(0);
-
-        if (!matchMedia("(pointer: coarse)").matches) {
-            field.current?.focus({ preventScroll: true });
-        }
-    }, [branchQuery]);
+    useEffect(() => setAt(0), [branchQuery, query]);
+    useEffect(() => setAskingGit(asking && Boolean(branches)), [asking, branches]);
 
     // Asked when the board opens and when the branch changes while it shows. The last list stays in sight meanwhile.
     const head = JSON.stringify(view.branch);
@@ -442,7 +674,7 @@ export function BranchBoard() {
         ...(make ? [{ kind: "make", key: "make", name: make }] : []),
     ];
     // The list can change while the board shows.
-    const active = Math.max(0, Math.min(picked, rows.length - 1));
+    const active = Math.max(0, Math.min(at, rows.length - 1));
 
     useEffect(() => {
         if (!keyed.current) {
@@ -455,7 +687,7 @@ export function BranchBoard() {
 
     const pick = (row) => {
         if (row.kind === "local" && isCurrent(row.branch)) {
-            closeBranches();
+            notify("info", `This folder is on ${row.branch.name} already.`);
 
             return;
         }
@@ -488,7 +720,6 @@ export function BranchBoard() {
 
             forgetList(folder);
             notify("info", `On ${branch} now.`);
-            closeBranches();
         }).then(() => setSwitching(false));
     };
 
@@ -510,12 +741,47 @@ export function BranchBoard() {
                       .filter(Boolean)
                       .join(" · ");
 
-        return html`<span class="pop-menu-row-text">
+        const where = each.kind === "local" ? worktreeOf(branch) : undefined;
+        const wkey = where && `w:${where.id}`;
+
+        return html`${
+            wkey
+                ? html`<${Tick}
+                      on=${picked.has(wkey)}
+                      label=${`Show ${branch.name} on the map`}
+                      onChange=${() =>
+                          setPicked((was) => {
+                              const next = new Set(was);
+
+                              if (!next.delete(wkey)) {
+                                  next.add(wkey);
+                              }
+
+                              return next;
+                          })}
+                  />`
+                : html`<span class="work-tick-space"></span>`
+        }
+            <span class="pop-menu-row-text">
                 <span class="pop-menu-row-name mono">${branch.name}</span>
-                <span class="pop-menu-row-sub">${sub}</span>
+                <span class="pop-menu-row-sub">${sub}${where?.sessions.length ? ` · ${where.sessions.length} ${where.sessions.length === 1 ? "session" : "sessions"}` : ""}</span>
             </span>
             ${each.kind === "local" && html`<${Track} upstream=${branch.upstream} />`}
-            ${current && html`<${Icon} name="check" size=${14} />`}`;
+            ${current && html`<${Icon} name="check" size=${14} />`}
+            ${!current && !(each.kind === "local" && branch.worktree) && html`<span class="work-switch">Switch</span>`}`;
+    };
+
+    // The worktree a local branch is checked out in, on the map: this folder for the current one, else its own.
+    const cwd = cwdOf(store.state);
+
+    const worktreeOf = (branch) => {
+        if (!data) {
+            return undefined;
+        }
+
+        const path = isCurrent(branch) ? data.mainOfCwd(cwd) : branch.worktree;
+
+        return path ? data.worktrees.get(path) : undefined;
     };
 
     // Arrows and Enter move through the rows from the search box; Esc there empties it first.
@@ -527,7 +793,6 @@ export function BranchBoard() {
         if (event.key === "Escape" && query !== "") {
             event.preventDefault();
             setQuery("");
-            setPicked(0);
 
             return;
         }
@@ -548,7 +813,7 @@ export function BranchBoard() {
         if (step !== 0) {
             event.preventDefault();
             keyed.current = true;
-            setPicked((active + step + rows.length) % rows.length);
+            setAt((active + step + rows.length) % rows.length);
         } else if (event.key === "Enter" && rows[active] && !switching) {
             event.preventDefault();
             pick(rows[active]);
@@ -561,101 +826,396 @@ export function BranchBoard() {
         role="option"
         aria-selected=${each.kind === "local" && isCurrent(each.branch)}
         disabled=${switching}
-        onMouseMove=${() => index !== active && setPicked(index)}
+        onMouseMove=${() => index !== active && setAt(index)}
         onClick=${() => pick(each)}
     >
         ${body}
     </button>`;
 
-    const cwd = cwdOf(store.state);
+    onKeyRef.current = onKeyDown;
 
-    return html`<section
-        class="board branch-board"
-        data-part="branch-board"
-        aria-label="Branches of this session's folder"
-    >
+    return html`<div class="work-own">
+        <div class="pop-menu-label">
+            This folder · ${view.branch?.detached ? "no branch, at " : "on "}<b class="mono">${headLabel(view.branch) || "…"}</b>
+        </div>
+        <div ref=${list} role="listbox" aria-label="Branches">
+            ${error && html`<p class="muted pop-menu-note">${error}</p>`}
+            ${!branches && !error && html`<div class="pop-menu-note"><${Loader} label="Asking git" /></div>`}
+            ${
+                branches &&
+                rows.length === 0 &&
+                html`<p class="muted pop-menu-note">No branch matches “${query.trim()}”.</p>`
+            }
+            ${rows.flatMap((each, index) => [
+                each.kind === "remote" &&
+                    rows[index - 1]?.kind !== "remote" &&
+                    html`<div class="pop-menu-label" key="remote">Remote</div>`,
+                row(each, index, rowBody(each)),
+            ])}
+        </div>
+        ${
+            branches &&
+            (blocked || branches.changed > 0 || branches.more > 0) &&
+            html`<div class="pop-menu-foot small">
+                ${blocked && html`<p class="warn">${blocked}</p>`}
+                ${
+                    !blocked &&
+                    branches.changed > 0 &&
+                    html`<p class="muted">
+                        ${branches.changed} ${branches.changed === 1 ? "file has" : "files have"} uncommitted changes: they come along, unless the other branch changes them too.
+                    </p>`
+                }
+                ${
+                    branches.more > 0 &&
+                    html`<p class="muted">
+                        ${`${branches.more.toLocaleString()} older branches are not listed.`}
+                    </p>`
+                }
+            </div>`
+        }
+    </div>`;
+}
+
+/**
+ * The picker by branches: this folder's own branches first, to switch or make one, then every repository a session
+ * worked in, folded; open one to see its worktrees, and each worktree's sessions. Ticking a repository shows all of it.
+ */
+function BranchesPicker({ map, data, picked, setPicked, query, home }) {
+    const [open, setOpen] = useState(() => new Set());
+    const needle = query.trim().toLowerCase();
+
+    const flip = (set, key) => {
+        const next = new Set(set);
+
+        if (!next.delete(key)) {
+            next.add(key);
+        }
+
+        return next;
+    };
+
+    const ago = (hour) => timeAgo(Date.parse(map.windowStart) + hour * 3_600_000);
+    const last = (wt) =>
+        Math.max(
+            -1e9,
+            ...wt.sessions.flatMap(({ session }) =>
+                session.touches
+                    .filter((touch) => touch.wt === wt.id)
+                    .map((touch) => touch.h.at(-1)?.[0] ?? -1e9),
+            ),
+        );
+    const repos = map.repos
+        .map((repo) => {
+            const wts = repo.worktrees
+                .map((each) => data.worktrees.get(each.id))
+                .filter(
+                    (wt) =>
+                        needle === "" ||
+                        `${wt.branch} ${wt.id} ${repo.name}`.toLowerCase().includes(needle) ||
+                        wt.sessions.some(({ session }) =>
+                            session.title.toLowerCase().includes(needle),
+                        ),
+                )
+                .sort(
+                    (a, b) =>
+                        Number(b.isMain) - Number(a.isMain) ||
+                        b.sessions.length - a.sessions.length ||
+                        last(b) - last(a),
+                );
+
+            return { repo, wts, busy: wts.reduce((n, wt) => n + wt.sessions.length, 0) };
+        })
+        .filter(({ wts }) => wts.length > 0)
+        .sort((a, b) => b.busy - a.busy);
+
+    if (repos.length === 0) {
+        return html`<p class="muted pop-menu-note">${needle ? `No repository or branch matches “${query.trim()}”.` : "No repository had a session in the last 14 days."}</p>`;
+    }
+
+    return repos.map(({ repo, wts, busy }) => {
+        const rkey = `r:${repo.main}`;
+        const unfolded = open.has(rkey) || needle !== "";
+        const keys = wts.map((wt) => `w:${wt.id}`);
+        const all = keys.every((key) => picked.has(key));
+
+        return html`<div class="work-group" key=${rkey}>
+            <${RepoHead}
+                repo=${repo}
+                label=${repo.main === map.appRoot ? `${repo.name} · this server` : repo.name}
+                count=${`${wts.length} · ${busy} ${busy === 1 ? "session" : "sessions"}`}
+                open=${unfolded}
+                ticked=${all}
+                home=${home}
+                onToggle=${() => setOpen((was) => flip(was, rkey))}
+                onTick=${() =>
+                    setPicked((was) => {
+                        const next = new Set(was);
+
+                        for (const key of keys) {
+                            if (all) {
+                                next.delete(key);
+                            } else {
+                                next.add(key);
+                            }
+                        }
+
+                        return next;
+                    })}
+            />
+            ${
+                unfolded &&
+                html`<div class="work-children">
+                    ${wts.map((wt) => {
+                        const wkey = `w:${wt.id}`;
+                        const wopen = open.has(wkey);
+
+                        return html`<div key=${wkey}>
+                            <div class=${`work-row ${picked.has(wkey) ? "on" : ""}`}>
+                                <${Tick} on=${picked.has(wkey)} label=${`Show ${wt.branch || wt.id}`} onChange=${() => setPicked((was) => flip(was, wkey))} />
+                                <button class="work-row-main" aria-expanded=${wopen} disabled=${wt.sessions.length === 0} onClick=${() => setOpen((was) => flip(was, wkey))}>
+                                    <${Icon} name="chevron" size=${12} class=${wopen ? "open" : ""} />
+                                    <span class="pop-menu-row-text">
+                                        <span class="pop-menu-row-name mono">${wt.branch || `at ${wt.head}`}${wt.isMain ? html` <span class="work-main">main copy</span>` : ""}</span>
+                                        <span class="pop-menu-row-sub">
+                                            ${tilde(wt.id, home)}${wt.isMain ? "" : ` · +${wt.ahead} −${wt.behind}`}${wt.dirty ? ` · ${wt.dirty} uncommitted` : ""}
+                                        </span>
+                                    </span>
+                                    <span class="work-count" title="Sessions">${wt.sessions.length}</span>
+                                </button>
+                            </div>
+                            ${
+                                wopen &&
+                                html`<div class="work-children">
+                                    ${wt.sessions.map(({ session, r, w }) => {
+                                        const skey = `s:${session.id}`;
+
+                                        return html`<div class=${`work-row child ${picked.has(skey) ? "on" : ""}`} key=${skey}>
+                                            <${Tick} on=${picked.has(skey)} label=${`Show ${session.title}`} onChange=${() => setPicked((was) => flip(was, skey))} />
+                                            <span class="pop-menu-row-text">
+                                                <span class="pop-menu-row-name">${session.title}</span>
+                                                <span class="pop-menu-row-sub">${w > 0 ? `changed ${w}×, ` : ""}read ${r}× · ${ago(session.updated)}</span>
+                                            </span>
+                                            <button class="icon-button small" title="Open the session" aria-label=${`Open ${session.title}`} onClick=${() => navigate(session.id)}>
+                                                <${Icon} name="external" size=${14} />
+                                            </button>
+                                        </div>`;
+                                    })}
+                                </div>`
+                            }
+                        </div>`;
+                    })}
+                </div>`
+            }
+        </div>`;
+    });
+}
+
+/**
+ * The Work board: the picker on the left, by Sessions or by Branches, and the maps of what is ticked on the right.
+ * It opens on Sessions with this session ticked; `/branch` opens it on Branches, searching for its name. Esc closes it.
+ */
+export function BranchBoard() {
+    const { view, server, conversationId: id, branchQuery } = store.state;
+    const owner = ownsServer();
+    const [mode, setMode] = useState(() =>
+        branchQuery?.text || !owner ? "branches" : (personStorage.get(MODE_KEY) ?? "sessions"),
+    );
+    const [query, setQuery] = useState(branchQuery?.text ?? "");
+    const [map, setMap] = useState(() => (owner ? keptWork() : null));
+    const [mapError, setMapError] = useState(null);
+    const [askingMap, setAskingMap] = useState(false);
+    const [askingGit, setAskingGit] = useState(false);
+    const [picked, setPickedState] = useState(
+        () => keptPicked() ?? new Set(id === null ? [] : [`s:${id}`]),
+    );
+    const [connected, setConnectedState] = useState(
+        () => personStorage.get(CONNECTED_KEY) !== "off",
+    );
+    const field = useRef(null);
+    const onKeyRef = useRef(null);
+    const home = map?.home || server?.home;
+
+    const setPicked = (change) =>
+        setPickedState((was) => {
+            const next = typeof change === "function" ? change(was) : change;
+
+            personStorage.set(PICKED_KEY, JSON.stringify([...next]));
+
+            return next;
+        });
+
+    const setConnected = (on) => {
+        setConnectedState(on);
+        personStorage.set(CONNECTED_KEY, on ? null : "off");
+    };
+
+    const switchMode = (next) => {
+        setMode(next);
+        personStorage.set(MODE_KEY, next);
+    };
+
+    useBack(true, closeBranches);
+
+    // Esc closes the board, unless something over it, or the search, takes it first.
+    useEffect(() => {
+        const keys = (event) => {
+            if (event.defaultPrevented || store.state.sheet || store.state.launcher) {
+                return;
+            }
+
+            if (event.key === "Escape" && !event.isComposing) {
+                event.preventDefault();
+                closeBranches();
+            }
+        };
+
+        addEventListener("keydown", keys);
+
+        return () => removeEventListener("keydown", keys);
+    }, []);
+
+    // `/branch name` searches the branches, also with the board already open; a keyboard goes to the search.
+    useEffect(() => {
+        if (branchQuery?.text) {
+            setMode("branches");
+        }
+
+        setQuery(branchQuery?.text ?? "");
+
+        if (!matchMedia("(pointer: coarse)").matches) {
+            field.current?.focus({ preventScroll: true });
+        }
+    }, [branchQuery]);
+
+    // The map, asked for as the board opens; what this device kept shows meanwhile.
+    useEffect(() => {
+        if (!owner) {
+            return;
+        }
+
+        let live = true;
+
+        setAskingMap(true);
+        fetchWork()
+            .then(
+                (each) => live && (setMap(each), setMapError(null)),
+                (failure) => live && setMapError(failure.message),
+            )
+            .finally(() => live && setAskingMap(false));
+
+        return () => {
+            live = false;
+        };
+    }, [owner]);
+
+    const data = useMemo(() => {
+        if (!map) {
+            return null;
+        }
+
+        const joinedMap = joined(map);
+        // This session's folder may be deep in a worktree: its worktree is the longest that holds it.
+        const ids = [...joinedMap.worktrees.keys()].sort((a, b) => b.length - a.length);
+
+        joinedMap.mainOfCwd = (cwd) =>
+            cwd ? ids.find((each) => cwd === each || cwd.startsWith(`${each}/`)) : undefined;
+
+        return joinedMap;
+    }, [map]);
+
+    const cwd = cwdOf(store.state);
+    const own = branchAvailable();
+
+    return html`<section class="board branch-board" data-part="branch-board" aria-label="Sessions, branches, and the work map">
         <header class="board-head">
             <div class="board-title">
-                <h2>Branches</h2>
+                <h2>Work map</h2>
                 <div class="board-sub">
-                    ${cwd && html`<span class="mono">${shortPath(cwd, server?.home)}</span>${" · "}`}
-                    ${view.branch?.detached ? "no branch, at " : "on "}
-                    <b class="mono">${headLabel(view.branch) || "…"}</b>
-                    ${
-                        asking &&
-                        branches &&
-                        html`<span class="branch-board-asking">
-                            <${Spinner} hidden=${true} /> checking git
-                        </span>`
-                    }
+                    ${cwd && html`<span class="mono">${shortPath(cwd, home)}</span>`}
+                    ${view.branch && html`${" · "}${view.branch?.detached ? "no branch, at " : "on "}<b class="mono">${headLabel(view.branch) || "…"}</b>`}
+                    ${(askingGit || (askingMap && map)) && html`<span class="branch-board-asking"><${Spinner} hidden=${true} /> updating</span>`}
                 </div>
             </div>
-            <button
-                class="icon-button"
-                title="Back to the conversation (Esc)"
-                aria-label="Close"
-                onClick=${closeBranches}
-            >
+            <button class="icon-button" title="Back to the conversation (Esc)" aria-label="Close" onClick=${closeBranches}>
                 <${Icon} name="close" />
             </button>
         </header>
         <div class="branch-board-body">
             <div class="branch-picker branch-list">
                 <div class="branch-search">
+                    ${
+                        owner &&
+                        html`<div class="segmented work-modes" role="tablist" aria-label="Pick by">
+                            ${[
+                                ["sessions", "Sessions"],
+                                ["branches", "Branches"],
+                            ].map(
+                                ([key, label]) => html`<button
+                                    key=${key}
+                                    role="tab"
+                                    class=${mode === key ? "on" : ""}
+                                    aria-selected=${mode === key}
+                                    onClick=${() => switchMode(key)}
+                                >
+                                    ${label}
+                                </button>`,
+                            )}
+                        </div>`
+                    }
                     <label class="search pop-menu-search">
                         <${Icon} name="search" size=${15} />
                         <input
                             ref=${field}
-                            placeholder="Switch to or make a branch"
+                            placeholder=${mode === "sessions" ? "Find a session, branch, or folder" : own ? "Switch to or make a branch, or find one" : "Find a repository or branch"}
                             value=${query}
                             autocapitalize="off"
                             autocomplete="off"
                             spellcheck="false"
-                            onKeyDown=${onKeyDown}
-                            onInput=${(event) => {
-                                setQuery(event.currentTarget.value);
-                                setPicked(0);
-                            }}
+                            onKeyDown=${(event) => mode === "branches" && onKeyRef.current?.(event)}
+                            onInput=${(event) => setQuery(event.currentTarget.value)}
                         />
                     </label>
                 </div>
-                <div class="pop-menu-list" ref=${list} role="listbox" aria-label="Branches">
-                    ${error && html`<p class="muted pop-menu-note">${error}</p>`}
-                    ${!branches && !error && html`<div class="pop-menu-note"><${Loader} label="Asking git" /></div>`}
+                <div class="pop-menu-list work-list">
                     ${
-                        branches &&
-                        rows.length === 0 &&
-                        html`<p class="muted pop-menu-note">No branch matches “${query.trim()}”.</p>`
+                        mode === "branches" &&
+                        own &&
+                        html`<${BranchSwitcher}
+                            query=${query}
+                            setQuery=${setQuery}
+                            data=${data}
+                            picked=${picked}
+                            setPicked=${setPicked}
+                            setAskingGit=${setAskingGit}
+                            onKeyRef=${onKeyRef}
+                        />`
                     }
-                    ${rows.flatMap((each, index) => [
-                        each.kind === "remote" &&
-                            rows[index - 1]?.kind !== "remote" &&
-                            html`<div class="pop-menu-label" key="remote">Remote</div>`,
-                        row(each, index, rowBody(each)),
-                    ])}
+                    ${owner && mode === "branches" && own && html`<div class="pop-menu-label">Every repository</div>`}
+                    ${owner && mapError && !map && html`<p class="muted pop-menu-note">${mapError}</p>`}
+                    ${owner && !map && !mapError && html`<div class="pop-menu-note"><${Loader} label="Reading every session's work" /></div>`}
+                    ${
+                        owner &&
+                        map &&
+                        (mode === "sessions"
+                            ? html`<${SessionsPicker} map=${map} data=${data} picked=${picked} setPicked=${setPicked} query=${query} home=${home} />`
+                            : html`<${BranchesPicker} map=${map} data=${data} picked=${picked} setPicked=${setPicked} query=${query} home=${home} />`)
+                    }
                 </div>
-                ${
-                    branches &&
-                    (blocked || branches.changed > 0 || branches.more > 0) &&
-                    html`<div class="pop-menu-foot small">
-                        ${blocked && html`<p class="warn">${blocked}</p>`}
-                        ${
-                            !blocked &&
-                            branches.changed > 0 &&
-                            html`<p class="muted">
-                                ${branches.changed} ${branches.changed === 1 ? "file has" : "files have"} uncommitted changes: they come along, unless the other branch changes them too.
-                            </p>`
-                        }
-                        ${
-                            branches.more > 0 &&
-                            html`<p class="muted">
-                                ${`${branches.more.toLocaleString()} older branches are not listed.`}
-                            </p>`
-                        }
-                    </div>`
-                }
             </div>
-            <${WorktreeMaps} />
+            ${
+                owner
+                    ? html`<${WorkMaps}
+                          map=${map}
+                          data=${data}
+                          picked=${picked}
+                          setPicked=${setPicked}
+                          connected=${connected}
+                          setConnected=${setConnected}
+                          error=${mapError}
+                          asking=${askingMap}
+                      />`
+                    : html`<div class="branch-maps"><p class="muted branch-maps-note">Only the owner of this server sees every session's work.</p></div>`
+            }
         </div>
     </section>`;
 }
