@@ -157,7 +157,7 @@ async function lost(path: string, words: string) {
         };`);
     await type(BOX, words);
     await page.press("Enter");
-    await see(`window.lost && !document.querySelector('.pane .send-button').disabled`, "lost");
+    await see(`window.lost && !document.querySelector('${BOX}').readOnly`, "lost");
     await page.evaluate(
         `window.lost = false; (await import('/outbox.js')).sendLimits.waits = [1000, 2000, 4000, 8000]`,
     );
@@ -600,6 +600,55 @@ test(
     },
 );
 
+test("The spinner cancels a send on its way, and the words stay in the box", real, async () => {
+    const BUTTON = ".pane .send-button";
+
+    await fresh("board");
+    // No try gets an answer.
+    await page.evaluate(`const real = window.fetch;
+        window.tries = 0;
+        window.fetch = (url, init) => {
+            if (!String(url).endsWith('/submit')) {
+                return real(url, init);
+            }
+
+            window.tries++;
+
+            return new Promise((resolve, reject) =>
+                init.signal.addEventListener('abort', () => reject(new DOMException('stopped', 'AbortError'))));
+        };
+        window.unlose = () => { window.fetch = real; };`);
+
+    try {
+        await type(BOX, "never mind this");
+        await page.evaluate(`document.querySelector('${BOX}').focus()`);
+        await page.press("Enter");
+        await see(
+            `window.tries === 1 && document.querySelector('${BUTTON}').getAttribute('aria-label') === 'Cancel sending'`,
+            "the spinner cancels",
+        );
+        await page.click({ selector: BUTTON });
+        await see(
+            `document.querySelector('${BOX}').value === 'never mind this' && !document.querySelector('${BOX}').readOnly`,
+            "the words, back to change",
+        );
+        await see(
+            `!document.querySelector('.pane .live-line')?.textContent.includes('Sending…') &&
+                document.querySelector('${BUTTON}').getAttribute('aria-label') === 'Send'`,
+            "no send on its way",
+        );
+        await see(
+            `${STORE}.store.state.notices.some((notice) => notice.message.includes('Sending cancelled'))`,
+            "a notice says so",
+        );
+        assert.equal(await inPage(`window.tries`), 1, "no try after the cancel");
+    } finally {
+        await page.evaluate(`window.unlose?.()`);
+    }
+
+    await type(BOX, "");
+});
+
 test("PiP sends a message again under its first request id after a lost answer", real, async () => {
     await fresh("floating");
     await page.evaluate(`${PIP}.openPip()`);
@@ -747,7 +796,8 @@ test("PiP turned off in Extensions closes the board", real, async () => {
 });
 
 test("A session's send on its way, its box shown again: once, or all back", real, async () => {
-    // Its words, the quote and file with their ×, Dictate, and Send: what is on its way is locked.
+    // Its words, the quote and file with their ×, and Dictate: what is on its way is locked. Send, last, is the
+    // spinner that cancels it meanwhile.
     const LOCKS =
         ".pane .quote-remove, .pane .files button, .pane .composer-mic, .pane .send-button";
     const held = () =>
@@ -783,11 +833,15 @@ test("A session's send on its way, its box shown again: once, or all back", real
         assert.deepEqual(await held(), [
             "> this part\nonly once ",
             "this part",
-            [true, true, true, true],
+            [true, true, true, false],
         ]);
+        assert.equal(
+            await inPage(`document.querySelector('.pane .send-button').getAttribute('aria-label')`),
+            "Cancel sending",
+        );
         await type(BOX, "changed");
     }, true);
-    await see(`!document.querySelector('.pane .send-button').disabled`, "failed");
+    await see(`!document.querySelector('${BOX}').readOnly`, "failed");
     assert.deepEqual(await held(), [
         "> this part\nonly once ",
         "this part",

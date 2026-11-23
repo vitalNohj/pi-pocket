@@ -2,7 +2,7 @@
 // send itself, tried again by itself while the server does not take it, and "Sending…" in the status line from Send
 // until the message shows in its conversation's view.
 import { personStorage } from "./person-storage.js";
-import { api, store, uid } from "./store.js";
+import { api, notify, store, uid } from "./store.js";
 import { fingerprint } from "./text-hash.js";
 
 // ─── Request ids ────────────────────────────────────────────────────────
@@ -137,6 +137,26 @@ store.subscribe((state) => {
  */
 export const sendStatus = (id) => sends.get(id)?.[0];
 
+/** Whether the message sent to `id` as `requestId` is still on its way to the server: the person can cancel it. */
+export const sendGoing = (id, requestId) =>
+    sends
+        .get(id)
+        ?.some(
+            (send) =>
+                send.requestId === requestId &&
+                send.took === undefined &&
+                !send.stop.signal.aborted,
+        ) ?? false;
+
+/** Cancel the message sent to `id` as `requestId`, unless the server answered for it already (`submitMessage`). */
+export function cancelSend(id, requestId) {
+    for (const send of sends.get(id) ?? []) {
+        if (send.requestId === requestId && send.took === undefined) {
+            send.stop.abort();
+        }
+    }
+}
+
 /** Whether a try that failed with `error` goes again: the server did not answer, or it says to come back. */
 const again = (error) =>
     error?.status === undefined ||
@@ -144,29 +164,34 @@ const again = (error) =>
     error.status === 429 ||
     (error.status >= 500 && error.status !== 501);
 
-/** Wait `ms`, or less when the browser says the network is back. */
-const pause = (ms) =>
+/** Wait `ms`, or less when the browser says the network is back, or the person cancelled the send (`stop`). */
+const pause = (ms, stop) =>
     new Promise((resolve) => {
         const done = () => {
             clearTimeout(timer);
             removeEventListener("online", done);
+            stop.removeEventListener("abort", done);
             resolve();
         };
 
         const timer = setTimeout(done, ms);
 
         addEventListener("online", done);
+        stop.addEventListener("abort", done);
     });
 
 /**
  * One try: the server's answer, or an error. One that hears nothing for `sendLimits.answer` is given up, and so is an
  * answer that does not say which submission it is (a page from something between here and the server): the server may
- * have the message, and the next try finds out.
+ * have the message, and the next try finds out. `stop` (the person cancelled the send) ends it too.
  */
-async function once(id, body, left) {
+async function once(id, body, left, stop) {
     const quiet = new AbortController();
-    const timer = setTimeout(() => quiet.abort(), Math.max(1, Math.min(sendLimits.answer, left)));
+    const end = () => quiet.abort();
+    const timer = setTimeout(end, Math.max(1, Math.min(sendLimits.answer, left)));
     let answer;
+
+    stop.addEventListener("abort", end);
 
     try {
         answer = await api(`c/${id}/submit`, body, { signal: quiet.signal });
@@ -174,6 +199,7 @@ async function once(id, body, left) {
         throw quiet.signal.aborted ? new Error("the server did not answer") : error;
     } finally {
         clearTimeout(timer);
+        stop.removeEventListener("abort", end);
     }
 
     if (typeof answer?.submissionId !== "number") {
@@ -192,9 +218,14 @@ async function once(id, body, left) {
  * `body` under its request id, so the message goes once however many tries reach the server. A refusal (the server
  * said why) rejects at once. After `sendLimits.total` it rejects too: the box that sent it has its words still, and
  * sent again with the same request id they go once.
+ *
+ * Cancelled by the person (`cancelSend`) before the server answered, it resolves with undefined, and a notice says so.
+ * A try that reached the server stays there: the message may show all the same, and its words, sent again unchanged,
+ * are still that message.
  */
 export async function submitMessage(id, body) {
-    const send = { started: Date.now() };
+    const send = { started: Date.now(), requestId: body.requestId, stop: new AbortController() };
+    const stop = send.stop.signal;
 
     sends.set(id, [...(sends.get(id) ?? []), send]);
     store.set({});
@@ -202,11 +233,15 @@ export async function submitMessage(id, body) {
     const until = send.started + sendLimits.total;
     let answer;
 
-    for (let tries = 0; answer === undefined; tries++) {
+    for (let tries = 0; answer === undefined && !stop.aborted; tries++) {
         try {
-            answer = await once(id, body, until - Date.now());
+            answer = await once(id, body, until - Date.now(), stop);
         } catch (error) {
             const wait = sendLimits.waits[Math.min(tries, sendLimits.waits.length - 1)];
+
+            if (stop.aborted) {
+                break;
+            }
 
             if (!again(error)) {
                 drop(id, send);
@@ -224,8 +259,18 @@ export async function submitMessage(id, body) {
 
             send.error = error.message ?? String(error);
             store.set({});
-            await pause(wait);
+            await pause(wait, stop);
         }
+    }
+
+    if (answer === undefined) {
+        drop(id, send);
+        notify(
+            "info",
+            "Sending cancelled. If the server already has your message, it still shows.",
+        );
+
+        return undefined;
     }
 
     const took = {

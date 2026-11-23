@@ -4620,6 +4620,17 @@ pre.diff .del {
     pointer-events: none;
 }
 
+/* A message on its way: its spinner cancels it. */
+.send-button.cancel {
+    cursor: pointer;
+}
+
+@media (hover: hover) {
+    .send-button.cancel:hover {
+        color: var(--text);
+    }
+}
+
 .send-button.ready {
     background: var(--accent-fill);
     color: var(--accent-ink);

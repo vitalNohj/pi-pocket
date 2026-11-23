@@ -49,9 +49,11 @@ import {
 import { useDock } from "./dock.js";
 import { fromServer } from "./seen.js";
 import {
+    cancelSend,
     forgetRequest,
     keptRequest as keptRequestOf,
     requestFor,
+    sendGoing,
     submitMessage,
 } from "./outbox.js";
 import { defineItem, slotItems } from "./slots.js";
@@ -1312,6 +1314,9 @@ export function Composer() {
     // Something in the box: on a phone while Pi works, Send takes the mic's place (style.css).
     const filled = text.trim() !== "" || strips.length > 0 || files.length > 0;
     const uploading = files.some((file) => file.state === "uploading");
+    // A message still on its way to the server: its spinner cancels it, and the words stay in the box (`outbox.js`).
+    const cancellable =
+        sending && going.requestId !== undefined && sendGoing(conversationId, going.requestId);
     const canSend =
         store.state.me != null &&
         !sending &&
@@ -2484,13 +2489,23 @@ export function Composer() {
                             disabled=${sending}
                         />
                         <button
-                            class=${`send-button ${canSend ? "ready" : ""}`}
+                            class=${`send-button ${canSend ? "ready" : ""} ${cancellable ? "cancel" : ""}`}
                             data-part="send-button"
                             data-state=${canSend ? "ready" : undefined}
-                            aria-label="Send"
-                            title=${coarse ? "Send" : "Send (Enter)"}
-                            disabled=${!canSend}
-                            onClick=${send}
+                            aria-label=${cancellable ? "Cancel sending" : "Send"}
+                            title=${
+                                cancellable
+                                    ? "Cancel sending: your words stay in the box"
+                                    : coarse
+                                      ? "Send"
+                                      : "Send (Enter)"
+                            }
+                            disabled=${!canSend && !cancellable}
+                            onClick=${
+                                cancellable
+                                    ? () => cancelSend(conversationId, going.requestId)
+                                    : send
+                            }
                         >
                             ${
                                 sending
