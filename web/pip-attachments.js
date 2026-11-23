@@ -170,8 +170,10 @@ export function createPipDraft({ loadText, saveText, upload, onError }) {
                 }
 
                 // Only what went leaves: what was put after it meanwhile (Ask PiP, an insert) stays.
-                if (state.text.startsWith(token.text)) {
-                    changeText(state.text.slice(token.text.length).trimStart());
+                const went = token.text.trimEnd();
+
+                if (state.text.startsWith(went)) {
+                    changeText(state.text.slice(went.length).trimStart());
                 }
             }
 

@@ -971,7 +971,8 @@ test(
                 if (String(url).endsWith("/submit")) {
                     globalThis.submitted.push(JSON.parse(init.body).text);
 
-                    return Promise.resolve(new Response("{}", { headers: { "content-type": "application/json" } }));
+                    // An answer that says what the send made, as the server's does.
+                    return Promise.resolve(new Response(JSON.stringify({ submissionId: globalThis.submitted.length }), { headers: { "content-type": "application/json" } }));
                 }
 
                 return fetched(url, init);

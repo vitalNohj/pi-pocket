@@ -48,12 +48,16 @@ import {
 } from "./store.js";
 import { useDock } from "./dock.js";
 import { fromServer } from "./seen.js";
-import { sendEnded, sendStarted } from "./send-status.js";
+import {
+    forgetRequest,
+    keptRequest as keptRequestOf,
+    requestFor,
+    submitMessage,
+} from "./outbox.js";
 import { defineItem, slotItems } from "./slots.js";
 import { SubagentsBar } from "./subagents.js";
 import { TrustBar } from "./trust.js";
 import { prefs } from "./theme.js";
-import { fingerprint } from "./text-hash.js";
 import { says } from "./turns.js";
 import { MicButton, useDictation } from "./voice.js";
 import {
@@ -280,39 +284,8 @@ function keepBack(id, back) {
     store.set({});
 }
 
-/** The request id kept for conversation `id`, `{ what, requestId }`, or null. */
-function keptRequest(id) {
-    try {
-        const kept = JSON.parse(personStorage.get(requestKey(id)) ?? "null");
-
-        return typeof kept?.requestId === "string" ? kept : null;
-    } catch {
-        // A damaged value is no request id: a new one replaces it.
-        return null;
-    }
-}
-
-/**
- * The request id of `message` (what goes: its kind, words, and files) from conversation `id`.
- * It is kept with the draft in the person's storage until the send went (`endSend`), or the
- * person changes the words (`edit`). Sent again before, from a box shown again or after a
- * reload, it goes with the same id, and the server gives back its first send instead of a
- * second; a refusal stored nothing, so the same id goes as new.
- */
-function requestFor(id, message) {
-    const what = fingerprint(JSON.stringify(message));
-    const kept = keptRequest(id);
-
-    if (kept?.what === what) {
-        return kept.requestId;
-    }
-
-    const requestId = uid();
-
-    personStorage.set(requestKey(id), JSON.stringify({ what, requestId }));
-
-    return requestId;
-}
+/** The request id kept for conversation `id`'s box, `{ what, requestId }`, or null (`outbox.js`). */
+const keptRequest = (id) => keptRequestOf(requestKey(id));
 
 /**
  * Start a send of `record` from conversation `id`'s box, with the request id of `message` (`record.requestId`; none for
@@ -323,7 +296,7 @@ function beginSend(id, record, message) {
         return null;
     }
 
-    record.requestId = message === null ? undefined : requestFor(id, message);
+    record.requestId = message === null ? undefined : requestFor(requestKey(id), message);
     onTheWay.set(id, record);
     store.set({});
 
@@ -339,8 +312,8 @@ function endSend(id, record, went) {
     ended.add(record.requestId);
 
     // It went: its request id is done with.
-    if (went && keptRequest(id)?.requestId === record.requestId) {
-        personStorage.set(requestKey(id), null);
+    if (went) {
+        forgetRequest(requestKey(id), record.requestId);
     }
 
     if (went) {
@@ -1199,8 +1172,8 @@ export function Composer() {
 
         // Changed words are a new message, also when typed again the same: not one sent again
         // after a lost answer.
-        if (value !== text && keptRequest(conversationId)) {
-            personStorage.set(requestKey(conversationId), null);
+        if (value !== text) {
+            forgetRequest(requestKey(conversationId));
         }
 
         update(value, at);
@@ -1439,24 +1412,22 @@ export function Composer() {
             return;
         }
 
-        const status = sendStarted(conversationId);
         const ok = await attempt(() =>
-            actions.submit(
-                message,
+            submitMessage(conversationId, {
+                text: message,
                 attachments,
-                busy
+                mode: busy
                     ? other === true && sendMode !== "interrupt"
                         ? sendMode === "steer"
                             ? "followUp"
                             : "steer"
                         : sendMode
                     : "followUp",
-                inlineFiles && mentionsFiles,
-                record.requestId,
-            ),
+                requestId: record.requestId,
+                ...(inlineFiles && mentionsFiles ? { inlineFiles: true } : {}),
+            }),
         );
 
-        sendEnded(conversationId, status, ok?.submissionId);
         // Files pasted while it went stay for the next message.
         endSend(conversationId, record, Boolean(ok));
 

@@ -509,6 +509,22 @@ test("Sending… shows in the status line from Send until the message shows", re
             "Sending… where Thinking shows",
         );
         assert.equal(await inPage(`document.querySelector('${BOX}').value`), "show me going");
+        // Another message shows first, someone else's: it is not this one, so the line still says Sending….
+        await app.commands.submit(background, owner(app), {
+            text: "someone else's words",
+            requestId: crypto.randomUUID(),
+        });
+        await see(
+            `[...${STORE}.store.state.view.entries.values()].some((entry) => entry.kind === 'user' && entry.text === "someone else's words")`,
+            "the other message shows",
+        );
+        assert.equal(
+            await inPage(
+                `document.querySelector('.pane .live-line .live-state')?.textContent.trim()`,
+            ),
+            "Sending…",
+            "still on its way",
+        );
         await page.evaluate(`window.release()`);
     });
     await see(`document.querySelector('${BOX}').value === ''`, "the box empties once it went");
@@ -548,12 +564,33 @@ test("PiP sends a message again under its first request id after a lost answer",
             `document.querySelector('.pip-composer textarea').value === 'only once please' && !document.querySelector('.pip-composer textarea').readOnly`,
             "the words stay after the lost answer",
         );
+        // A reload keeps the words and their request id: sent again, they go once.
+        const first = await inPage<string>(`window.ids[0]`);
+
+        await page.navigate(`${base}/s/${background}`);
+        await see(`${STORE}.store.state.streamId && ${PIP}.pipAvailable()`, "connected again");
+        await page.evaluate(`${PIP}.openPip()`);
+        await floating("in the corner again");
+        await see(
+            `document.querySelector('.pip-composer textarea')?.value === 'only once please'`,
+            "the words came back",
+        );
+        await page.evaluate(`const real = window.fetch;
+            window.ids = [];
+            window.fetch = async (url, init) => {
+                if (String(url).endsWith('/submit')) {
+                    window.ids.push(JSON.parse(init.body).requestId);
+                }
+
+                return real(url, init);
+            };
+            window.unlose = () => { window.fetch = real; };`);
+        await page.evaluate(`document.querySelector('.pip-composer textarea').focus()`);
         await page.press("Enter");
         await see(`document.querySelector('.pip-composer textarea').value === ''`, "sent again");
         const ids = await inPage<string[]>(`window.ids`);
 
-        assert.equal(ids.length, 2);
-        assert.equal(ids[0], ids[1], "the same request id");
+        assert.deepEqual(ids, [first], "the same request id");
     } finally {
         await page.evaluate(`window.unlose?.()`);
     }

@@ -370,6 +370,8 @@ export class Room {
     #live: { from: LiveState | undefined; limit: string; projected: ClientLive } | undefined;
     /** Each waiting message's text for the queue, and the subagents it reports from: what it says does not change. */
     readonly #queued = new Map<number, { text: string; reports: string[] | undefined }>();
+    /** The submission each person's message was placed from, by its entry, as seen while this view is open. */
+    readonly #submissions = new Map<number, number>();
     authors: Record<string, string> = {};
     artifacts: Record<string, ArtifactMeta> = {};
     /** The last version number of each deleted artifact: cards that name one say it was deleted. */
@@ -724,10 +726,33 @@ export class Room {
                     false,
                     presentationOptions(this.#app.webs.presentations(), this.authors, id),
                 ) ?? null;
+
+            const submission = this.#submissions.get(id);
+
+            if (projected?.kind === "user" && submission !== undefined) {
+                projected = { ...projected, submission };
+            }
+
             this.#projected.set(id, projected);
         }
 
         return projected;
+    }
+
+    /**
+     * A message was placed as `entry` from `submission`: its row carries the submission's id, so the tab that sent it
+     * knows the row is its message (`web/outbox.js`). The commit and the view's watch come in either order.
+     */
+    submissionPlaced(entry: number, submission: number): void {
+        if (this.#submissions.get(entry) === submission) {
+            return;
+        }
+
+        this.#submissions.set(entry, submission);
+
+        if (this.#projected.has(entry)) {
+            this.#reprojectEntries(new Set([entry]));
+        }
     }
 
     /**
@@ -1441,5 +1466,6 @@ export class Room {
         this.#view = undefined;
         this.#projected.clear();
         this.#queued.clear();
+        this.#submissions.clear();
     }
 }

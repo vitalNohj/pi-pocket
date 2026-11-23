@@ -932,6 +932,33 @@ test("take turns: only the driver steers, others ask, the driver hands over", as
     }
 });
 
+test("a person's message row names the submission it came from, so the tab that sent it knows it", async () => {
+    const id = await newSession();
+    const tab = fakeTab(id, owner());
+
+    await app.attach(tab.client);
+
+    try {
+        const sent = await app.commands.submit(id, owner(), {
+            text: "which row is mine",
+            requestId: crypto.randomUUID(),
+        });
+
+        type Row = { kind?: string; text?: string; submission?: number };
+        const row = () =>
+            tab.events
+                .flatMap((each) =>
+                    each.event === "view" ? ((each.data.entries ?? []) as Row[]) : [],
+                )
+                .findLast((entry) => entry.kind === "user" && entry.text === "which row is mine");
+
+        await until(() => row()?.submission !== undefined, "the row to name its submission");
+        assert.equal(row()!.submission, Number(sent.submissionId));
+    } finally {
+        app.detach(tab.client);
+    }
+});
+
 test("a tab gets the queue when it changes, not with each update of a turn, and only the start of each message", async () => {
     const { BACKGROUND_CONTEXT } = await import("@earendil-works/chord/context");
     const id = await newSession();

@@ -22,7 +22,7 @@ import { markdownRevision } from "./markdown-ext.js";
 import { personStorage } from "./person-storage.js";
 import { quoteParts } from "./quote-text.js";
 import { fromServer } from "./seen.js";
-import { sendStatus } from "./send-status.js";
+import { sendStatus } from "./outbox.js";
 import { defineItem, slotItems, slotKey } from "./slots.js";
 import { Highlighted, InlineArtifact } from "./rich.js";
 import {
@@ -3352,7 +3352,7 @@ function LiveLine({ live, approvals, start, entries, conversationId, sending = f
     } else if ((live.compactions ?? []).length > 0) {
         state = "Compacting context";
     } else if (sending) {
-        // A message on its way (`send-status.js`): until it shows, this line says so, where Thinking will.
+        // A message on its way (`outbox.js`): until it shows, this line says so, where Thinking will.
         state = "Sending…";
     } else if (working || (partial.length > 0 && partial.at(-1).type !== "thinking")) {
         state = "Working";
@@ -4122,7 +4122,9 @@ export function Transcript() {
     const compacting = (view.live.compactions ?? []).length > 0;
     const conversation = view.conversation;
     const sending = sendStatus(conversation.id);
-    const started = busy ? runStart(conversation.id, entries, busy) : sending?.started;
+    // Called on every render: an idle one lets the run before go, so the next run's time starts fresh.
+    const run = runStart(conversation.id, entries, busy);
+    const started = busy ? run : sending?.started;
     // Only a session this person can see is in their list.
     const { sessions, sessionsLoaded } = store.state;
     const source =

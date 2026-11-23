@@ -55,6 +55,11 @@ export type ClientEntry =
           from?: string;
           files?: string[];
           at?: number;
+          /**
+           * The submission this message was placed from (`Room.submissionPlaced`), when the view saw it placed: a tab
+           * that sent it knows it by the id its submit got back.
+           */
+          submission?: number;
           /** Set while a module presents this input. Nothing here is stored. */
           presentation?: EntryPresentationView;
       }

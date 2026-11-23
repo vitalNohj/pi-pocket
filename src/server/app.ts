@@ -1265,6 +1265,16 @@ export class PocketApp {
             } else if (change.type === "submission") {
                 this.attribution.submissionCommitted(change.value);
 
+                // A message placed in the transcript: its row in an open view says which submission it is.
+                const placed = change.value;
+
+                if (placed.type === "input" && placed.entry !== undefined) {
+                    void this.#rooms.get(placed.conversationId)?.then(
+                        (room) => room.submissionPlaced(Number(placed.entry), Number(placed.id)),
+                        () => {},
+                    );
+                }
+
                 // A run that failed because its provider's sign-in could not be renewed marks that provider; one that
                 // was answered shows its provider works, and a mark it had (signed in again in Pi's terminal app, say)
                 // is asked again.

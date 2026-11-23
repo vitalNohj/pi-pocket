@@ -11,7 +11,7 @@ import { useDragToClose } from "./gestures.js";
 import { createPipDraft } from "./pip-attachments.js";
 import { personStorage } from "./person-storage.js";
 import { splitQuote, withQuote } from "./quote-text.js";
-import { sendEnded, sendStarted, sendStatus } from "./send-status.js";
+import { forgetRequest, requestFor, sendStatus, submitMessage } from "./outbox.js";
 import { usePipResize } from "./pip-window.js";
 import {
     api,
@@ -506,20 +506,8 @@ export async function askPipFrom(source, text, send) {
     return { ok: true, sent: await askPip(words) };
 }
 
-/**
- * The request id of the last message from PiP's box that did not surely go, and what it was: sent again unchanged
- * (after a lost answer, say), it goes with the same id, and the server gives back the first instead of a second.
- */
-let unsent = null;
-
-/** The request id for a message of PiP's box: the one before, if it is the same message sent again. */
-function requestFor(what) {
-    if (unsent?.what !== what) {
-        unsent = { what, requestId: uid() };
-    }
-
-    return unsent.requestId;
-}
+/** Where the request id of PiP's box's message waits for a retry, in the person's storage (`outbox.js`). */
+const PIP_REQUEST = "pipRequest";
 
 /** Send PiP a message; false when it did not go (a notice says why). PiP made just now is waited for. */
 async function send(id, text, busy, attachments = [], about = undefined, requestId = uid()) {
@@ -536,9 +524,8 @@ async function send(id, text, busy, attachments = [], about = undefined, request
         return false;
     }
 
-    const status = sendStarted(target);
     const sent = await attempt(() =>
-        api(`c/${target}/submit`, {
+        submitMessage(target, {
             text,
             ...(attachments.length > 0 ? { attachments } : {}),
             ...(about === undefined ? {} : { about }),
@@ -547,8 +534,6 @@ async function send(id, text, busy, attachments = [], about = undefined, request
             ...(busy ? { mode: "steer" } : {}),
         }),
     );
-
-    sendEnded(target, status, sent?.submissionId);
 
     return sent !== undefined;
 }
@@ -936,7 +921,14 @@ function Composer({ id, busy, board = false }) {
     }, []);
     useEffect(() => {
         if (draft) {
-            change(draft.text);
+            const current = composerDraft.state;
+
+            // Words on their way stay: what comes meanwhile goes after them, so a failed send loses neither.
+            change(
+                current.pending && current.text.trim() !== ""
+                    ? `${current.text.replace(/\s+$/, "")}\n\n${draft.text}`
+                    : draft.text,
+            );
             ref.current?.focus();
             // Used: opened again later, the box keeps what was typed since.
             store.set({ pipDraft: null });
@@ -996,22 +988,19 @@ function Composer({ id, busy, board = false }) {
         try {
             const text = quoted ? withQuote(quoted.text, message) : message;
             const attachments = token.files.map((file) => file.attachment);
-            const what = JSON.stringify([id, text, attachments.map((file) => file.path)]);
+            const about = quoted?.session === undefined ? undefined : { session: quoted.session };
+            // Kept with the draft across a reload: sent again unchanged, it goes once.
+            const requestId = compact
+                ? undefined
+                : requestFor(PIP_REQUEST, [id, text, attachments.map((file) => file.path), about]);
 
             // Compact never sends or removes the attachments waiting in the box.
             success = compact
                 ? (await compactPip(id, compact[1]?.trim())) !== undefined
-                : await send(
-                      id,
-                      text,
-                      busy,
-                      attachments,
-                      quoted?.session === undefined ? undefined : { session: quoted.session },
-                      requestFor(what),
-                  );
+                : await send(id, text, busy, attachments, about, requestId);
 
-            if (success && unsent?.what === what) {
-                unsent = null;
+            if (success && requestId !== undefined) {
+                forgetRequest(PIP_REQUEST, requestId);
             }
         } finally {
             composerDraft.finish(token, success);
@@ -1143,7 +1132,11 @@ function Composer({ id, busy, board = false }) {
                 aria-label="Message to PiP"
                 enterkeyhint="send"
                 readonly=${Boolean(pending)}
-                onInput=${(event) => change(event.currentTarget.value)}
+                onInput=${(event) => {
+                    // Changed words are a new message, also when typed again the same: not one sent again.
+                    forgetRequest(PIP_REQUEST);
+                    change(event.currentTarget.value);
+                }}
                 onPaste=${onPaste}
                 onKeyDown=${(event) => {
                     // A module's key (`pocket.composerKey`) comes first, as in the session's box.
