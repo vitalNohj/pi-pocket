@@ -42,11 +42,6 @@
             .dim {
                 opacity: 0.1;
             }
-            .cap {
-                padding: 6px 14px 0;
-                font-size: 12px;
-                color: var(--muted);
-            }
         </style>
     </head>
     <body>
@@ -56,20 +51,13 @@
             WT.guard(() => {
                 const { repos, sessions, esc, h, svg, home, ago, fmtDay, H } = WT;
                 document.getElementById("loading").remove();
-                document.body.append(
-                    WT.header({
-                        ver: "Version 5 · Orbit",
-                        title: "Main at the centre, sessions around the outside",
-                        desc: "The main copy is the sun. Worktrees sit on the inner ring, clockwise from 12 o'clock by when they split off main, so the newest are just left of the top. Sessions sit on the outer ring, grouped by kind. Each thread joins a session to a folder it touched: <b>thick and solid = changed files</b>, thin and faint = only read. Tap anything to isolate it.",
-                    }),
-                );
-                const repoBar = h(`<div class="bar"><span class="lbl">Repo</span></div>`);
-                const legend = h(
-                    `<div class="legend">${WT.legendSessions()}<span><span class="sw" style="background:#c9d1d9;height:3px"></span>changed files</span><span><span class="sw" style="background:#c9d1d955;height:1px"></span>read only</span><span><span class="ring" style="color:#f85149"></span>2+ writers</span></div>`,
-                );
-                const cap = h(`<div class="cap"></div>`);
+                const head = WT.toolbar({
+                    about: "The main copy is in the centre. Worktrees sit on the inner ring, sessions on the outer ring. Each thread joins a session to a folder it touched: thick when it changed files, faint when it only read. Tap anything to isolate it.",
+                    legend: `${WT.legendSessions()}<span><span class="sw" style="background:#c9d1d9;height:3px"></span>changed files</span><span><span class="sw" style="background:#c9d1d955;height:1px"></span>read only</span><span><span class="ring" style="color:#f85149"></span>2+ writers</span>`,
+                });
+                const cap = head.live;
                 const stage = h(`<div id="stage"></div>`);
-                document.body.append(repoBar, legend, cap, stage);
+                document.body.append(head.el, stage);
 
                 const activity = (r) => r.wts.reduce((n, w) => n + w.sessions.length, 0);
                 const ordered = [...repos]
@@ -82,20 +70,14 @@
                     render();
                 });
                 function chips() {
-                    repoBar.querySelectorAll(".chip").forEach((c) => c.remove());
-                    for (const r of ordered) {
-                        const c = h(
-                            `<button class="chip${r === repo ? " on" : ""}"><span class="dot" style="background:${r.color}"></span>${esc(r.label)} <small>${activity(r)}</small></button>`,
-                        );
-                        c.onclick = () => {
+                    head.ctl.replaceChildren(
+                        WT.repoPicker(ordered, repo, (r) => {
                             repo = r;
                             focus = null;
                             WT.closeSheet();
-                            chips();
                             render();
-                        };
-                        repoBar.appendChild(c);
-                    }
+                        }),
+                    );
                 }
                 const KORD = {
                     firstmate: 0,

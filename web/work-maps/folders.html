@@ -50,11 +50,6 @@
                 font-size: 11.5px;
                 white-space: nowrap;
             }
-            .zone > .zd {
-                padding: 0 12px 6px;
-                font-size: 11.5px;
-                color: var(--muted);
-            }
             .cells {
                 display: grid;
                 grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
@@ -166,20 +161,12 @@
             WT.guard(() => {
                 const { repos, wts, sessions, esc, h, home, ago } = WT;
                 document.getElementById("loading").remove();
-                document.body.append(
-                    WT.header({
-                        ver: "Version 4 · Folder map",
-                        title: "Where the worktrees actually live on disk",
-                        desc: "Grouped by where each folder sits on this machine, not by repo. The coloured edge is the repo; the dots at the bottom are the sessions that touched it (<b>filled = changed files</b>). This view is best for cleanup: faded tiles had no session in 14 days, and a yellow corner means uncommitted work.",
-                    }),
-                );
-                const viewBar = h(`<div class="bar"><span class="lbl">Show</span></div>`);
-                const sessBar = h(`<div class="bar"><span class="lbl">Session</span></div>`);
-                const legend = h(
-                    `<div class="legend"><span><span class="sw" style="background:#58a6ff;width:5px;height:14px"></span>repo colour</span><span><span class="dot" style="background:#d29922"></span>uncommitted</span><span><span class="ring" style="color:#f85149"></span>2+ sessions changed it</span><span style="opacity:.55">faded = idle 14 days</span></div>`,
-                );
+                const head = WT.toolbar({
+                    about: "Folders grouped by where they sit on this machine, not by repo. The coloured edge is the repo; the dots are the sessions that worked there, filled when they changed files. Good for cleanup: faded folders had no session in 14 days.",
+                    legend: `<span><span class="sw" style="background:#58a6ff;width:5px;height:14px"></span>repo</span><span><span class="dot" style="background:#d29922"></span>uncommitted</span><span><span class="ring" style="color:#f85149"></span>2+ sessions changed it</span><span style="opacity:.55">faded = idle 14 days</span>`,
+                });
                 const map = h(`<div id="map"></div>`);
-                document.body.append(viewBar, sessBar, legend, map);
+                document.body.append(head.el, map);
 
                 const ZONES = [
                     [
@@ -211,53 +198,26 @@
                     sel = null,
                     open = {};
                 WT.setOnSelect((x) => {
-                    if (x && x.s) {
-                        sel = x.s;
-                        sChips();
+                    const next = x ? x.s || sel : null;
+                    if (next !== sel) {
+                        sel = next;
                         render();
                     }
                 });
-                for (const [k, lbl] of [
-                    ["all", "Everything"],
-                    ["active", "Touched in 14 days"],
-                    ["cleanup", "Cleanup candidates"],
-                ]) {
-                    const c = h(`<button class="chip${k === mode ? " on" : ""}">${lbl}</button>`);
-                    c.onclick = () => {
-                        mode = k;
-                        viewBar
-                            .querySelectorAll(".chip")
-                            .forEach((x) => x.classList.toggle("on", x === c));
-                        render();
-                    };
-                    viewBar.appendChild(c);
-                }
-                function sChips() {
-                    sessBar.querySelectorAll(".chip").forEach((c) => c.remove());
-                    const all = h(`<button class="chip${sel ? "" : " on"}">All</button>`);
-                    all.onclick = () => {
-                        sel = null;
-                        WT.closeSheet();
-                        sChips();
-                        render();
-                    };
-                    sessBar.appendChild(all);
-                    for (const s of [...sessions].sort(
-                        (a, b) => b.wts.length - a.wts.length || b.w - a.w,
-                    )) {
-                        const c = h(
-                            `<button class="chip${s === sel ? " on" : ""}"><span class="dot" style="background:${s.color}"></span>${esc(s.label)} <small>${s.wts.length}</small></button>`,
-                        );
-                        c.onclick = () => {
-                            sel = sel === s ? null : s;
-                            if (sel) WT.showSession(sel);
-                            else WT.closeSheet();
-                            sChips();
+                head.ctl.appendChild(
+                    WT.segmented(
+                        [
+                            ["all", "All"],
+                            ["active", "Touched"],
+                            ["cleanup", "Cleanup"],
+                        ],
+                        mode,
+                        (k) => {
+                            mode = k;
                             render();
-                        };
-                        sessBar.appendChild(c);
-                    }
-                }
+                        },
+                    ),
+                );
                 const cleanup = (w) =>
                     !w.isMain && (!w.sessions.length || !w.exists || w.prunable) && !w.task;
                 function render() {
@@ -276,7 +236,7 @@
                         const touched = list.filter((w) => w.sessions.length).length,
                             dirty = list.filter((w) => w.dirty).length;
                         const z = h(
-                            `<section class="zone"><div class="zh"><b>${esc(title)}</b><small>${list.length} folder${list.length === 1 ? "" : "s"} · ${touched} touched${dirty ? ` · <span style="color:#e3b341">${dirty} uncommitted</span>` : ""}</small></div>${desc ? `<div class="zd">${esc(desc)}</div>` : ""}<div class="cells"></div></section>`,
+                            `<section class="zone"><div class="zh"${desc ? ` title="${esc(desc)}"` : ""}><b>${esc(title)}</b><small>${list.length} · ${touched} touched${dirty ? ` · <span style="color:#e3b341">${dirty} uncommitted</span>` : ""}</small></div><div class="cells"></div></section>`,
                         );
                         const cells = z.querySelector(".cells");
                         const LIMIT = open[k] ? 1e9 : mode === "all" ? 18 : 60;
@@ -315,7 +275,6 @@
                     if (!map.children.length)
                         map.appendChild(h(`<div class="loading">Nothing matches.</div>`));
                 }
-                sChips();
                 render();
             });
         </script>

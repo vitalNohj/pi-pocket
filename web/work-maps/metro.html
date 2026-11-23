@@ -50,11 +50,6 @@
                 text-transform: uppercase;
                 letter-spacing: 0.08em;
             }
-            .note {
-                padding: 8px 14px;
-                font-size: 12px;
-                color: var(--muted);
-            }
         </style>
     </head>
     <body>
@@ -64,48 +59,18 @@
             WT.guard(() => {
                 const { repos, sessions, esc, h, svg, home, ago } = WT;
                 document.getElementById("loading").remove();
-                document.body.append(
-                    WT.header({
-                        ver: "Version 2 · Metro map",
-                        title: "Every session is a train line",
-                        desc: "Main copies are the big interchange stations in the middle. Worktrees hang off them as stations on a spur. Each session is one coloured line that runs through every station it touched, so a line that crosses repos shows a session working in several at once. <b>A thick red station is a worktree two or more lines changed.</b>",
-                    }),
-                );
-                const kindBar = h(`<div class="bar"><span class="lbl">Lines</span></div>`);
-                const legend = h(
-                    `<div class="legend"><span><span class="dot" style="background:#3fb950;width:14px;height:14px"></span>main copy (interchange)</span><span><span class="ring" style="color:#c9d1d9"></span>worktree station</span><span><span class="ring" style="color:#f85149;border-width:3px"></span>2+ lines changed it</span><span><span class="sw" style="background:#58a6ff;height:4px"></span>session line</span></div>`,
-                );
-                const note = h(
-                    `<div class="note">Tap a line or a station. Drag sideways to see every repo.</div>`,
-                );
+                const head = WT.toolbar({
+                    about: "Each session is a coloured line through every folder it touched. Main copies are the big stations; worktrees hang below them. A line that crosses repos is one session working in several. Tap a line or a station; drag sideways when there are many repos.",
+                    legend: `<span><span class="dot" style="background:#3fb950;width:14px;height:14px"></span>main copy</span><span><span class="ring" style="color:#c9d1d9"></span>worktree</span><span><span class="ring" style="color:#f85149;border-width:3px"></span>2+ sessions changed it</span><span><span class="sw" style="background:#58a6ff;height:4px"></span>session</span>`,
+                });
                 const wrap = h(`<div id="wrap"></div>`);
-                document.body.append(kindBar, legend, note, wrap);
+                document.body.append(head.el, wrap);
 
-                let showKind = {
-                        firstmate: true,
-                        supervision: true,
-                        worker: true,
-                        chat: true,
-                        fork: true,
-                        linked: true,
-                    },
-                    sel = null;
+                let sel = null;
                 WT.setOnSelect((x) => {
                     sel = (x && x.s) || null;
                     render();
                 });
-                for (const [k, v] of Object.entries(WT.KIND)) {
-                    const n = sessions.filter((s) => s.kind === k).length;
-                    const c = h(
-                        `<button class="chip on">${esc(v.short)} <small>${n}</small></button>`,
-                    );
-                    c.onclick = () => {
-                        showKind[k] = !showKind[k];
-                        c.classList.toggle("on", showKind[k]);
-                        render();
-                    };
-                    kindBar.appendChild(c);
-                }
 
                 // Layout: one column per touched repo; main station at the top of each column, touched worktrees in a spur beneath.
                 const cols = repos
@@ -165,7 +130,7 @@
                             );
                     }
                     // session lines
-                    const visible = sessions.filter((s) => showKind[s.kind]);
+                    const visible = sessions;
                     const lineG = svg("g", {}, g);
                     // offset parallel lines through a shared station so they do not overlap
                     const slot = new Map();
@@ -251,7 +216,7 @@
                     }
                     // stations
                     for (const [w, p] of pos) {
-                        const live = w.sessions.filter((L) => showKind[L.s.kind]);
+                        const live = w.sessions;
                         const on = !sel || w.sessions.some((L) => L.s === sel);
                         const st = svg("g", { class: "st" + (on ? "" : " dim") }, g);
                         const clash = w.writers > 1;

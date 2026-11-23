@@ -587,11 +587,77 @@
     }
 
     // ---------- page chrome ----------
-    function header({ title, desc }) {
-        const totalTouched = wts.filter((w) => w.sessions.length).length;
+    /**
+     * One slim row of controls, with the how-to-read text and the key folded behind an info button.
+     * Returns the row, the box to put the controls in, and a line in the fold that a page can fill.
+     */
+    function toolbar({ about, legend }) {
+        const touched = wts.filter((w) => w.sessions.length).length;
+        const el = h(`<div class="head"><div class="tools"><div class="ctl"></div>
+  <button class="info" aria-expanded="false" aria-label="How to read this map" title="How to read this map">?</button></div>
+  <div class="about" hidden><p>${about}</p><div class="legend">${legend}</div><p class="live"></p>
+  <p class="stats">${sessions.length} session${sessions.length === 1 ? "" : "s"} · ${touched} of ${wts.length} folders touched · ${repos.length} repo${repos.length === 1 ? "" : "s"} · ${fmtDay(0)} – ${fmtDay(H)}</p></div></div>`);
+        const info = el.querySelector(".info"),
+            fold = el.querySelector(".about");
 
-        return h(`<header class="top"><h1>${esc(title)}</h1><p>${desc}</p>
-  <div class="stats"><span><b>${sessions.length}</b> sessions</span><span><b>${totalTouched}</b> of <b>${wts.length}</b> folders touched</span><span><b>${repos.length}</b> repos</span><span><b style="color:#ff9b93">${sharedWts.length}</b> folders with 2+ writers</span><span><b>${idleWts.length}</b> idle worktrees</span><span>last 14 days · ${fmtDay(0)} – ${fmtDay(H)}</span><span>as of ${new Date(D.generatedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span></div></header>`);
+        info.onclick = () => {
+            fold.hidden = !fold.hidden;
+            info.setAttribute("aria-expanded", String(!fold.hidden));
+            info.classList.toggle("on", !fold.hidden);
+            resize && resize();
+        };
+
+        return { el, ctl: el.querySelector(".ctl"), live: el.querySelector(".live") };
+    }
+
+    /** A small drop-down of the repos on the map; just the name when there is one. */
+    function repoPicker(list, current, onPick, count = () => "") {
+        if (list.length < 2) {
+            const only = list[0];
+
+            return h(
+                `<span class="pick-one">${only ? `<span class="dot" style="background:${only.color}"></span>${esc(only.label)}` : ""}</span>`,
+            );
+        }
+
+        const el = h(
+            `<label class="pick"><span class="dot" style="background:${current.color}"></span><select aria-label="Repository">${list
+                .map(
+                    (r, i) =>
+                        `<option value="${i}"${r === current ? " selected" : ""}>${esc(r.label)}${count(r) === "" ? "" : ` (${count(r)})`}</option>`,
+                )
+                .join("")}</select></label>`,
+        );
+        const select = el.querySelector("select");
+
+        select.onchange = () => {
+            const r = list[Number(select.value)];
+
+            el.querySelector(".dot").style.background = r.color;
+            onPick(r);
+        };
+
+        return el;
+    }
+
+    /** A row of choices where one is on. */
+    function segmented(choices, current, onPick) {
+        const el = h(`<div class="seg" role="group"></div>`);
+
+        for (const [value, label] of choices) {
+            const b = h(`<button aria-pressed="${value === current}">${esc(label)}</button>`);
+
+            b.onclick = () => {
+                el.querySelectorAll("button").forEach((x) =>
+                    x.setAttribute("aria-pressed", String(x === b)),
+                );
+                onPick(value);
+            };
+
+            el.appendChild(b);
+        }
+
+        return el;
     }
 
     function legendSessions() {
@@ -716,7 +782,9 @@
         onResize: (f) => {
             resize = f;
         },
-        header,
+        toolbar,
+        repoPicker,
+        segmented,
         legendSessions,
         guard,
         spark,

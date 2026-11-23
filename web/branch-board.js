@@ -545,29 +545,31 @@ function WorkMaps({ map, picked, setPicked, connected, setConnected, data, error
                 )}
             </div>
             <a
-                class="button small"
+                class="icon-button small"
                 href=${`/work-maps/${shown}.html`}
                 target="_blank"
                 rel="noopener"
                 title="Every session and folder, in a tab of its own"
+                aria-label="Open the whole map in a tab"
             >
-                Open tab
+                <${Icon} name="external" size=${14} />
             </a>
         </div>
         <div class="work-map-bar small">
-            <label class="check">
+            <label class="check" title="Also show the other sessions that worked in the same folders">
                 <input
                     type="checkbox"
                     checked=${connected}
                     onChange=${(event) => setConnected(event.currentTarget.checked)}
                 />
-                With connected sessions
+                Connected
             </label>
-            <span class="muted">
-                ${narrow ? `${count} ${count === 1 ? "session" : "sessions"} · ${folders} ${folders === 1 ? "folder" : "folders"}` : ""}
-            </span>
+            ${
+                narrow &&
+                html`<span class="muted">${count} ${count === 1 ? "session" : "sessions"} · ${folders} ${folders === 1 ? "folder" : "folders"}</span>`
+            }
             ${picked.size > 0 && html`<button class="link small" onClick=${() => setPicked(new Set())}>Clear</button>`}
-            ${asking && map && html`<span class="branch-board-asking"><${Spinner} hidden=${true} /> updating</span>`}
+            ${asking && map && html`<span class="branch-board-asking"><${Spinner} hidden=${true} /></span>`}
         </div>
         ${error && !map && html`<p class="muted branch-maps-note">${error}</p>`}
         ${!map && !error && html`<div class="branch-maps-note"><${Loader} label="Reading every session's work" /></div>`}

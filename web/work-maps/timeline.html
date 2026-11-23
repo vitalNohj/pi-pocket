@@ -60,63 +60,48 @@
             WT.guard(() => {
                 const { repos, esc, h, svg, home, ago, fmtDay, H } = WT;
                 document.getElementById("loading").remove();
-                document.body.append(
-                    WT.header({
-                        ver: "Version 3 · Timeline",
-                        title: "A git graph with the sessions drawn on it",
-                        desc: "Time runs left to right over the last 14 days; now is at the right edge. Main is the green line through the middle, with its landed commits as green ticks. Each worktree splits off main where its branch was made. The coloured bars on a lane are sessions working there: <b>solid = changing files</b>, faint = reading. Tap a session to line up everything it did at the same moment.",
-                    }),
-                );
-                const repoBar = h(`<div class="bar"><span class="lbl">Repo</span></div>`);
-                const zoomBar = h(`<div class="bar"><span class="lbl">Zoom</span></div>`);
-                const legend = h(
-                    `<div class="legend"><span><span class="sw" style="background:var(--main);height:5px"></span>main</span><span><span class="sw" style="background:#3fb950;width:3px;height:10px"></span>commit</span><span><span class="sw" style="background:#58a6ff;height:6px"></span>session changing files</span><span><span class="sw" style="background:#58a6ff66;height:6px"></span>session reading</span><span><span class="sw" style="background:#f85149;height:3px"></span>2+ sessions changed it</span><span>◀ split before the window</span></div>`,
-                );
+                const head = WT.toolbar({
+                    about: "Time runs left to right over the last 14 days, with now at the right. Main is the green line, with its commits as ticks. Each worktree splits off main where its branch was made. The bars on a lane are sessions working there. Tap one to line up everything it did at that moment.",
+                    legend: `<span><span class="sw" style="background:var(--main);height:5px"></span>main</span><span><span class="sw" style="background:#3fb950;width:3px;height:10px"></span>commit</span><span><span class="sw" style="background:#58a6ff;height:6px"></span>changing files</span><span><span class="sw" style="background:#58a6ff66;height:6px"></span>reading</span><span><span class="sw" style="background:#f85149;height:3px"></span>2+ sessions changed it</span><span>◀ split before the 14 days</span>`,
+                });
                 const wrap = h(`<div id="wrap"></div>`);
-                document.body.append(repoBar, zoomBar, legend, wrap);
+                document.body.append(head.el, wrap);
 
                 const activity = (r) => r.wts.reduce((n, w) => n + w.sessions.length, 0);
                 const ordered = [...repos].sort((a, b) => activity(b) - activity(a));
                 let repo = ordered[0],
+                    zoom = 4,
                     pxh = 4,
                     sel = null;
                 WT.setOnSelect((x) => {
-                    if (x && x.s) {
-                        sel = x.s;
+                    const next = x ? x.s || sel : null;
+                    if (next !== sel) {
+                        sel = next;
                         render(false);
                     }
                 });
                 function chips() {
-                    repoBar.querySelectorAll(".chip").forEach((c) => c.remove());
-                    for (const r of ordered) {
-                        const c = h(
-                            `<button class="chip${r === repo ? " on" : ""}"><span class="dot" style="background:${r.color}"></span>${esc(r.label)} <small>${r.touched}</small></button>`,
-                        );
-                        c.onclick = () => {
+                    head.ctl.replaceChildren(
+                        WT.repoPicker(ordered, repo, (r) => {
                             repo = r;
                             sel = null;
                             WT.closeSheet();
-                            chips();
                             render(true);
-                        };
-                        repoBar.appendChild(c);
-                    }
-                    zoomBar.querySelectorAll(".chip").forEach((c) => c.remove());
-                    for (const [lbl, v] of [
-                        ["14 days", 0],
-                        ["Wider", 4],
-                        ["Hours", 12],
-                    ]) {
-                        const c = h(
-                            `<button class="chip${(v || Math.max(2, (wrap.clientWidth - 20) / H)) === pxh || (v === 0 && pxh < 3) ? " on" : ""}">${lbl}</button>`,
-                        );
-                        c.onclick = () => {
-                            pxh = v || Math.max(1, (wrap.clientWidth - 20) / H);
-                            chips();
-                            render(true);
-                        };
-                        zoomBar.appendChild(c);
-                    }
+                        }),
+                        WT.segmented(
+                            [
+                                [0, "14 days"],
+                                [4, "Days"],
+                                [12, "Hours"],
+                            ],
+                            zoom,
+                            (v) => {
+                                zoom = v;
+                                pxh = v || Math.max(1, (wrap.clientWidth - 20) / H);
+                                render(true);
+                            },
+                        ),
+                    );
                 }
 
                 function render(scroll) {
@@ -351,8 +336,6 @@
                     else wrap.scrollLeft = keep;
                     stick();
                 }
-                pxh = Math.max(1, (wrap.clientWidth || 360) - 20) / H;
-                pxh = 4;
                 chips();
                 render(true);
             });

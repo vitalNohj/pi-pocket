@@ -113,21 +113,12 @@
             WT.guard(() => {
                 const { repos, esc, h, svg, home, ago, fmtDay, sById } = WT;
                 document.getElementById("loading").remove();
-                document.body.append(
-                    WT.header({
-                        ver: "Version 1 · Trunk",
-                        title: "Main down the middle, worktrees as branches",
-                        desc: "Each repo's main copy is the trunk. Its worktrees branch off left and right, oldest split at the top. The circles on a branch are the sessions that touched it: <b>filled = changed files</b>, outlined = only read. Tap a session below to trace every branch it touched.",
-                    }),
-                );
-                const repoBar = h(`<div class="bar"><span class="lbl">Repo</span></div>`);
-                const optBar = h(`<div class="bar"><span class="lbl">Show</span></div>`);
-                const sessBar = h(`<div class="bar"><span class="lbl">Trace</span></div>`);
-                const legend = h(
-                    `<div class="legend"><span><span class="sw" style="background:var(--main);height:5px"></span>main (trunk)</span><span><span class="dot" style="background:#58a6ff"></span>session changed files</span><span><span class="ring" style="color:#58a6ff"></span>session only read</span><span><span class="sw" style="background:#f85149"></span>2+ sessions changed it</span><span><span class="dot" style="background:#d29922"></span>uncommitted changes</span><span><span class="sw" style="background:#6e7681"></span>no session in 14 days</span></div>`,
-                );
+                const head = WT.toolbar({
+                    about: "The repo's main copy is the trunk. Its worktrees branch off left and right, oldest at the top. The circles on a branch are the sessions that worked there. Tap a circle to trace every branch that session touched.",
+                    legend: `<span><span class="sw" style="background:var(--main);height:5px"></span>main</span><span><span class="dot" style="background:#58a6ff"></span>changed files</span><span><span class="ring" style="color:#58a6ff"></span>only read</span><span><span class="sw" style="background:#f85149"></span>2+ sessions changed it</span><span><span class="dot" style="background:#d29922"></span>uncommitted</span><span><span class="sw" style="background:#6e7681"></span>no session in 14 days</span>`,
+                });
                 const tree = h(`<div id="tree"></div>`);
-                document.body.append(repoBar, optBar, sessBar, legend, tree);
+                document.body.append(head.el, tree);
 
                 const activity = (r) => r.wts.reduce((n, w) => n + w.sessions.length, 0);
                 const ordered = [...repos].sort((a, b) => activity(b) - activity(a));
@@ -135,61 +126,33 @@
                     showIdle = false,
                     sel = null;
                 WT.setOnSelect((x) => {
-                    if (x && x.s && x.s !== sel) {
-                        sel = x.s;
+                    const next = x ? x.s || sel : null;
+                    if (next !== sel) {
+                        sel = next;
                         render();
                     }
                 });
 
                 function chips() {
-                    repoBar.querySelectorAll(".chip").forEach((c) => c.remove());
-                    for (const r of ordered) {
-                        const c = h(
-                            `<button class="chip${r === repo ? " on" : ""}"><span class="dot" style="background:${r.color}"></span>${esc(r.label)} <small>${r.touched}/${r.wts.length}</small></button>`,
-                        );
-                        c.onclick = () => {
+                    head.ctl.replaceChildren(
+                        WT.repoPicker(ordered, repo, (r) => {
                             repo = r;
                             sel = null;
                             WT.closeSheet();
                             chips();
                             render();
-                        };
-                        repoBar.appendChild(c);
-                    }
-                    optBar.querySelectorAll(".chip").forEach((c) => c.remove());
-                    const idle = repo.wts.filter((w) => !w.isMain && !w.sessions.length).length;
-                    const o = h(
-                        `<button class="chip${showIdle ? " on" : ""}">Idle worktrees too <small>${idle}</small></button>`,
+                        }),
                     );
-                    o.onclick = () => {
-                        showIdle = !showIdle;
-                        chips();
-                        render();
-                    };
-                    optBar.appendChild(o);
-                }
-                function sessionChips(list) {
-                    sessBar.querySelectorAll(".chip,.none").forEach((c) => c.remove());
-                    if (!list.length) {
-                        sessBar.appendChild(
-                            h(
-                                `<span class="none" style="color:var(--faint);font-size:12px">No session touched this repo in 14 days.</span>`,
-                            ),
+                    const idle = repo.wts.filter((w) => !w.isMain && !w.sessions.length).length;
+                    if (idle) {
+                        const o = h(
+                            `<label class="toggle"><input type="checkbox"${showIdle ? " checked" : ""}> Idle worktrees (${idle})</label>`,
                         );
-                        return;
-                    }
-                    for (const s of list) {
-                        const n = s.wts.filter((L) => L.w.repo === repo).length;
-                        const c = h(
-                            `<button class="chip${s === sel ? " on" : ""}"><span class="dot" style="background:${s.color}"></span>${esc(s.label)} <small>${n}</small></button>`,
-                        );
-                        c.onclick = () => {
-                            sel = sel === s ? null : s;
-                            if (sel) WT.showSession(sel);
-                            else WT.closeSheet();
+                        o.querySelector("input").onchange = (e) => {
+                            showIdle = e.target.checked;
                             render();
                         };
-                        sessBar.appendChild(c);
+                        head.ctl.appendChild(o);
                     }
                 }
 
@@ -205,13 +168,7 @@
                         );
                     const inRepo = new Set();
                     for (const w of repo.wts) for (const L of w.sessions) inRepo.add(L.s);
-                    const sl = [...inRepo].sort(
-                        (a, b) =>
-                            b.wts.filter((L) => L.w.repo === repo).reduce((n, L) => n + L.n, 0) -
-                            a.wts.filter((L) => L.w.repo === repo).reduce((n, L) => n + L.n, 0),
-                    );
                     if (sel && !inRepo.has(sel)) sel = null;
-                    sessionChips(sl);
                     tree.innerHTML = "";
 
                     // crown: the main copy
