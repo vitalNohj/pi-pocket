@@ -129,12 +129,18 @@ export default function createVoiceCallProto(_host: Host, web: Web) {
     // Streams one talker reply. The words go to the asking person's tabs as `delta` events, a few at a time; the
     // route answers with the whole text when it is done, so the page can add any words whose event came late.
     web.route("POST", "talk", async ({ body, user, signal }) => {
-        const { id, model, messages, max_tokens } = body as {
+        const handlerAt = Date.now();
+        const { id, model, messages, max_tokens, thinking, sentAt } = body as {
             id?: unknown;
             model?: unknown;
             messages?: unknown;
             max_tokens?: unknown;
+            thinking?: unknown;
+            sentAt?: unknown;
         };
+        const effort = typeof thinking === "string" && ["none", "minimal", "low", "medium", "high"].includes(thinking)
+            ? thinking
+            : undefined;
 
         if (typeof id !== "string" || typeof model !== "string" || !Array.isArray(messages)) {
             throw web.error(400, "id, model, and messages are needed");
@@ -155,6 +161,7 @@ export default function createVoiceCallProto(_host: Host, web: Web) {
                 messages: system ? [system, ...history] : history,
                 stream: true,
                 max_tokens: typeof max_tokens === "number" ? Math.min(max_tokens, 1000) : 300,
+                ...(effort === undefined ? {} : { reasoning_effort: effort }),
             }),
         });
 
@@ -219,7 +226,16 @@ export default function createVoiceCallProto(_host: Host, web: Web) {
         flush();
 
         // Where the time went on the server: reading the provider, the provider's answer, its first words, the end.
-        const server = { provider: tProvider - t0, headers: tHeaders - t0, firstDelta: tFirst ? tFirst - t0 : null, done: Date.now() - t0 };
+        // `reached`: from the page's send to this handler, by the two clocks (so only roughly): time in the browser,
+        // the network, the proxy, and Pi Pocket's own checks before the handler runs.
+        const server = {
+            reached: typeof sentAt === "number" ? handlerAt - sentAt : null,
+            provider: tProvider - t0,
+            headers: tHeaders - t0,
+            firstDelta: tFirst ? tFirst - t0 : null,
+            done: Date.now() - t0,
+            effort: effort ?? "default",
+        };
 
         return { text, server };
     });

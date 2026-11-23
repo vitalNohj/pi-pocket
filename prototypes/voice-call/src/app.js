@@ -333,7 +333,7 @@ export function mount(root, io) {
         try {
             const sentMessages = [{ role: "system", content: SYSTEM }, ...state.history.slice(-settings.historyTurns)];
             const talked = await io.talk(
-                { model, max_tokens: settings.maxTokens, messages: sentMessages },
+                { model, max_tokens: settings.maxTokens, messages: sentMessages, thinking: settings.talkerThinking },
                 ac.signal,
                 (delta) => {
                     if (!delta || gen !== state.gen) return;

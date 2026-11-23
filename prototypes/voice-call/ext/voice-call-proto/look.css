@@ -422,3 +422,17 @@
     :is(.vcp-call, .vcp-settings) :is(button, [role="switch"] span) { transition: none; }
     :is(.overlay, .sheet):has(.vcp-settings) { animation: none; }
 }
+
+/* Where speech runs: one radio row per place (browser, server, each runner, cloud). */
+.vcp-settings .vcp-where-list { display: grid; }
+.vcp-settings .vcp-where-row { position: relative; display: flex; align-items: center; gap: 12px; min-height: 56px; padding: 8px 16px 8px 46px; cursor: pointer; }
+/* The radio covers the whole row, so the row is its tap target; a drawn circle shows its state. */
+.vcp-settings .vcp-where-row::before { content: ""; position: absolute; left: 16px; top: 50%; width: 18px; height: 18px; margin-top: -9px; border-radius: 50%; border: 2px solid var(--muted); box-sizing: border-box; }
+.vcp-settings .vcp-where-row:has(input:checked)::before { border-color: var(--accent); box-shadow: inset 0 0 0 3px var(--card), inset 0 0 0 9px var(--accent); }
+.vcp-settings .vcp-where-row:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: -2px; }
+.vcp-settings .vcp-where-row + .vcp-where-row { border-top: 1px solid var(--line); }
+.vcp-settings .vcp-where-row:hover:not(.disabled) { background: var(--vcp-raised, var(--card)); }
+.vcp-settings .vcp-where-row.disabled { cursor: not-allowed; }
+.vcp-settings .vcp-where-row.disabled .vcp-row-text { opacity: .55; }
+.vcp-settings .vcp-where-row input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: inherit; }
+.vcp-settings .vcp-where-hint { padding: 8px 16px 12px; border-top: 1px solid var(--line); }

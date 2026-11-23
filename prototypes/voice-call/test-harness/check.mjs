@@ -51,8 +51,10 @@ async function viewChecks(page, size) {
     await dialog.waitFor();
     await dialog.getByLabel("Talker model", { exact: true }).locator("option").nth(2).waitFor({ state: "attached" });
     assert.equal(await dialog.getByRole("button", { name: "Play sample" }).isDisabled(), true);
-    assert.equal(await dialog.getByRole("radio", { name: "This browser" }).isChecked(), true);
-    for (const name of ["Auto", "Monolith", "Cloud"]) assert.equal(await dialog.getByRole("radio", { name }).isDisabled(), true);
+    const where = (name) => dialog.getByRole("radiogroup", { name: "Where speech runs" }).getByRole("radio", { name: new RegExp(`^${name}\\b`) });
+    assert.equal(await where("This browser").isChecked(), true);
+    await where("Monolith").waitFor();
+    for (const name of ["Auto", "Pi Pocket server", "Macbook", "Monolith", "Cloud"]) assert.equal(await where(name).isDisabled(), true);
     await fit(page);
     await shot("settings");
 

@@ -32,23 +32,28 @@ export default function setup(pocket) {
     async function talk(payload, signal, onDelta) {
         const id = `${Date.now()}-${++n}`;
         let got = "";
+        let firstEvent = null;
+        const t0 = performance.now();
         const stop = pocket.on("delta", (event) => {
             if (event?.id === id && !signal.aborted) {
+                firstEvent ??= Math.round(performance.now() - t0);
                 got += event.text;
                 onDelta(event.text);
             }
         });
 
         try {
-            const t0 = performance.now();
-            const { text, server } = await pocket.api("talk", { ...payload, id }, { signal });
+            const { text, server } = await pocket.api("talk", { ...payload, id, sentAt: Date.now() }, { signal });
+            const answered = Math.round(performance.now() - t0);
 
             // Words whose event was dropped or late.
             if (!signal.aborted && text.length > got.length && text.startsWith(got)) {
                 onDelta(text.slice(got.length));
             }
 
-            return { server, roundTrip: Math.round(performance.now() - t0), gotByEvent: got.length, total: text.length };
+            // firstEvent: when the first words reached this page through the app's event stream (null: none did, and
+            // the words came only with the route's answer at `answered`).
+            return { server, roundTrip: answered, answered, firstEvent, gotByEvent: got.length, total: text.length };
         } finally {
             stop();
         }

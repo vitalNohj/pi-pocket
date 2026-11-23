@@ -53,6 +53,8 @@ var DEFAULTS = Object.freeze({
   speed: 1,
   firstCut: "comma",
   talkerModel: "claude-haiku-5-5",
+  // "none" measured 0.8 s to the first word on Haiku 5.5 through codex-lb, against 1.8 s at its default.
+  talkerThinking: "none",
   maxTokens: 300,
   historyTurns: 20,
   bargeIn: true,
@@ -71,6 +73,7 @@ var DEVICES = { webgpu: "WebGPU", wasm: "WASM" };
 var CUTS = { comma: "At a comma after 24 characters", sentence: "At the end of a sentence" };
 var NUDGES = { 0: "Off", 8: "8 s", 15: "15 s", 30: "30 s" };
 var TOKEN_LIMITS = [150, 300, 600];
+var THINKING = { none: "Off (fastest)", minimal: "Minimal", low: "Low", medium: "Medium", default: "Model's default" };
 var HISTORY_LIMITS = [20, 40];
 var VOICES = [
   "af_heart",
@@ -119,7 +122,8 @@ var CHOICES = {
   firstCut: Object.keys(CUTS),
   nudge: Object.keys(NUDGES).map(Number),
   maxTokens: TOKEN_LIMITS,
-  historyTurns: HISTORY_LIMITS
+  historyTurns: HISTORY_LIMITS,
+  talkerThinking: Object.keys(THINKING)
 };
 function mergePrefs(saved) {
   const settings = { ...DEFAULTS };
@@ -308,23 +312,49 @@ function createSettingsSheet(pocket, prefs) {
             </label>`)}
         </div>`;
   const unavailableButton = (label) => html`<button type="button" class="button" disabled>${label}</button>`;
-  function hosts() {
+  const OS = { windows: "Windows", macos: "macOS", linux: "Linux" };
+  const GPU_PATH = { windows: "DirectML", macos: "CoreML", linux: "CUDA" };
+  const runnerSub = (runner) => [
+    "Runner",
+    OS[runner.os] ?? runner.os,
+    GPU_PATH[runner.os],
+    runner.online ? runner.away ? "away" : "online" : "offline"
+  ].filter(Boolean).join(" \xB7 ");
+  const runnerDot = (runner) => runner.online && !runner.away ? "" : "off";
+  let runnerList = [];
+  let runnersLoaded = null;
+  function loadRunners(update) {
+    runnersLoaded ??= fetch("/api/runners", { credentials: "same-origin" }).then((res) => res.ok ? res.json() : []).then((list) => runnerList = Array.isArray(list) ? list : []).catch(() => runnerList = []);
+    runnersLoaded.then(() => update?.(runnerList));
+  }
+  const where = (runners) => html`<div class="vcp-where-list" role="radiogroup" aria-label="Where speech runs">
+        ${[
+    { id: "auto", title: "Auto", sub: "The best one online, then this browser", disabled: true },
+    { id: "browser", title: "This browser", sub: "On this device: works everywhere, slower on a phone" },
+    { id: "server", title: "Pi Pocket server", sub: "opti-nohj \xB7 no GPU", disabled: true, dot: "off" },
+    ...runners.map((r) => ({ id: `runner:${r.id}`, title: r.name, sub: runnerSub(r), disabled: true, dot: runnerDot(r) })),
+    { id: "cloud", title: "Cloud", sub: "Needs an API key", disabled: true, dot: "off" }
+  ].map((o) => html`<label key=${o.id} class=${`vcp-where-row${o.disabled ? " disabled" : ""}`}>
+            <input type="radio" name="vcp-where" value=${o.id} checked=${o.id === "browser"} disabled=${o.disabled} />
+            ${o.dot !== void 0 && html`<span class=${`vcp-dot ${o.dot}`} aria-hidden="true"></span>`}
+            ${rowText(o.title, o.sub)}
+        </label>`)}
+    </div>`;
+  function hosts(runners) {
     const hostSwitch = (host, on = false) => switchFor(`${host} serves calls`, on, void 0, true);
     return [
       note("Coming with the speech host."),
       html`<p>The machines that can run speech for calls. ${badge("Owner", "owner")}</p>`,
       card(
-        row("This browser", "Local speech engines", badge("Always"), "off"),
-        row("Monolith", "Runner \xB7 Windows \xB7 DirectML", hostSwitch("Monolith", true), "off"),
-        row("Macbook", "Runner \xB7 macOS \xB7 CoreML", hostSwitch("Macbook"), "off"),
-        row("This server (opti-nohj)", "No GPU \xB7 6 cores", hostSwitch("This server"), "off")
+        row("This browser", "Local speech engines", badge("Always"), ""),
+        row("Pi Pocket server", "opti-nohj \xB7 no GPU \xB7 6 cores", hostSwitch("Pi Pocket server"), "off"),
+        ...runners.map((r) => row(r.name, runnerSub(r), hostSwitch(r.name), runnerDot(r)))
       ),
       heading("Default host for Auto"),
       card(stack(
-        pick("Default host", "monolith", [
-          ["monolith", "Monolith, then this browser"],
+        pick("Default host", "browser", [
           ["browser", "This browser only"],
-          ["macbook", "Macbook, then this browser"]
+          ...runners.map((r) => [`runner:${r.id}`, `${r.name}, then this browser`])
         ], void 0, true),
         field("Calls at the same time on one host", range("Calls at the same time", 4, [1, 8, 1], void 0, String, true))
       ))
@@ -371,6 +401,8 @@ function createSettingsSheet(pocket, prefs) {
     const [data, setData] = useState(prefs.get);
     const [advanced, setAdvanced] = useState(false);
     const [tab, setTab] = useState("parts");
+    const [runners, setRunners] = useState(runnerList);
+    useEffect(() => loadRunners(setRunners), []);
     const body = useRef(null);
     const back = useRef(null);
     const next = useRef(null);
@@ -449,15 +481,8 @@ function createSettingsSheet(pocket, prefs) {
         ),
         heading("Where speech runs"),
         card(
-          stack(
-            segments("Where speech runs", "vcp-where", [
-              ["auto", "Auto", true],
-              ["browser", "This browser"],
-              ["monolith", "Monolith", true],
-              ["cloud", "Cloud", true]
-            ], "browser"),
-            html`<div class="vcp-hint">Needs the speech host: coming</div>`
-          ),
+          where(runners),
+          html`<div class="vcp-hint vcp-where-hint">Only this browser works now. The server and runners need the speech host: coming.</div>`,
           row(
             "Use this computer's engines",
             html`Run speech on this computer, before any other host.
@@ -478,6 +503,11 @@ function createSettingsSheet(pocket, prefs) {
         card(
           row("Talker", "The fast model that answers you. The session keeps its own model.", model),
           modelError,
+          row(
+            "Talker thinking",
+            "Off is fastest: the talker answers at once, the session does the hard work.",
+            select("talkerThinking", "Talker thinking", Object.entries(THINKING))
+          ),
           stack(
             html`<div class="vcp-title">When you pause</div>`,
             segments("When you pause", "vcp-pause", PAUSES, s.fallbackMs, (n) => set("fallbackMs", n)),
@@ -545,6 +575,7 @@ function createSettingsSheet(pocket, prefs) {
         card(stack(
           field("Model", model),
           modelError,
+          field("Thinking", select("talkerThinking", "Talker thinking", Object.entries(THINKING))),
           grid(
             field("Longest answer", select("maxTokens", "Longest answer", TOKEN_LIMITS.map((n) => [n, `${n} tokens`]))),
             field("Turns of history it reads", select("historyTurns", "Turns of history it reads", HISTORY_LIMITS.map((n) => [n, `Last ${n}`])))
@@ -593,7 +624,7 @@ function createSettingsSheet(pocket, prefs) {
             <div class="vcp-sheet-body" id=${advanced ? "vcp-tab-content" : void 0} ref=${body}
                 role=${advanced ? "tabpanel" : void 0} aria-labelledby=${advanced ? `vcp-tab-${tab}` : void 0}>
                 ${prefsError && html`<p class="vcp-inline-error" role="status">${prefsError}</p>`}
-                ${advanced ? { parts, hosts, models, keys, timings }[tab]() : main()}
+                ${advanced ? { parts, hosts: () => hosts(runners), models, keys, timings }[tab]() : main()}
             </div>
             ${advanced && html`<footer class="vcp-sheet-foot">
                 <span>Changes apply to your next call</span>
@@ -916,7 +947,7 @@ function mount(root, io) {
     try {
       const sentMessages = [{ role: "system", content: SYSTEM }, ...state.history.slice(-settings.historyTurns)];
       const talked = await io.talk(
-        { model, max_tokens: settings.maxTokens, messages: sentMessages },
+        { model, max_tokens: settings.maxTokens, messages: sentMessages, thinking: settings.talkerThinking },
         ac.signal,
         (delta) => {
           if (!delta || gen !== state.gen) return;

@@ -1,6 +1,6 @@
 // PROTOTYPE: content of Pi Pocket's Voice calls sheet. The app supplies the dialog and the switches.
 import {
-    CUTS, DEVICES, FRAME_MS, HISTORY_LIMITS, NUDGES, RANGES, SAMPLE_TEXT, STT, TOKEN_LIMITS, VOICES,
+    CUTS, DEVICES, FRAME_MS, HISTORY_LIMITS, NUDGES, RANGES, SAMPLE_TEXT, STT, THINKING, TOKEN_LIMITS, VOICES,
     resolveTalker, talkerLabel, voiceLabel,
 } from "./prefs.js";
 
@@ -69,22 +69,53 @@ export function createSettingsSheet(pocket, prefs) {
         </div>`;
     const unavailableButton = (label) => html`<button type="button" class="button" disabled>${label}</button>`;
 
-    function hosts() {
+    // The machines speech can run on: this browser, the Pi Pocket server, and each runner linked to it.
+    const OS = { windows: "Windows", macos: "macOS", linux: "Linux" };
+    const GPU_PATH = { windows: "DirectML", macos: "CoreML", linux: "CUDA" };
+    const runnerSub = (runner) => [
+        "Runner", OS[runner.os] ?? runner.os, GPU_PATH[runner.os],
+        runner.online ? (runner.away ? "away" : "online") : "offline",
+    ].filter(Boolean).join(" · ");
+    const runnerDot = (runner) => (runner.online && !runner.away ? "" : "off");
+    let runnerList = [];
+    let runnersLoaded = null;
+    function loadRunners(update) {
+        runnersLoaded ??= fetch("/api/runners", { credentials: "same-origin" })
+            .then((res) => (res.ok ? res.json() : []))
+            .then((list) => (runnerList = Array.isArray(list) ? list : []))
+            .catch(() => (runnerList = []));
+        runnersLoaded.then(() => update?.(runnerList));
+    }
+    /** A list of radio rows, one per place speech can run; only the browser works until the speech host exists. */
+    const where = (runners) => html`<div class="vcp-where-list" role="radiogroup" aria-label="Where speech runs">
+        ${[
+            { id: "auto", title: "Auto", sub: "The best one online, then this browser", disabled: true },
+            { id: "browser", title: "This browser", sub: "On this device: works everywhere, slower on a phone" },
+            { id: "server", title: "Pi Pocket server", sub: "opti-nohj · no GPU", disabled: true, dot: "off" },
+            ...runners.map((r) => ({ id: `runner:${r.id}`, title: r.name, sub: runnerSub(r), disabled: true, dot: runnerDot(r) })),
+            { id: "cloud", title: "Cloud", sub: "Needs an API key", disabled: true, dot: "off" },
+        ].map((o) => html`<label key=${o.id} class=${`vcp-where-row${o.disabled ? " disabled" : ""}`}>
+            <input type="radio" name="vcp-where" value=${o.id} checked=${o.id === "browser"} disabled=${o.disabled} />
+            ${o.dot !== undefined && html`<span class=${`vcp-dot ${o.dot}`} aria-hidden="true"></span>`}
+            ${rowText(o.title, o.sub)}
+        </label>`)}
+    </div>`;
+
+    function hosts(runners) {
         const hostSwitch = (host, on = false) => switchFor(`${host} serves calls`, on, undefined, true);
         return [
             note("Coming with the speech host."),
             html`<p>The machines that can run speech for calls. ${badge("Owner", "owner")}</p>`,
             card(
-                row("This browser", "Local speech engines", badge("Always"), "off"),
-                row("Monolith", "Runner · Windows · DirectML", hostSwitch("Monolith", true), "off"),
-                row("Macbook", "Runner · macOS · CoreML", hostSwitch("Macbook"), "off"),
-                row("This server (opti-nohj)", "No GPU · 6 cores", hostSwitch("This server"), "off"),
+                row("This browser", "Local speech engines", badge("Always"), ""),
+                row("Pi Pocket server", "opti-nohj · no GPU · 6 cores", hostSwitch("Pi Pocket server"), "off"),
+                ...runners.map((r) => row(r.name, runnerSub(r), hostSwitch(r.name), runnerDot(r))),
             ),
             heading("Default host for Auto"),
             card(stack(
-                pick("Default host", "monolith", [
-                    ["monolith", "Monolith, then this browser"], ["browser", "This browser only"],
-                    ["macbook", "Macbook, then this browser"],
+                pick("Default host", "browser", [
+                    ["browser", "This browser only"],
+                    ...runners.map((r) => [`runner:${r.id}`, `${r.name}, then this browser`]),
                 ], undefined, true),
                 field("Calls at the same time on one host", range("Calls at the same time", 4, [1, 8, 1], undefined, String, true)),
             )),
@@ -129,6 +160,8 @@ export function createSettingsSheet(pocket, prefs) {
         const [data, setData] = useState(prefs.get);
         const [advanced, setAdvanced] = useState(false);
         const [tab, setTab] = useState("parts");
+        const [runners, setRunners] = useState(runnerList);
+        useEffect(() => loadRunners(setRunners), []);
         const body = useRef(null);
         const back = useRef(null);
         const next = useRef(null);
@@ -203,13 +236,8 @@ export function createSettingsSheet(pocket, prefs) {
                 ),
                 heading("Where speech runs"),
                 card(
-                    stack(
-                        segments("Where speech runs", "vcp-where", [
-                            ["auto", "Auto", true], ["browser", "This browser"],
-                            ["monolith", "Monolith", true], ["cloud", "Cloud", true],
-                        ], "browser"),
-                        html`<div class="vcp-hint">Needs the speech host: coming</div>`,
-                    ),
+                    where(runners),
+                    html`<div class="vcp-hint vcp-where-hint">Only this browser works now. The server and runners need the speech host: coming.</div>`,
                     row("Use this computer's engines", html`Run speech on this computer, before any other host.
                         ${badge("Desktop app, later", "later")}`,
                         switchFor("Use this computer's engines", false, undefined, true)),
@@ -227,6 +255,8 @@ export function createSettingsSheet(pocket, prefs) {
                 card(
                     row("Talker", "The fast model that answers you. The session keeps its own model.", model),
                     modelError,
+                    row("Talker thinking", "Off is fastest: the talker answers at once, the session does the hard work.",
+                        select("talkerThinking", "Talker thinking", Object.entries(THINKING))),
                     stack(html`<div class="vcp-title">When you pause</div>`,
                         segments("When you pause", "vcp-pause", PAUSES, s.fallbackMs, (n) => set("fallbackMs", n)),
                         html`<div class="vcp-hint">${pauseNote}</div>`),
@@ -286,6 +316,7 @@ export function createSettingsSheet(pocket, prefs) {
                 heading("Talker"),
                 card(stack(
                     field("Model", model), modelError,
+                    field("Thinking", select("talkerThinking", "Talker thinking", Object.entries(THINKING))),
                     grid(
                         field("Longest answer", select("maxTokens", "Longest answer", TOKEN_LIMITS.map((n) => [n, `${n} tokens`]))),
                         field("Turns of history it reads", select("historyTurns", "Turns of history it reads", HISTORY_LIMITS.map((n) => [n, `Last ${n}`]))),
@@ -330,7 +361,7 @@ export function createSettingsSheet(pocket, prefs) {
             <div class="vcp-sheet-body" id=${advanced ? "vcp-tab-content" : undefined} ref=${body}
                 role=${advanced ? "tabpanel" : undefined} aria-labelledby=${advanced ? `vcp-tab-${tab}` : undefined}>
                 ${prefsError && html`<p class="vcp-inline-error" role="status">${prefsError}</p>`}
-                ${advanced ? ({ parts, hosts, models, keys, timings })[tab]() : main()}
+                ${advanced ? ({ parts, hosts: () => hosts(runners), models, keys, timings })[tab]() : main()}
             </div>
             ${advanced && html`<footer class="vcp-sheet-foot">
                 <span>Changes apply to your next call</span>

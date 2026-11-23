@@ -21,6 +21,14 @@ export async function serve(port = 0) {
             response.writeHead(302, { location: "/test-harness/index.html" }).end();
             return;
         }
+        // The two runners of this Pi Pocket, as GET /api/runners gives them (the fields the sheet reads).
+        if (path === "/api/runners") {
+            response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify([
+                { id: "mac", name: "Macbook", os: "macos", online: true, away: false },
+                { id: "mono", name: "Monolith", os: "windows", online: true, away: false },
+            ]));
+            return;
+        }
         if (Object.hasOwn(vendor, path)) file = vendor[path];
         else if (/^\/fonts\/[\w-]+\.woff2$/.test(path)) file = `${pocket}/web${path}`;
         else if (/^\/(test-harness|ext\/voice-call-proto)\/[\w-]+\.(js|html|css)$/.test(path)) {

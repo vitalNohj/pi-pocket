@@ -55611,6 +55611,8 @@ var DEFAULTS = Object.freeze({
   speed: 1,
   firstCut: "comma",
   talkerModel: "claude-haiku-5-5",
+  // "none" measured 0.8 s to the first word on Haiku 5.5 through codex-lb, against 1.8 s at its default.
+  talkerThinking: "none",
   maxTokens: 300,
   historyTurns: 20,
   bargeIn: true,
@@ -55628,6 +55630,7 @@ var DEVICES = { webgpu: "WebGPU", wasm: "WASM" };
 var CUTS = { comma: "At a comma after 24 characters", sentence: "At the end of a sentence" };
 var NUDGES = { 0: "Off", 8: "8 s", 15: "15 s", 30: "30 s" };
 var TOKEN_LIMITS = [150, 300, 600];
+var THINKING = { none: "Off (fastest)", minimal: "Minimal", low: "Low", medium: "Medium", default: "Model's default" };
 var HISTORY_LIMITS = [20, 40];
 var VOICES = [
   "af_heart",
@@ -55667,7 +55670,8 @@ var CHOICES = {
   firstCut: Object.keys(CUTS),
   nudge: Object.keys(NUDGES).map(Number),
   maxTokens: TOKEN_LIMITS,
-  historyTurns: HISTORY_LIMITS
+  historyTurns: HISTORY_LIMITS,
+  talkerThinking: Object.keys(THINKING)
 };
 
 // src/vad-worker.js

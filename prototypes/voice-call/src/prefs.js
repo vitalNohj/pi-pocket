@@ -15,6 +15,8 @@ export const DEFAULTS = Object.freeze({
     speed: 1,
     firstCut: "comma",
     talkerModel: "claude-haiku-5-5",
+    // "none" measured 0.8 s to the first word on Haiku 5.5 through codex-lb, against 1.8 s at its default.
+    talkerThinking: "none",
     maxTokens: 300,
     historyTurns: 20,
     bargeIn: true,
@@ -35,6 +37,8 @@ export const DEVICES = { webgpu: "WebGPU", wasm: "WASM" };
 export const CUTS = { comma: "At a comma after 24 characters", sentence: "At the end of a sentence" };
 export const NUDGES = { 0: "Off", 8: "8 s", 15: "15 s", 30: "30 s" };
 export const TOKEN_LIMITS = [150, 300, 600];
+/** The talker's thinking, sent as the provider's `reasoning_effort`; "default" sends none and lets the model choose. */
+export const THINKING = { none: "Off (fastest)", minimal: "Minimal", low: "Low", medium: "Medium", default: "Model's default" };
 export const HISTORY_LIMITS = [20, 40];
 
 // Kokoro 1.2.1's tts.voices list. A person can pick a voice without loading the model first.
@@ -64,6 +68,7 @@ const CHOICES = {
     nudge: Object.keys(NUDGES).map(Number),
     maxTokens: TOKEN_LIMITS,
     historyTurns: HISTORY_LIMITS,
+    talkerThinking: Object.keys(THINKING),
 };
 
 export function mergePrefs(saved) {
