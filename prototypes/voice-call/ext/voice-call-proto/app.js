@@ -115,6 +115,20 @@ var STT = {
     dictation: true,
     size: "No download"
   },
+  "parakeet-v2": {
+    label: "Parakeet TDT 0.6B v2 \xB7 English, very accurate",
+    short: "Parakeet",
+    model: "parakeet-tdt-0.6b-v2",
+    worker: "parakeet",
+    size: "~0.7 GB on CPU \xB7 ~1.3 GB on GPU"
+  },
+  "parakeet-v3": {
+    label: "Parakeet TDT 0.6B v3 \xB7 25 languages",
+    short: "Parakeet v3",
+    model: "parakeet-tdt-0.6b-v3",
+    worker: "parakeet",
+    size: "~0.7 GB on CPU \xB7 ~1.3 GB on GPU"
+  },
   "moonshine-tiny": { label: "Moonshine tiny \xB7 fastest", short: "Moonshine tiny", model: "onnx-community/moonshine-tiny-ONNX", size: "~110 MB" },
   "moonshine-base": { label: "Moonshine base \xB7 fast", short: "Moonshine", model: "onnx-community/moonshine-base-ONNX", size: "~250 MB" },
   "whisper-tiny.en": { label: "Whisper tiny.en", short: "Whisper tiny", model: "onnx-community/whisper-tiny.en", size: "~150 MB" },
@@ -2051,7 +2065,7 @@ function mount(root, io) {
         dictation.start();
         ready.stt = { ms: 0, model: "dictation", device: "browser", dtype: "-" };
       } else {
-        sttWorker = worker2("stt", onStt);
+        sttWorker = worker2(sttSpec.worker ?? "stt", onStt);
       }
       const ttsSpec = TTS[settings.ttsEngine];
       if (ttsSpec.system) {

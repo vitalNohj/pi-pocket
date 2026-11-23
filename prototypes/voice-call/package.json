@@ -13,6 +13,8 @@
     "@ricky0123/vad-web": "0.0.31",
     "kokoro-js": "1.2.1",
     "onnxruntime-web": "1.22.0",
+    "onnxruntime-web-124": "npm:onnxruntime-web@1.24.1",
+    "parakeet.js": "1.4.4",
     "phonon-tts": "0.7.1"
   },
   "devDependencies": {

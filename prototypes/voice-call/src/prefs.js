@@ -36,12 +36,27 @@ export const SAMPLE_TEXT = "Hi, I'm here. What should we work on?";
 
 // Speech to text. `dtype`: what to download on each device (Transformers.js), when not the worker's default
 // (fp32 on WebGPU, q8 on WASM). `dictation`: the browser's own speech recognition, not a model in the page.
+// `worker`: a worker other than stt-worker.js (`<worker>-worker.js`), with the same messages.
 export const STT = {
     dictation: {
         label: "Dictation (Google in Chrome · on this computer in the desktop app)",
         short: "Dictation",
         dictation: true,
         size: "No download",
+    },
+    "parakeet-v2": {
+        label: "Parakeet TDT 0.6B v2 · English, very accurate",
+        short: "Parakeet",
+        model: "parakeet-tdt-0.6b-v2",
+        worker: "parakeet",
+        size: "~0.7 GB on CPU · ~1.3 GB on GPU",
+    },
+    "parakeet-v3": {
+        label: "Parakeet TDT 0.6B v3 · 25 languages",
+        short: "Parakeet v3",
+        model: "parakeet-tdt-0.6b-v3",
+        worker: "parakeet",
+        size: "~0.7 GB on CPU · ~1.3 GB on GPU",
     },
     "moonshine-tiny": { label: "Moonshine tiny · fastest", short: "Moonshine tiny", model: "onnx-community/moonshine-tiny-ONNX", size: "~110 MB" },
     "moonshine-base": { label: "Moonshine base · fast", short: "Moonshine", model: "onnx-community/moonshine-base-ONNX", size: "~250 MB" },

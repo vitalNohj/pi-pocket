@@ -786,7 +786,7 @@ export function mount(root, io) {
                 dictation.start();
                 ready.stt = { ms: 0, model: "dictation", device: "browser", dtype: "-" };
             } else {
-                sttWorker = worker("stt", onStt);
+                sttWorker = worker(sttSpec.worker ?? "stt", onStt);
             }
             const ttsSpec = TTS[settings.ttsEngine];
             if (ttsSpec.system) {

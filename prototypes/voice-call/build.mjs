@@ -22,4 +22,16 @@ await build({
     conditions: ["onnxruntime-web-use-extern-wasm"],
     logLevel: "info",
 });
+// Parakeet needs ONNX Runtime Web 1.24 (installed as `onnxruntime-web-124`); the rest stays on 1.22.
+await build({
+    entryPoints: ["src/parakeet-worker.js"],
+    outdir: out,
+    bundle: true,
+    format: "esm",
+    platform: "browser",
+    target: "es2022",
+    conditions: ["onnxruntime-web-use-extern-wasm"],
+    alias: { "onnxruntime-web": "onnxruntime-web-124" },
+    logLevel: "info",
+});
 copyFileSync("src/capture-worklet.js", `${out}/capture-worklet.js`);
