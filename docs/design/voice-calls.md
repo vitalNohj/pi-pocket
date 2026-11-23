@@ -65,6 +65,7 @@ Each part (VAD, turn detection, STT, TTS) is an engine behind one interface. A c
 - **Choosing the host:** by default, the closest to the work. A session on a runner uses that runner's models if it has them, then the server, then a cloud API, then the browser. Voice settings can override this for each part. If a host goes offline during a call, the call moves to the next one and says so once on screen.
 - **Audio path:** the browser sends audio to the server over one WebSocket. The server sends it to the chosen host. A runner gets it as one more stream on its existing link.
 - **First version:** the browser, server, and cloud hosts. The runner host is the same interface, built later.
+- **Runtime:** `sherpa-onnx-node` runs STT, TTS, and Silero VAD. The desktop app already downloads it on demand (`ENGINE_VERSION = "2.0.1"` and `silero_vad.onnx` in `pi-pocket-gui/src/main/dictation/dictation-catalog.ts`), so we reuse that catalog. sherpa-onnx has no API to run any ONNX model, so Smart Turn needs `onnxruntime-node` (server, runner) or `onnxruntime-web` (browser). Its only job is Smart Turn.
 
 ## Engines to start with
 
