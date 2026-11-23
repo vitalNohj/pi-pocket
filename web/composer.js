@@ -371,7 +371,7 @@ const QUEUED_INTERRUPT_HINT =
  * phone keeps its keyboard); Enter, Space, ↑, or ↓ open it with the focus on the chosen mode. A pick, Esc, a press
  * outside, or back closes it.
  */
-function ModePick({ mode, onPick }) {
+function ModePick({ mode, onPick, disabled }) {
     const [open, setOpen] = useState(false);
     const wrap = useRef(null);
     const menu = useRef(null);
@@ -389,6 +389,12 @@ function ModePick({ mode, onPick }) {
     };
 
     useBack(open, close);
+    // A message on its way went as it was chosen: the menu closes, and waits with the box.
+    useEffect(() => {
+        if (disabled) {
+            setOpen(false);
+        }
+    }, [disabled]);
     useLayoutEffect(() => {
         if (open && keyed.current) {
             keyed.current = false;
@@ -450,6 +456,7 @@ function ModePick({ mode, onPick }) {
             aria-expanded=${open ? "true" : "false"}
             aria-label=${`Send as: ${label}`}
             title=${modeHint(mode)}
+            disabled=${disabled}
             onMouseDown=${(event) => event.preventDefault()}
             onClick=${(event) => {
                 // `detail` is 0 for Enter or Space.
@@ -2418,14 +2425,17 @@ export function Composer() {
                         <span class="grow"></span>
                         ${
                             busy &&
+                            // While a message is on its way these wait, as the box does: it went as it was chosen,
+                            // and goes again that way if the server did not answer.
                             html`<div
                                 class="mode-switch"
                                 data-part="composer-button mode-switch"
                                 role="radiogroup"
                                 aria-label="Send as"
+                                aria-disabled=${sending ? "true" : undefined}
                                 onKeyDown=${(event) => {
                                     // Arrows move between them, as in any group of radio buttons.
-                                    if (/^Arrow(Left|Right|Up|Down)$/.test(event.key)) {
+                                    if (!sending && /^Arrow(Left|Right|Up|Down)$/.test(event.key)) {
                                         const group = event.currentTarget;
                                         const modes = SEND_MODES.map(([value]) => value);
                                         const step = /^Arrow(Left|Up)$/.test(event.key) ? -1 : 1;
@@ -2450,6 +2460,7 @@ export function Composer() {
                                         tabindex=${sendMode === value ? "0" : "-1"}
                                         class=${`${sendMode === value ? "on" : ""} ${value === "interrupt" ? "interrupt" : ""}`}
                                         title=${tip}
+                                        disabled=${sending}
                                         onMouseDown=${(event) => event.preventDefault()}
                                         onClick=${() => setSendMode(value)}
                                     >
@@ -2458,7 +2469,14 @@ export function Composer() {
                                 )}
                             </div>`
                         }
-                        ${busy && html`<${ModePick} mode=${sendMode} onPick=${setSendMode} />`}
+                        ${
+                            busy &&
+                            html`<${ModePick}
+                                mode=${sendMode}
+                                onPick=${setSendMode}
+                                disabled=${sending}
+                            />`
+                        }
                         <${MicButton}
                             dictation=${dictation}
                             class="composer-mic"

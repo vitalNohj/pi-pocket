@@ -4486,9 +4486,16 @@ pre.diff .del {
 }
 
 @media (hover: hover) {
-    .mode-switch button:hover {
+    .mode-switch button:hover:not(:disabled) {
         color: var(--text);
     }
+}
+
+/* A message on its way went as it was chosen: the three wait with the box. */
+.mode-switch button:disabled,
+.mode-pick-button:disabled {
+    opacity: 0.5;
+    cursor: default;
 }
 
 .mode-switch button.on {
