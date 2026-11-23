@@ -9,9 +9,10 @@ let asr = null;
 let pending = null;
 let running = false;
 
-async function load({ model, device }) {
+async function load({ model, device, dtype: dtypes }) {
     const t0 = now();
-    const dtype = device === "webgpu" ? "fp32" : "q8";
+    // A model can name its own precision for each device (a big Whisper is q4 on the GPU); else fp32 on WebGPU, q8 on WASM.
+    const dtype = dtypes?.[device] ?? (device === "webgpu" ? "fp32" : "q8");
     asr = await pipeline("automatic-speech-recognition", model, {
         device,
         dtype,
@@ -19,7 +20,7 @@ async function load({ model, device }) {
     });
     // Warm up, so the first real turn does not pay for shader or kernel setup.
     await asr(new Float32Array(16000));
-    postMessage({ type: "ready", ms: Math.round(now() - t0), model, device, dtype });
+    postMessage({ type: "ready", ms: Math.round(now() - t0), model, device, dtype: typeof dtype === "string" ? dtype : Object.values(dtype).join("/") });
 }
 
 async function next() {

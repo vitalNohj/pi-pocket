@@ -1,4 +1,5 @@
 // PROTOTYPE: one set of defaults for the panel, sheet, and workers.
+import { TTS_ENGINES } from "./tts-engines.js";
 export const DEFAULTS = Object.freeze({
     threshold: 0.6,
     startFrames: 6,
@@ -11,7 +12,12 @@ export const DEFAULTS = Object.freeze({
     sttDevice: "webgpu",
     startEarly: true,
     ttsDevice: "webgpu",
+    ttsEngine: "kokoro",
     voice: "af_heart",
+    // The voice of the browser's or the system's speech (speechSynthesis), by name; "" is its default voice.
+    systemVoice: "",
+    phononVoice: TTS_ENGINES.phonon.defaultVoice,
+    piperVoice: TTS_ENGINES.piper.defaultVoice,
     speed: 1,
     firstCut: "comma",
     talkerModel: "claude-haiku-5-5",
@@ -28,10 +34,46 @@ export const DEFAULTS = Object.freeze({
 export const FRAME_MS = 32;
 export const SAMPLE_TEXT = "Hi, I'm here. What should we work on?";
 
+// Speech to text. `dtype`: what to download on each device (Transformers.js), when not the worker's default
+// (fp32 on WebGPU, q8 on WASM). `dictation`: the browser's own speech recognition, not a model in the page.
 export const STT = {
-    "moonshine-base": { label: "Moonshine base", short: "Moonshine", model: "onnx-community/moonshine-base-ONNX" },
-    "moonshine-tiny": { label: "Moonshine tiny", short: "Moonshine tiny", model: "onnx-community/moonshine-tiny-ONNX" },
-    "whisper-base.en": { label: "Whisper base.en", short: "Whisper", model: "onnx-community/whisper-base.en" },
+    dictation: {
+        label: "Dictation (Google in Chrome · on this computer in the desktop app)",
+        short: "Dictation",
+        dictation: true,
+        size: "No download",
+    },
+    "moonshine-tiny": { label: "Moonshine tiny · fastest", short: "Moonshine tiny", model: "onnx-community/moonshine-tiny-ONNX", size: "~110 MB" },
+    "moonshine-base": { label: "Moonshine base · fast", short: "Moonshine", model: "onnx-community/moonshine-base-ONNX", size: "~250 MB" },
+    "whisper-tiny.en": { label: "Whisper tiny.en", short: "Whisper tiny", model: "onnx-community/whisper-tiny.en", size: "~150 MB" },
+    "whisper-base.en": { label: "Whisper base.en", short: "Whisper base", model: "onnx-community/whisper-base.en", size: "~290 MB" },
+    "whisper-small.en": {
+        label: "Whisper small.en · more accurate",
+        short: "Whisper small",
+        model: "onnx-community/whisper-small.en",
+        dtype: { webgpu: { encoder_model: "fp32", decoder_model_merged: "q4" }, wasm: "q8" },
+        size: "~590 MB",
+    },
+    "whisper-large-v3-turbo": {
+        label: "Whisper large v3 turbo · best, needs a GPU",
+        short: "Whisper turbo",
+        model: "onnx-community/whisper-large-v3-turbo",
+        dtype: { webgpu: { encoder_model: "q4", decoder_model_merged: "q4" }, wasm: { encoder_model: "q4", decoder_model_merged: "q4" } },
+        size: "~760 MB",
+    },
+};
+
+// Text to speech. `worker`: the Web Worker that runs it (`<worker>-worker.js`); `system`: the browser's own speech.
+export const TTS = {
+    kokoro: { label: "Kokoro 82M", short: "Kokoro", worker: "tts", size: "~90–330 MB" },
+    phonon: { label: "Phonon 31M · streams", short: "Phonon", worker: "phonon", size: "~65 MB" },
+    piper: { label: "Piper · light", short: "Piper", worker: "piper", size: "~60 MB a voice" },
+    system: {
+        label: "System voices (Google voices in Chrome · the computer's in the desktop app)",
+        short: "System voice",
+        system: true,
+        size: "No download",
+    },
 };
 export const DEVICES = { webgpu: "WebGPU", wasm: "WASM" };
 export const CUTS = { comma: "At a comma after 24 characters", sentence: "At the end of a sentence" };
@@ -63,7 +105,10 @@ const CHOICES = {
     sttModel: Object.keys(STT),
     sttDevice: Object.keys(DEVICES),
     ttsDevice: Object.keys(DEVICES),
+    ttsEngine: Object.keys(TTS),
     voice: VOICES,
+    phononVoice: TTS_ENGINES.phonon.voices.map(([id]) => id),
+    piperVoice: TTS_ENGINES.piper.voices.map(([id]) => id),
     firstCut: Object.keys(CUTS),
     nudge: Object.keys(NUDGES).map(Number),
     maxTokens: TOKEN_LIMITS,
@@ -83,7 +128,7 @@ export function mergePrefs(saved) {
         } else if (Object.hasOwn(CHOICES, key)) {
             if (CHOICES[key].includes(value)) settings[key] = value;
         } else if (typeof value === "boolean" || typeof value === "string") {
-            if (typeof value === typeof DEFAULTS[key] && (typeof value !== "string" || value.trim())) {
+            if (typeof value === typeof DEFAULTS[key] && (typeof value !== "string" || value.trim() || DEFAULTS[key] === "")) {
                 settings[key] = value;
             }
         }
@@ -92,18 +137,23 @@ export function mergePrefs(saved) {
 }
 
 export const voiceLabel = (id) => id[3].toUpperCase() + id.slice(4);
+
+/** The setting that holds the voice of each engine, and the voice it names now. */
+export const VOICE_KEY = { kokoro: "voice", phonon: "phononVoice", piper: "piperVoice", system: "systemVoice" };
+export const voiceFor = (settings) => settings[VOICE_KEY[settings.ttsEngine]];
 export const talkerLabel = (id) => id === DEFAULTS.talkerModel ? "Haiku 5.5" : id;
 export const resolveTalker = (id, models) => models.includes(id) ? id : (models[0] ?? id);
-export const menuHint = ({ settings }) => `This browser · ${STT[settings.sttModel].short} · Kokoro`;
+export const menuHint = ({ settings }) => `This browser · ${STT[settings.sttModel].short} · ${TTS[settings.ttsEngine].short}`;
 
 export function engineChip(settings, models, actual = {}) {
-    const stt = DEVICES[actual.stt ?? settings.sttDevice];
-    const tts = DEVICES[actual.tts ?? settings.ttsDevice];
-    const device = stt === tts ? stt : `${stt} STT / ${tts} voice`;
+    // The device shows only for the parts that run a model in the page.
+    const usesDevice = (part) => part === "stt" ? !STT[settings.sttModel].dictation : !TTS[settings.ttsEngine].system;
+    const devices = [...new Set(["stt", "tts"].filter(usesDevice)
+        .map((part) => DEVICES[actual[part] ?? settings[`${part}Device`]]))];
     return [
-        "This browser", device, STT[settings.sttModel].short, "Kokoro",
+        "This browser", devices.join(" + "), STT[settings.sttModel].short, TTS[settings.ttsEngine].short,
         talkerLabel(resolveTalker(settings.talkerModel, models)),
-    ].join(" · ");
+    ].filter(Boolean).join(" · ");
 }
 
 export function createPrefs({ get, put, models, onError } = {}) {

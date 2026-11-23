@@ -5,7 +5,14 @@ import { copyFileSync, mkdirSync } from "node:fs";
 const out = "ext/voice-call-proto";
 mkdirSync(out, { recursive: true });
 await build({
-    entryPoints: ["src/app.js", "src/vad-worker.js", "src/stt-worker.js", "src/tts-worker.js"],
+    entryPoints: [
+        "src/app.js",
+        "src/vad-worker.js",
+        "src/stt-worker.js",
+        "src/tts-worker.js",
+        "src/phonon-worker.js",
+        "src/piper-worker.js",
+    ],
     outdir: out,
     bundle: true,
     format: "esm",

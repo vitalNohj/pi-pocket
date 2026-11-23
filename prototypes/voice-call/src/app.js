@@ -4,10 +4,14 @@
 // Inside Pi Pocket: `mount(root, io)` draws the page into `root`. `io.talk` streams the talker through the
 // extension's route; `io.base` is the folder that serves the workers.
 import { PAGE_HTML } from "./page-html.js";
-import { DEFAULTS, SAMPLE_TEXT, STT, createPrefs, engineChip, resolveTalker } from "./prefs.js";
+import { DEFAULTS, SAMPLE_TEXT, STT, TTS, createPrefs, engineChip, resolveTalker, voiceFor } from "./prefs.js";
+import { createDictationStt, dictationAvailable } from "./dictation-stt.js";
+import { createSystemSpeaker } from "./system-tts.js";
+import { createOrb } from "./orb.js";
 
 export { createPrefs, menuHint } from "./prefs.js";
 export { createSettingsSheet } from "./settings.js";
+export { createOrb } from "./orb.js";
 
 const now = () => performance.timeOrigin + performance.now();
 const PHASE_LABELS = {
@@ -34,7 +38,8 @@ function freshState(gen = 0) {
             specText: null, // speculative transcript of the audio at the VAD stop
             specAudioLen: 0,
             abort: null,
-            playing: [], // { source, start, end, text }
+            playing: [], // { source, start, end }: each buffer queued or playing
+            playedLog: [], // { id, start, end, text }: each phrase, over all its buffers (a streamed one has several)
             playEnd: 0,
             spokenText: "", // what has started playing in this reply
             replyText: "", // what the talker wrote in this reply
@@ -51,7 +56,10 @@ export function mount(root, io) {
     let state = freshState();
     let settings = DEFAULTS;
     let talker = settings.talkerModel;
-    let ctx, stream, capture, vadWorker, sttWorker, ttsWorker;
+    let ctx, stream, capture, vadWorker, sttWorker, ttsWorker, dictation, outGain, analyser;
+    let orb = null;
+    let levelTimer;
+    let micLevel = 0;
     let callInfo = null;
     let ready = {};
     let devices = {};
@@ -88,6 +96,29 @@ export function mount(root, io) {
         $("mute").hidden = phase === "off" || phase === "loading";
         $("mute").setAttribute("aria-pressed", String(muted));
         $("mute").title = muted ? "Unmute" : "Mute";
+        orb?.set({ phase: visible, level: 0 });
+        io.onState?.(callState());
+    }
+
+    /** What the bubble and the panel button show of the call. */
+    function callState() {
+        return { phase: state.phase, muted, active: state.phase !== "off", conversation: io.callConversation?.() ?? null };
+    }
+
+    /** About 30 times a second while a call runs: the orb follows the person's voice, or Pi's. */
+    function levelTick() {
+        let level = 0;
+        if (state.phase === "user" && !muted) level = micLevel;
+        else if (analyser && (state.playing.length || state.phase === "speaking")) {
+            const data = new Float32Array(analyser.fftSize);
+            analyser.getFloatTimeDomainData(data);
+            let sum = 0;
+            for (const x of data) sum += x * x;
+            level = Math.min(1, Math.sqrt(sum / data.length) * 5);
+        } else if (state.systemSpeaking) level = 0.35 + 0.25 * Math.sin(performance.now() / 140);
+        const phase = muted ? "muted" : state.phase;
+        orb?.set({ phase, level });
+        io.onLevel?.(phase, level);
     }
 
     function setPhase(phase) {
@@ -204,6 +235,7 @@ export function mount(root, io) {
 
     /** The text of the phrases that started playing; the one playing now counts up to the part played, by time. */
     function heardText() {
+        if (state.systemSpoken !== undefined) return state.systemSpoken.trim();
         if (!ctx) return state.spokenText;
         const t = ctx.currentTime;
         let text = "";
@@ -224,7 +256,7 @@ export function mount(root, io) {
         const source = ctx.createBufferSource();
         source.buffer = buffer;
         source.playbackRate.value = 1;
-        source.connect(ctx.destination);
+        source.connect(outGain ?? ctx.destination);
         return source;
     }
 
@@ -243,16 +275,19 @@ export function mount(root, io) {
         requestSpeech(SAMPLE_TEXT, state.gen, `sample-${sampleId}`);
     }
 
-    function play(audio, rate, text, gen) {
+    function play(audio, rate, text, gen, id) {
         if (gen !== state.gen) return;
         const source = audioSource(audio, rate);
         const start = Math.max(ctx.currentTime + 0.01, state.playEnd);
         const end = start + source.buffer.duration;
         source.start(start);
         state.playEnd = end;
-        const item = { source, start, end, text };
+        const item = { source, start, end };
         state.playing.push(item);
-        state.playedLog.push(item);
+        // A streamed phrase comes in several buffers: one entry of the log spans them all.
+        const last = state.playedLog.at(-1);
+        if (last && last.id === id && last.gen === gen) last.end = end;
+        else state.playedLog.push({ id, gen, start, end, text });
         const t = state.replyTimings;
         if (t && !t.played) {
             const callCtx = ctx;
@@ -273,6 +308,33 @@ export function mount(root, io) {
                 finishReply();
             }
         };
+    }
+
+    // The browser's or the system's voice: no audio comes back, only when each phrase starts and ends.
+    function onSystemSpeech(msg) {
+        if (msg.gen !== state.gen) return;
+        if (typeof msg.id === "string") return; // a sample
+        if (msg.type === "system-start") {
+            state.systemPhrase = msg.text;
+            state.systemSpeaking = true;
+            const t = state.replyTimings;
+            if (t && !t.firstAudio) {
+                t.firstAudio = t.played = msg.at;
+                t.ttsMs = msg.ms;
+                reportTurn(t);
+                showTimings();
+            }
+            if (state.phase !== "user") setPhase("speaking");
+        } else if (msg.type === "system-boundary") {
+            state.systemHeard = state.systemPhrase.slice(0, msg.charIndex);
+        } else if (msg.type === "system-end") {
+            state.systemSpoken = `${state.systemSpoken ?? ""} ${state.systemPhrase ?? ""}`;
+            state.systemPhrase = state.systemHeard = "";
+            if (msg.idle) {
+                state.systemSpeaking = false;
+                if (state.replyDone) finishReply();
+            }
+        }
     }
 
     function finishReply() {
@@ -310,11 +372,13 @@ export function mount(root, io) {
         state.replyText = "";
         state.spokenText = "";
         state.playedLog = [];
+        state.systemSpoken = settings.ttsEngine === "system" ? "" : undefined;
         state.replyDone = false;
         state.replyFinished = false;
         state.firstPhraseSent = false;
         setPhase("thinking");
         const bubble = say("assistant", "…");
+        state.replyBubble = bubble;
 
         const ac = new AbortController();
         replyRequests.add(ac);
@@ -364,7 +428,7 @@ export function mount(root, io) {
             const { out } = phrases(pending, true);
             for (const text of out) sendPhrase(text, gen, id++);
             state.replyDone = true;
-            if (id === 0) finishReply();
+            if (id === 0 || (state.systemSpoken !== undefined && !state.systemSpeaking && state.playing.length === 0 && !state.queuedSystem)) finishReply();
         } catch (error) {
             if (ctx === callCtx && error.name !== "AbortError" && !ac.signal.aborted) {
                 log(String(error), "err");
@@ -385,15 +449,17 @@ export function mount(root, io) {
     }
 
     function requestSpeech(text, gen, id) {
-        // Voice and speed are live. Already scheduled audio is not replayed.
-        const { voice, speed } = prefs.get().settings;
-        ttsWorker.postMessage({ type: "say", text, gen, id, voice, speed });
+        // Voice and speed are live (for the engine the call started with). Already scheduled audio is not replayed.
+        const live = prefs.get().settings;
+        const voice = voiceFor({ ...live, ttsEngine: settings.ttsEngine });
+        ttsWorker.postMessage({ type: "say", text, gen, id, voice, speed: live.speed });
     }
 
     /** The user talks over Pi: stop the voice now, keep in history only what was heard. */
     function interrupt() {
         if (state.phase !== "speaking" && state.phase !== "thinking") return;
         const t0 = now();
+        if (state.systemSpoken !== undefined && state.systemHeard) state.systemSpoken += ` ${state.systemHeard}…`;
         const heard = stopAudio();
         state.abort?.abort();
         const gen = ++state.gen;
@@ -401,6 +467,9 @@ export function mount(root, io) {
         if (!heard && state.history.at(-1)?.role === "user") {
             // Nothing was heard yet: the user only paused. Join the last words to the next ones, as one turn.
             state.carry = `${state.history.pop().content} ${state.carry}`.trim();
+            // Its messages go: the joined words show again, as one, when the turn ends.
+            state.userBubble?.remove();
+            state.replyBubble?.remove();
             state.replyFinished = true;
             log(`Joined to the next words: "${state.carry}"`, "warn");
         } else if (!state.replyFinished && state.replyText) {
@@ -424,7 +493,7 @@ export function mount(root, io) {
                 checkReady();
                 break;
             case "level":
-                $("orb").style.setProperty("--vcp-level", String(1 + Math.min(1, msg.level * 4) * 0.14));
+                micLevel = Math.min(1, msg.level * 4);
                 $("prob").textContent = msg.p.toFixed(2);
                 break;
             case "speech-start":
@@ -442,7 +511,7 @@ export function mount(root, io) {
                 state.timings = { speechEnd: msg.speechEndAt, vadStop: msg.at };
                 log(`VAD stop (${(msg.audio.length / 16000).toFixed(1)} s of audio)`);
                 // Speculative STT: start now, so the text is often ready when Smart Turn says the turn is over.
-                if (settings.startEarly) {
+                if (settings.startEarly && sttWorker) {
                     state.specAudioLen = msg.audio.length;
                     state.specText = null;
                     const id = ++state.sttId;
@@ -470,6 +539,17 @@ export function mount(root, io) {
                 state.timings = t;
                 log(`Turn over: ${t.turnReason}`);
                 setPhase("thinking");
+                // Dictation heard the words as they were said: take them.
+                if (dictation) {
+                    const id = ++state.sttId;
+                    state.sttFor = { id, kind: "final", turnId: state.turnId, len: msg.audio.length };
+                    dictation.takeTurn().then(({ text, ms }) => {
+                        if (state.sttFor?.id !== id) return;
+                        log(`Dictation (${ms} ms to settle): "${text}"`, "dim");
+                        userTurn(text, ms);
+                    });
+                    break;
+                }
                 // If the speculative transcript covers this same audio, use it; else transcribe again.
                 if (state.sttFor?.kind === "spec" && Math.abs(state.sttFor.len - msg.audio.length) < 16000 * 0.3) {
                     state.sttFor.kind = "final";
@@ -523,7 +603,7 @@ export function mount(root, io) {
             setPhase("listening");
             return;
         }
-        say("user", clean);
+        state.userBubble = say("user", clean);
         reply(clean);
     }
 
@@ -531,10 +611,11 @@ export function mount(root, io) {
         if (msg.type === "progress") return progress("tts", msg);
         if (msg.type === "ready") {
             ready.tts = msg;
-            log(`Kokoro ready on ${msg.device} (${msg.dtype}) in ${msg.ms} ms`);
+            log(`${TTS[settings.ttsEngine].short} ready on ${msg.device} (${msg.dtype}) in ${msg.ms} ms`);
             return checkReady();
         }
         if (msg.type === "error") return workerError("TTS", msg.message);
+        if (msg.type.startsWith("system-")) return onSystemSpeech(msg);
         if (msg.type === "audio") {
             if (typeof msg.id === "string") {
                 if (msg.id === `sample-${sampleId}` && msg.gen === state.gen) {
@@ -552,8 +633,8 @@ export function mount(root, io) {
                 t.firstAudio = msg.at;
                 t.ttsMs = msg.ms;
             }
-            log(`Kokoro: ${msg.ms} ms for ${(msg.audio.length / msg.rate).toFixed(1)} s of speech`, "dim");
-            play(msg.audio, msg.rate, msg.text, msg.gen);
+            log(`${TTS[settings.ttsEngine].short}: ${msg.ms} ms for ${(msg.audio.length / msg.rate).toFixed(2)} s of speech`, "dim");
+            play(msg.audio, msg.rate, msg.text, msg.gen, msg.id);
         }
     }
 
@@ -611,6 +692,7 @@ export function mount(root, io) {
         stopSample();
         const gen = ++state.gen;
         state.playedLog = [];
+        state.systemSpoken = settings.ttsEngine === "system" ? "" : undefined;
         state.replyText = text;
         state.replyDone = true;
         state.replyFinished = false;
@@ -638,6 +720,14 @@ export function mount(root, io) {
             // Create the audio context in the click, before waiting for the settings or permission.
             const callCtx = new AudioContext({ sampleRate: 16000 });
             ctx = callCtx;
+            // Pi's voice goes through an analyser, so the orb moves with it.
+            outGain = callCtx.createGain();
+            analyser = callCtx.createAnalyser();
+            analyser.fftSize = 512;
+            outGain.connect(analyser);
+            analyser.connect(callCtx.destination);
+            clearInterval(levelTimer);
+            levelTimer = setInterval(levelTick, 33);
             await Promise.all([prefs.refresh(), prefs.loadModels()]);
             if (state !== attempt) return;
             const next = prefs.get();
@@ -689,8 +779,21 @@ export function mount(root, io) {
                 return w;
             }
             vadWorker = worker("vad", onVad);
-            sttWorker = worker("stt", onStt);
-            ttsWorker = worker("tts", onTts);
+            const sttSpec = STT[settings.sttModel];
+            if (sttSpec.dictation) {
+                if (!dictationAvailable()) throw new Error("This browser has no dictation. Pick a speech-to-text model.");
+                dictation = createDictationStt({ onLog: (m) => log(m, "dim"), onError: (m) => log(m, "warn") });
+                dictation.start();
+                ready.stt = { ms: 0, model: "dictation", device: "browser", dtype: "-" };
+            } else {
+                sttWorker = worker("stt", onStt);
+            }
+            const ttsSpec = TTS[settings.ttsEngine];
+            if (ttsSpec.system) {
+                ttsWorker = createSystemSpeaker((data) => { if (state === attempt) onTts(data); });
+            } else {
+                ttsWorker = worker(ttsSpec.worker, onTts);
+            }
 
             const channel = new MessageChannel();
             capture.port.postMessage({ port: channel.port1 }, [channel.port1]);
@@ -700,8 +803,8 @@ export function mount(root, io) {
                 type: "settings",
                 settings: { smartTurn, threshold, startFrames, stopFrames, turnProbability, fallbackMs, silenceMs },
             });
-            vadWorker.postMessage({ type: "load", device: devices.stt });
-            sttWorker.postMessage({ type: "load", model: STT[settings.sttModel].model, device: devices.stt });
+            vadWorker.postMessage({ type: "load", device: device(settings.sttDevice) });
+            sttWorker?.postMessage({ type: "load", model: sttSpec.model, dtype: sttSpec.dtype, device: devices.stt });
             ttsWorker.postMessage({ type: "load", device: devices.tts });
         } catch (error) {
             if (state === attempt) failStart(error.message);
@@ -723,8 +826,9 @@ export function mount(root, io) {
     function toggleMute() {
         muted = !muted;
         capture.port.postMessage({ muted, inputEpoch: ++inputEpoch });
-        $("orb").style.removeProperty("--vcp-level");
+        micLevel = 0;
         $("prob").textContent = "0.00";
+        if (muted) dictation?.drop();
         // A partial turn cannot cross a mute. Replies already in progress can finish.
         if (muted && state.phase === "user") {
             if (state.sttFor?.kind === "spec") state.sttFor = null;
@@ -748,15 +852,17 @@ export function mount(root, io) {
         playedTimers.clear();
         stream?.getTracks().forEach((track) => track.stop());
         for (const worker of [vadWorker, sttWorker, ttsWorker]) worker?.terminate();
+        dictation?.stop();
+        clearInterval(levelTimer);
         if (ctx && ctx.state !== "closed") ctx.close().catch(() => {});
-        ctx = stream = capture = vadWorker = sttWorker = ttsWorker = null;
+        ctx = stream = capture = vadWorker = sttWorker = ttsWorker = dictation = outGain = analyser = null;
+        micLevel = 0;
         ready = devices = {};
         callInfo = null;
         muted = false;
         inputEpoch = nudged = 0;
         loads.clear();
         loadLabel = PHASE_LABELS.loading;
-        $("orb").style.removeProperty("--vcp-level");
         $("prob").textContent = "0.00";
         if (prefs.get().sample === playSample) prefs.setSample(null);
         showPhase();
@@ -766,8 +872,13 @@ export function mount(root, io) {
 
     root.innerHTML = PAGE_HTML;
     root.classList.add("vcp", "vcp-call");
+    orb = createOrb($("orb"));
+    $("minimize").onclick = () => io.minimize?.();
     $("settings").onclick = $("engines").onclick = io.openSettings ?? null;
-    $("start").onclick = start;
+    $("start").onclick = () => {
+        io.onStart?.();
+        start();
+    };
     $("end").onclick = endCall;
     $("mute").onclick = toggleMute;
     $("clear").onclick = () => {
@@ -791,11 +902,25 @@ export function mount(root, io) {
     if (!window.isSecureContext) log("This page needs https for the microphone.", "err");
     log(`WebGPU here: ${"gpu" in navigator ? "yes" : "no"}. Cross-origin isolated: ${crossOriginIsolated}.`, "dim");
 
-    return () => {
+    function destroy() {
         if (unmounted) return;
         unmounted = true;
         unsubscribe();
         endCall();
+        orb?.destroy();
+        orb = null;
         root.replaceChildren();
+    }
+
+    return {
+        destroy,
+        end: endCall,
+        toggleMute: () => { if (capture) toggleMute(); },
+        state: callState,
+        /** The panel shows again: scroll the transcript to its end. */
+        shown() {
+            const chat = $("chat");
+            chat.scrollTop = chat.scrollHeight;
+        },
     };
 }

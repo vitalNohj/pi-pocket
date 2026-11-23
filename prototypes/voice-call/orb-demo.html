@@ -1,0 +1,101 @@
+<!doctype html>
+<!-- PROTOTYPE, throwaway. A static page to look at the voice call orb (src/orb.js). Serve this folder and open it. -->
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Voice call orb · demo</title>
+    <link rel="icon" href="data:,">
+    <style>
+        :root { --accent: #e0a458; --bg: #15161b; --ink: #e6e6ea; --muted: #8b8d98; --line: #2a2c35; color-scheme: dark; }
+        :root.light { --bg: #f4f2ee; --ink: #1d1d22; --muted: #6b6d78; --line: #d9d6cf; color-scheme: light; }
+        body { margin: 0; min-height: 100dvh; background: var(--bg); color: var(--ink); font: 15px/1.4 system-ui, sans-serif; }
+        main { max-width: 720px; margin: 0 auto; padding: 24px 16px; display: grid; gap: 24px; }
+        .stage { display: flex; align-items: center; justify-content: center; gap: 48px; flex-wrap: wrap; }
+        #big { width: 240px; height: 240px; }
+        .bubble { display: flex; align-items: center; gap: 10px; padding: 6px 14px 6px 6px; border: 1px solid var(--line); border-radius: 28px; }
+        #small { width: 40px; height: 40px; }
+        .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+        button { min-height: 44px; padding: 0 14px; border: 1px solid var(--line); border-radius: 10px; background: transparent; color: var(--ink); font: inherit; cursor: pointer; }
+        button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+        label { display: inline-flex; gap: 8px; align-items: center; min-height: 44px; }
+        input[type="range"] { width: 200px; accent-color: var(--accent); }
+        .muted { color: var(--muted); }
+    </style>
+</head>
+<body>
+<main>
+    <div class="stage">
+        <div id="big"></div>
+        <div class="bubble"><div id="small"></div><span id="phaseText">Ready to call</span></div>
+    </div>
+    <div class="row" id="phases" role="group" aria-label="Phase"></div>
+    <div class="row">
+        <label>Level <input type="range" id="level" min="0" max="1" step="0.01" value="0"></label>
+        <output id="levelText" class="muted">0.00</output>
+        <label><input type="checkbox" id="fake"> Fake speech</label>
+    </div>
+    <div class="row">
+        <label>Accent <input type="color" id="accent" value="#e0a458"></label>
+        <label><input type="checkbox" id="light"> Light background</label>
+    </div>
+</main>
+<script type="module">
+    import { createOrb } from "./src/orb.js";
+
+    const $ = (id) => document.getElementById(id);
+    const orbs = [createOrb($("big")), createOrb($("small"))];
+    const LABELS = { off: "Ready to call", loading: "Loading models…", listening: "Listening", user: "You're talking",
+        thinking: "Thinking", speaking: "Speaking", muted: "Muted" };
+    const state = { phase: "off", level: 0 };
+    window.orbDemo = { orbs, state, setPhase, setLevel: (v) => { $("level").value = v; push(); } };
+
+    for (const phase of Object.keys(LABELS)) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.textContent = phase;
+        b.dataset.phase = phase;
+        b.onclick = () => setPhase(phase);
+        $("phases").append(b);
+    }
+    function setPhase(phase) {
+        state.phase = phase;
+        $("phaseText").textContent = LABELS[phase];
+        for (const b of $("phases").children) b.setAttribute("aria-pressed", String(b.dataset.phase === phase));
+        push();
+    }
+    function push() {
+        state.level = Number($("level").value);
+        $("levelText").textContent = state.level.toFixed(2);
+        for (const orb of orbs) orb.set(state);
+    }
+    $("level").oninput = push;
+    $("accent").oninput = (e) => document.documentElement.style.setProperty("--accent", e.target.value);
+    $("light").onchange = (e) => document.documentElement.classList.toggle("light", e.target.checked);
+
+    // Fake speech: syllables of 120 to 260 ms, words with short gaps, a pause now and then. Sent 30 times a second, like the app.
+    let syl = 0, sylLen = 0, peak = 0, gap = 0;
+    setInterval(() => {
+        if (!$("fake").checked) return;
+        const dt = 1000 / 30;
+        if (gap > 0) { gap -= dt; $("level").value = 0.02 * Math.random(); push(); return; }
+        if (syl >= sylLen) {
+            syl = 0;
+            sylLen = 120 + Math.random() * 140;
+            peak = 0.35 + Math.random() * 0.6;
+            if (Math.random() < 0.18) gap = 80 + Math.random() * (Math.random() < 0.2 ? 600 : 160);
+        }
+        syl += dt;
+        const x = syl / sylLen;
+        $("level").value = (peak * Math.sin(Math.PI * x) ** 0.7 * (0.85 + 0.3 * Math.random())).toFixed(3);
+        push();
+    }, 1000 / 30);
+
+    const start = new URLSearchParams(location.search);
+    if (start.get("light")) { $("light").checked = true; document.documentElement.classList.add("light"); }
+    if (start.get("fake")) $("fake").checked = true;
+    if (start.get("level")) $("level").value = start.get("level");
+    setPhase(start.get("phase") || "off");
+</script>
+</body>
+</html>

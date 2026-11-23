@@ -1,16 +1,26 @@
 // src/page-html.js
 var PAGE_HTML = `
-<button type="button" class="vcp-icon vcp-gear" id="settings" aria-label="Voice call settings" title="Voice call settings">
+<div class="vcp-tools">
+    <button type="button" class="vcp-icon" id="minimize" aria-label="Minimize to a bubble" title="Minimize to a bubble">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7"/></svg>
+    </button>
+    <button type="button" class="vcp-icon" id="widen" aria-label="Make the panel wider" aria-pressed="false" title="Wider">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l-6 6 6 6M15 6l6 6-6 6"/></svg>
+    </button>
+    <button type="button" class="vcp-icon vcp-gear" id="settings" aria-label="Voice call settings" title="Voice call settings">
     <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/>
         <path d="M19.4 15a1.7 1.7 0 00.3 1.8l.1.1a2 2 0 11-2.8 2.8l-.1-.1a1.7 1.7 0 00-1.8-.3 1.7 1.7 0 00-1 1.5V21a2 2 0 11-4 0v-.1a1.7 1.7 0 00-1.1-1.5 1.7 1.7 0 00-1.8.3l-.1.1a2 2 0 11-2.8-2.8l.1-.1a1.7 1.7 0 00-.3-1.8 1.7 1.7 0 00-1.5-1H3a2 2 0 110-4h.1a1.7 1.7 0 001.5-1.1 1.7 1.7 0 00-.3-1.8l-.1-.1a2 2 0 112.8-2.8l.1.1a1.7 1.7 0 001.8.3H9a1.7 1.7 0 001-1.5V3a2 2 0 114 0v.1a1.7 1.7 0 001.1 1.5 1.7 1.7 0 001.8-.3l.1-.1a2 2 0 112.8 2.8l-.1.1a1.7 1.7 0 00-.3 1.8V9a1.7 1.7 0 001.5 1H21a2 2 0 110 4h-.1a1.7 1.7 0 00-1.5 1z"/>
     </svg>
 </button>
+</div>
 <div class="vcp-hero">
     <div class="vcp-orb" id="orb" aria-hidden="true"></div>
+    <div class="vcp-hero-text">
     <div class="vcp-phase" id="phase" role="status">Ready to call</div>
     <button type="button" class="vcp-engine-chip" id="engines" title="Change engines">
         <span class="vcp-dot" aria-hidden="true"></span><span id="engineText"></span>
     </button>
+    </div>
     <div class="vcp-controls">
         <button type="button" class="button primary vcp-start" id="start">Start call</button>
         <button type="button" class="vcp-round" id="mute" aria-label="Mute" aria-pressed="false" title="Mute" hidden>
@@ -36,6 +46,35 @@ var PAGE_HTML = `
     </div>
 </details>`;
 
+// src/tts-engines.js
+var TTS_ENGINES = {
+  phonon: {
+    label: "Phonon 31M",
+    short: "Phonon",
+    voices: [
+      ["default", "Default (English)"],
+      ["NbpkqMVS3CJeq2j8", "Zoey (US)"],
+      ["LMDIYE0Oa377Qh6Z", "Easton (US)"],
+      ["GgfEkEJtxZR7gnpy", "Freya (UK)"],
+      ["X6NceqF285Gr04gb", "Alfie (UK)"]
+    ],
+    defaultVoice: "default",
+    download: "~65 MB"
+  },
+  piper: {
+    label: "Piper",
+    short: "Piper",
+    voices: [
+      ["en_US-hfc_female-medium", "HFC Female (US)"],
+      ["en_US-lessac-medium", "Lessac (US)"],
+      ["en_US-ryan-high", "Ryan (US, high)"],
+      ["en_GB-alba-medium", "Alba (UK)"]
+    ],
+    defaultVoice: "en_US-hfc_female-medium",
+    download: "~63\u2013121 MB per voice"
+  }
+};
+
 // src/prefs.js
 var DEFAULTS = Object.freeze({
   threshold: 0.6,
@@ -49,7 +88,12 @@ var DEFAULTS = Object.freeze({
   sttDevice: "webgpu",
   startEarly: true,
   ttsDevice: "webgpu",
+  ttsEngine: "kokoro",
   voice: "af_heart",
+  // The voice of the browser's or the system's speech (speechSynthesis), by name; "" is its default voice.
+  systemVoice: "",
+  phononVoice: TTS_ENGINES.phonon.defaultVoice,
+  piperVoice: TTS_ENGINES.piper.defaultVoice,
   speed: 1,
   firstCut: "comma",
   talkerModel: "claude-haiku-5-5",
@@ -65,9 +109,41 @@ var DEFAULTS = Object.freeze({
 var FRAME_MS = 32;
 var SAMPLE_TEXT = "Hi, I'm here. What should we work on?";
 var STT = {
-  "moonshine-base": { label: "Moonshine base", short: "Moonshine", model: "onnx-community/moonshine-base-ONNX" },
-  "moonshine-tiny": { label: "Moonshine tiny", short: "Moonshine tiny", model: "onnx-community/moonshine-tiny-ONNX" },
-  "whisper-base.en": { label: "Whisper base.en", short: "Whisper", model: "onnx-community/whisper-base.en" }
+  dictation: {
+    label: "Dictation (Google in Chrome \xB7 on this computer in the desktop app)",
+    short: "Dictation",
+    dictation: true,
+    size: "No download"
+  },
+  "moonshine-tiny": { label: "Moonshine tiny \xB7 fastest", short: "Moonshine tiny", model: "onnx-community/moonshine-tiny-ONNX", size: "~110 MB" },
+  "moonshine-base": { label: "Moonshine base \xB7 fast", short: "Moonshine", model: "onnx-community/moonshine-base-ONNX", size: "~250 MB" },
+  "whisper-tiny.en": { label: "Whisper tiny.en", short: "Whisper tiny", model: "onnx-community/whisper-tiny.en", size: "~150 MB" },
+  "whisper-base.en": { label: "Whisper base.en", short: "Whisper base", model: "onnx-community/whisper-base.en", size: "~290 MB" },
+  "whisper-small.en": {
+    label: "Whisper small.en \xB7 more accurate",
+    short: "Whisper small",
+    model: "onnx-community/whisper-small.en",
+    dtype: { webgpu: { encoder_model: "fp32", decoder_model_merged: "q4" }, wasm: "q8" },
+    size: "~590 MB"
+  },
+  "whisper-large-v3-turbo": {
+    label: "Whisper large v3 turbo \xB7 best, needs a GPU",
+    short: "Whisper turbo",
+    model: "onnx-community/whisper-large-v3-turbo",
+    dtype: { webgpu: { encoder_model: "q4", decoder_model_merged: "q4" }, wasm: { encoder_model: "q4", decoder_model_merged: "q4" } },
+    size: "~760 MB"
+  }
+};
+var TTS = {
+  kokoro: { label: "Kokoro 82M", short: "Kokoro", worker: "tts", size: "~90\u2013330 MB" },
+  phonon: { label: "Phonon 31M \xB7 streams", short: "Phonon", worker: "phonon", size: "~65 MB" },
+  piper: { label: "Piper \xB7 light", short: "Piper", worker: "piper", size: "~60 MB a voice" },
+  system: {
+    label: "System voices (Google voices in Chrome \xB7 the computer's in the desktop app)",
+    short: "System voice",
+    system: true,
+    size: "No download"
+  }
 };
 var DEVICES = { webgpu: "WebGPU", wasm: "WASM" };
 var CUTS = { comma: "At a comma after 24 characters", sentence: "At the end of a sentence" };
@@ -118,7 +194,10 @@ var CHOICES = {
   sttModel: Object.keys(STT),
   sttDevice: Object.keys(DEVICES),
   ttsDevice: Object.keys(DEVICES),
+  ttsEngine: Object.keys(TTS),
   voice: VOICES,
+  phononVoice: TTS_ENGINES.phonon.voices.map(([id]) => id),
+  piperVoice: TTS_ENGINES.piper.voices.map(([id]) => id),
   firstCut: Object.keys(CUTS),
   nudge: Object.keys(NUDGES).map(Number),
   maxTokens: TOKEN_LIMITS,
@@ -137,7 +216,7 @@ function mergePrefs(saved) {
     } else if (Object.hasOwn(CHOICES, key)) {
       if (CHOICES[key].includes(value)) settings[key] = value;
     } else if (typeof value === "boolean" || typeof value === "string") {
-      if (typeof value === typeof DEFAULTS[key] && (typeof value !== "string" || value.trim())) {
+      if (typeof value === typeof DEFAULTS[key] && (typeof value !== "string" || value.trim() || DEFAULTS[key] === "")) {
         settings[key] = value;
       }
     }
@@ -145,20 +224,21 @@ function mergePrefs(saved) {
   return settings;
 }
 var voiceLabel = (id) => id[3].toUpperCase() + id.slice(4);
+var VOICE_KEY = { kokoro: "voice", phonon: "phononVoice", piper: "piperVoice", system: "systemVoice" };
+var voiceFor = (settings) => settings[VOICE_KEY[settings.ttsEngine]];
 var talkerLabel = (id) => id === DEFAULTS.talkerModel ? "Haiku 5.5" : id;
 var resolveTalker = (id, models) => models.includes(id) ? id : models[0] ?? id;
-var menuHint = ({ settings }) => `This browser \xB7 ${STT[settings.sttModel].short} \xB7 Kokoro`;
+var menuHint = ({ settings }) => `This browser \xB7 ${STT[settings.sttModel].short} \xB7 ${TTS[settings.ttsEngine].short}`;
 function engineChip(settings, models, actual = {}) {
-  const stt = DEVICES[actual.stt ?? settings.sttDevice];
-  const tts = DEVICES[actual.tts ?? settings.ttsDevice];
-  const device = stt === tts ? stt : `${stt} STT / ${tts} voice`;
+  const usesDevice = (part) => part === "stt" ? !STT[settings.sttModel].dictation : !TTS[settings.ttsEngine].system;
+  const devices = [...new Set(["stt", "tts"].filter(usesDevice).map((part) => DEVICES[actual[part] ?? settings[`${part}Device`]]))];
   return [
     "This browser",
-    device,
+    devices.join(" + "),
     STT[settings.sttModel].short,
-    "Kokoro",
+    TTS[settings.ttsEngine].short,
     talkerLabel(resolveTalker(settings.talkerModel, models))
-  ].join(" \xB7 ");
+  ].filter(Boolean).join(" \xB7 ");
 }
 function createPrefs({ get, put, models, onError } = {}) {
   let data = { settings: DEFAULTS, models: [], sample: null, prefsError: "", modelsError: "" };
@@ -241,6 +321,592 @@ function createPrefs({ get, put, models, onError } = {}) {
     set: (patch) => save(mergePrefs({ ...data.settings, ...patch })),
     reset: () => save({ ...DEFAULTS }),
     setSample: (sample) => publish({ sample })
+  };
+}
+
+// src/dictation-stt.js
+var now = () => performance.timeOrigin + performance.now();
+var Recognizer = () => globalThis.SpeechRecognition ?? globalThis.webkitSpeechRecognition;
+var dictationAvailable = () => typeof Recognizer() === "function";
+var SETTLE_MS = 700;
+function createDictationStt({ onLog, onError }) {
+  let recognition = null;
+  let stopped = false;
+  let finals = [];
+  let interim = "";
+  let lastResultAt = 0;
+  let waiters = [];
+  let restarts = 0;
+  function start() {
+    const Rec = Recognizer();
+    if (!Rec) throw new Error("This browser has no speech recognition.");
+    const rec = new Rec();
+    rec.continuous = true;
+    rec.interimResults = true;
+    rec.lang = navigator.language || "en-US";
+    rec.onresult = (event) => {
+      lastResultAt = now();
+      interim = "";
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        const result = event.results[i];
+        const text = result[0]?.transcript ?? "";
+        if (result.isFinal) finals.push(text.trim());
+        else interim += text;
+      }
+      interim = interim.trim();
+      if (!interim) settle();
+    };
+    rec.onerror = (event) => {
+      if (event.error === "no-speech" || event.error === "aborted") return;
+      onError?.(`Dictation: ${event.error}`);
+    };
+    rec.onend = () => {
+      if (stopped || recognition !== rec) return;
+      restarts++;
+      setTimeout(() => {
+        if (!stopped && recognition === rec) {
+          try {
+            rec.start();
+          } catch (error) {
+            onError?.(`Dictation could not restart: ${error.message}`);
+          }
+        }
+      }, restarts > 20 ? 1e3 : 50);
+    };
+    recognition = rec;
+    rec.start();
+    onLog?.(`Dictation listening (${rec.lang})`);
+  }
+  function settle() {
+    const ready = waiters;
+    waiters = [];
+    for (const resolve of ready) resolve();
+  }
+  async function takeTurn() {
+    const t0 = now();
+    if (interim || now() - lastResultAt < 150) {
+      await new Promise((resolve) => {
+        waiters.push(resolve);
+        setTimeout(resolve, SETTLE_MS);
+      });
+    }
+    const text = [...finals, interim].filter(Boolean).join(" ").trim();
+    finals = [];
+    interim = "";
+    return { text, ms: Math.round(now() - t0) };
+  }
+  function drop() {
+    finals = [];
+    interim = "";
+  }
+  function stop() {
+    stopped = true;
+    settle();
+    try {
+      recognition?.abort();
+    } catch {
+    }
+    recognition = null;
+  }
+  return { start, takeTurn, drop, stop };
+}
+
+// src/system-tts.js
+var now2 = () => performance.timeOrigin + performance.now();
+function systemVoices(timeout = 1500) {
+  const synth = globalThis.speechSynthesis;
+  if (!synth) return Promise.resolve([]);
+  const list = synth.getVoices();
+  if (list.length) return Promise.resolve(list);
+  return new Promise((resolve) => {
+    const done = () => {
+      synth.removeEventListener("voiceschanged", done);
+      clearTimeout(timer);
+      resolve(synth.getVoices());
+    };
+    const timer = setTimeout(done, timeout);
+    synth.addEventListener("voiceschanged", done);
+  });
+}
+function createSystemSpeaker(onMessage) {
+  const synth = globalThis.speechSynthesis;
+  let generation = 0;
+  const queue = [];
+  let current = null;
+  let voices = [];
+  function next() {
+    if (current || !queue.length) return;
+    const job = queue.shift();
+    if (job.gen < generation) return next();
+    const utterance = new SpeechSynthesisUtterance(job.text);
+    const voice = voices.find((v) => v.name === job.voice) ?? voices.find((v) => v.default) ?? null;
+    if (voice) {
+      utterance.voice = voice;
+      utterance.lang = voice.lang;
+    }
+    utterance.rate = job.speed ?? 1;
+    const t0 = now2();
+    const mine = () => current === utterance && job.gen >= generation;
+    utterance.onstart = () => {
+      if (mine()) onMessage({ type: "system-start", id: job.id, gen: job.gen, text: job.text, ms: Math.round(now2() - t0), at: now2() });
+    };
+    utterance.onboundary = (event) => {
+      if (mine()) onMessage({ type: "system-boundary", id: job.id, gen: job.gen, charIndex: event.charIndex });
+    };
+    const end = (event) => {
+      if (current !== utterance) return;
+      current = null;
+      if (job.gen >= generation) {
+        onMessage({ type: "system-end", id: job.id, gen: job.gen, idle: queue.length === 0, error: event?.error });
+      }
+      next();
+    };
+    utterance.onend = end;
+    utterance.onerror = end;
+    current = utterance;
+    synth.speak(utterance);
+  }
+  return {
+    async postMessage(msg) {
+      if (msg.type === "load") {
+        const t0 = now2();
+        if (!synth) {
+          onMessage({ type: "error", message: "This browser has no speech voices (speechSynthesis)." });
+          return;
+        }
+        voices = await systemVoices();
+        if (!voices.length) {
+          onMessage({ type: "error", message: "This browser lists no speech voices." });
+          return;
+        }
+        onMessage({ type: "ready", ms: Math.round(now2() - t0), device: "system", dtype: "-", voices: voices.map((v) => v.name) });
+      } else if (msg.type === "say") {
+        queue.push(msg);
+        next();
+      } else if (msg.type === "cancel") {
+        generation = msg.gen;
+        queue.length = 0;
+        if (current) {
+          current = null;
+          synth.cancel();
+        }
+      }
+    },
+    terminate() {
+      generation = Infinity;
+      queue.length = 0;
+      current = null;
+      synth?.cancel();
+    }
+  };
+}
+
+// src/orb.js
+var PHASES = {
+  // speed: flow speed. energy: flow turbulence. swirl: rotation speed. vortex: inner twist. shimmer: loading arc.
+  // bright, sat: brightness and saturation. glow: outer glow. breath: breathing. gain: level response. wobble: edge wobble.
+  off: { speed: 0.1, energy: 0.32, swirl: 0.04, vortex: 0, shimmer: 0, bright: 0.55, sat: 0.55, glow: 0.22, breath: 0.25, gain: 0, wobble: 0 },
+  loading: { speed: 0.4, energy: 0.42, swirl: 0.25, vortex: 0.6, shimmer: 1, bright: 0.78, sat: 0.9, glow: 0.38, breath: 0, gain: 0, wobble: 0 },
+  listening: { speed: 0.3, energy: 0.48, swirl: 0.08, vortex: 0.3, shimmer: 0, bright: 0.95, sat: 1, glow: 0.55, breath: 1, gain: 0.25, wobble: 0.3 },
+  user: { speed: 0.5, energy: 0.52, swirl: 0.12, vortex: 0.3, shimmer: 0, bright: 1, sat: 1.05, glow: 0.6, breath: 0.2, gain: 1, wobble: 1 },
+  thinking: { speed: 0.75, energy: 0.72, swirl: 0.9, vortex: 3.2, shimmer: 0.25, bright: 0.9, sat: 1, glow: 0.48, breath: 0, gain: 0, wobble: 0 },
+  speaking: { speed: 0.45, energy: 0.55, swirl: 0.14, vortex: 0.5, shimmer: 0, bright: 1.02, sat: 1.05, glow: 0.62, breath: 0, gain: 0.85, wobble: 0.45 },
+  muted: { speed: 0.025, energy: 0.3, swirl: 0, vortex: 0, shimmer: 0, bright: 0.6, sat: 0.08, glow: 0.12, breath: 0, gain: 0, wobble: 0 }
+};
+var KEYS = Object.keys(PHASES.off);
+var BLEND_TAU = 0.13;
+var LEVEL_ATTACK = 0.045;
+var LEVEL_RELEASE = 0.2;
+var SPHERE = 0.7;
+var VERT = `attribute vec2 aPos; void main() { gl_Position = vec4(aPos, 0.0, 1.0); }`;
+var FRAG = `
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
+uniform vec2 uRes;
+uniform float uPx;      // one device pixel in uv units
+uniform float uT;       // flow time
+uniform float uRot;     // swirl angle
+uniform float uVortex;
+uniform float uSpin;    // loading arc angle
+uniform float uShimmer;
+uniform float uRadius;
+uniform float uEnergy;
+uniform float uBright;
+uniform float uSat;
+uniform float uGlow;
+uniform float uWobble;
+uniform float uWobT;
+uniform float uDetail;
+uniform float uDrive;
+uniform vec3 uA;  // accent
+uniform vec3 uB;  // cool hue
+uniform vec3 uC;  // deep, dark cool
+
+mat2 rot(float a) { float c = cos(a), s = sin(a); return mat2(c, s, -s, c); }
+
+// A cheap fluid field: the point is pushed along sine waves of itself, a few times.
+vec2 flow(vec2 p, float t, float e) {
+    p += e * vec2(sin(p.y * 1.7 + t * 0.9 + 1.3), cos(p.x * 1.5 - t * 0.7 + 2.1));
+    p += e * 0.5 * vec2(sin(p.y * 2.9 - t * 1.1 + 4.0), cos(p.x * 3.1 + t * 0.8 + 0.4));
+    p += e * 0.25 * vec2(sin(p.y * 5.3 + t * 1.3 + 2.6), cos(p.x * 4.7 - t * 1.2 + 5.1));
+    return p;
+}
+
+void main() {
+    vec2 uv = (gl_FragCoord.xy - 0.5 * uRes) / (0.5 * min(uRes.x, uRes.y));
+    float len = length(uv);
+    float ang = atan(uv.y, uv.x);
+
+    // Edge wobble: low sine harmonics around the rim, so the sphere stays round but feels alive.
+    float w = sin(3.0 * ang + uWobT * 1.7) * 0.5 + sin(5.0 * ang - uWobT * 2.3) * 0.3 + sin(2.0 * ang + uWobT * 1.1 + 1.0) * 0.2;
+    float r = uRadius * (1.0 + uWobble * w);
+    float d = len / r;
+
+    // Light arc for "loading": it turns around the sphere.
+    float arc = pow(0.5 + 0.5 * cos(ang - uSpin), 8.0) * uShimmer;
+
+    vec3 glowCol = mix(uA, uB, 0.35);
+    vec4 outc = vec4(0.0);
+
+    if (d < 1.0) {
+        float z = sqrt(max(0.0, 1.0 - d * d));
+        vec3 n = vec3(uv / r, z);
+
+        // Two layers seen through the glass, at two depths: they move apart a little (parallax), which reads as depth.
+        float tw = uRot + uVortex * (1.0 - d * d);
+        // The offsets keep the flow's fixed point away from the centre, so the twist shows no pinch there.
+        vec2 q1 = rot(tw) * (n.xy / (z + 0.55)) * (1.45 * uDetail) + vec2(0.9, -0.6);
+        vec2 q2 = rot(-tw * 0.6 + 1.7) * (n.xy / (z + 1.1)) * (2.3 * uDetail);
+        vec2 p1 = flow(q1, uT, uEnergy);
+        vec2 p2 = flow(q2 + 3.7, uT * 0.8 + 11.0, uEnergy * 0.9);
+
+        float s1 = sin(p1.x * 1.3 + p1.y * 0.9);
+        float s2 = sin(length(p2) * 1.6 - uT * 0.5);
+        float f3 = 0.5 + 0.5 * cos(p1.y * 1.1 - p2.x * 0.7);
+        // Soft clouds and thin bright ribbons (where the wave crosses zero) in each layer.
+        float cloudA = smoothstep(-0.2, 1.0, s1);
+        float cloudB = smoothstep(-0.1, 1.0, s2);
+        float ribA = exp(-abs(s1) * 5.0);
+        float ribB = exp(-abs(s2) * 7.0);
+
+        vec3 L = normalize(vec3(-0.45, 0.6, 0.7));
+        float diff = 0.5 + 0.5 * dot(n, L);
+
+        // Dark glass body; all colour is light inside it, added, then tone-mapped so bright parts glow, not clip.
+        // The warm layer sits in front of the cool one, so the two colours do not add up to white.
+        vec3 col = mix(uC, uA * 0.16, cloudA) * (0.5 + 0.7 * diff);
+        col += uB * (cloudB * 0.5 + ribB * 0.45) * (0.55 + 0.45 * z) * (1.0 - 0.85 * cloudA);
+        col += uA * (cloudA * (0.5 + 0.4 * f3) + ribA * (0.4 + 0.5 * uDrive)) * (0.6 + 0.4 * diff);
+        // Hot cores where the layers meet.
+        col += mix(uA, vec3(1.0), 0.35) * ribA * ribB * (0.5 + 1.1 * uDrive);
+        // Inner light, stronger at the centre, follows the level.
+        col += uA * (0.06 + 0.55 * uDrive) * z * z * z;
+
+        // Fresnel rim: a light edge, warm at the top, cool at the bottom.
+        float fres = pow(1.0 - z, 2.5);
+        vec3 rimCol = mix(mix(uB, vec3(1.0), 0.3), mix(uA, vec3(1.0), 0.4), 0.5 + 0.5 * n.y);
+        col += rimCol * fres * 0.75;
+        col += mix(rimCol, vec3(1.0), 0.3) * arc * fres * 2.2;
+
+        // Soft specular highlight.
+        vec3 h = normalize(L + vec3(0.0, 0.0, 1.0));
+        float spec = pow(max(0.0, dot(n, h)), 40.0);
+        col += vec3(1.0) * spec * 0.3;
+
+        col = vec3(1.0) - exp(-col * 1.1 * uBright);
+        float lum = dot(col, vec3(0.299, 0.587, 0.114));
+        col = clamp(mix(vec3(lum), col, uSat * 1.35), 0.0, 1.0);
+
+        float aa = clamp((1.0 - d) * r / (1.5 * uPx), 0.0, 1.0);
+        outc = vec4(col * aa, aa);
+    }
+
+    // Outer glow: soft falloff, fades out before the canvas edge so no square shows.
+    float edge = max(0.0, len - r);
+    float g = uGlow * (exp(-edge * 7.0) * 0.75 + exp(-edge * 22.0) * 0.6) * (1.0 + 3.5 * arc);
+    g *= 1.0 - smoothstep(0.82, 1.0, len);
+    vec3 gc = mix(vec3(dot(glowCol, vec3(0.299, 0.587, 0.114))), glowCol, uSat);
+    float ga = clamp(g, 0.0, 1.0);
+    // Premultiplied with a low alpha, the glow mostly adds light: it shines on dark themes and does not
+    // put a dirty halo on light ones.
+    outc += vec4(gc * ga, ga * 0.4) * (1.0 - outc.a);
+    gl_FragColor = outc;
+}`;
+var probe;
+function parseColor(text, el) {
+  text = text.trim();
+  if (!text) return null;
+  probe ??= document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+  if (probe) {
+    probe.fillStyle = "#010203";
+    probe.fillStyle = text;
+    if (probe.fillStyle !== "#010203" || /^#0*10203$/i.test(text)) {
+      probe.clearRect(0, 0, 1, 1);
+      probe.fillRect(0, 0, 1, 1);
+      const [r, g, b] = probe.getImageData(0, 0, 1, 1).data;
+      return [r / 255, g / 255, b / 255];
+    }
+  }
+  const span = document.createElement("span");
+  span.style.cssText = `display:none;color:${text}`;
+  el.append(span);
+  const m = getComputedStyle(span).color.match(/[\d.]+/g);
+  span.remove();
+  return m && m.length >= 3 ? m.slice(0, 3).map((v) => Number(v) / 255) : null;
+}
+function rgbToHsl([r, g, b]) {
+  const max = Math.max(r, g, b), min = Math.min(r, g, b), l = (max + min) / 2;
+  if (max === min) return [0, 0, l];
+  const d = max - min, s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+  const h = max === r ? (g - b) / d + (g < b ? 6 : 0) : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  return [h * 60, s, l];
+}
+function hslToRgb(h, s, l) {
+  h = (h % 360 + 360) % 360;
+  const k = (n) => (n + h / 30) % 12, a = s * Math.min(l, 1 - l);
+  const f = (n) => l - a * Math.max(-1, Math.min(k(n) - 3, 9 - k(n), 1));
+  return [f(0), f(8), f(4)];
+}
+function palette(accent) {
+  const [h, s] = rgbToHsl(accent);
+  const coolHue = h >= 160 && h <= 300 ? h + 45 : 222;
+  const coolSat = Math.min(0.85, Math.max(0.5, s * 0.9));
+  return {
+    a: accent,
+    b: hslToRgb(coolHue, coolSat, 0.55),
+    c: hslToRgb(coolHue + 12, Math.min(0.7, coolSat), 0.13)
+  };
+}
+function createOrb(container) {
+  const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+  const target = { ...PHASES.off };
+  const live = { ...PHASES.off };
+  const clock = { t: Math.random() * 50, rot: 0, spin: 0, breath: 0, wob: 0 };
+  let phase = "off";
+  let levelIn = 0, level = 0;
+  let visible = true, destroyed = false, raf = 0, last = 0, lastColorCheck = -1e9, accentText = null;
+  let colors = palette([0.88, 0.64, 0.35]);
+  let cssW = 0, cssH = 0;
+  const canvas = document.createElement("canvas");
+  canvas.setAttribute("aria-hidden", "true");
+  canvas.style.cssText = "display:block;width:100%;height:100%";
+  container.append(canvas);
+  const attrs = { alpha: true, premultipliedAlpha: true, antialias: false, depth: false, stencil: false, powerPreference: "low-power" };
+  let gl = canvas.getContext("webgl", attrs) || canvas.getContext("experimental-webgl", attrs);
+  let prog = null, u = {}, fallback = null;
+  if (!gl || !initGl()) startFallback();
+  function initGl() {
+    const shader = (type, src) => {
+      const s = gl.createShader(type);
+      gl.shaderSource(s, src);
+      gl.compileShader(s);
+      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS) && !gl.isContextLost()) {
+        console.error("orb shader:", gl.getShaderInfoLog(s));
+        return null;
+      }
+      return s;
+    };
+    const vs = shader(gl.VERTEX_SHADER, VERT), fs = shader(gl.FRAGMENT_SHADER, FRAG);
+    if (!vs || !fs) return false;
+    prog = gl.createProgram();
+    gl.attachShader(prog, vs);
+    gl.attachShader(prog, fs);
+    gl.bindAttribLocation(prog, 0, "aPos");
+    gl.linkProgram(prog);
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS) && !gl.isContextLost()) {
+      console.error("orb program:", gl.getProgramInfoLog(prog));
+      return false;
+    }
+    gl.useProgram(prog);
+    const buf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+    for (const name of [
+      "uRes",
+      "uPx",
+      "uT",
+      "uRot",
+      "uVortex",
+      "uSpin",
+      "uShimmer",
+      "uRadius",
+      "uEnergy",
+      "uBright",
+      "uSat",
+      "uGlow",
+      "uWobble",
+      "uWobT",
+      "uDetail",
+      "uDrive",
+      "uA",
+      "uB",
+      "uC"
+    ]) u[name] = gl.getUniformLocation(prog, name);
+    gl.disable(gl.BLEND);
+    gl.clearColor(0, 0, 0, 0);
+    return true;
+  }
+  function onLost(e) {
+    e.preventDefault();
+    stop();
+  }
+  function onRestored() {
+    if (!destroyed && initGl()) kick();
+  }
+  canvas.addEventListener("webglcontextlost", onLost);
+  canvas.addEventListener("webglcontextrestored", onRestored);
+  const ro = new ResizeObserver((entries) => {
+    const box = entries[entries.length - 1].contentRect;
+    cssW = box.width;
+    cssH = box.height;
+    resize();
+    kick();
+  });
+  ro.observe(container);
+  function resize() {
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const w = Math.max(1, Math.round(cssW * dpr)), h = Math.max(1, Math.round(cssH * dpr));
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+    }
+  }
+  const io = new IntersectionObserver((entries) => {
+    visible = entries[entries.length - 1].isIntersecting;
+    visible ? kick() : stop();
+  });
+  io.observe(container);
+  const onVisibility = () => document.visibilityState === "visible" ? kick() : stop();
+  document.addEventListener("visibilitychange", onVisibility);
+  const onMotion = () => kick();
+  reduced.addEventListener?.("change", onMotion);
+  function readAccent(now4) {
+    if (now4 - lastColorCheck < 1e3) return;
+    lastColorCheck = now4;
+    const text = getComputedStyle(container).getPropertyValue("--accent").trim();
+    if (text === accentText) return;
+    accentText = text;
+    const rgb = parseColor(text, container);
+    if (rgb) colors = palette(rgb);
+    if (fallback) paintFallback();
+  }
+  function kick() {
+    if (raf || destroyed || !visible || document.visibilityState === "hidden") return;
+    last = 0;
+    raf = requestAnimationFrame(frame);
+  }
+  function stop() {
+    if (raf) cancelAnimationFrame(raf);
+    raf = 0;
+  }
+  function frame(now4) {
+    raf = 0;
+    if (destroyed) return;
+    const calm = reduced.matches;
+    if (calm && last && now4 - last < 125) {
+      raf = requestAnimationFrame(frame);
+      return;
+    }
+    const dt = last ? Math.min(0.1, (now4 - last) / 1e3) : 1 / 60;
+    last = now4;
+    readAccent(now4);
+    step(dt, calm);
+    if (fallback) paintFallback();
+    else draw(calm);
+    raf = requestAnimationFrame(frame);
+  }
+  function step(dt, calm) {
+    const k = 1 - Math.exp(-dt / BLEND_TAU);
+    for (const key of KEYS) live[key] += (target[key] - live[key]) * k;
+    const tau = levelIn > level ? LEVEL_ATTACK : LEVEL_RELEASE;
+    level += (levelIn - level) * (1 - Math.exp(-dt / tau));
+    const motion = calm ? 0.12 : 1;
+    const drive = Math.pow(level, 0.8) * live.gain;
+    clock.t += dt * (live.speed + drive * 1.1) * motion;
+    clock.rot += dt * live.swirl * motion;
+    clock.spin += dt * 3.2 * live.shimmer * motion;
+    clock.breath += dt * (Math.PI * 2 / 3.6) * motion;
+    clock.wob += dt * (1 + drive * 3) * motion;
+  }
+  function draw(calm) {
+    if (!prog || gl.isContextLost() || !cssW || !cssH) return;
+    const W = canvas.width, H = canvas.height;
+    gl.viewport(0, 0, W, H);
+    const drive = Math.pow(level, 0.8) * live.gain;
+    const breath = calm ? 0 : live.breath * Math.sin(clock.breath);
+    const grow = calm ? 0 : drive * 0.12;
+    const size = Math.min(cssW, cssH);
+    gl.uniform2f(u.uRes, W, H);
+    gl.uniform1f(u.uPx, 2 / Math.min(W, H));
+    gl.uniform1f(u.uT, clock.t);
+    gl.uniform1f(u.uRot, clock.rot);
+    gl.uniform1f(u.uVortex, live.vortex);
+    gl.uniform1f(u.uSpin, clock.spin);
+    gl.uniform1f(u.uShimmer, live.shimmer);
+    gl.uniform1f(u.uRadius, SPHERE * (1 + breath * 0.035 + grow));
+    gl.uniform1f(u.uEnergy, live.energy + drive * 0.22);
+    gl.uniform1f(u.uBright, live.bright + drive * 0.22 + breath * 0.04);
+    gl.uniform1f(u.uSat, live.sat);
+    gl.uniform1f(u.uGlow, live.glow * (1 + breath * 0.25) + drive * 0.45);
+    gl.uniform1f(u.uWobble, calm ? 0 : live.wobble * (6e-3 + drive * 0.032));
+    gl.uniform1f(u.uWobT, clock.wob);
+    gl.uniform1f(u.uDetail, 0.65 + 0.35 * Math.min(1, Math.max(0, (size - 40) / 120)));
+    gl.uniform1f(u.uDrive, drive);
+    gl.uniform3fv(u.uA, colors.a);
+    gl.uniform3fv(u.uB, colors.b);
+    gl.uniform3fv(u.uC, colors.c);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+  function startFallback() {
+    gl = null;
+    canvas.remove();
+    fallback = document.createElement("div");
+    fallback.setAttribute("aria-hidden", "true");
+    fallback.style.cssText = "width:100%;height:100%;border-radius:50%;will-change:transform,opacity,filter";
+    container.append(fallback);
+    paintFallback();
+  }
+  function paintFallback() {
+    const css = (rgb, a = 1) => `rgba(${rgb.map((v) => Math.round(v * 255)).join(",")},${a})`;
+    const drive = Math.pow(level, 0.8) * live.gain;
+    const calm = reduced.matches;
+    const breath = calm ? 0 : live.breath * Math.sin(clock.breath);
+    const a1 = clock.rot * 2 + clock.spin + clock.t * 0.8, a2 = -clock.rot * 1.5 + clock.t * 0.6 + 2.4;
+    const at = (a, r) => `${(50 + r * Math.cos(a)).toFixed(1)}% ${(50 + r * Math.sin(a)).toFixed(1)}%`;
+    fallback.style.background = `radial-gradient(circle at 36% 30%, ${css([1, 1, 1], 0.45)}, transparent 20%),radial-gradient(circle at ${at(a1, 20)}, ${css(colors.a)}, transparent 62%),radial-gradient(circle at ${at(a2, 24)}, ${css(colors.b)}, transparent 58%),radial-gradient(circle at 50% 50%, ${css(colors.c)}, ${css(colors.c)})`;
+    fallback.style.boxShadow = `inset 0 -10px 24px ${css(colors.c, 0.75)}, 0 0 ${Math.round(8 + 30 * (live.glow + drive * 0.5))}px ${css(colors.a, 0.45)}`;
+    fallback.style.transform = `scale(${0.8 * (1 + breath * 0.035 + (calm ? 0 : drive * 0.12))})`;
+    fallback.style.filter = `saturate(${live.sat}) brightness(${live.bright + drive * 0.2})`;
+  }
+  return {
+    set({ phase: next, level: lvl } = {}) {
+      if (next !== void 0 && next !== phase && Object.hasOwn(PHASES, next)) {
+        phase = next;
+        Object.assign(target, PHASES[next]);
+      }
+      if (lvl !== void 0) levelIn = Math.min(1, Math.max(0, Number(lvl) || 0));
+      kick();
+    },
+    destroy() {
+      if (destroyed) return;
+      destroyed = true;
+      stop();
+      ro.disconnect();
+      io.disconnect();
+      document.removeEventListener("visibilitychange", onVisibility);
+      reduced.removeEventListener?.("change", onMotion);
+      canvas.removeEventListener("webglcontextlost", onLost);
+      canvas.removeEventListener("webglcontextrestored", onRestored);
+      if (gl) gl.getExtension("WEBGL_lose_context")?.loseContext();
+      gl = null;
+      canvas.remove();
+      fallback?.remove();
+    }
   };
 }
 
@@ -403,6 +1069,10 @@ function createSettingsSheet(pocket, prefs) {
     const [tab, setTab] = useState("parts");
     const [runners, setRunners] = useState(runnerList);
     useEffect(() => loadRunners(setRunners), []);
+    const [sysVoices, setSysVoices] = useState([]);
+    useEffect(() => {
+      systemVoices().then((list) => setSysVoices(list.map((v) => [v.name, `${v.name} \xB7 ${v.lang}${v.localService ? "" : " \xB7 online"}`])));
+    }, []);
     const body = useRef(null);
     const back = useRef(null);
     const next = useRef(null);
@@ -457,7 +1127,18 @@ function createSettingsSheet(pocket, prefs) {
       (value) => set(key, value / units),
       show
     );
-    const voice = select("voice", "Voice", VOICES.map((id) => [id, voiceLabel(id)]));
+    const voiceChoices = {
+      kokoro: VOICES.map((id) => [id, voiceLabel(id)]),
+      phonon: TTS_ENGINES.phonon.voices,
+      piper: TTS_ENGINES.piper.voices,
+      system: [["", "The default voice"], ...sysVoices]
+    }[s.ttsEngine];
+    const voice = select(VOICE_KEY[s.ttsEngine], "Voice", voiceChoices);
+    const engine = select("ttsEngine", "Voice engine", Object.entries(TTS).map(([id, t]) => [id, `${t.label} \xB7 ${t.size}`]));
+    const sttChoices = Object.entries(STT).filter(([id, stt]) => !stt.dictation || dictationAvailable() || s.sttModel === id).map(([id, stt]) => [id, `${stt.label} \xB7 ${stt.size}`]);
+    const sttPick = select("sttModel", "Speech to text", sttChoices);
+    const onPage = (part) => part === "stt" ? !STT[s.sttModel].dictation : !TTS[s.ttsEngine].system;
+    const speedNote = s.ttsEngine === "phonon" || s.ttsEngine === "piper" ? " (this engine has one speed)" : "";
     const model = pick(
       "Talker model",
       talker,
@@ -474,8 +1155,8 @@ function createSettingsSheet(pocket, prefs) {
           row("Your next call", "What each part will use on this device", badge("This browser")),
           html`<div class="vcp-engines">
                         ${cell("Listening", s.smartTurn ? "Silero + Smart Turn" : "Silero + silence timer", "This browser")}
-                        ${cell("Speech to text", STT[s.sttModel].label, `This browser \xB7 ${DEVICES[s.sttDevice]}`)}
-                        ${cell("Voice", `Kokoro \xB7 ${voiceLabel(s.voice)}`, `This browser \xB7 ${DEVICES[s.ttsDevice]}`)}
+                        ${cell("Speech to text", STT[s.sttModel].short, onPage("stt") ? `This browser \xB7 ${DEVICES[s.sttDevice]}` : "The browser's dictation")}
+                        ${cell("Voice", `${TTS[s.ttsEngine].short}`, onPage("tts") ? `This browser \xB7 ${DEVICES[s.ttsDevice]}` : "The browser's voices")}
                         ${cell("Talker", talkerLabel(talker), "Server \xB7 codex-lb")}
                     </div>`
         ),
@@ -490,10 +1171,15 @@ function createSettingsSheet(pocket, prefs) {
             switchFor("Use this computer's engines", false, void 0, true)
           )
         ),
+        heading("Speech to text"),
+        card(stack(
+          field("Engine", sttPick),
+          html`<div class="vcp-hint">${STT[s.sttModel].dictation ? "Uses Pi Pocket's dictation: Google's servers in Chrome, this computer's own model in the desktop app. Voice detection still decides when you are done." : "Runs in this browser. Moonshine is fastest; Whisper small and turbo are more accurate and need a GPU."}</div>`
+        )),
         heading("Voice"),
         card(
-          row("Kokoro voice", "Runs in this browser", voice),
-          stack(html`<div class="vcp-title">Speed</div>`, slide("speed", "Speed", speed)),
+          stack(field("Engine", engine), field("Voice", voice)),
+          stack(html`<div class="vcp-title">Speed${speedNote}</div>`, slide("speed", "Speed", speed)),
           row("Hear a sample", `\u201C${SAMPLE_TEXT}\u201D`, html`
                         <button type="button" class="button" onClick=${sample} disabled=${!sample}>
                             ${icon("play")}Play sample
@@ -560,13 +1246,14 @@ function createSettingsSheet(pocket, prefs) {
         heading("Speech to text"),
         card(
           stack(grid(
-            field("Model", select("sttModel", "Speech to text model", Object.entries(STT).map(([id, stt]) => [id, stt.label]))),
+            field("Model", sttPick),
             field("Device", select("sttDevice", "Speech to text device", Object.entries(DEVICES)))
           )),
           row("Start early", "Transcribe when you pause, before the turn ends", toggle("startEarly", "Start early"))
         ),
         heading("Voice (text to speech)"),
         card(stack(
+          field("Engine", engine),
           grid(field("Device", select("ttsDevice", "Voice device", Object.entries(DEVICES))), field("Voice", voice)),
           field("Speed", slide("speed", "Speed", speed)),
           field("First phrase cut", select("firstCut", "First phrase cut", Object.entries(CUTS)))
@@ -635,7 +1322,7 @@ function createSettingsSheet(pocket, prefs) {
 }
 
 // src/app.js
-var now = () => performance.timeOrigin + performance.now();
+var now3 = () => performance.timeOrigin + performance.now();
 var PHASE_LABELS = {
   off: "Ready to call",
   loading: "Loading models\u2026",
@@ -669,7 +1356,9 @@ function freshState(gen = 0) {
     specAudioLen: 0,
     abort: null,
     playing: [],
-    // { source, start, end, text }
+    // { source, start, end }: each buffer queued or playing
+    playedLog: [],
+    // { id, start, end, text }: each phrase, over all its buffers (a streamed one has several)
     playEnd: 0,
     spokenText: "",
     // what has started playing in this reply
@@ -689,7 +1378,10 @@ function mount(root, io) {
   let state = freshState();
   let settings = DEFAULTS;
   let talker = settings.talkerModel;
-  let ctx, stream, capture, vadWorker, sttWorker, ttsWorker;
+  let ctx, stream, capture, vadWorker, sttWorker, ttsWorker, dictation, outGain, analyser;
+  let orb = null;
+  let levelTimer;
+  let micLevel = 0;
   let callInfo = null;
   let ready = {};
   let devices = {};
@@ -722,6 +1414,25 @@ function mount(root, io) {
     $("mute").hidden = phase === "off" || phase === "loading";
     $("mute").setAttribute("aria-pressed", String(muted));
     $("mute").title = muted ? "Unmute" : "Mute";
+    orb?.set({ phase: visible, level: 0 });
+    io.onState?.(callState());
+  }
+  function callState() {
+    return { phase: state.phase, muted, active: state.phase !== "off", conversation: io.callConversation?.() ?? null };
+  }
+  function levelTick() {
+    let level = 0;
+    if (state.phase === "user" && !muted) level = micLevel;
+    else if (analyser && (state.playing.length || state.phase === "speaking")) {
+      const data = new Float32Array(analyser.fftSize);
+      analyser.getFloatTimeDomainData(data);
+      let sum = 0;
+      for (const x of data) sum += x * x;
+      level = Math.min(1, Math.sqrt(sum / data.length) * 5);
+    } else if (state.systemSpeaking) level = 0.35 + 0.25 * Math.sin(performance.now() / 140);
+    const phase = muted ? "muted" : state.phase;
+    orb?.set({ phase, level });
+    io.onLevel?.(phase, level);
   }
   function setPhase(phase) {
     state.phase = phase;
@@ -827,6 +1538,7 @@ function mount(root, io) {
     return heard;
   }
   function heardText() {
+    if (state.systemSpoken !== void 0) return state.systemSpoken.trim();
     if (!ctx) return state.spokenText;
     const t = ctx.currentTime;
     let text = "";
@@ -846,7 +1558,7 @@ function mount(root, io) {
     const source = ctx.createBufferSource();
     source.buffer = buffer;
     source.playbackRate.value = 1;
-    source.connect(ctx.destination);
+    source.connect(outGain ?? ctx.destination);
     return source;
   }
   function stopSample() {
@@ -864,21 +1576,23 @@ function mount(root, io) {
     stopSample();
     requestSpeech(SAMPLE_TEXT, state.gen, `sample-${sampleId}`);
   }
-  function play(audio, rate, text, gen) {
+  function play(audio, rate, text, gen, id) {
     if (gen !== state.gen) return;
     const source = audioSource(audio, rate);
     const start2 = Math.max(ctx.currentTime + 0.01, state.playEnd);
     const end = start2 + source.buffer.duration;
     source.start(start2);
     state.playEnd = end;
-    const item = { source, start: start2, end, text };
+    const item = { source, start: start2, end };
     state.playing.push(item);
-    state.playedLog.push(item);
+    const last = state.playedLog.at(-1);
+    if (last && last.id === id && last.gen === gen) last.end = end;
+    else state.playedLog.push({ id, gen, start: start2, end, text });
     const t = state.replyTimings;
     if (t && !t.played) {
       const callCtx = ctx;
       const delay = (start2 - ctx.currentTime) * 1e3;
-      t.played = now() + delay;
+      t.played = now3() + delay;
       const timer = setTimeout(() => {
         playedTimers.delete(timer);
         if (ctx !== callCtx) return;
@@ -894,6 +1608,31 @@ function mount(root, io) {
         finishReply();
       }
     };
+  }
+  function onSystemSpeech(msg) {
+    if (msg.gen !== state.gen) return;
+    if (typeof msg.id === "string") return;
+    if (msg.type === "system-start") {
+      state.systemPhrase = msg.text;
+      state.systemSpeaking = true;
+      const t = state.replyTimings;
+      if (t && !t.firstAudio) {
+        t.firstAudio = t.played = msg.at;
+        t.ttsMs = msg.ms;
+        reportTurn(t);
+        showTimings();
+      }
+      if (state.phase !== "user") setPhase("speaking");
+    } else if (msg.type === "system-boundary") {
+      state.systemHeard = state.systemPhrase.slice(0, msg.charIndex);
+    } else if (msg.type === "system-end") {
+      state.systemSpoken = `${state.systemSpoken ?? ""} ${state.systemPhrase ?? ""}`;
+      state.systemPhrase = state.systemHeard = "";
+      if (msg.idle) {
+        state.systemSpeaking = false;
+        if (state.replyDone) finishReply();
+      }
+    }
   }
   function finishReply() {
     if (state.replyFinished) return;
@@ -925,11 +1664,13 @@ function mount(root, io) {
     state.replyText = "";
     state.spokenText = "";
     state.playedLog = [];
+    state.systemSpoken = settings.ttsEngine === "system" ? "" : void 0;
     state.replyDone = false;
     state.replyFinished = false;
     state.firstPhraseSent = false;
     setPhase("thinking");
     const bubble = say("assistant", "\u2026");
+    state.replyBubble = bubble;
     const ac = new AbortController();
     replyRequests.add(ac);
     state.abort = ac;
@@ -941,7 +1682,7 @@ function mount(root, io) {
       t.talkerModel = model;
       t.transcriptLength = userText.length;
     }
-    const t0 = now();
+    const t0 = now3();
     let pending = "";
     let id = 0;
     try {
@@ -952,8 +1693,8 @@ function mount(root, io) {
         (delta) => {
           if (!delta || gen !== state.gen) return;
           if (t && !t.firstToken) {
-            t.firstToken = now();
-            t.ttft = now() - t0;
+            t.firstToken = now3();
+            t.ttft = now3() - t0;
           }
           state.replyText += delta;
           if (t) t.replyLength = state.replyText.length;
@@ -977,7 +1718,7 @@ function mount(root, io) {
       const { out } = phrases(pending, true);
       for (const text of out) sendPhrase(text, gen, id++);
       state.replyDone = true;
-      if (id === 0) finishReply();
+      if (id === 0 || state.systemSpoken !== void 0 && !state.systemSpeaking && state.playing.length === 0 && !state.queuedSystem) finishReply();
     } catch (error) {
       if (ctx === callCtx && error.name !== "AbortError" && !ac.signal.aborted) {
         log(String(error), "err");
@@ -991,29 +1732,33 @@ function mount(root, io) {
     const clean = text.replace(/[*_`#>]/g, "").trim();
     if (!clean) return;
     const t = state.replyTimings;
-    if (t && !t.firstPhrase) t.firstPhrase = now();
+    if (t && !t.firstPhrase) t.firstPhrase = now3();
     state.firstPhraseSent = true;
     requestSpeech(clean, gen, id);
   }
   function requestSpeech(text, gen, id) {
-    const { voice, speed: speed2 } = prefs.get().settings;
-    ttsWorker.postMessage({ type: "say", text, gen, id, voice, speed: speed2 });
+    const live = prefs.get().settings;
+    const voice = voiceFor({ ...live, ttsEngine: settings.ttsEngine });
+    ttsWorker.postMessage({ type: "say", text, gen, id, voice, speed: live.speed });
   }
   function interrupt() {
     if (state.phase !== "speaking" && state.phase !== "thinking") return;
-    const t0 = now();
+    const t0 = now3();
+    if (state.systemSpoken !== void 0 && state.systemHeard) state.systemSpoken += ` ${state.systemHeard}\u2026`;
     const heard = stopAudio();
     state.abort?.abort();
     const gen = ++state.gen;
     ttsWorker.postMessage({ type: "cancel", gen });
     if (!heard && state.history.at(-1)?.role === "user") {
       state.carry = `${state.history.pop().content} ${state.carry}`.trim();
+      state.userBubble?.remove();
+      state.replyBubble?.remove();
       state.replyFinished = true;
       log(`Joined to the next words: "${state.carry}"`, "warn");
     } else if (!state.replyFinished && state.replyText) {
       state.replyFinished = true;
       state.history.push({ role: "assistant", content: heard ? `${heard} [interrupted by the user]` : "[interrupted before speaking]" });
-      log(`Interrupted after: "${heard || "nothing"}" (${Math.round(now() - t0)} ms to stop)`, "warn");
+      log(`Interrupted after: "${heard || "nothing"}" (${Math.round(now3() - t0)} ms to stop)`, "warn");
     }
   }
   function onVad(msg) {
@@ -1027,7 +1772,7 @@ function mount(root, io) {
         checkReady();
         break;
       case "level":
-        $("orb").style.setProperty("--vcp-level", String(1 + Math.min(1, msg.level * 4) * 0.14));
+        micLevel = Math.min(1, msg.level * 4);
         $("prob").textContent = msg.p.toFixed(2);
         break;
       case "speech-start":
@@ -1043,7 +1788,7 @@ function mount(root, io) {
       case "vad-stop": {
         state.timings = { speechEnd: msg.speechEndAt, vadStop: msg.at };
         log(`VAD stop (${(msg.audio.length / 16e3).toFixed(1)} s of audio)`);
-        if (settings.startEarly) {
+        if (settings.startEarly && sttWorker) {
           state.specAudioLen = msg.audio.length;
           state.specText = null;
           const id = ++state.sttId;
@@ -1071,6 +1816,16 @@ function mount(root, io) {
         state.timings = t;
         log(`Turn over: ${t.turnReason}`);
         setPhase("thinking");
+        if (dictation) {
+          const id = ++state.sttId;
+          state.sttFor = { id, kind: "final", turnId: state.turnId, len: msg.audio.length };
+          dictation.takeTurn().then(({ text, ms: ms2 }) => {
+            if (state.sttFor?.id !== id) return;
+            log(`Dictation (${ms2} ms to settle): "${text}"`, "dim");
+            userTurn(text, ms2);
+          });
+          break;
+        }
         if (state.sttFor?.kind === "spec" && Math.abs(state.sttFor.len - msg.audio.length) < 16e3 * 0.3) {
           state.sttFor.kind = "final";
           t.specUsed = true;
@@ -1111,7 +1866,7 @@ function mount(root, io) {
   function userTurn(text, ms2) {
     state.sttFor = null;
     if (state.timings) {
-      state.timings.text = now();
+      state.timings.text = now3();
       state.timings.sttMs = ms2;
     }
     const clean = `${state.carry ?? ""} ${text.replace(/^\[.*?\]$/, "")}`.trim();
@@ -1121,17 +1876,18 @@ function mount(root, io) {
       setPhase("listening");
       return;
     }
-    say("user", clean);
+    state.userBubble = say("user", clean);
     reply(clean);
   }
   function onTts(msg) {
     if (msg.type === "progress") return progress("tts", msg);
     if (msg.type === "ready") {
       ready.tts = msg;
-      log(`Kokoro ready on ${msg.device} (${msg.dtype}) in ${msg.ms} ms`);
+      log(`${TTS[settings.ttsEngine].short} ready on ${msg.device} (${msg.dtype}) in ${msg.ms} ms`);
       return checkReady();
     }
     if (msg.type === "error") return workerError("TTS", msg.message);
+    if (msg.type.startsWith("system-")) return onSystemSpeech(msg);
     if (msg.type === "audio") {
       if (typeof msg.id === "string") {
         if (msg.id === `sample-${sampleId}` && msg.gen === state.gen) {
@@ -1149,8 +1905,8 @@ function mount(root, io) {
         t.firstAudio = msg.at;
         t.ttsMs = msg.ms;
       }
-      log(`Kokoro: ${msg.ms} ms for ${(msg.audio.length / msg.rate).toFixed(1)} s of speech`, "dim");
-      play(msg.audio, msg.rate, msg.text, msg.gen);
+      log(`${TTS[settings.ttsEngine].short}: ${msg.ms} ms for ${(msg.audio.length / msg.rate).toFixed(2)} s of speech`, "dim");
+      play(msg.audio, msg.rate, msg.text, msg.gen, msg.id);
     }
   }
   function progress(kind, p) {
@@ -1176,18 +1932,18 @@ function mount(root, io) {
       startNudge();
     }
   }
-  let lastHeard = now();
+  let lastHeard = now3();
   let nudged = 0;
   function startNudge() {
-    lastHeard = now();
+    lastHeard = now3();
     clearInterval(nudgeTimer);
     nudgeTimer = setInterval(() => {
       if (state.phase === "user") nudged = 0;
       if (muted || state.phase !== "listening") {
-        lastHeard = now();
+        lastHeard = now3();
         return;
       }
-      const quiet = now() - lastHeard;
+      const quiet = now3() - lastHeard;
       const first = settings.nudge * 1e3;
       if (first > 0 && nudged === 0 && quiet > first) {
         nudged = 1;
@@ -1202,6 +1958,7 @@ function mount(root, io) {
     stopSample();
     const gen = ++state.gen;
     state.playedLog = [];
+    state.systemSpoken = settings.ttsEngine === "system" ? "" : void 0;
     state.replyText = text;
     state.replyDone = true;
     state.replyFinished = false;
@@ -1235,6 +1992,13 @@ function mount(root, io) {
       var worker = worker2;
       const callCtx = new AudioContext({ sampleRate: 16e3 });
       ctx = callCtx;
+      outGain = callCtx.createGain();
+      analyser = callCtx.createAnalyser();
+      analyser.fftSize = 512;
+      outGain.connect(analyser);
+      analyser.connect(callCtx.destination);
+      clearInterval(levelTimer);
+      levelTimer = setInterval(levelTick, 33);
       await Promise.all([prefs.refresh(), prefs.loadModels()]);
       if (state !== attempt) return;
       const next = prefs.get();
@@ -1280,8 +2044,23 @@ function mount(root, io) {
       capture = new AudioWorkletNode(callCtx, "capture");
       src.connect(capture);
       vadWorker = worker2("vad", onVad);
-      sttWorker = worker2("stt", onStt);
-      ttsWorker = worker2("tts", onTts);
+      const sttSpec = STT[settings.sttModel];
+      if (sttSpec.dictation) {
+        if (!dictationAvailable()) throw new Error("This browser has no dictation. Pick a speech-to-text model.");
+        dictation = createDictationStt({ onLog: (m) => log(m, "dim"), onError: (m) => log(m, "warn") });
+        dictation.start();
+        ready.stt = { ms: 0, model: "dictation", device: "browser", dtype: "-" };
+      } else {
+        sttWorker = worker2("stt", onStt);
+      }
+      const ttsSpec = TTS[settings.ttsEngine];
+      if (ttsSpec.system) {
+        ttsWorker = createSystemSpeaker((data) => {
+          if (state === attempt) onTts(data);
+        });
+      } else {
+        ttsWorker = worker2(ttsSpec.worker, onTts);
+      }
       const channel = new MessageChannel();
       capture.port.postMessage({ port: channel.port1 }, [channel.port1]);
       vadWorker.postMessage({ type: "port", port: channel.port2 }, [channel.port2]);
@@ -1290,8 +2069,8 @@ function mount(root, io) {
         type: "settings",
         settings: { smartTurn, threshold, startFrames, stopFrames, turnProbability, fallbackMs, silenceMs }
       });
-      vadWorker.postMessage({ type: "load", device: devices.stt });
-      sttWorker.postMessage({ type: "load", model: STT[settings.sttModel].model, device: devices.stt });
+      vadWorker.postMessage({ type: "load", device: device(settings.sttDevice) });
+      sttWorker?.postMessage({ type: "load", model: sttSpec.model, dtype: sttSpec.dtype, device: devices.stt });
       ttsWorker.postMessage({ type: "load", device: devices.tts });
     } catch (error) {
       if (state === attempt) failStart(error.message);
@@ -1310,8 +2089,9 @@ function mount(root, io) {
   function toggleMute() {
     muted = !muted;
     capture.port.postMessage({ muted, inputEpoch: ++inputEpoch });
-    $("orb").style.removeProperty("--vcp-level");
+    micLevel = 0;
     $("prob").textContent = "0.00";
+    if (muted) dictation?.drop();
     if (muted && state.phase === "user") {
       if (state.sttFor?.kind === "spec") state.sttFor = null;
       state.specText = null;
@@ -1332,16 +2112,18 @@ function mount(root, io) {
     playedTimers.clear();
     stream?.getTracks().forEach((track) => track.stop());
     for (const worker of [vadWorker, sttWorker, ttsWorker]) worker?.terminate();
+    dictation?.stop();
+    clearInterval(levelTimer);
     if (ctx && ctx.state !== "closed") ctx.close().catch(() => {
     });
-    ctx = stream = capture = vadWorker = sttWorker = ttsWorker = null;
+    ctx = stream = capture = vadWorker = sttWorker = ttsWorker = dictation = outGain = analyser = null;
+    micLevel = 0;
     ready = devices = {};
     callInfo = null;
     muted = false;
     inputEpoch = nudged = 0;
     loads.clear();
     loadLabel = PHASE_LABELS.loading;
-    $("orb").style.removeProperty("--vcp-level");
     $("prob").textContent = "0.00";
     if (prefs.get().sample === playSample) prefs.setSample(null);
     showPhase();
@@ -1350,8 +2132,13 @@ function mount(root, io) {
   }
   root.innerHTML = PAGE_HTML;
   root.classList.add("vcp", "vcp-call");
+  orb = createOrb($("orb"));
+  $("minimize").onclick = () => io.minimize?.();
   $("settings").onclick = $("engines").onclick = io.openSettings ?? null;
-  $("start").onclick = start;
+  $("start").onclick = () => {
+    io.onStart?.();
+    start();
+  };
   $("end").onclick = endCall;
   $("mute").onclick = toggleMute;
   $("clear").onclick = () => {
@@ -1376,15 +2163,31 @@ function mount(root, io) {
   prefs.loadModels();
   if (!window.isSecureContext) log("This page needs https for the microphone.", "err");
   log(`WebGPU here: ${"gpu" in navigator ? "yes" : "no"}. Cross-origin isolated: ${crossOriginIsolated}.`, "dim");
-  return () => {
+  function destroy() {
     if (unmounted) return;
     unmounted = true;
     unsubscribe();
     endCall();
+    orb?.destroy();
+    orb = null;
     root.replaceChildren();
+  }
+  return {
+    destroy,
+    end: endCall,
+    toggleMute: () => {
+      if (capture) toggleMute();
+    },
+    state: callState,
+    /** The panel shows again: scroll the transcript to its end. */
+    shown() {
+      const chat = $("chat");
+      chat.scrollTop = chat.scrollHeight;
+    }
   };
 }
 export {
+  createOrb,
   createPrefs,
   createSettingsSheet,
   menuHint,

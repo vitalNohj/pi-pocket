@@ -34,9 +34,9 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
   mod
 ));
 
-// (disabled):path
+// (disabled):node_modules/path/index.js
 var require_path = __commonJS({
-  "(disabled):path"() {
+  "(disabled):node_modules/path/index.js"() {
   }
 });
 

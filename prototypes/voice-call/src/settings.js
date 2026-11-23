@@ -1,8 +1,11 @@
 // PROTOTYPE: content of Pi Pocket's Voice calls sheet. The app supplies the dialog and the switches.
 import {
-    CUTS, DEVICES, FRAME_MS, HISTORY_LIMITS, NUDGES, RANGES, SAMPLE_TEXT, STT, THINKING, TOKEN_LIMITS, VOICES,
-    resolveTalker, talkerLabel, voiceLabel,
+    CUTS, DEVICES, FRAME_MS, HISTORY_LIMITS, NUDGES, RANGES, SAMPLE_TEXT, STT, THINKING, TOKEN_LIMITS, TTS, VOICES,
+    VOICE_KEY, resolveTalker, talkerLabel, voiceLabel,
 } from "./prefs.js";
+import { TTS_ENGINES } from "./tts-engines.js";
+import { systemVoices } from "./system-tts.js";
+import { dictationAvailable } from "./dictation-stt.js";
 
 const TABS = [
     ["parts", "Parts"], ["hosts", "Hosts"], ["models", "Models"], ["keys", "API keys"], ["timings", "Timings"],
@@ -162,6 +165,8 @@ export function createSettingsSheet(pocket, prefs) {
         const [tab, setTab] = useState("parts");
         const [runners, setRunners] = useState(runnerList);
         useEffect(() => loadRunners(setRunners), []);
+        const [sysVoices, setSysVoices] = useState([]);
+        useEffect(() => { systemVoices().then((list) => setSysVoices(list.map((v) => [v.name, `${v.name} · ${v.lang}${v.localService ? "" : " · online"}`]))); }, []);
         const body = useRef(null);
         const back = useRef(null);
         const next = useRef(null);
@@ -214,7 +219,21 @@ export function createSettingsSheet(pocket, prefs) {
         const slide = (key, label, show, units = 1) => range(
             label, s[key] * units, RANGES[key].map((n) => n * units), (value) => set(key, value / units), show,
         );
-        const voice = select("voice", "Voice", VOICES.map((id) => [id, voiceLabel(id)]));
+        // The voice choice follows the engine: each engine keeps its own voice.
+        const voiceChoices = {
+            kokoro: VOICES.map((id) => [id, voiceLabel(id)]),
+            phonon: TTS_ENGINES.phonon.voices,
+            piper: TTS_ENGINES.piper.voices,
+            system: [["", "The default voice"], ...sysVoices],
+        }[s.ttsEngine];
+        const voice = select(VOICE_KEY[s.ttsEngine], "Voice", voiceChoices);
+        const engine = select("ttsEngine", "Voice engine", Object.entries(TTS).map(([id, t]) => [id, `${t.label} · ${t.size}`]));
+        const sttChoices = Object.entries(STT)
+            .filter(([id, stt]) => !stt.dictation || dictationAvailable() || s.sttModel === id)
+            .map(([id, stt]) => [id, `${stt.label} · ${stt.size}`]);
+        const sttPick = select("sttModel", "Speech to text", sttChoices);
+        const onPage = (part) => part === "stt" ? !STT[s.sttModel].dictation : !TTS[s.ttsEngine].system;
+        const speedNote = s.ttsEngine === "phonon" || s.ttsEngine === "piper" ? " (this engine has one speed)" : "";
         const model = pick("Talker model", talker, (talkers.length ? talkers : [talker]).map((id) => [id, talkerLabel(id)]),
             (id) => set("talkerModel", id), !talkers.length);
         const pauseNote = s.smartTurn
@@ -229,8 +248,8 @@ export function createSettingsSheet(pocket, prefs) {
                     row("Your next call", "What each part will use on this device", badge("This browser")),
                     html`<div class="vcp-engines">
                         ${cell("Listening", s.smartTurn ? "Silero + Smart Turn" : "Silero + silence timer", "This browser")}
-                        ${cell("Speech to text", STT[s.sttModel].label, `This browser · ${DEVICES[s.sttDevice]}`)}
-                        ${cell("Voice", `Kokoro · ${voiceLabel(s.voice)}`, `This browser · ${DEVICES[s.ttsDevice]}`)}
+                        ${cell("Speech to text", STT[s.sttModel].short, onPage("stt") ? `This browser · ${DEVICES[s.sttDevice]}` : "The browser's dictation")}
+                        ${cell("Voice", `${TTS[s.ttsEngine].short}`, onPage("tts") ? `This browser · ${DEVICES[s.ttsDevice]}` : "The browser's voices")}
                         ${cell("Talker", talkerLabel(talker), "Server · codex-lb")}
                     </div>`,
                 ),
@@ -242,10 +261,17 @@ export function createSettingsSheet(pocket, prefs) {
                         ${badge("Desktop app, later", "later")}`,
                         switchFor("Use this computer's engines", false, undefined, true)),
                 ),
+                heading("Speech to text"),
+                card(stack(
+                    field("Engine", sttPick),
+                    html`<div class="vcp-hint">${STT[s.sttModel].dictation
+                        ? "Uses Pi Pocket's dictation: Google's servers in Chrome, this computer's own model in the desktop app. Voice detection still decides when you are done."
+                        : "Runs in this browser. Moonshine is fastest; Whisper small and turbo are more accurate and need a GPU."}</div>`,
+                )),
                 heading("Voice"),
                 card(
-                    row("Kokoro voice", "Runs in this browser", voice),
-                    stack(html`<div class="vcp-title">Speed</div>`, slide("speed", "Speed", speed)),
+                    stack(field("Engine", engine), field("Voice", voice)),
+                    stack(html`<div class="vcp-title">Speed${speedNote}</div>`, slide("speed", "Speed", speed)),
                     row("Hear a sample", `“${SAMPLE_TEXT}”`, html`
                         <button type="button" class="button" onClick=${sample} disabled=${!sample}>
                             ${icon("play")}Play sample
@@ -302,13 +328,14 @@ export function createSettingsSheet(pocket, prefs) {
                 heading("Speech to text"),
                 card(
                     stack(grid(
-                        field("Model", select("sttModel", "Speech to text model", Object.entries(STT).map(([id, stt]) => [id, stt.label]))),
+                        field("Model", sttPick),
                         field("Device", select("sttDevice", "Speech to text device", Object.entries(DEVICES))),
                     )),
                     row("Start early", "Transcribe when you pause, before the turn ends", toggle("startEarly", "Start early")),
                 ),
                 heading("Voice (text to speech)"),
                 card(stack(
+                    field("Engine", engine),
                     grid(field("Device", select("ttsDevice", "Voice device", Object.entries(DEVICES))), field("Voice", voice)),
                     field("Speed", slide("speed", "Speed", speed)),
                     field("First phrase cut", select("firstCut", "First phrase cut", Object.entries(CUTS))),

@@ -9,12 +9,16 @@
   },
   "dependencies": {
     "@huggingface/transformers": "3.8.1",
+    "@mintplex-labs/piper-tts-web": "1.0.5",
     "@ricky0123/vad-web": "0.0.31",
     "kokoro-js": "1.2.1",
-    "onnxruntime-web": "1.22.0"
+    "onnxruntime-web": "1.22.0",
+    "phonon-tts": "0.7.1"
   },
   "devDependencies": {
-    "esbuild": "^0.25.12"
+    "esbuild": "^0.25.12",
+    "fs": "npm:empty-module@0.0.2",
+    "path": "npm:empty-module@0.0.2"
   },
   "overrides": {
     "onnxruntime-web": "1.22.0"

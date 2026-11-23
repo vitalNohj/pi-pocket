@@ -60,52 +60,73 @@
 :is(.vcp-call, .vcp-settings) .button.vcp-quiet { background: transparent; border-color: transparent; color: var(--muted); }
 :is(.vcp-call, .vcp-settings) .button.vcp-quiet:hover { color: var(--text); }
 
-/* The panel title, Back, and Close belong to Pocket. The gear sits below that bar. */
+/* The panel title, Back, and Close belong to Pocket. The call fills the panel's body; only its transcript scrolls. */
+.ext-panel-body:has(> .vcp-host) { padding: 0; overflow: hidden; display: flex; }
+.vcp-host { flex: 1; min-width: 0; min-height: 0; display: flex; }
+.vcp-holder { display: none !important; }
 .vcp-call {
     position: relative;
+    flex: 1;
     display: flex;
     flex-direction: column;
-    min-height: 100%;
+    min-height: 0;
+    height: 100%;
 }
-.vcp-call .vcp-gear { position: absolute; z-index: 1; inset-block-start: 4px; inset-inline-end: 4px; }
+.vcp-call .vcp-tools {
+    position: absolute;
+    z-index: 2;
+    inset-block-start: 4px;
+    inset-inline-end: 4px;
+    display: flex;
+    gap: 2px;
+}
+.vcp-call .vcp-tools .vcp-icon { width: 40px; height: 40px; }
+.vcp-call .vcp-tools [aria-pressed="true"] { color: var(--accent); }
+/* Widen only means something beside the conversation. */
+@media (max-width: 1099px) { .vcp-call #widen { display: none; } }
 .vcp-call .vcp-hero {
     flex: 1 0 auto;
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     align-content: center;
     justify-items: center;
-    gap: 16px;
-    padding: 56px 16px 32px;
+    gap: 14px;
+    padding: 48px 16px 24px;
     text-align: center;
+    transition: padding .35s ease;
 }
+.vcp-call .vcp-hero-text { display: grid; justify-items: center; gap: 10px; }
 .vcp-call .vcp-orb {
     position: relative;
-    width: 120px;
-    height: 120px;
-    border-radius: 50%;
-    background: radial-gradient(circle at 35% 30%, var(--accent), var(--vcp-control) 72%);
-    box-shadow: 0 0 0 10px var(--vcp-raised);
+    width: 200px;
+    height: 200px;
+    transition: width .4s cubic-bezier(.2,.8,.2,1), height .4s cubic-bezier(.2,.8,.2,1);
 }
-.vcp-call[data-phase="loading"] .vcp-orb { animation: vcp-pulse 4s ease-in-out infinite; }
-.vcp-call[data-phase="listening"] .vcp-orb { animation: vcp-breathe 3s ease-in-out infinite; }
-.vcp-call[data-phase="user"] .vcp-orb { transform: scale(var(--vcp-level, 1)); transition: transform 75ms linear; }
-.vcp-call[data-phase="thinking"] .vcp-orb {
-    overflow: hidden;
-    background: var(--vcp-control);
+.vcp-call .vcp-orb > canvas { display: block; width: 100%; height: 100%; }
+
+/* In a call: the orb goes up to a compact bar at the top, and the transcript takes the rest of the panel. */
+.vcp-call:not([data-phase="off"]) .vcp-hero {
+    flex: 0 0 auto;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    justify-items: start;
+    gap: 12px;
+    padding: 8px 136px 8px 12px;
+    text-align: start;
+    border-bottom: var(--vcp-border);
 }
-.vcp-call[data-phase="thinking"] .vcp-orb::before {
-    content: "";
-    position: absolute;
-    inset: 0;
-    border-radius: inherit;
-    background: conic-gradient(from 45deg, var(--vcp-control), var(--accent), var(--vcp-control) 85%);
-    animation: vcp-spin 5s linear infinite;
+.vcp-call:not([data-phase="off"]) .vcp-orb { width: 72px; height: 72px; }
+.vcp-call:not([data-phase="off"]) .vcp-hero-text { justify-items: start; gap: 4px; min-width: 0; }
+.vcp-call:not([data-phase="off"]) .vcp-phase { font-size: 16px; }
+.vcp-call:not([data-phase="off"]) .vcp-engine-chip { min-height: 28px; padding: 2px 10px; font-size: 11px; max-width: 100%; }
+.vcp-call:not([data-phase="off"]) .vcp-controls { gap: 8px; }
+.vcp-call:not([data-phase="off"]) .vcp-round { width: 44px; height: 44px; }
+.vcp-call:not([data-phase="off"]) #callError { grid-column: 1 / -1; }
+@container vcp-call (max-width: 460px) {
+    .vcp-call:not([data-phase="off"]) .vcp-hero { grid-template-columns: auto minmax(0, 1fr); padding-inline-end: 12px; padding-block-start: 48px; }
+    .vcp-call:not([data-phase="off"]) .vcp-controls { grid-column: 1 / -1; justify-self: center; }
 }
-.vcp-call[data-phase="speaking"] .vcp-orb { animation: vcp-pulse 1.5s ease-in-out infinite; }
-.vcp-call[data-phase="muted"] .vcp-orb { opacity: .65; }
-@keyframes vcp-breathe { 50% { box-shadow: 0 0 0 18px var(--vcp-raised); } }
-@keyframes vcp-spin { to { transform: rotate(360deg); } }
-@keyframes vcp-pulse { 50% { transform: scale(1.09); box-shadow: 0 0 0 14px var(--vcp-raised); } }
+.vcp-host { container: vcp-call / inline-size; }
 
 .vcp-call .vcp-phase { font-size: 20px; font-weight: 500; }
 .vcp-call .vcp-engine-chip {
@@ -149,19 +170,25 @@
 .vcp-call [aria-pressed="true"] .vcp-mic-slash { display: inline; }
 .vcp-call #callError { max-width: 100%; margin: 0; overflow-wrap: anywhere; }
 .vcp-call .vcp-chat {
+    flex: 1 1 0;
+    min-height: 0;
     display: flex;
     flex-direction: column;
     gap: 8px;
-    max-height: min(40dvh, 360px);
     overflow: auto;
     overscroll-behavior: contain;
-    padding: 8px 16px 16px;
+    padding: 40px 16px 16px;
+    /* Older words fade out toward the top. */
+    -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 72px);
+    mask-image: linear-gradient(to bottom, transparent 0, #000 72px);
 }
+.vcp-call .vcp-chat > :first-child { margin-top: auto; }
+.vcp-call[data-phase="off"] .vcp-chat { flex: 0 1 auto; max-height: 34%; }
 .vcp-call .msg { padding: 8px 12px; border-radius: 12px; max-width: 85%; white-space: pre-wrap; overflow-wrap: anywhere; }
 .vcp-call .msg.user { align-self: flex-end; background: color-mix(in srgb, var(--accent) 22%, var(--card)); }
 .vcp-call .msg.assistant { align-self: flex-start; background: var(--bg); border: var(--vcp-border); }
 .vcp-call .msg.nudge { font-style: italic; color: var(--muted); }
-.vcp-call .vcp-diagnostics { border-top: var(--vcp-border); font-size: 13px; }
+.vcp-call .vcp-diagnostics { flex: none; max-height: 45%; overflow: auto; border-top: var(--vcp-border); font-size: 13px; }
 .vcp-call .vcp-diagnostics > summary { min-height: 44px; padding: 12px 16px; cursor: pointer; color: var(--muted); }
 .vcp-call .vcp-diagnostics > summary:focus-visible { outline-offset: -4px; }
 .vcp-call .vcp-diagnostic-body { padding: 0 16px 16px; overflow-wrap: anywhere; }
@@ -436,3 +463,97 @@
 .vcp-settings .vcp-where-row.disabled .vcp-row-text { opacity: .55; }
 .vcp-settings .vcp-where-row input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: inherit; }
 .vcp-settings .vcp-where-hint { padding: 8px 16px 12px; border-top: 1px solid var(--line); }
+
+
+/* Resize the call panel from its left edge, beside the conversation. */
+.vcp-resize { display: none; }
+@media (min-width: 1100px) {
+    .vcp-resize {
+        display: block;
+        position: absolute;
+        z-index: 7;
+        inset-block: 0;
+        inset-inline-start: -4px;
+        width: 8px;
+        cursor: col-resize;
+        touch-action: none;
+    }
+    .vcp-resize::before {
+        content: "";
+        position: absolute;
+        top: 50%;
+        left: 3px;
+        width: 2px;
+        height: 36px;
+        margin-top: -18px;
+        border-radius: 1px;
+        background: var(--accent);
+        opacity: 0;
+        transition: opacity .15s;
+    }
+    .vcp-resize:hover::before, .vcp-resizing .vcp-resize::before { opacity: 1; }
+    .vcp-resizing { user-select: none; transition: none !important; }
+}
+
+/* The floating bubble: the call while its panel does not show. Drag it; it settles on the nearer side edge. */
+.vcp-bubble {
+    position: fixed;
+    z-index: 60;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px;
+    border-radius: 40px;
+    background: color-mix(in srgb, var(--card) 88%, transparent);
+    border: 1px solid var(--line);
+    box-shadow: 0 10px 30px rgb(0 0 0 / .35), 0 0 0 1px rgb(255 255 255 / .03);
+    backdrop-filter: blur(14px) saturate(1.3);
+    -webkit-backdrop-filter: blur(14px) saturate(1.3);
+    color: var(--text);
+    touch-action: none;
+    user-select: none;
+}
+.vcp-bubble[hidden] { display: none; }
+.vcp-bubble[data-side="left"] { flex-direction: row-reverse; }
+.vcp-bubble.entering { animation: vcp-bubble-in .42s cubic-bezier(.2,.9,.25,1.2); }
+.vcp-bubble.leaving { animation: vcp-bubble-out .2s ease-in forwards; }
+.vcp-bubble.dragging { cursor: grabbing; box-shadow: 0 18px 44px rgb(0 0 0 / .45); transform: scale(1.04); }
+@keyframes vcp-bubble-in { from { opacity: 0; transform: scale(.4); } to { opacity: 1; transform: none; } }
+@keyframes vcp-bubble-out { to { opacity: 0; transform: scale(.6); } }
+.vcp-bubble-orb {
+    width: 56px;
+    height: 56px;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: transparent;
+    cursor: grab;
+    display: grid;
+    place-items: center;
+}
+.vcp-bubble-orb:focus-visible, .vcp-bubble-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.vcp-bubble-canvas { display: block; width: 56px; height: 56px; pointer-events: none; }
+.vcp-bubble-canvas > canvas { display: block; width: 100%; height: 100%; }
+.vcp-bubble-actions { display: flex; gap: 6px; }
+.vcp-bubble-btn {
+    width: 40px;
+    height: 40px;
+    display: grid;
+    place-items: center;
+    border: 0;
+    border-radius: 50%;
+    background: color-mix(in srgb, var(--card) 45%, var(--line));
+    color: var(--text);
+    cursor: pointer;
+    transition: transform .15s, filter .15s;
+}
+.vcp-bubble-btn:hover { filter: brightness(1.15); transform: scale(1.06); }
+.vcp-bubble-btn svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.vcp-bubble-btn .vcp-mic-slash { display: none; }
+.vcp-bubble-btn[aria-pressed="true"] { background: var(--warn, #e0a458); color: var(--bg); }
+.vcp-bubble-btn[aria-pressed="true"] .vcp-mic-slash { display: inline; }
+.vcp-bubble-end { background: var(--err); color: var(--bg); }
+@media (prefers-reduced-motion: reduce) {
+    .vcp-bubble.entering, .vcp-bubble.leaving { animation: none; }
+    .vcp-call .vcp-orb, .vcp-call .vcp-hero { transition: none; }
+}

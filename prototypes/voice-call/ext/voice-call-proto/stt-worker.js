@@ -46730,16 +46730,16 @@ var now = () => performance.timeOrigin + performance.now();
 var asr = null;
 var pending = null;
 var running = false;
-async function load({ model, device }) {
+async function load({ model, device, dtype: dtypes }) {
   const t0 = now();
-  const dtype = device === "webgpu" ? "fp32" : "q8";
+  const dtype = dtypes?.[device] ?? (device === "webgpu" ? "fp32" : "q8");
   asr = await __webpack_exports__pipeline("automatic-speech-recognition", model, {
     device,
     dtype,
     progress_callback: (p) => postMessage({ type: "progress", ...p })
   });
   await asr(new Float32Array(16e3));
-  postMessage({ type: "ready", ms: Math.round(now() - t0), model, device, dtype });
+  postMessage({ type: "ready", ms: Math.round(now() - t0), model, device, dtype: typeof dtype === "string" ? dtype : Object.values(dtype).join("/") });
 }
 async function next() {
   if (running || !pending) return;

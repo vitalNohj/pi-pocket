@@ -1,16 +1,26 @@
 // PROTOTYPE: the panel body. Pi Pocket supplies the title and panel navigation.
 export const PAGE_HTML = `
-<button type="button" class="vcp-icon vcp-gear" id="settings" aria-label="Voice call settings" title="Voice call settings">
+<div class="vcp-tools">
+    <button type="button" class="vcp-icon" id="minimize" aria-label="Minimize to a bubble" title="Minimize to a bubble">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7"/></svg>
+    </button>
+    <button type="button" class="vcp-icon" id="widen" aria-label="Make the panel wider" aria-pressed="false" title="Wider">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l-6 6 6 6M15 6l6 6-6 6"/></svg>
+    </button>
+    <button type="button" class="vcp-icon vcp-gear" id="settings" aria-label="Voice call settings" title="Voice call settings">
     <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/>
         <path d="M19.4 15a1.7 1.7 0 00.3 1.8l.1.1a2 2 0 11-2.8 2.8l-.1-.1a1.7 1.7 0 00-1.8-.3 1.7 1.7 0 00-1 1.5V21a2 2 0 11-4 0v-.1a1.7 1.7 0 00-1.1-1.5 1.7 1.7 0 00-1.8.3l-.1.1a2 2 0 11-2.8-2.8l.1-.1a1.7 1.7 0 00-.3-1.8 1.7 1.7 0 00-1.5-1H3a2 2 0 110-4h.1a1.7 1.7 0 001.5-1.1 1.7 1.7 0 00-.3-1.8l-.1-.1a2 2 0 112.8-2.8l.1.1a1.7 1.7 0 001.8.3H9a1.7 1.7 0 001-1.5V3a2 2 0 114 0v.1a1.7 1.7 0 001.1 1.5 1.7 1.7 0 001.8-.3l.1-.1a2 2 0 112.8 2.8l-.1.1a1.7 1.7 0 00-.3 1.8V9a1.7 1.7 0 001.5 1H21a2 2 0 110 4h-.1a1.7 1.7 0 00-1.5 1z"/>
     </svg>
 </button>
+</div>
 <div class="vcp-hero">
     <div class="vcp-orb" id="orb" aria-hidden="true"></div>
+    <div class="vcp-hero-text">
     <div class="vcp-phase" id="phase" role="status">Ready to call</div>
     <button type="button" class="vcp-engine-chip" id="engines" title="Change engines">
         <span class="vcp-dot" aria-hidden="true"></span><span id="engineText"></span>
     </button>
+    </div>
     <div class="vcp-controls">
         <button type="button" class="button primary vcp-start" id="start">Start call</button>
         <button type="button" class="vcp-round" id="mute" aria-label="Mute" aria-pressed="false" title="Mute" hidden>

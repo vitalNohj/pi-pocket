@@ -55594,6 +55594,35 @@ var __webpack_exports__window_function = __webpack_exports__.window_function;
 var __webpack_exports__zeros = __webpack_exports__.zeros;
 var __webpack_exports__zeros_like = __webpack_exports__.zeros_like;
 
+// src/tts-engines.js
+var TTS_ENGINES = {
+  phonon: {
+    label: "Phonon 31M",
+    short: "Phonon",
+    voices: [
+      ["default", "Default (English)"],
+      ["NbpkqMVS3CJeq2j8", "Zoey (US)"],
+      ["LMDIYE0Oa377Qh6Z", "Easton (US)"],
+      ["GgfEkEJtxZR7gnpy", "Freya (UK)"],
+      ["X6NceqF285Gr04gb", "Alfie (UK)"]
+    ],
+    defaultVoice: "default",
+    download: "~65 MB"
+  },
+  piper: {
+    label: "Piper",
+    short: "Piper",
+    voices: [
+      ["en_US-hfc_female-medium", "HFC Female (US)"],
+      ["en_US-lessac-medium", "Lessac (US)"],
+      ["en_US-ryan-high", "Ryan (US, high)"],
+      ["en_GB-alba-medium", "Alba (UK)"]
+    ],
+    defaultVoice: "en_US-hfc_female-medium",
+    download: "~63\u2013121 MB per voice"
+  }
+};
+
 // src/prefs.js
 var DEFAULTS = Object.freeze({
   threshold: 0.6,
@@ -55607,7 +55636,12 @@ var DEFAULTS = Object.freeze({
   sttDevice: "webgpu",
   startEarly: true,
   ttsDevice: "webgpu",
+  ttsEngine: "kokoro",
   voice: "af_heart",
+  // The voice of the browser's or the system's speech (speechSynthesis), by name; "" is its default voice.
+  systemVoice: "",
+  phononVoice: TTS_ENGINES.phonon.defaultVoice,
+  piperVoice: TTS_ENGINES.piper.defaultVoice,
   speed: 1,
   firstCut: "comma",
   talkerModel: "claude-haiku-5-5",
@@ -55622,9 +55656,41 @@ var DEFAULTS = Object.freeze({
 });
 var FRAME_MS = 32;
 var STT = {
-  "moonshine-base": { label: "Moonshine base", short: "Moonshine", model: "onnx-community/moonshine-base-ONNX" },
-  "moonshine-tiny": { label: "Moonshine tiny", short: "Moonshine tiny", model: "onnx-community/moonshine-tiny-ONNX" },
-  "whisper-base.en": { label: "Whisper base.en", short: "Whisper", model: "onnx-community/whisper-base.en" }
+  dictation: {
+    label: "Dictation (Google in Chrome \xB7 on this computer in the desktop app)",
+    short: "Dictation",
+    dictation: true,
+    size: "No download"
+  },
+  "moonshine-tiny": { label: "Moonshine tiny \xB7 fastest", short: "Moonshine tiny", model: "onnx-community/moonshine-tiny-ONNX", size: "~110 MB" },
+  "moonshine-base": { label: "Moonshine base \xB7 fast", short: "Moonshine", model: "onnx-community/moonshine-base-ONNX", size: "~250 MB" },
+  "whisper-tiny.en": { label: "Whisper tiny.en", short: "Whisper tiny", model: "onnx-community/whisper-tiny.en", size: "~150 MB" },
+  "whisper-base.en": { label: "Whisper base.en", short: "Whisper base", model: "onnx-community/whisper-base.en", size: "~290 MB" },
+  "whisper-small.en": {
+    label: "Whisper small.en \xB7 more accurate",
+    short: "Whisper small",
+    model: "onnx-community/whisper-small.en",
+    dtype: { webgpu: { encoder_model: "fp32", decoder_model_merged: "q4" }, wasm: "q8" },
+    size: "~590 MB"
+  },
+  "whisper-large-v3-turbo": {
+    label: "Whisper large v3 turbo \xB7 best, needs a GPU",
+    short: "Whisper turbo",
+    model: "onnx-community/whisper-large-v3-turbo",
+    dtype: { webgpu: { encoder_model: "q4", decoder_model_merged: "q4" }, wasm: { encoder_model: "q4", decoder_model_merged: "q4" } },
+    size: "~760 MB"
+  }
+};
+var TTS = {
+  kokoro: { label: "Kokoro 82M", short: "Kokoro", worker: "tts", size: "~90\u2013330 MB" },
+  phonon: { label: "Phonon 31M \xB7 streams", short: "Phonon", worker: "phonon", size: "~65 MB" },
+  piper: { label: "Piper \xB7 light", short: "Piper", worker: "piper", size: "~60 MB a voice" },
+  system: {
+    label: "System voices (Google voices in Chrome \xB7 the computer's in the desktop app)",
+    short: "System voice",
+    system: true,
+    size: "No download"
+  }
 };
 var DEVICES = { webgpu: "WebGPU", wasm: "WASM" };
 var CUTS = { comma: "At a comma after 24 characters", sentence: "At the end of a sentence" };
@@ -55666,7 +55732,10 @@ var CHOICES = {
   sttModel: Object.keys(STT),
   sttDevice: Object.keys(DEVICES),
   ttsDevice: Object.keys(DEVICES),
+  ttsEngine: Object.keys(TTS),
   voice: VOICES,
+  phononVoice: TTS_ENGINES.phonon.voices.map(([id3]) => id3),
+  piperVoice: TTS_ENGINES.piper.voices.map(([id3]) => id3),
   firstCut: Object.keys(CUTS),
   nudge: Object.keys(NUDGES).map(Number),
   maxTokens: TOKEN_LIMITS,
