@@ -32,6 +32,7 @@ import {
     type ModelRef,
     type SettledSubmissionRecord,
     type SubmissionId,
+    type SubmissionRecord,
     type Task,
     type TaskId,
     type TaskRuntime,
@@ -915,7 +916,14 @@ export class Commands {
         },
         checkCurrent?: () => void,
         checkPolicy?: (tx: Tx) => Promise<void>,
-    ): Promise<{ submissionId: SubmissionId; requestId: string }> {
+    ): Promise<{
+        submissionId: SubmissionId;
+        requestId: string;
+        /** Where the message is now, from its durable record: a retry of one sent long ago says so too. */
+        status: SubmissionRecord["status"];
+        /** Its entry in the transcript, once it is placed there. */
+        entry?: EntryId;
+    }> {
         const app = this.#app;
 
         app.requireSee(user, id);
@@ -1119,7 +1127,15 @@ export class Commands {
             });
         }
 
-        return { submissionId: submission.id, requestId };
+        // What the tab that sent it waits to see (`web/outbox.js`): its queue item, or this entry.
+        const record = await submission.status(context);
+
+        return {
+            submissionId: submission.id,
+            requestId,
+            status: record.status,
+            ...(record.entry === undefined ? {} : { entry: record.entry }),
+        };
     }
 
     /** A retry (`known`) asks no annotator again, and PiP's conversation gets no notes. */

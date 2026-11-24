@@ -49,6 +49,14 @@ import {
 import { useDock } from "./dock.js";
 import { fromServer } from "./seen.js";
 import { ComposerRow } from "./composer-more.js";
+import {
+    cancelSend,
+    forgetRequest,
+    keptRequest as keptRequestOf,
+    requestFor,
+    sendGoing,
+    submitMessage,
+} from "./outbox.js";
 import { defineItem, slotItems } from "./slots.js";
 import { SubagentsBar } from "./subagents.js";
 import { TrustBar } from "./trust.js";
@@ -56,7 +64,6 @@ import { closeSheet } from "./store.js";
 import { openUsage, serverNow, sessionUsage, UsageMeter } from "./sheets/usage.js";
 import { prefs } from "./theme.js";
 import { hoursMinutes, percent, summary, usedShare, USAGE_ICONS } from "./usage.js";
-import { fingerprint } from "./text-hash.js";
 import { says } from "./turns.js";
 import { MicButton, useDictation } from "./voice.js";
 import {
@@ -284,39 +291,8 @@ function keepBack(id, back) {
     store.set({});
 }
 
-/** The request id kept for conversation `id`, `{ what, requestId }`, or null. */
-function keptRequest(id) {
-    try {
-        const kept = JSON.parse(personStorage.get(requestKey(id)) ?? "null");
-
-        return typeof kept?.requestId === "string" ? kept : null;
-    } catch {
-        // A damaged value is no request id: a new one replaces it.
-        return null;
-    }
-}
-
-/**
- * The request id of `message` (what goes: its kind, words, and files) from conversation `id`.
- * It is kept with the draft in the person's storage until the send went (`endSend`), or the
- * person changes the words (`edit`). Sent again before, from a box shown again or after a
- * reload, it goes with the same id, and the server gives back its first send instead of a
- * second; a refusal stored nothing, so the same id goes as new.
- */
-function requestFor(id, message) {
-    const what = fingerprint(JSON.stringify(message));
-    const kept = keptRequest(id);
-
-    if (kept?.what === what) {
-        return kept.requestId;
-    }
-
-    const requestId = uid();
-
-    personStorage.set(requestKey(id), JSON.stringify({ what, requestId }));
-
-    return requestId;
-}
+/** The request id kept for conversation `id`'s box, `{ what, requestId }`, or null (`outbox.js`). */
+const keptRequest = (id) => keptRequestOf(requestKey(id));
 
 /**
  * Start a send of `record` from conversation `id`'s box, with the request id of `message` (`record.requestId`; none for
@@ -327,7 +303,7 @@ function beginSend(id, record, message) {
         return null;
     }
 
-    record.requestId = message === null ? undefined : requestFor(id, message);
+    record.requestId = message === null ? undefined : requestFor(requestKey(id), message);
     onTheWay.set(id, record);
     store.set({});
 
@@ -343,8 +319,8 @@ function endSend(id, record, went) {
     ended.add(record.requestId);
 
     // It went: its request id is done with.
-    if (went && keptRequest(id)?.requestId === record.requestId) {
-        personStorage.set(requestKey(id), null);
+    if (went) {
+        forgetRequest(requestKey(id), record.requestId);
     }
 
     if (went) {
@@ -402,7 +378,7 @@ const QUEUED_INTERRUPT_HINT =
  * phone keeps its keyboard); Enter, Space, ↑, or ↓ open it with the focus on the chosen mode. A pick, Esc, a press
  * outside, or back closes it.
  */
-function ModePick({ mode, onPick }) {
+function ModePick({ mode, onPick, disabled }) {
     const [open, setOpen] = useState(false);
     const wrap = useRef(null);
     const menu = useRef(null);
@@ -420,6 +396,12 @@ function ModePick({ mode, onPick }) {
     };
 
     useBack(open, close);
+    // A message on its way went as it was chosen: the menu closes, and waits with the box.
+    useEffect(() => {
+        if (disabled) {
+            setOpen(false);
+        }
+    }, [disabled]);
     useLayoutEffect(() => {
         if (open && keyed.current) {
             keyed.current = false;
@@ -481,6 +463,7 @@ function ModePick({ mode, onPick }) {
             aria-expanded=${open ? "true" : "false"}
             aria-label=${`Send as: ${label}`}
             title=${modeHint(mode)}
+            disabled=${disabled}
             onMouseDown=${(event) => event.preventDefault()}
             onClick=${(event) => {
                 // `detail` is 0 for Enter or Space.
@@ -1239,8 +1222,8 @@ export function Composer() {
 
         // Changed words are a new message, also when typed again the same: not one sent again
         // after a lost answer.
-        if (value !== text && keptRequest(conversationId)) {
-            personStorage.set(requestKey(conversationId), null);
+        if (value !== text) {
+            forgetRequest(requestKey(conversationId));
         }
 
         update(value, at);
@@ -1372,6 +1355,9 @@ export function Composer() {
     // Something in the box: on a phone while Pi works, Send takes the mic's place (style.css).
     const filled = text.trim() !== "" || strips.length > 0 || files.length > 0;
     const uploading = files.some((file) => file.state === "uploading");
+    // A message still on its way to the server: its spinner cancels it, and the words stay in the box (`outbox.js`).
+    const cancellable =
+        sending && going.requestId !== undefined && sendGoing(conversationId, going.requestId);
     const canSend =
         store.state.me != null &&
         !sending &&
@@ -1480,19 +1466,19 @@ export function Composer() {
         }
 
         const ok = await attempt(() =>
-            actions.submit(
-                message,
+            submitMessage(conversationId, {
+                text: message,
                 attachments,
-                busy
+                mode: busy
                     ? other === true && sendMode !== "interrupt"
                         ? sendMode === "steer"
                             ? "followUp"
                             : "steer"
                         : sendMode
                     : "followUp",
-                inlineFiles && mentionsFiles,
-                record.requestId,
-            ),
+                requestId: record.requestId,
+                ...(inlineFiles && mentionsFiles ? { inlineFiles: true } : {}),
+            }),
         );
 
         // Files pasted while it went stay for the next message.
@@ -2521,14 +2507,17 @@ export function Composer() {
                         <span class="grow"></span>
                         ${
                             busy &&
+                            // While a message is on its way these wait, as the box does: it went as it was chosen,
+                            // and goes again that way if the server did not answer.
                             html`<div
                                 class="mode-switch"
                                 data-part="composer-button mode-switch"
                                 role="radiogroup"
                                 aria-label="Send as"
+                                aria-disabled=${sending ? "true" : undefined}
                                 onKeyDown=${(event) => {
                                     // Arrows move between them, as in any group of radio buttons.
-                                    if (/^Arrow(Left|Right|Up|Down)$/.test(event.key)) {
+                                    if (!sending && /^Arrow(Left|Right|Up|Down)$/.test(event.key)) {
                                         const group = event.currentTarget;
                                         const modes = SEND_MODES.map(([value]) => value);
                                         const step = /^Arrow(Left|Up)$/.test(event.key) ? -1 : 1;
@@ -2553,6 +2542,7 @@ export function Composer() {
                                         tabindex=${sendMode === value ? "0" : "-1"}
                                         class=${`${sendMode === value ? "on" : ""} ${value === "interrupt" ? "interrupt" : ""}`}
                                         title=${tip}
+                                        disabled=${sending}
                                         onMouseDown=${(event) => event.preventDefault()}
                                         onClick=${() => setSendMode(value)}
                                     >
@@ -2561,7 +2551,14 @@ export function Composer() {
                                 )}
                             </div>`
                         }
-                        ${busy && html`<${ModePick} mode=${sendMode} onPick=${setSendMode} />`}
+                        ${
+                            busy &&
+                            html`<${ModePick}
+                                mode=${sendMode}
+                                onPick=${setSendMode}
+                                disabled=${sending}
+                            />`
+                        }
                         <${MicButton}
                             dictation=${dictation}
                             class="composer-mic"
@@ -2569,13 +2566,23 @@ export function Composer() {
                             disabled=${sending}
                         />
                         <button
-                            class=${`send-button ${canSend ? "ready" : ""}`}
+                            class=${`send-button ${canSend ? "ready" : ""} ${cancellable ? "cancel" : ""}`}
                             data-part="send-button"
                             data-state=${canSend ? "ready" : undefined}
-                            aria-label="Send"
-                            title=${coarse ? "Send" : "Send (Enter)"}
-                            disabled=${!canSend}
-                            onClick=${send}
+                            aria-label=${cancellable ? "Cancel sending" : "Send"}
+                            title=${
+                                cancellable
+                                    ? "Cancel sending: your words stay in the box"
+                                    : coarse
+                                      ? "Send"
+                                      : "Send (Enter)"
+                            }
+                            disabled=${!canSend && !cancellable}
+                            onClick=${
+                                cancellable
+                                    ? () => cancelSend(conversationId, going.requestId)
+                                    : send
+                            }
                         >
                             ${
                                 sending
