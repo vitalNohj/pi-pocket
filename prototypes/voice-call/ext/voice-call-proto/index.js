@@ -2,7 +2,7 @@
 // the session's top bar (and a tile in the places on a phone), as the design puts the call button on each session.
 // The call belongs to the tab, not to the panel: closing or minimizing the panel, or opening another session, keeps it
 // running, and a floating bubble shows it. The bubble can be dragged to any edge; a tap goes back to the call's session.
-import { createOrb, createPrefs, createSettingsSheet, menuHint, mount } from "./app.js";
+import { createOrb, createPrefs, createSettingsSheet, menuHint, mount, startFork } from "./app.js";
 
 export const pocketApi = 1;
 
@@ -95,18 +95,8 @@ export default function setup(pocket) {
             core(`/api/c/${session}/submit`, { text, mode, requestId: `voice-${crypto.randomUUID()}` }),
         abort: (session) => core(`/api/c/${session}/abort`, {}),
         tool: (session, name, args) => pocket.api("tool", { session, name, args }),
-        async helper(session, kind, question) {
-            if (kind !== "ask_session") return pocket.api(`helper/${session}`, { kind, question });
-            // A read-only copy of the session answers: a fork, which knows all the session knows.
-            const { id } = await core(`/api/c/${session}/fork`, {});
-            await pocket.api("helper-track", { session, helper: id });
-            await core(`/api/c/${id}/submit`, {
-                text: `A person on a voice call asks about the work in this session. Answer from what you know; do not ` +
-                    `change any file or run any command that changes something. At most 120 words of plain prose, main ` +
-                    `point first: a voice reads it aloud.\n\nQuestion: ${question}`,
-                requestId: `voice-ask-${crypto.randomUUID()}`,
-            });
-        },
+        /** A fork beside the main session: a side task or a question. Its answer comes back to the call. */
+        fork: (session, kind, task) => startFork({ core, api: (path, body) => pocket.api(path, body), session, kind, task }),
         show(session, what) {
             if (session !== pocket.conversationId()) pocket.openConversation(session);
             if (what === "session") pocket.closePanel();
@@ -123,8 +113,20 @@ export default function setup(pocket) {
             pocket.notify("error", `Voice call notes: ${error.message}`);
         }
     }
-    const setLinked = (session, active) =>
-        pocket.api("call", { session, active }).catch((error) => pocket.notify("error", `Voice call: ${error.message}`));
+    const setLinked = async (session, active) => {
+        try {
+            // Whether the session works now: a run that began before the call shows in the session list.
+            let busy = false;
+            if (active) {
+                const res = await fetch("/api/sessions", { headers: { "X-Pocket": "1" } });
+                const list = res.ok ? await res.json() : [];
+                busy = (list.sessions ?? list).find?.((each) => each.id === session)?.busy === true;
+            }
+            await pocket.api("call", { session, active, busy });
+        } catch (error) {
+            pocket.notify("error", `Voice call: ${error.message}`);
+        }
+    };
     const stopThinker = pocket.on("thinker", (update) => call.agent(update));
 
     const call = mount(callRoot, {
@@ -133,7 +135,15 @@ export default function setup(pocket) {
         prefs,
         link,
         openSettings: () => pocket.openSheet("settings"),
-        report: (data) => pocket.api("timings", data),
+        // keepalive: a start stage is sent even when the tab dies just after (a phone killing it for memory).
+        report: (data, { keepalive = false } = {}) => keepalive
+            ? fetch("/api/x/voice-call-proto/timings", {
+                method: "POST",
+                keepalive: true,
+                headers: { "content-type": "application/json", "X-Pocket": "1" },
+                body: JSON.stringify(data),
+            })
+            : pocket.api("timings", data),
         callConversation: () => callConversation,
         onStart: () => {
             callConversation = pocket.conversationId();

@@ -1,5 +1,17 @@
 // PROTOTYPE. Voice choices shared by the workers and the settings sheet.
+const namedVoices = (names) => names.map((name) => [name, name]);
+const kittenVoices = namedVoices(["Bella", "Jasper", "Luna", "Bruno", "Rosie", "Hugo", "Kiki", "Leo"]);
+const englishVoice = [["default", "Default (English)"]];
+
 export const TTS_ENGINES = {
+    supertonic: {
+        voices: namedVoices(["F1", "F2", "F3", "F4", "F5", "M1", "M2", "M3", "M4", "M5"]),
+        defaultVoice: "F1",
+    },
+    "kitten-nano": { voices: kittenVoices, defaultVoice: "Bella" },
+    "kitten-mini": { voices: kittenVoices, defaultVoice: "Bella" },
+    mms: { voices: englishVoice, defaultVoice: "default" },
+    speecht5: { voices: englishVoice, defaultVoice: "default" },
     phonon: {
         label: "Phonon 31M",
         short: "Phonon",

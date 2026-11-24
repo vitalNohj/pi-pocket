@@ -5,6 +5,9 @@ import {
 } from "./prefs.js";
 import { TTS_ENGINES } from "./tts-engines.js";
 import { systemVoices } from "./system-tts.js";
+import { createSamplePlayer } from "./sample.js";
+import { cleanupModelCache, listCachedModels, removeCachedModel } from "./model-cache.js";
+import { FORK_STARTS, forkSettings, setForkSettings } from "./forks.js";
 import { dictationAvailable } from "./dictation-stt.js";
 
 const TABS = [
@@ -21,9 +24,11 @@ const ICONS = {
 const ms = (n) => `${n} ms`;
 const decimal = (n) => n.toFixed(2);
 const speed = (n) => `${decimal(n)}×`;
+const modelSize = (n) => n >= 1e9 ? `${(n / 1e9).toFixed(2)} GB` : `${(n / 1e6).toFixed(n < 1e7 ? 1 : 0)} MB`;
 
 export function createSettingsSheet(pocket, prefs) {
     const { html, useState, useEffect, useLayoutEffect, useRef, Switch } = pocket;
+    const preview = createSamplePlayer();
     const icon = (name) => html`<svg aria-hidden="true" viewBox="0 0 24 24"><path d=${ICONS[name]} /></svg>`;
     const heading = (label) => html`<h3 class="vcp-label">${label}</h3>`;
     /** A titled group. On a wide sheet, groups sit in two columns; anything else spans both. */
@@ -127,22 +132,6 @@ export function createSettingsSheet(pocket, prefs) {
         ];
     }
 
-    function models() {
-        return [
-            note("Coming with the speech host."),
-            html`<p>Models download on the host that runs them, the first time a call needs them.</p>`,
-            section("This browser", card(
-                row("Kokoro-82M", "Voice · fp32 · 326 MB", unavailableButton("Remove")),
-                row("Moonshine base", "Speech to text · fp32 · 245 MB", unavailableButton("Remove")),
-                row("Smart Turn v3.2 + Silero v6", "Listening · 10 MB", unavailableButton("Remove")),
-            )),
-            section(html`Monolith ${badge("Needs server work", "later")}`, card(
-                row("Parakeet TDT v3", "Speech to text · int8 · 640 MB", unavailableButton("Download")),
-                row("Kokoro-82M", "Voice · int8 · 132 MB", unavailableButton("Download")),
-            )),
-        ];
-    }
-
     function keys() {
         return [
             note("Coming with the speech host."),
@@ -165,6 +154,11 @@ export function createSettingsSheet(pocket, prefs) {
         const [data, setData] = useState(prefs.get);
         const [advanced, setAdvanced] = useState(false);
         const [tab, setTab] = useState("parts");
+        const [sampleView, setSampleView] = useState({ status: "idle", message: "" });
+        const [cached, setCached] = useState(null);
+        const [storageError, setStorageError] = useState("");
+        const [removing, setRemoving] = useState(null);
+        const cleanup = useRef(null);
         const [runners, setRunners] = useState(runnerList);
         useEffect(() => loadRunners(setRunners), []);
         const [sysVoices, setSysVoices] = useState([]);
@@ -176,17 +170,42 @@ export function createSettingsSheet(pocket, prefs) {
         const { settings: s, models: talkers, sample, prefsError, modelsError } = data;
         const set = (key, value) => prefs.set({ [key]: value });
         const talker = resolveTalker(s.talkerModel, talkers);
+        const [forks, setForksState] = useState(forkSettings);
+        const setForks = (patch) => {
+            setForkSettings(patch);
+            setForksState(forkSettings());
+        };
 
         useEffect(() => {
             const unsubscribe = prefs.subscribe(setData);
             setData(prefs.get());
-            prefs.refresh();
+            cleanup.current = prefs.refresh().then(() => cleanupModelCache(prefs.get().settings)).catch((error) => {
+                console.warn("Cannot clean the voice model cache:", error);
+            });
             prefs.loadModels();
             return () => {
                 unsubscribe();
+                preview.stop();
                 prefs.flush();
             };
         }, []);
+
+        useEffect(() => {
+            if (sample) preview.dispose();
+        }, [sample]);
+
+        useEffect(() => {
+            if (!advanced || tab !== "models") return;
+            let showing = true;
+            setCached(null);
+            setStorageError("");
+            Promise.resolve(cleanup.current).then(listCachedModels).then((result) => {
+                if (showing) setCached(result);
+            }, (error) => {
+                if (showing) setStorageError(`Cannot read cached models: ${error.message}`);
+            });
+            return () => { showing = false; };
+        }, [advanced, tab]);
 
         useLayoutEffect(() => {
             if (advanced) {
@@ -224,10 +243,8 @@ export function createSettingsSheet(pocket, prefs) {
         // The voice choice follows the engine: each engine keeps its own voice.
         const voiceChoices = {
             kokoro: VOICES.map((id) => [id, voiceLabel(id)]),
-            phonon: TTS_ENGINES.phonon.voices,
-            piper: TTS_ENGINES.piper.voices,
             system: [["", "The default voice"], ...sysVoices],
-        }[s.ttsEngine];
+        }[s.ttsEngine] ?? TTS_ENGINES[s.ttsEngine].voices;
         const voice = select(VOICE_KEY[s.ttsEngine], "Voice", voiceChoices);
         const engine = select("ttsEngine", "Voice engine", Object.entries(TTS).map(([id, t]) => [id, `${t.label} · ${t.size}`]));
         const sttChoices = Object.entries(STT)
@@ -235,13 +252,54 @@ export function createSettingsSheet(pocket, prefs) {
             .map(([id, stt]) => [id, `${stt.label} · ${stt.size}`]);
         const sttPick = select("sttModel", "Speech to text", sttChoices);
         const onPage = (part) => part === "stt" ? !STT[s.sttModel].dictation : !TTS[s.ttsEngine].system;
-        const speedNote = s.ttsEngine === "phonon" || s.ttsEngine === "piper" ? " (this engine has one speed)" : "";
         const model = pick("Talker model", talker, (talkers.length ? talkers : [talker]).map((id) => [id, talkerLabel(id)]),
             (id) => set("talkerModel", id), !talkers.length);
         const pauseNote = s.smartTurn
             ? `Smart Turn decides if you are done. If it is not sure, Pi waits up to ${s.fallbackMs / 1000} s.`
             : `Smart Turn is off. Pi waits for ${ms(s.silenceMs)} of quiet.`;
         const modelError = modelsError && html`<p class="vcp-inline-error" role="status">${modelsError}</p>`;
+
+        function sampleRow() {
+            const { status, message } = sampleView;
+            const busy = !sample && (status === "loading" || status === "playing");
+            const label = !busy ? "Play sample" : status === "playing" ? "Playing" : `Loading…${message ? ` ${message}` : ""}`;
+            return [
+                row("Hear a sample", `“${SAMPLE_TEXT}”`, html`
+                    <button type="button" class="button" disabled=${busy} onClick=${() => {
+                        if (sample) sample();
+                        else void preview.play(s, (status, message) => setSampleView({ status, message }));
+                    }}>${!busy && icon("play")}<span aria-live="polite">${label}</span></button>`),
+                !sample && status === "error" && html`<p class="vcp-inline-error" role="status">${message}</p>`,
+            ];
+        }
+
+        async function removeModel(id) {
+            setRemoving(id);
+            setStorageError("");
+            try {
+                await removeCachedModel(id);
+                setCached(await listCachedModels());
+            } catch (error) {
+                setStorageError(`Cannot remove the model: ${error.message}`);
+            } finally {
+                setRemoving(null);
+            }
+        }
+
+        function models() {
+            return [
+                html`<p>Models download when you first use them. This browser removes models you have not used for 24 hours, except the selected models.</p>`,
+                cached?.limited && note("Some browser storage is unavailable. A model may need to download again."),
+                storageError && html`<p class="vcp-inline-error" role="status">${storageError}</p>`,
+                section("This browser", card(
+                    !cached && !storageError && hint("Checking cached models…"),
+                    cached && !cached.items.length && hint("There are no cached models."),
+                    ...(cached?.items ?? []).map(({ id, label, bytes }) => row(label, modelSize(bytes), html`
+                        <button type="button" class="button" aria-label=${`Remove ${label}`} disabled=${removing !== null}
+                            onClick=${() => void removeModel(id)}>${removing === id ? "Removing…" : "Remove"}</button>`)),
+                )),
+            ];
+        }
 
         function main() {
             return [
@@ -271,11 +329,8 @@ export function createSettingsSheet(pocket, prefs) {
                 )),
                 section("Voice", card(
                     stack(field("Engine", engine), field("Voice", voice)),
-                    stack(html`<div class="vcp-title">Speed${speedNote}</div>`, slide("speed", "Speed", speed)),
-                    row("Hear a sample", `“${SAMPLE_TEXT}”`, html`
-                        <button type="button" class="button" onClick=${sample} disabled=${!sample}>
-                            ${icon("play")}Play
-                        </button>`),
+                    stack(html`<div class="vcp-title">Speed</div>`, slide("speed", "Speed", speed)),
+                    sampleRow(),
                 )),
                 section("Talker", card(
                     stack(
@@ -287,6 +342,16 @@ export function createSettingsSheet(pocket, prefs) {
                     stack(
                         field("Check in when it is quiet", select("nudge", "Check in when it is quiet", Object.entries(NUDGES))),
                         hint("A short fixed line, no model: “I'm here whenever you're ready.”"),
+                    ),
+                )),
+                section("Side tasks", card(
+                    stack(
+                        field("A fork starts with", pick("A fork starts with", forks.forkStart, Object.entries(FORK_STARTS),
+                            (id) => setForks({ forkStart: id }))),
+                        forks.forkStart === "fresh" && field("Model of a fresh one", pick("Model of a fresh one", forks.forkModel,
+                            [["", "The main session's model"], ...talkers.map((id) => [id, talkerLabel(id)])],
+                            (id) => setForks({ forkModel: id }))),
+                        hint("When the main session is busy, a new task runs in a fork beside it, in its own worktree, 3 at most. Questions run in a fork too, so the work is never interrupted."),
                     ),
                 )),
                 section("Where speech runs", card(
@@ -340,7 +405,7 @@ export function createSettingsSheet(pocket, prefs) {
                     grid(field("Device", select("ttsDevice", "Voice device", Object.entries(DEVICES))), field("Voice", voice)),
                     field("Speed", slide("speed", "Speed", speed)),
                     field("First phrase cut", select("firstCut", "First phrase cut", Object.entries(CUTS))),
-                ))),
+                ), sampleRow())),
                 section("Talker", card(stack(
                     field("Model", model), modelError,
                     field("Thinking", select("talkerThinking", "Talker thinking", Object.entries(THINKING))),

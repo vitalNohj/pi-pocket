@@ -5102,7 +5102,18 @@ async function getBlob(url, callback) {
 }
 
 // src/tts-engines.js
+var namedVoices = (names) => names.map((name) => [name, name]);
+var kittenVoices = namedVoices(["Bella", "Jasper", "Luna", "Bruno", "Rosie", "Hugo", "Kiki", "Leo"]);
+var englishVoice = [["default", "Default (English)"]];
 var TTS_ENGINES = {
+  supertonic: {
+    voices: namedVoices(["F1", "F2", "F3", "F4", "F5", "M1", "M2", "M3", "M4", "M5"]),
+    defaultVoice: "F1"
+  },
+  "kitten-nano": { voices: kittenVoices, defaultVoice: "Bella" },
+  "kitten-mini": { voices: kittenVoices, defaultVoice: "Bella" },
+  mms: { voices: englishVoice, defaultVoice: "default" },
+  speecht5: { voices: englishVoice, defaultVoice: "default" },
   phonon: {
     label: "Phonon 31M",
     short: "Phonon",
@@ -5130,6 +5141,42 @@ var TTS_ENGINES = {
   }
 };
 
+// src/model-store.js
+var DB_NAME = "x.voice-call-proto.models";
+var STORE = "last-used";
+var dbRequest;
+function openTimes() {
+  dbRequest ??= new Promise((resolve, reject) => {
+    const request = indexedDB.open(DB_NAME, 1);
+    request.onupgradeneeded = () => request.result.createObjectStore(STORE);
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => resolve(request.result);
+  });
+  return dbRequest;
+}
+var touched = /* @__PURE__ */ new Map();
+async function markModelUsed(id, firstSeen = false) {
+  const now = Date.now();
+  if (!firstSeen && now - (touched.get(id) ?? 0) < 3e4) return;
+  try {
+    const db = await openTimes();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE, "readwrite");
+      const store = tx.objectStore(STORE);
+      const read = store.get(id);
+      read.onsuccess = () => {
+        if ((!firstSeen || read.result === void 0) && (read.result ?? 0) < now) store.put(now, id);
+      };
+      tx.oncomplete = resolve;
+      tx.onabort = () => reject(tx.error);
+    });
+    if (!firstSeen) touched.set(id, now);
+  } catch (error) {
+    console.warn("Cannot record model use:", error);
+  }
+}
+var networkFetch = globalThis.fetch.bind(globalThis);
+
 // src/piper-worker.js
 var { defaultVoice, voices } = TTS_ENGINES.piper;
 var voiceIds = voices.map(([id]) => id);
@@ -5156,6 +5203,7 @@ if (isRuntime) {
 }
 async function runPiper({ data: { text, voice } }) {
   try {
+    await markModelUsed(`piper:${voice}`);
     if (!session) {
       session = await TtsSession.create({
         voiceId: voice,
@@ -5221,7 +5269,7 @@ async function next() {
   }
   running = true;
   while (queue.length) {
-    const { id, gen, text, voice = defaultVoice } = queue.shift();
+    const { id, gen, text, voice = defaultVoice, speed = 1 } = queue.shift();
     if (gen < generation) {
       continue;
     }
@@ -5241,7 +5289,7 @@ async function next() {
         gen,
         text,
         audio,
-        rate,
+        rate: Math.round(rate * speed),
         ms: Math.round(end - start),
         at: performance.timeOrigin + end
       }, [audio.buffer]);
@@ -5264,7 +5312,7 @@ async function handleMessage({ data: msg }) {
     const start = performance.now();
     loading = true;
     try {
-      await predict("Hi.", defaultVoice);
+      await predict("Hi.", voiceIds.includes(msg.voice) ? msg.voice : defaultVoice);
       ready = true;
       postMessage({
         type: "ready",

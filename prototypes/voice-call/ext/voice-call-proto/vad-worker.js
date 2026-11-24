@@ -55595,7 +55595,18 @@ var __webpack_exports__zeros = __webpack_exports__.zeros;
 var __webpack_exports__zeros_like = __webpack_exports__.zeros_like;
 
 // src/tts-engines.js
+var namedVoices = (names) => names.map((name) => [name, name]);
+var kittenVoices = namedVoices(["Bella", "Jasper", "Luna", "Bruno", "Rosie", "Hugo", "Kiki", "Leo"]);
+var englishVoice = [["default", "Default (English)"]];
 var TTS_ENGINES = {
+  supertonic: {
+    voices: namedVoices(["F1", "F2", "F3", "F4", "F5", "M1", "M2", "M3", "M4", "M5"]),
+    defaultVoice: "F1"
+  },
+  "kitten-nano": { voices: kittenVoices, defaultVoice: "Bella" },
+  "kitten-mini": { voices: kittenVoices, defaultVoice: "Bella" },
+  mms: { voices: englishVoice, defaultVoice: "default" },
+  speecht5: { voices: englishVoice, defaultVoice: "default" },
   phonon: {
     label: "Phonon 31M",
     short: "Phonon",
@@ -55642,6 +55653,11 @@ var DEFAULTS = Object.freeze({
   systemVoice: "",
   phononVoice: TTS_ENGINES.phonon.defaultVoice,
   piperVoice: TTS_ENGINES.piper.defaultVoice,
+  supertonicVoice: TTS_ENGINES.supertonic.defaultVoice,
+  kittenNanoVoice: TTS_ENGINES["kitten-nano"].defaultVoice,
+  kittenMiniVoice: TTS_ENGINES["kitten-mini"].defaultVoice,
+  mmsVoice: TTS_ENGINES.mms.defaultVoice,
+  speechT5Voice: TTS_ENGINES.speecht5.defaultVoice,
   speed: 1,
   firstCut: "comma",
   talkerModel: "claude-haiku-5-5",
@@ -55698,7 +55714,12 @@ var STT = {
 var TTS = {
   kokoro: { label: "Kokoro 82M", short: "Kokoro", worker: "tts", size: "~90\u2013330 MB" },
   phonon: { label: "Phonon 31M \xB7 streams", short: "Phonon", worker: "phonon", size: "~65 MB" },
-  piper: { label: "Piper \xB7 light", short: "Piper", worker: "piper", size: "~60 MB a voice" },
+  piper: { label: "Piper \xB7 light", short: "Piper", worker: "piper", size: "~63\u2013121 MB per voice" },
+  supertonic: { label: "Supertonic 2", short: "Supertonic 2", worker: "supertonic", size: "~263 MB" },
+  "kitten-nano": { label: "Kitten TTS Nano", short: "Kitten Nano", worker: "kitten-nano", size: "~60 MB" },
+  "kitten-mini": { label: "Kitten TTS Mini", short: "Kitten Mini", worker: "kitten-mini", size: "~82 MB" },
+  mms: { label: "MMS English (non-commercial)", short: "MMS English", worker: "mms", size: "~39 MB WASM \xB7 ~146 MB WebGPU" },
+  speecht5: { label: "SpeechT5", short: "SpeechT5", worker: "speecht5", size: "~215 MB WASM \xB7 ~680 MB WebGPU" },
   system: {
     label: "System voices (Google voices in Chrome \xB7 the computer's in the desktop app)",
     short: "System voice",
@@ -55742,20 +55763,107 @@ var VOICES = [
   "bm_george",
   "bm_lewis"
 ];
+var VOICE_KEY = {
+  kokoro: "voice",
+  phonon: "phononVoice",
+  piper: "piperVoice",
+  system: "systemVoice",
+  supertonic: "supertonicVoice",
+  "kitten-nano": "kittenNanoVoice",
+  "kitten-mini": "kittenMiniVoice",
+  mms: "mmsVoice",
+  speecht5: "speechT5Voice"
+};
 var CHOICES = {
   sttModel: Object.keys(STT),
   sttDevice: Object.keys(DEVICES),
   ttsDevice: Object.keys(DEVICES),
   ttsEngine: Object.keys(TTS),
   voice: VOICES,
-  phononVoice: TTS_ENGINES.phonon.voices.map(([id3]) => id3),
-  piperVoice: TTS_ENGINES.piper.voices.map(([id3]) => id3),
+  ...Object.fromEntries(Object.entries(TTS_ENGINES).map(([engine, { voices }]) => [
+    VOICE_KEY[engine],
+    voices.map(([id3]) => id3)
+  ])),
   firstCut: Object.keys(CUTS),
   nudge: Object.keys(NUDGES).map(Number),
   maxTokens: TOKEN_LIMITS,
   historyTurns: HISTORY_LIMITS,
   talkerThinking: Object.keys(THINKING)
 };
+
+// src/model-store.js
+var DB_NAME = "x.voice-call-proto.models";
+var STORE = "last-used";
+var CACHE_PREFIX = "voice-call-proto-model/";
+var modelFileCache = (id3) => CACHE_PREFIX + id3;
+var dbRequest;
+function openTimes() {
+  dbRequest ??= new Promise((resolve, reject) => {
+    const request = indexedDB.open(DB_NAME, 1);
+    request.onupgradeneeded = () => request.result.createObjectStore(STORE);
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => resolve(request.result);
+  });
+  return dbRequest;
+}
+var touched = /* @__PURE__ */ new Map();
+async function markModelUsed(id3, firstSeen = false) {
+  const now2 = Date.now();
+  if (!firstSeen && now2 - (touched.get(id3) ?? 0) < 3e4) return;
+  try {
+    const db = await openTimes();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE, "readwrite");
+      const store = tx.objectStore(STORE);
+      const read = store.get(id3);
+      read.onsuccess = () => {
+        if ((!firstSeen || read.result === void 0) && (read.result ?? 0) < now2) store.put(now2, id3);
+      };
+      tx.oncomplete = resolve;
+      tx.onabort = () => reject(tx.error);
+    });
+    if (!firstSeen) touched.set(id3, now2);
+  } catch (error) {
+    console.warn("Cannot record model use:", error);
+  }
+}
+var networkFetch = globalThis.fetch.bind(globalThis);
+function watchDownload(response, file, report) {
+  if (!report || !response.ok || !response.body) return response;
+  const total = Number(response.headers.get("content-length")) || 0;
+  let loaded = 0;
+  const body = response.body.pipeThrough(new TransformStream({
+    transform(chunk, controller) {
+      loaded += chunk.byteLength;
+      report({ status: "progress", file, loaded, total });
+      controller.enqueue(chunk);
+    },
+    flush() {
+      report({ status: "done", file, loaded, total: total || loaded });
+    }
+  }));
+  return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
+}
+async function fetchModelFile(id3, url, { report, init, missing = false } = {}) {
+  let cache;
+  try {
+    cache = await globalThis.caches?.open(modelFileCache(id3));
+    const saved = await cache?.match(url);
+    if (saved) return saved;
+  } catch (error) {
+    console.warn("Cannot read model cache:", error);
+  }
+  let response = await networkFetch(url, init);
+  response = watchDownload(response, url, report);
+  if (cache && response.status === (missing ? 404 : 200)) {
+    try {
+      await cache.put(url, response.clone());
+    } catch (error) {
+      console.warn("Cannot write model cache:", error);
+    }
+  }
+  return response;
+}
 
 // src/vad-worker.js
 ne.wasm.wasmPaths = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/";
@@ -55790,7 +55898,10 @@ function concat(frames) {
 }
 async function load({ device }) {
   const t0 = now();
-  const vadSession = await Hu.create("https://cdn.jsdelivr.net/npm/@ricky0123/vad-web@0.0.31/dist/silero_vad_v6.onnx", { executionProviders: ["wasm"] });
+  await markModelUsed("silero");
+  const vadFile = await fetchModelFile("silero", "https://cdn.jsdelivr.net/npm/@ricky0123/vad-web@0.0.31/dist/silero_vad_v6.onnx");
+  if (!vadFile.ok) throw new Error(`Cannot load Silero: HTTP ${vadFile.status}`);
+  const vadSession = await Hu.create(await vadFile.arrayBuffer(), { executionProviders: ["wasm"] });
   sileroState = new Se("float32", new Float32Array(2 * 128), [2, 1, 128]);
   if (!settings.smartTurn) {
     silero = vadSession;
@@ -55798,7 +55909,13 @@ async function load({ device }) {
     return;
   }
   const smartUrl = (kind) => `https://huggingface.co/pipecat-ai/smart-turn-v3/resolve/main/smart-turn-v3.2-${kind}.onnx`;
-  const createSmart = (executionProviders) => Hu.create(smartUrl(executionProviders[0] === "webgpu" ? "gpu" : "cpu"), { executionProviders, graphOptimizationLevel: "all" });
+  await markModelUsed("smart-turn");
+  const createSmart = async (executionProviders) => {
+    const url = smartUrl(executionProviders[0] === "webgpu" ? "gpu" : "cpu");
+    const response = await fetchModelFile("smart-turn", url);
+    if (!response.ok) throw new Error(`Cannot load Smart Turn: HTTP ${response.status}`);
+    return Hu.create(await response.arrayBuffer(), { executionProviders, graphOptimizationLevel: "all" });
+  };
   let smartTurnProvider = "wasm";
   if (device === "webgpu") {
     try {

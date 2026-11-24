@@ -11,11 +11,14 @@
     "@huggingface/transformers": "3.8.1",
     "@mintplex-labs/piper-tts-web": "1.0.5",
     "@ricky0123/vad-web": "0.0.31",
+    "kitten-tts-js": "0.1.2",
     "kokoro-js": "1.2.1",
     "onnxruntime-web": "1.22.0",
     "onnxruntime-web-124": "npm:onnxruntime-web@1.24.1",
+    "onnxruntime-web-tjs4": "npm:onnxruntime-web@1.31.0-dev.20260914-8d85527a0",
     "parakeet.js": "1.4.4",
-    "phonon-tts": "0.7.1"
+    "phonon-tts": "0.7.1",
+    "transformers4": "npm:@huggingface/transformers@4.3.2"
   },
   "devDependencies": {
     "esbuild": "^0.25.12",

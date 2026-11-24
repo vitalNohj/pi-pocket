@@ -18,6 +18,11 @@ export const DEFAULTS = Object.freeze({
     systemVoice: "",
     phononVoice: TTS_ENGINES.phonon.defaultVoice,
     piperVoice: TTS_ENGINES.piper.defaultVoice,
+    supertonicVoice: TTS_ENGINES.supertonic.defaultVoice,
+    kittenNanoVoice: TTS_ENGINES["kitten-nano"].defaultVoice,
+    kittenMiniVoice: TTS_ENGINES["kitten-mini"].defaultVoice,
+    mmsVoice: TTS_ENGINES.mms.defaultVoice,
+    speechT5Voice: TTS_ENGINES.speecht5.defaultVoice,
     speed: 1,
     firstCut: "comma",
     talkerModel: "claude-haiku-5-5",
@@ -82,7 +87,12 @@ export const STT = {
 export const TTS = {
     kokoro: { label: "Kokoro 82M", short: "Kokoro", worker: "tts", size: "~90–330 MB" },
     phonon: { label: "Phonon 31M · streams", short: "Phonon", worker: "phonon", size: "~65 MB" },
-    piper: { label: "Piper · light", short: "Piper", worker: "piper", size: "~60 MB a voice" },
+    piper: { label: "Piper · light", short: "Piper", worker: "piper", size: "~63–121 MB per voice" },
+    supertonic: { label: "Supertonic 2", short: "Supertonic 2", worker: "supertonic", size: "~263 MB" },
+    "kitten-nano": { label: "Kitten TTS Nano", short: "Kitten Nano", worker: "kitten-nano", size: "~60 MB" },
+    "kitten-mini": { label: "Kitten TTS Mini", short: "Kitten Mini", worker: "kitten-mini", size: "~82 MB" },
+    mms: { label: "MMS English (non-commercial)", short: "MMS English", worker: "mms", size: "~39 MB WASM · ~146 MB WebGPU" },
+    speecht5: { label: "SpeechT5", short: "SpeechT5", worker: "speecht5", size: "~215 MB WASM · ~680 MB WebGPU" },
     system: {
         label: "System voices (Google voices in Chrome · the computer's in the desktop app)",
         short: "System voice",
@@ -116,14 +126,22 @@ export const RANGES = {
     speed: [0.8, 1.4, 0.05],
 };
 
+/** The setting that holds the voice of each engine, and the voice it names now. */
+export const VOICE_KEY = {
+    kokoro: "voice", phonon: "phononVoice", piper: "piperVoice", system: "systemVoice",
+    supertonic: "supertonicVoice", "kitten-nano": "kittenNanoVoice", "kitten-mini": "kittenMiniVoice",
+    mms: "mmsVoice", speecht5: "speechT5Voice",
+};
+
 const CHOICES = {
     sttModel: Object.keys(STT),
     sttDevice: Object.keys(DEVICES),
     ttsDevice: Object.keys(DEVICES),
     ttsEngine: Object.keys(TTS),
     voice: VOICES,
-    phononVoice: TTS_ENGINES.phonon.voices.map(([id]) => id),
-    piperVoice: TTS_ENGINES.piper.voices.map(([id]) => id),
+    ...Object.fromEntries(Object.entries(TTS_ENGINES).map(([engine, { voices }]) => [
+        VOICE_KEY[engine], voices.map(([id]) => id),
+    ])),
     firstCut: Object.keys(CUTS),
     nudge: Object.keys(NUDGES).map(Number),
     maxTokens: TOKEN_LIMITS,
@@ -153,8 +171,6 @@ export function mergePrefs(saved) {
 
 export const voiceLabel = (id) => id[3].toUpperCase() + id.slice(4);
 
-/** The setting that holds the voice of each engine, and the voice it names now. */
-export const VOICE_KEY = { kokoro: "voice", phonon: "phononVoice", piper: "piperVoice", system: "systemVoice" };
 export const voiceFor = (settings) => settings[VOICE_KEY[settings.ttsEngine]];
 export const talkerLabel = (id) => id === DEFAULTS.talkerModel ? "Haiku 5.5" : id;
 export const resolveTalker = (id, models) => models.includes(id) ? id : (models[0] ?? id);

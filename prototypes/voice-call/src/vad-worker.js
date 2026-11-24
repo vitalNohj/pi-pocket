@@ -2,6 +2,7 @@
 import * as ort from "onnxruntime-web/webgpu";
 import { WhisperFeatureExtractor } from "@huggingface/transformers";
 import { DEFAULTS, FRAME_MS } from "./prefs.js";
+import { fetchModelFile, markModelUsed } from "./model-store.js";
 
 ort.env.wasm.wasmPaths = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/";
 
@@ -41,7 +42,10 @@ function concat(frames) {
 
 async function load({ device }) {
     const t0 = now();
-    const vadSession = await ort.InferenceSession.create("https://cdn.jsdelivr.net/npm/@ricky0123/vad-web@0.0.31/dist/silero_vad_v6.onnx", { executionProviders: ["wasm"] });
+    await markModelUsed("silero");
+    const vadFile = await fetchModelFile("silero", "https://cdn.jsdelivr.net/npm/@ricky0123/vad-web@0.0.31/dist/silero_vad_v6.onnx");
+    if (!vadFile.ok) throw new Error(`Cannot load Silero: HTTP ${vadFile.status}`);
+    const vadSession = await ort.InferenceSession.create(await vadFile.arrayBuffer(), { executionProviders: ["wasm"] });
     sileroState = new ort.Tensor("float32", new Float32Array(2 * 128), [2, 1, 128]);
     if (!settings.smartTurn) {
         silero = vadSession;
@@ -50,8 +54,13 @@ async function load({ device }) {
     }
     // The CPU build is int8: WebGPU cannot run its int32 DequantizeLinear. The GPU build is fp32 (32 MB).
     const smartUrl = (kind) => `https://huggingface.co/pipecat-ai/smart-turn-v3/resolve/main/smart-turn-v3.2-${kind}.onnx`;
-    const createSmart = (executionProviders) =>
-        ort.InferenceSession.create(smartUrl(executionProviders[0] === "webgpu" ? "gpu" : "cpu"), { executionProviders, graphOptimizationLevel: "all" });
+    await markModelUsed("smart-turn");
+    const createSmart = async (executionProviders) => {
+        const url = smartUrl(executionProviders[0] === "webgpu" ? "gpu" : "cpu");
+        const response = await fetchModelFile("smart-turn", url);
+        if (!response.ok) throw new Error(`Cannot load Smart Turn: HTTP ${response.status}`);
+        return ort.InferenceSession.create(await response.arrayBuffer(), { executionProviders, graphOptimizationLevel: "all" });
+    };
     let smartTurnProvider = "wasm";
     if (device === "webgpu") {
         try {

@@ -8,10 +8,13 @@ import { DEFAULTS, SAMPLE_TEXT, STT, TTS, createPrefs, engineChip, resolveTalker
 import { createDictationStt, dictationAvailable } from "./dictation-stt.js";
 import { createSystemSpeaker } from "./system-tts.js";
 import { createOrb } from "./orb.js";
+import { deviceInfo, isPhone, phoneEngines } from "./device-profile.js";
+import { cleanupModelCache } from "./model-cache.js";
 
 export { createPrefs, menuHint } from "./prefs.js";
 export { createSettingsSheet } from "./settings.js";
 export { createOrb } from "./orb.js";
+export { startFork } from "./forks.js";
 
 const now = () => performance.timeOrigin + performance.now();
 const PHASE_LABELS = {
@@ -35,14 +38,15 @@ session's agent does the real work: it reads the code, runs commands, and change
 How the call works:
 - Nothing the user says reaches the agent unless you call a tool. Small talk, greetings, "can you hear me", thanks,
   and questions you can answer from this call: answer yourself, with no tool.
-- Work, or a question only the agent can answer: queue_task. This is the default for requests. It does not interrupt
-  the agent's current work.
-- The user changes or corrects the work going on now: steer. The user wants it stopped: say what you will stop, wait
-  for a clear yes, then stop_work.
-- A by-the-way, a preference, an idea for later: note. It waits until the agent finishes its current work.
+- Work: do_task. Say whether it is part of the work going on now. Where it runs is decided for you: the main
+  session, or a side task beside it that never interrupts it. Say what the tool result says.
+- A question only the agent, the code, or the web can answer: ask. It never interrupts the work; the answer comes
+  back to you later.
+- The user wants work stopped: say what you will stop, wait for a clear yes, then stop.
+- A by-the-way, a preference, an idea for later: note. It waits until the main session finishes its current work.
 - "How is it going", "what did it say", "what changed": session_status, recent_updates, or changes. Never guess.
-- Something to look up on the web: research. Something to find in the code: scout. A question about why the agent
-  did something: ask_session. None of these interrupt the agent; their answers come back to you later.
+- When a side task finishes, say what it did and that it is ready, then ask what to do next. Do not merge or decide
+  anything yourself: what the user says next goes to the main session.
 - Join a request the user said over several turns into one clear task. If it is unclear, ask first.
 - Before a tool call, say a few words ("I'll queue that."). After its result, say the outcome in one short sentence.
 - You cannot do work, read files, or browse yourself. Never pretend you did. Never invent results.
@@ -71,7 +75,7 @@ function agentLine(update) {
         case "approval": return `waits for approval: ${update.tool} ${text}`.trim();
         case "approved": return `approval ${update.outcome}`;
         case "ended": return update.outcome === "done" ? "finished working" : `stopped (${update.outcome}${text ? `: ${text}` : ""})`;
-        case "helper": return `${update.tool} helper answered: ${text}`;
+        case "helper": return `${update.tool.startsWith("side task") ? `the ${update.tool} finished` : `the answer to your ${update.tool} question came`}: ${text}`;
         case "error": return `error: ${text}`;
         default: return text;
     }
@@ -477,7 +481,11 @@ export function mount(root, io) {
             const done = await io.link.tool(session, call.name, call.args);
             if (done.send?.text) await io.link.send(session, done.send.text, done.send.mode);
             if (done.abort) await io.link.abort(session);
-            if (done.helper) await io.link.helper(session, done.helper.kind, done.helper.question);
+            for (const fork of done.abortForks ?? []) await io.link.abort(fork).catch(() => {});
+            if (done.fork) {
+                const made = await io.link.fork(session, done.fork.kind, done.fork.task);
+                log(`Fork ${made.id} (${made.how}) for: ${done.fork.task}`, "dim");
+            }
             if (done.show) io.link.show(session, done.show);
             if (done.end) state.endAfterReply = true;
             return { name: call.name, ok: true, text: done.result };
@@ -952,6 +960,18 @@ export function mount(root, io) {
             const next = prefs.get();
             settings = next.settings;
             talker = resolveTalker(settings.talkerModel, next.models);
+            // On a phone, heavy models crash the tab (it reloads to a white page): use light ones there.
+            const light = phoneEngines(settings, {
+                STT, TTS, dictationAvailable,
+                systemVoicesAvailable: () => "speechSynthesis" in globalThis,
+            });
+            if (light.swapped.length) {
+                settings = { ...settings, sttModel: light.sttModel, ttsEngine: light.ttsEngine };
+                log(`On a phone: lighter engines for this call (${light.swapped.join(", ")})`, "warn");
+            }
+            stage("settings", { sttModel: settings.sttModel, ttsEngine: settings.ttsEngine, swapped: light.swapped });
+            // Models not used for 24 hours leave the cache; the ones this call uses stay.
+            void cleanupModelCache(settings).catch(() => {});
             if (next.prefsError) log(next.prefsError, "warn");
             if (next.modelsError) log(next.modelsError, "warn");
             $("diagnostics").open = settings.showTimings;
@@ -970,6 +990,7 @@ export function mount(root, io) {
             log(`Cross-origin isolated: ${crossOriginIsolated} (WASM threads ${crossOriginIsolated ? "on" : "off"})`);
             const info = adapter?.info;
             callInfo = {
+                ...deviceInfo(),
                 device: settings.sttDevice,
                 crossOriginIsolated,
                 hardwareConcurrency: navigator.hardwareConcurrency,
@@ -1022,15 +1043,48 @@ export function mount(root, io) {
                 type: "settings",
                 settings: { smartTurn, threshold, startFrames, stopFrames, turnProbability, fallbackMs, silenceMs },
             });
-            vadWorker.postMessage({ type: "load", device: device(settings.sttDevice) });
-            sttWorker?.postMessage({ type: "load", model: sttSpec.model, dtype: sttSpec.dtype, device: devices.stt });
-            ttsWorker.postMessage({ type: "load", device: devices.tts });
+            const loads = [
+                ["vad", () => vadWorker.postMessage({ type: "load", device: device(settings.sttDevice) })],
+                ["stt", () => sttWorker?.postMessage({ type: "load", model: sttSpec.model, dtype: sttSpec.dtype, device: devices.stt })],
+                ["tts", () => ttsWorker.postMessage({ type: "load", device: devices.tts, light: isPhone() })],
+            ];
+            if (!isPhone()) {
+                for (const [name, load] of loads) { stage(`load ${name}`); load(); }
+            } else {
+                // One model at a time: three loading at once is the peak that kills a phone's tab.
+                for (const [name, load] of loads) {
+                    if (ready[name]) continue;
+                    stage(`load ${name}`);
+                    load();
+                    await until(() => ready[name] || state !== attempt);
+                    if (state !== attempt) return;
+                }
+            }
         } catch (error) {
             if (state === attempt) failStart(error.message);
         }
     }
 
+    /**
+     * The stage a call start reached, sent to the server before the stage begins (keepalive, so it is sent even if
+     * the tab dies in it): after a crash on a phone, the last stage there says what killed it.
+     */
+    function stage(name, extra = {}) {
+        try {
+            io.report?.({ kind: "stage", stage: name, ...deviceInfo(), userAgent: navigator.userAgent, ...extra }, { keepalive: true });
+        } catch {}
+    }
+
+    /** Waits until `done()` is true, checking every 100 ms. */
+    function until(done) {
+        return new Promise((resolve) => {
+            const check = () => (done() ? resolve() : setTimeout(check, 100));
+            check();
+        });
+    }
+
     function failStart(message) {
+        stage("failed", { message });
         log(`Start failed: ${message}`, "err");
         endCall();
         $("callError").textContent = `Start failed: ${message}`;

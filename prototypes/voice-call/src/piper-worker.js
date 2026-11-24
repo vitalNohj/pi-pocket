@@ -1,7 +1,8 @@
 // PROTOTYPE. Piper 1.0.5 generates one WAV per phrase. Send its samples as mono Float32 PCM.
-// The build aliases fs and path to empty modules for unused Node branches in Piper's glue.
+// The browser library keeps each voice's ONNX and config in the origin-private file system.
 import { INFERENCE_PROGRESS_URL, PATH_MAP, TtsSession, WASM_BASE } from "@mintplex-labs/piper-tts-web";
 import { TTS_ENGINES } from "./tts-engines.js";
+import { markModelUsed } from "./model-store.js";
 
 const { defaultVoice, voices } = TTS_ENGINES.piper;
 const voiceIds = voices.map(([id]) => id);
@@ -32,6 +33,8 @@ if (isRuntime) {
 
 async function runPiper({ data: { text, voice } }) {
     try {
+        // TtsSession reads OPFS first and waits for new writes before it returns.
+        await markModelUsed(`piper:${voice}`);
         if (!session) {
             session = await TtsSession.create({
                 voiceId: voice,
@@ -108,7 +111,7 @@ async function next() {
 
     running = true;
     while (queue.length) {
-        const { id, gen, text, voice = defaultVoice } = queue.shift();
+        const { id, gen, text, voice = defaultVoice, speed = 1 } = queue.shift();
         if (gen < generation) {
             continue;
         }
@@ -126,7 +129,7 @@ async function next() {
 
             const end = performance.now();
             postMessage({
-                type: "audio", id, gen, text, audio, rate,
+                type: "audio", id, gen, text, audio, rate: Math.round(rate * speed),
                 ms: Math.round(end - start), at: performance.timeOrigin + end,
             }, [audio.buffer]);
         } catch (error) {
@@ -149,7 +152,7 @@ async function handleMessage({ data: msg }) {
         const start = performance.now();
         loading = true;
         try {
-            await predict("Hi.", defaultVoice);
+            await predict("Hi.", voiceIds.includes(msg.voice) ? msg.voice : defaultVoice);
             ready = true;
             postMessage({
                 type: "ready", ms: Math.round(performance.now() - start),

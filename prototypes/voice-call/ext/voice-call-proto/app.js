@@ -47,7 +47,18 @@ var PAGE_HTML = `
 </details>`;
 
 // src/tts-engines.js
+var namedVoices = (names) => names.map((name) => [name, name]);
+var kittenVoices = namedVoices(["Bella", "Jasper", "Luna", "Bruno", "Rosie", "Hugo", "Kiki", "Leo"]);
+var englishVoice = [["default", "Default (English)"]];
 var TTS_ENGINES = {
+  supertonic: {
+    voices: namedVoices(["F1", "F2", "F3", "F4", "F5", "M1", "M2", "M3", "M4", "M5"]),
+    defaultVoice: "F1"
+  },
+  "kitten-nano": { voices: kittenVoices, defaultVoice: "Bella" },
+  "kitten-mini": { voices: kittenVoices, defaultVoice: "Bella" },
+  mms: { voices: englishVoice, defaultVoice: "default" },
+  speecht5: { voices: englishVoice, defaultVoice: "default" },
   phonon: {
     label: "Phonon 31M",
     short: "Phonon",
@@ -94,6 +105,11 @@ var DEFAULTS = Object.freeze({
   systemVoice: "",
   phononVoice: TTS_ENGINES.phonon.defaultVoice,
   piperVoice: TTS_ENGINES.piper.defaultVoice,
+  supertonicVoice: TTS_ENGINES.supertonic.defaultVoice,
+  kittenNanoVoice: TTS_ENGINES["kitten-nano"].defaultVoice,
+  kittenMiniVoice: TTS_ENGINES["kitten-mini"].defaultVoice,
+  mmsVoice: TTS_ENGINES.mms.defaultVoice,
+  speechT5Voice: TTS_ENGINES.speecht5.defaultVoice,
   speed: 1,
   firstCut: "comma",
   talkerModel: "claude-haiku-5-5",
@@ -151,7 +167,12 @@ var STT = {
 var TTS = {
   kokoro: { label: "Kokoro 82M", short: "Kokoro", worker: "tts", size: "~90\u2013330 MB" },
   phonon: { label: "Phonon 31M \xB7 streams", short: "Phonon", worker: "phonon", size: "~65 MB" },
-  piper: { label: "Piper \xB7 light", short: "Piper", worker: "piper", size: "~60 MB a voice" },
+  piper: { label: "Piper \xB7 light", short: "Piper", worker: "piper", size: "~63\u2013121 MB per voice" },
+  supertonic: { label: "Supertonic 2", short: "Supertonic 2", worker: "supertonic", size: "~263 MB" },
+  "kitten-nano": { label: "Kitten TTS Nano", short: "Kitten Nano", worker: "kitten-nano", size: "~60 MB" },
+  "kitten-mini": { label: "Kitten TTS Mini", short: "Kitten Mini", worker: "kitten-mini", size: "~82 MB" },
+  mms: { label: "MMS English (non-commercial)", short: "MMS English", worker: "mms", size: "~39 MB WASM \xB7 ~146 MB WebGPU" },
+  speecht5: { label: "SpeechT5", short: "SpeechT5", worker: "speecht5", size: "~215 MB WASM \xB7 ~680 MB WebGPU" },
   system: {
     label: "System voices (Google voices in Chrome \xB7 the computer's in the desktop app)",
     short: "System voice",
@@ -204,14 +225,27 @@ var RANGES = {
   silenceMs: [200, 2e3, 100],
   speed: [0.8, 1.4, 0.05]
 };
+var VOICE_KEY = {
+  kokoro: "voice",
+  phonon: "phononVoice",
+  piper: "piperVoice",
+  system: "systemVoice",
+  supertonic: "supertonicVoice",
+  "kitten-nano": "kittenNanoVoice",
+  "kitten-mini": "kittenMiniVoice",
+  mms: "mmsVoice",
+  speecht5: "speechT5Voice"
+};
 var CHOICES = {
   sttModel: Object.keys(STT),
   sttDevice: Object.keys(DEVICES),
   ttsDevice: Object.keys(DEVICES),
   ttsEngine: Object.keys(TTS),
   voice: VOICES,
-  phononVoice: TTS_ENGINES.phonon.voices.map(([id]) => id),
-  piperVoice: TTS_ENGINES.piper.voices.map(([id]) => id),
+  ...Object.fromEntries(Object.entries(TTS_ENGINES).map(([engine, { voices }]) => [
+    VOICE_KEY[engine],
+    voices.map(([id]) => id)
+  ])),
   firstCut: Object.keys(CUTS),
   nudge: Object.keys(NUDGES).map(Number),
   maxTokens: TOKEN_LIMITS,
@@ -238,7 +272,6 @@ function mergePrefs(saved) {
   return settings;
 }
 var voiceLabel = (id) => id[3].toUpperCase() + id.slice(4);
-var VOICE_KEY = { kokoro: "voice", phonon: "phononVoice", piper: "piperVoice", system: "systemVoice" };
 var voiceFor = (settings) => settings[VOICE_KEY[settings.ttsEngine]];
 var talkerLabel = (id) => id === DEFAULTS.talkerModel ? "Haiku 5.5" : id;
 var resolveTalker = (id, models) => models.includes(id) ? id : models[0] ?? id;
@@ -509,8 +542,10 @@ function createSystemSpeaker(onMessage) {
     terminate() {
       generation = Infinity;
       queue.length = 0;
-      current = null;
-      synth?.cancel();
+      if (current) {
+        current = null;
+        synth?.cancel();
+      }
     }
   };
 }
@@ -924,6 +959,497 @@ function createOrb(container) {
   };
 }
 
+// src/device-profile.js
+function isPhone() {
+  if (navigator.userAgentData?.mobile) return true;
+  return /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) || navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1;
+}
+function deviceInfo() {
+  return {
+    phone: isPhone(),
+    deviceMemory: navigator.deviceMemory ?? null,
+    cores: navigator.hardwareConcurrency ?? null
+  };
+}
+var PHONE_STT = ["moonshine-tiny", "dictation", "whisper-tiny.en"];
+var PHONE_TTS = ["system", "kitten-nano", "kitten-mini", "piper", "mms", "kokoro"];
+function phoneEngines(settings, { STT: STT2, TTS: TTS2, dictationAvailable: dictationAvailable2, systemVoicesAvailable }) {
+  if (!isPhone()) return { sttModel: settings.sttModel, ttsEngine: settings.ttsEngine, swapped: [] };
+  const swapped = [];
+  let { sttModel, ttsEngine } = settings;
+  if (!PHONE_STT.includes(sttModel)) {
+    const next = PHONE_STT.find((id) => STT2[id] && (id !== "dictation" || dictationAvailable2()));
+    swapped.push(`${STT2[sttModel]?.short ?? sttModel} \u2192 ${STT2[next].short}`);
+    sttModel = next;
+  }
+  if (!PHONE_TTS.includes(ttsEngine)) {
+    const next = PHONE_TTS.find((id) => TTS2[id] && (id !== "system" || systemVoicesAvailable()));
+    swapped.push(`${TTS2[ttsEngine]?.short ?? ttsEngine} \u2192 ${TTS2[next].short}`);
+    ttsEngine = next;
+  }
+  return { sttModel, ttsEngine, swapped };
+}
+
+// src/model-store.js
+var DB_NAME = "x.voice-call-proto.models";
+var STORE = "last-used";
+var CACHE_PREFIX = "voice-call-proto-model/";
+var modelIdFromCache = (name) => name.startsWith(CACHE_PREFIX) ? name.slice(CACHE_PREFIX.length) : null;
+var TTS_REPOS = {
+  kokoro: "onnx-community/Kokoro-82M-v1.0-ONNX",
+  supertonic: "onnx-community/Supertonic-TTS-2-ONNX",
+  "kitten-nano": "KittenML/kitten-tts-nano-0.8",
+  "kitten-mini": "KittenML/kitten-tts-mini-0.8",
+  mms: "Xenova/mms-tts-eng",
+  speecht5: "Xenova/speecht5_tts"
+};
+var SPEECHT5_VOCODER = "Xenova/speecht5_hifigan";
+var PARAKEET_REPOS = {
+  "parakeet-tdt-0.6b-v2": "ysdede/parakeet-tdt-0.6b-v2-onnx",
+  "parakeet-tdt-0.6b-v3": "ysdede/parakeet-tdt-0.6b-v3-onnx"
+};
+var dbRequest;
+function openTimes() {
+  dbRequest ??= new Promise((resolve, reject) => {
+    const request = indexedDB.open(DB_NAME, 1);
+    request.onupgradeneeded = () => request.result.createObjectStore(STORE);
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => resolve(request.result);
+  });
+  return dbRequest;
+}
+var touched = /* @__PURE__ */ new Map();
+async function markModelUsed(id, firstSeen = false) {
+  const now4 = Date.now();
+  if (!firstSeen && now4 - (touched.get(id) ?? 0) < 3e4) return;
+  try {
+    const db = await openTimes();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE, "readwrite");
+      const store = tx.objectStore(STORE);
+      const read = store.get(id);
+      read.onsuccess = () => {
+        if ((!firstSeen || read.result === void 0) && (read.result ?? 0) < now4) store.put(now4, id);
+      };
+      tx.oncomplete = resolve;
+      tx.onabort = () => reject(tx.error);
+    });
+    if (!firstSeen) touched.set(id, now4);
+  } catch (error) {
+    console.warn("Cannot record model use:", error);
+  }
+}
+async function lastModelUse(id) {
+  const db = await openTimes();
+  return new Promise((resolve, reject) => {
+    const request = db.transaction(STORE).objectStore(STORE).get(id);
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+var networkFetch = globalThis.fetch.bind(globalThis);
+
+// src/model-cache.js
+var DAY_MS = 24 * 60 * 60 * 1e3;
+var PARAKEET_DB = "parakeet-cache-db";
+var PARAKEET_STORE = "file-store";
+var labels = new Map([
+  ...Object.values(STT).filter((entry) => entry.model).map((entry) => [entry.model, entry.short]),
+  ...Object.entries(TTS).filter(([id, entry]) => !entry.system && id !== "piper").map(([id, entry]) => [id, entry.short]),
+  ...TTS_ENGINES.piper.voices.map(([id, label]) => [`piper:${id}`, `Piper \xB7 ${label}`]),
+  ["silero", "Silero VAD"],
+  ["smart-turn", "Smart Turn"]
+]);
+var transformersRepos = new Map([
+  ...Object.values(STT).filter((entry) => entry.model && !entry.worker).map(({ model }) => [model, model]),
+  ...Object.entries(TTS_REPOS).filter(([id]) => !id.startsWith("kitten-")).map(([id, repo]) => [repo, id]),
+  [SPEECHT5_VOCODER, "speecht5"]
+]);
+function cacheModel(cacheName, url) {
+  const own = modelIdFromCache(cacheName);
+  if (own) return own;
+  const { hostname, pathname } = new URL(url);
+  const resolve = pathname.indexOf("/resolve/");
+  const repo = hostname === "huggingface.co" && resolve > 0 ? pathname.slice(1, resolve) : "";
+  if (cacheName === "transformers-cache") return transformersRepos.get(repo);
+  if (cacheName === "kokoro-voices" && repo === TTS_REPOS.kokoro) return "kokoro";
+  if (cacheName === "phonon-tts-v1" && ["gradium/phonon-31m-en", "gradium/phonon-voices"].includes(repo)) return "phonon";
+  if (cacheName === "kitten-tts") {
+    return ["kitten-nano", "kitten-mini"].find((id) => pathname.startsWith(`/${TTS_REPOS[id].replace("/", "__")}__`));
+  }
+}
+function openParakeetDb() {
+  if (!globalThis.indexedDB) return Promise.resolve(null);
+  return new Promise((resolve, reject) => {
+    let absent = false;
+    const request = indexedDB.open(PARAKEET_DB);
+    request.onupgradeneeded = () => {
+      absent = true;
+      request.transaction.abort();
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => absent ? resolve(null) : reject(request.error);
+  });
+}
+async function parakeetFiles(add) {
+  const db = await openParakeetDb();
+  if (!db) return;
+  try {
+    if (!db.objectStoreNames.contains(PARAKEET_STORE)) return;
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(PARAKEET_STORE);
+      const request = tx.objectStore(PARAKEET_STORE).openCursor();
+      tx.oncomplete = resolve;
+      tx.onabort = () => reject(tx.error);
+      request.onsuccess = () => {
+        const cursor = request.result;
+        if (!cursor) return;
+        const { key, value } = cursor;
+        const id = Object.keys(PARAKEET_REPOS).find((id2) => String(key).startsWith(`hf-${PARAKEET_REPOS[id2]}-`));
+        if (id) add(id, value?.size ?? 0, () => removeParakeetFile(key));
+        cursor.continue();
+      };
+    });
+  } finally {
+    db.close();
+  }
+}
+async function removeParakeetFile(key) {
+  const db = await openParakeetDb();
+  if (!db) return;
+  try {
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(PARAKEET_STORE, "readwrite");
+      tx.objectStore(PARAKEET_STORE).delete(key);
+      tx.oncomplete = resolve;
+      tx.onabort = () => reject(tx.error);
+    });
+  } finally {
+    db.close();
+  }
+}
+async function piperFiles(add, measure) {
+  const root = await globalThis.navigator?.storage?.getDirectory?.();
+  if (!root) return;
+  let dir;
+  try {
+    dir = await root.getDirectoryHandle("piper");
+  } catch (error) {
+    if (error.name === "NotFoundError") return;
+    throw error;
+  }
+  for await (const [name, file] of dir.entries()) {
+    const match = /^(.+)\.onnx(?:\.json)?$/.exec(name);
+    const id = match && `piper:${match[1]}`;
+    if (file.kind !== "file" || !labels.has(id)) continue;
+    add(id, measure ? (await file.getFile()).size : 0, () => dir.removeEntry(name).catch((error) => {
+      if (error.name !== "NotFoundError") throw error;
+    }));
+  }
+}
+async function storedModels(measure = false, only) {
+  const models = /* @__PURE__ */ new Map();
+  const add = (id, bytes, remove) => {
+    if (!labels.has(id) || only && id !== only) return;
+    if (!models.has(id)) models.set(id, { id, label: labels.get(id), bytes: 0, files: [] });
+    const model = models.get(id);
+    model.bytes += bytes;
+    model.files.push(remove);
+  };
+  const warnings = [];
+  const inspect = async (operation) => {
+    try {
+      await operation();
+    } catch (error) {
+      warnings.push(error);
+    }
+  };
+  await inspect(async () => {
+    if (!globalThis.caches) return;
+    for (const name of await caches.keys()) {
+      if (!modelIdFromCache(name) && !["transformers-cache", "kokoro-voices", "phonon-tts-v1", "kitten-tts"].includes(name)) continue;
+      const cache = await caches.open(name);
+      for (const key of await cache.keys()) {
+        const id = cacheModel(name, key.url);
+        if (!labels.has(id) || only && id !== only) continue;
+        let bytes = 0;
+        if (measure) {
+          const response = await cache.match(key);
+          if (!response) continue;
+          if (response.ok) {
+            bytes = Number(response.headers.get("content-length")) || (await response.blob()).size;
+          }
+        }
+        add(id, bytes, () => cache.delete(key));
+      }
+    }
+  });
+  await Promise.all([inspect(() => parakeetFiles(add)), inspect(() => piperFiles(add, measure))]);
+  return { models, warnings };
+}
+async function listCachedModels() {
+  const { models, warnings } = await storedModels(true);
+  const items = Array.from(models.values(), ({ files, ...item }) => item);
+  return { items: items.filter(({ bytes }) => bytes > 0).sort((a, b) => a.label.localeCompare(b.label)), limited: warnings.length > 0 || !globalThis.caches };
+}
+async function removeCachedModel(id) {
+  const { models, warnings } = await storedModels(false, id);
+  for (const remove of models.get(id)?.files ?? []) await remove();
+  if (!models.has(id) && warnings.length) throw warnings[0];
+}
+async function cleanupModelCache(settings = DEFAULTS) {
+  const selected = { ...DEFAULTS, ...settings };
+  const keep = /* @__PURE__ */ new Set([
+    STT[selected.sttModel]?.model,
+    selected.ttsEngine === "piper" ? `piper:${voiceFor(selected)}` : selected.ttsEngine,
+    "silero",
+    selected.smartTurn ? "smart-turn" : null
+  ]);
+  const { models } = await storedModels();
+  const cutoff = Date.now() - DAY_MS;
+  for (const [id, { files }] of models) {
+    try {
+      const used = await lastModelUse(id);
+      if (used === void 0) await markModelUsed(id, true);
+      else if (used < cutoff && !keep.has(id)) {
+        for (const remove of files) await remove();
+      }
+    } catch (error) {
+      console.warn(`Cannot clean the model cache for ${id}:`, error);
+    }
+  }
+}
+
+// src/sample.js
+function createSamplePlayer({ base = new URL(".", import.meta.url), idleMs = 6e4 } = {}) {
+  let current, speaker, idle;
+  let id = 0;
+  function dropSpeaker() {
+    clearTimeout(idle);
+    const old = speaker;
+    speaker = null;
+    old?.port.terminate();
+  }
+  function finish(job, status, message = "") {
+    if (job !== current) return;
+    current = null;
+    clearTimeout(job.timeout);
+    for (const source of job.sources) source.stop();
+    void job.context?.close().catch(() => {
+    });
+    if (speaker?.system || !speaker?.ready || status === "error") dropSpeaker();
+    else idle = setTimeout(dropSpeaker, idleMs);
+    job.update(status, message);
+  }
+  function stop() {
+    if (current) {
+      speaker?.port.postMessage({ type: "cancel", gen: current.id + 1 });
+      finish(current, "idle");
+    }
+  }
+  function loading(job, percent) {
+    const label = percent === void 0 ? "" : `${percent}%`;
+    if (job.label !== label && !job.playing) {
+      job.label = label;
+      job.update("loading", label);
+    }
+  }
+  function timeout(job) {
+    clearTimeout(job.timeout);
+    job.timeout = setTimeout(() => finish(job, "error", "No response from the voice engine. Try again."), 12e4);
+  }
+  function say(job, port) {
+    port.postMessage({ type: "say", text: SAMPLE_TEXT, id: job.id, gen: job.id, voice: job.voice, speed: job.speed });
+  }
+  function done(job) {
+    job.done = true;
+    if (!job.sources.size) finish(job, "idle");
+  }
+  function receive(from, msg) {
+    if (speaker !== from) return;
+    const job = current;
+    if (msg.type === "ready") from.ready = true;
+    if (!job) {
+      if (msg.type === "error") dropSpeaker();
+      return;
+    }
+    if (msg.id !== void 0 && msg.id !== job.id) return;
+    timeout(job);
+    if (msg.type === "error") {
+      finish(job, "error", msg.message);
+    } else if (msg.type === "progress" && msg.file && !job.playing) {
+      const key = `${msg.name ?? ""}:${msg.file}`;
+      if (msg.total > 0 && Number.isFinite(msg.loaded)) {
+        job.files.set(key, [msg.loaded, msg.total]);
+      } else if (msg.status === "done" && job.files.has(key)) {
+        const total2 = job.files.get(key)[1];
+        job.files.set(key, [total2, total2]);
+      }
+      let loaded = 0, total = 0;
+      for (const part of job.files.values()) {
+        loaded += part[0];
+        total += part[1];
+      }
+      if (total) loading(job, Math.min(100, Math.floor(100 * loaded / total)));
+    } else if (msg.type === "ready") {
+      loading(job);
+      say(job, from.port);
+    } else if (msg.type === "system-start") {
+      job.playing = true;
+      job.update("playing", "");
+    } else if (msg.type === "system-end") {
+      if (msg.error) finish(job, "error", `System voice: ${msg.error}`);
+      else done(job);
+    } else if (msg.type === "audio" && msg.audio.length) {
+      try {
+        const { context } = job;
+        const buffer = context.createBuffer(1, msg.audio.length, msg.rate);
+        buffer.copyToChannel(msg.audio, 0);
+        const source = context.createBufferSource();
+        source.buffer = buffer;
+        source.connect(context.destination);
+        source.onended = () => {
+          source.disconnect();
+          job.sources.delete(source);
+          if (job.done && !job.sources.size) finish(job, "idle");
+        };
+        const start = Math.max(context.currentTime + 0.01, job.end);
+        source.start(start);
+        job.sources.add(source);
+        job.end = start + buffer.duration;
+        if (!job.playing) {
+          job.playing = true;
+          job.update("playing", "");
+        }
+        if (!from.streaming) done(job);
+      } catch (error) {
+        finish(job, "error", error.message);
+      }
+    } else if (msg.type === "audio-done") {
+      done(job);
+    } else if (msg.type === "audio" && !from.streaming) {
+      finish(job, "error", "The voice engine returned no audio.");
+    }
+  }
+  async function play(settings, update) {
+    stop();
+    clearTimeout(idle);
+    const engine = settings.ttsEngine;
+    const spec = TTS[engine];
+    const job = { id: ++id, voice: voiceFor(settings), speed: settings.speed, update, sources: /* @__PURE__ */ new Set(), files: /* @__PURE__ */ new Map(), end: 0 };
+    current = job;
+    loading(job);
+    timeout(job);
+    try {
+      let device = settings.ttsDevice;
+      if (!spec.system) {
+        const Context = globalThis.AudioContext ?? globalThis.webkitAudioContext;
+        if (!Context) throw new Error("This browser does not have Web Audio.");
+        job.context = new Context();
+        await job.context.resume();
+        if (job !== current) return;
+        if (device === "webgpu") {
+          let adapter;
+          try {
+            adapter = await navigator.gpu?.requestAdapter();
+          } catch {
+          }
+          if (!adapter) device = "wasm";
+        }
+      }
+      if (job !== current) return;
+      const key = `${engine}:${device}`;
+      if (speaker?.key !== key) {
+        dropSpeaker();
+        const from = { key, system: spec.system, streaming: engine === "phonon" };
+        if (spec.system) {
+          from.port = createSystemSpeaker((msg) => receive(from, msg));
+        } else {
+          from.port = new Worker(new URL(`${spec.worker}-worker.js`, base), { type: "module" });
+          from.port.onmessage = ({ data }) => receive(from, data);
+          from.port.onerror = (event) => receive(from, { type: "error", message: event.message || "Cannot start the voice worker." });
+        }
+        speaker = from;
+        await from.port.postMessage({ type: "load", device, voice: job.voice });
+      } else if (speaker.ready) {
+        say(job, speaker.port);
+      }
+    } catch (error) {
+      finish(job, "error", error.message);
+    }
+  }
+  return { play, stop, dispose() {
+    stop();
+    dropSpeaker();
+  } };
+}
+
+// src/forks.js
+var FORK_STARTS = {
+  full: "Full history (knows everything)",
+  summary: "A summary (cheaper, knows less detail)",
+  fresh: "Fresh, only the task (cheapest; its own model)"
+};
+var FORK_DEFAULTS = { forkStart: "full", forkModel: "" };
+var KEY = "x.voice-call-proto.forks";
+function forkSettings() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(KEY) ?? "{}");
+    return {
+      forkStart: Object.hasOwn(FORK_STARTS, saved.forkStart) ? saved.forkStart : FORK_DEFAULTS.forkStart,
+      forkModel: typeof saved.forkModel === "string" ? saved.forkModel : FORK_DEFAULTS.forkModel
+    };
+  } catch {
+    return { ...FORK_DEFAULTS };
+  }
+}
+function setForkSettings(patch) {
+  localStorage.setItem(KEY, JSON.stringify({ ...forkSettings(), ...patch }));
+}
+var VOICE = "Your final answer goes to a person on a voice call: at most 150 words of plain prose, main point first, no tables, no code blocks; name a file only when it matters.";
+var BRIEF = {
+  task: (t) => `\u{1F399}\uFE0F A side task from the voice call, done beside the main session. You work in your own git worktree. Do the task, check it, and commit it on your branch. Do not merge it. ${VOICE} Say what you did, and that the branch is ready to merge.
+
+Task: ${t}`,
+  ask: (t) => `\u{1F399}\uFE0F A question from the voice call about the work in this session. Answer from what you know. Do not change any file. ${VOICE}
+
+Question: ${t}`,
+  scout: (t) => `\u{1F399}\uFE0F A question from the voice call about the code. Read the code to answer it. Do not change any file, and run only commands that read. ${VOICE}
+
+Question: ${t}`,
+  research: (t) => `\u{1F399}\uFE0F A question from the voice call to look up. Use web search and official documentation. Do not change any file. ${VOICE}
+
+Question: ${t}`
+};
+async function startFork({ core, api, session, kind, task }) {
+  const { forkStart, forkModel } = forkSettings();
+  const message = (BRIEF[kind] ?? BRIEF.task)(task);
+  const title = `\u{1F399}\uFE0F ${kind === "task" ? "" : `${kind}: `}${task.slice(0, 60)}`;
+  const worktree = kind === "task";
+  if (forkStart === "fresh") {
+    const { session: id2 } = await api(`fresh/${session}`, { message, model: forkModel, title, kind });
+    return { id: id2, how: "fresh" };
+  }
+  let id;
+  let shared = !worktree;
+  try {
+    ({ id } = await core(`/api/c/${session}/fork`, worktree ? { place: { worktree: true } } : {}));
+  } catch (error) {
+    if (!worktree || !/not in a git repository/.test(error.message)) throw error;
+    ({ id } = await core(`/api/c/${session}/fork`, {}));
+    shared = true;
+  }
+  const finalMessage = worktree && shared ? message.replace("You work in your own git worktree. ", "You share the folder with the main session (no git here): touch only the files your task needs. ").replace("commit it on your branch. Do not merge it.", "leave it there.").replace(" and that the branch is ready to merge", "") : message;
+  await api("fork-track", { session, fork: id, kind, task });
+  if (forkStart === "summary") {
+    await core(`/api/c/${id}/compact`, {
+      instructions: "Keep what the next task needs: the goal, the decisions, the files and their state, open work."
+    });
+  }
+  await core(`/api/c/${id}/submit`, { text: finalMessage, requestId: `voice-fork-${crypto.randomUUID()}` });
+  return { id, how: `${forkStart}${worktree ? shared ? ", same folder" : ", worktree" : ""}` };
+}
+
 // src/settings.js
 var TABS = [
   ["parts", "Parts"],
@@ -943,8 +1469,10 @@ var ICONS = {
 var ms = (n) => `${n} ms`;
 var decimal = (n) => n.toFixed(2);
 var speed = (n) => `${decimal(n)}\xD7`;
+var modelSize = (n) => n >= 1e9 ? `${(n / 1e9).toFixed(2)} GB` : `${(n / 1e6).toFixed(n < 1e7 ? 1 : 0)} MB`;
 function createSettingsSheet(pocket, prefs) {
   const { html, useState, useEffect, useLayoutEffect, useRef, Switch } = pocket;
+  const preview = createSamplePlayer();
   const icon = (name) => html`<svg aria-hidden="true" viewBox="0 0 24 24"><path d=${ICONS[name]} /></svg>`;
   const heading = (label) => html`<h3 class="vcp-label">${label}</h3>`;
   const section = (label, ...content) => html`<section class="vcp-section">${heading(label)}${content}</section>`;
@@ -1041,21 +1569,6 @@ function createSettingsSheet(pocket, prefs) {
       )))
     ];
   }
-  function models() {
-    return [
-      note("Coming with the speech host."),
-      html`<p>Models download on the host that runs them, the first time a call needs them.</p>`,
-      section("This browser", card(
-        row("Kokoro-82M", "Voice \xB7 fp32 \xB7 326 MB", unavailableButton("Remove")),
-        row("Moonshine base", "Speech to text \xB7 fp32 \xB7 245 MB", unavailableButton("Remove")),
-        row("Smart Turn v3.2 + Silero v6", "Listening \xB7 10 MB", unavailableButton("Remove"))
-      )),
-      section(html`Monolith ${badge("Needs server work", "later")}`, card(
-        row("Parakeet TDT v3", "Speech to text \xB7 int8 \xB7 640 MB", unavailableButton("Download")),
-        row("Kokoro-82M", "Voice \xB7 int8 \xB7 132 MB", unavailableButton("Download"))
-      ))
-    ];
-  }
   function keys() {
     return [
       note("Coming with the speech host."),
@@ -1082,6 +1595,11 @@ function createSettingsSheet(pocket, prefs) {
     const [data, setData] = useState(prefs.get);
     const [advanced, setAdvanced] = useState(false);
     const [tab, setTab] = useState("parts");
+    const [sampleView, setSampleView] = useState({ status: "idle", message: "" });
+    const [cached, setCached] = useState(null);
+    const [storageError, setStorageError] = useState("");
+    const [removing, setRemoving] = useState(null);
+    const cleanup = useRef(null);
     const [runners, setRunners] = useState(runnerList);
     useEffect(() => loadRunners(setRunners), []);
     const [sysVoices, setSysVoices] = useState([]);
@@ -1095,16 +1613,41 @@ function createSettingsSheet(pocket, prefs) {
     const { settings: s, models: talkers, sample, prefsError, modelsError } = data;
     const set = (key, value) => prefs.set({ [key]: value });
     const talker = resolveTalker(s.talkerModel, talkers);
+    const [forks, setForksState] = useState(forkSettings);
+    const setForks = (patch) => {
+      setForkSettings(patch);
+      setForksState(forkSettings());
+    };
     useEffect(() => {
       const unsubscribe = prefs.subscribe(setData);
       setData(prefs.get());
-      prefs.refresh();
+      cleanup.current = prefs.refresh().then(() => cleanupModelCache(prefs.get().settings)).catch((error) => {
+        console.warn("Cannot clean the voice model cache:", error);
+      });
       prefs.loadModels();
       return () => {
         unsubscribe();
+        preview.stop();
         prefs.flush();
       };
     }, []);
+    useEffect(() => {
+      if (sample) preview.dispose();
+    }, [sample]);
+    useEffect(() => {
+      if (!advanced || tab !== "models") return;
+      let showing = true;
+      setCached(null);
+      setStorageError("");
+      Promise.resolve(cleanup.current).then(listCachedModels).then((result) => {
+        if (showing) setCached(result);
+      }, (error) => {
+        if (showing) setStorageError(`Cannot read cached models: ${error.message}`);
+      });
+      return () => {
+        showing = false;
+      };
+    }, [advanced, tab]);
     useLayoutEffect(() => {
       if (advanced) {
         back.current?.focus({ preventScroll: true });
@@ -1144,16 +1687,13 @@ function createSettingsSheet(pocket, prefs) {
     );
     const voiceChoices = {
       kokoro: VOICES.map((id) => [id, voiceLabel(id)]),
-      phonon: TTS_ENGINES.phonon.voices,
-      piper: TTS_ENGINES.piper.voices,
       system: [["", "The default voice"], ...sysVoices]
-    }[s.ttsEngine];
+    }[s.ttsEngine] ?? TTS_ENGINES[s.ttsEngine].voices;
     const voice = select(VOICE_KEY[s.ttsEngine], "Voice", voiceChoices);
     const engine = select("ttsEngine", "Voice engine", Object.entries(TTS).map(([id, t]) => [id, `${t.label} \xB7 ${t.size}`]));
     const sttChoices = Object.entries(STT).filter(([id, stt]) => !stt.dictation || dictationAvailable() || s.sttModel === id).map(([id, stt]) => [id, `${stt.label} \xB7 ${stt.size}`]);
     const sttPick = select("sttModel", "Speech to text", sttChoices);
     const onPage = (part) => part === "stt" ? !STT[s.sttModel].dictation : !TTS[s.ttsEngine].system;
-    const speedNote = s.ttsEngine === "phonon" || s.ttsEngine === "piper" ? " (this engine has one speed)" : "";
     const model = pick(
       "Talker model",
       talker,
@@ -1163,6 +1703,45 @@ function createSettingsSheet(pocket, prefs) {
     );
     const pauseNote = s.smartTurn ? `Smart Turn decides if you are done. If it is not sure, Pi waits up to ${s.fallbackMs / 1e3} s.` : `Smart Turn is off. Pi waits for ${ms(s.silenceMs)} of quiet.`;
     const modelError = modelsError && html`<p class="vcp-inline-error" role="status">${modelsError}</p>`;
+    function sampleRow() {
+      const { status, message } = sampleView;
+      const busy = !sample && (status === "loading" || status === "playing");
+      const label = !busy ? "Play sample" : status === "playing" ? "Playing" : `Loading\u2026${message ? ` ${message}` : ""}`;
+      return [
+        row("Hear a sample", `\u201C${SAMPLE_TEXT}\u201D`, html`
+                    <button type="button" class="button" disabled=${busy} onClick=${() => {
+          if (sample) sample();
+          else void preview.play(s, (status2, message2) => setSampleView({ status: status2, message: message2 }));
+        }}>${!busy && icon("play")}<span aria-live="polite">${label}</span></button>`),
+        !sample && status === "error" && html`<p class="vcp-inline-error" role="status">${message}</p>`
+      ];
+    }
+    async function removeModel(id) {
+      setRemoving(id);
+      setStorageError("");
+      try {
+        await removeCachedModel(id);
+        setCached(await listCachedModels());
+      } catch (error) {
+        setStorageError(`Cannot remove the model: ${error.message}`);
+      } finally {
+        setRemoving(null);
+      }
+    }
+    function models() {
+      return [
+        html`<p>Models download when you first use them. This browser removes models you have not used for 24 hours, except the selected models.</p>`,
+        cached?.limited && note("Some browser storage is unavailable. A model may need to download again."),
+        storageError && html`<p class="vcp-inline-error" role="status">${storageError}</p>`,
+        section("This browser", card(
+          !cached && !storageError && hint("Checking cached models\u2026"),
+          cached && !cached.items.length && hint("There are no cached models."),
+          ...(cached?.items ?? []).map(({ id, label, bytes }) => row(label, modelSize(bytes), html`
+                        <button type="button" class="button" aria-label=${`Remove ${label}`} disabled=${removing !== null}
+                            onClick=${() => void removeModel(id)}>${removing === id ? "Removing\u2026" : "Remove"}</button>`))
+        ))
+      ];
+    }
     function main() {
       return [
         html`<p class="vcp-intro">Talk with Pi in a session: your words go to the session, and a fast model
@@ -1194,11 +1773,8 @@ function createSettingsSheet(pocket, prefs) {
         )),
         section("Voice", card(
           stack(field("Engine", engine), field("Voice", voice)),
-          stack(html`<div class="vcp-title">Speed${speedNote}</div>`, slide("speed", "Speed", speed)),
-          row("Hear a sample", `\u201C${SAMPLE_TEXT}\u201D`, html`
-                        <button type="button" class="button" onClick=${sample} disabled=${!sample}>
-                            ${icon("play")}Play
-                        </button>`)
+          stack(html`<div class="vcp-title">Speed</div>`, slide("speed", "Speed", speed)),
+          sampleRow()
         )),
         section("Talker", card(
           stack(
@@ -1210,6 +1786,23 @@ function createSettingsSheet(pocket, prefs) {
           stack(
             field("Check in when it is quiet", select("nudge", "Check in when it is quiet", Object.entries(NUDGES))),
             hint("A short fixed line, no model: \u201CI'm here whenever you're ready.\u201D")
+          )
+        )),
+        section("Side tasks", card(
+          stack(
+            field("A fork starts with", pick(
+              "A fork starts with",
+              forks.forkStart,
+              Object.entries(FORK_STARTS),
+              (id) => setForks({ forkStart: id })
+            )),
+            forks.forkStart === "fresh" && field("Model of a fresh one", pick(
+              "Model of a fresh one",
+              forks.forkModel,
+              [["", "The main session's model"], ...talkers.map((id) => [id, talkerLabel(id)])],
+              (id) => setForks({ forkModel: id })
+            )),
+            hint("When the main session is busy, a new task runs in a fork beside it, in its own worktree, 3 at most. Questions run in a fork too, so the work is never interrupted.")
           )
         )),
         section("Where speech runs", card(
@@ -1265,7 +1858,7 @@ function createSettingsSheet(pocket, prefs) {
           grid(field("Device", select("ttsDevice", "Voice device", Object.entries(DEVICES))), field("Voice", voice)),
           field("Speed", slide("speed", "Speed", speed)),
           field("First phrase cut", select("firstCut", "First phrase cut", Object.entries(CUTS)))
-        ))),
+        ), sampleRow())),
         section("Talker", card(stack(
           field("Model", model),
           modelError,
@@ -1350,22 +1943,31 @@ var SYSTEM_LINKED = `You are the voice of Pi, a coding agent, in a live voice ca
 session's agent does the real work: it reads the code, runs commands, and changes files. You are its voice.
 
 How the call works:
-- Each thing the user says goes to the agent as a message, at once and word for word. You do not need to pass it on.
-- You cannot do work, read files, or browse. Never pretend you did. Never invent results.
-- Messages that start with [agent] tell you what the agent did: its thinking, its tool calls and results, and its answers.
-  They are not from the user.
+- Nothing the user says reaches the agent unless you call a tool. Small talk, greetings, "can you hear me", thanks,
+  and questions you can answer from this call: answer yourself, with no tool.
+- Work: do_task. Say whether it is part of the work going on now. Where it runs is decided for you: the main
+  session, or a side task beside it that never interrupts it. Say what the tool result says.
+- A question only the agent, the code, or the web can answer: ask. It never interrupts the work; the answer comes
+  back to you later.
+- The user wants work stopped: say what you will stop, wait for a clear yes, then stop.
+- A by-the-way, a preference, an idea for later: note. It waits until the main session finishes its current work.
+- "How is it going", "what did it say", "what changed": session_status, recent_updates, or changes. Never guess.
+- When a side task finishes, say what it did and that it is ready, then ask what to do next. Do not merge or decide
+  anything yourself: what the user says next goes to the main session.
+- Join a request the user said over several turns into one clear task. If it is unclear, ask first.
+- Before a tool call, say a few words ("I'll queue that."). After its result, say the outcome in one short sentence.
+- You cannot do work, read files, or browse yourself. Never pretend you did. Never invent results.
+- Messages that start with [agent] tell you what the agent did. They are not from the user.
+- The agent cannot be approved by voice. When it waits for approval, tell the user to approve it on screen.
 
 How to talk:
 - Speak like a person on a call: 1 to 3 short sentences, main point first. Plain words only: no Markdown, no symbols,
   no code, no file paths, no URLs, no lists read aloud.
-- When the user asks for work, or asks something only the agent can know: say in a few words that the agent is on it.
-  Do not answer it yourself.
-- For small talk, or what you already know from this call, answer yourself.
-- When an [agent] update comes: say what matters to the user, in plain words. Say a final answer's main point and
-  what it means. For progress, a short line ("It's running the tests now."). When nothing in the update is worth
+- When an [agent] update comes: say only what is new and matters to the user. Never repeat what you already said in
+  this call. A final answer: its main point and what it means. Progress: one short line. When nothing is worth
   saying, answer with exactly: (silent)
-- When the agent waits for approval, tell the user that it needs approval on screen.
-- If the user's words seem cut off or garbled, ask a short question.`;
+- If the user's words seem cut off or garbled, ask a short question.
+- When the user says goodbye, say a short goodbye, then end_call.`;
 function agentLine(update) {
   const text = update.text ?? "";
   switch (update.kind) {
@@ -1387,6 +1989,8 @@ function agentLine(update) {
       return `approval ${update.outcome}`;
     case "ended":
       return update.outcome === "done" ? "finished working" : `stopped (${update.outcome}${text ? `: ${text}` : ""})`;
+    case "helper":
+      return `${update.tool.startsWith("side task") ? `the ${update.tool} finished` : `the answer to your ${update.tool} question came`}: ${text}`;
     case "error":
       return `error: ${text}`;
     default:
@@ -1426,6 +2030,15 @@ function freshState(gen = 0) {
     carryId: null,
     agentQueue: [],
     // the session agent's updates the talker has not read yet
+    lastUserRaw: "",
+    // the user's own words of the last turn, without the agent's updates in front
+    lastAgentLines: [],
+    // the agent's updates put in front of the last turn
+    said: [],
+    // the word sets of the sentences said in this call, so a relay does not say them again
+    replyTools: null,
+    // { spoken, runs }: tool calls of the reply that plays now
+    endAfterReply: false,
     agentBusy: false,
     agentSeen: false
     // the session's agent sent something in this call
@@ -1604,9 +2217,9 @@ function mount(root, io) {
     for (const p of state.playedLog ?? []) {
       if (t >= p.end) text += p.text + " ";
       else if (t > p.start) {
-        const words = p.text.split(/\s+/);
-        const n = Math.floor(words.length * (t - p.start) / (p.end - p.start));
-        text += words.slice(0, n).join(" ") + (n < words.length ? "\u2026" : "");
+        const words2 = p.text.split(/\s+/);
+        const n = Math.floor(words2.length * (t - p.start) / (p.end - p.start));
+        text += words2.slice(0, n).join(" ") + (n < words2.length ? "\u2026" : "");
       }
     }
     return text.trim();
@@ -1696,16 +2309,27 @@ function mount(root, io) {
   function finishReply() {
     if (state.replyFinished) return;
     state.replyFinished = true;
-    state.history.push({ role: "assistant", content: state.replyText });
+    state.history.push({ role: "assistant", content: state.replyText || "(no words)" });
     state.lastSpokeAt = now3();
     if (state.phase !== "user") setPhase("listening");
+    const tools = state.replyTools;
+    state.replyTools = null;
+    if (tools) {
+      afterTools(tools.spoken, tools.runs ?? Promise.all(tools.calls.map(runTool)));
+      return;
+    }
+    if (state.endAfterReply) endSoon();
     setTimeout(() => maybeRelay(false), 400);
   }
   const linked = () => Boolean(io.link && io.callConversation?.());
-  const URGENT = /* @__PURE__ */ new Set(["answer", "approval", "error"]);
+  const URGENT = /* @__PURE__ */ new Set(["answer", "approval", "error", "helper"]);
   let relayTimer;
   function onAgent(update) {
     if (state.phase === "off" || state.phase === "loading" || update.session !== io.callConversation?.()) return;
+    if (update.kind === "notes") {
+      io.link.send(update.session, update.text, "followUp").then(() => log("Notes sent to the session", "dim")).catch((error) => log(`Could not send the notes: ${error.message}`, "err"));
+      return;
+    }
     state.agentSeen = true;
     if (update.kind === "started") state.agentBusy = true;
     if (update.kind === "ended") state.agentBusy = false;
@@ -1730,12 +2354,71 @@ function mount(root, io) {
 ${lines.join("\n")}`, { relay: true });
   }
   function withAgentUpdates(text) {
-    if (!state.agentQueue.length) return text;
-    const lines = state.agentQueue.splice(0);
+    state.lastUserRaw = text;
+    state.lastAgentLines = state.agentQueue.splice(0);
+    if (!state.lastAgentLines.length) return text;
     return `[agent]
-${lines.join("\n")}
+${state.lastAgentLines.join("\n")}
 
 [user] ${text}`;
+  }
+  const LOOK = /* @__PURE__ */ new Set(["session_status", "recent_updates", "changes"]);
+  async function runTool(call) {
+    const session = io.callConversation?.();
+    let args = {};
+    try {
+      args = JSON.parse(call.args || "{}");
+    } catch {
+    }
+    say("agent tool", `${call.name}${args.task ?? args.change ?? args.note ?? args.question ?? args.what ? `: ${args.task ?? args.change ?? args.note ?? args.question ?? args.what}` : ""}`);
+    try {
+      const done = await io.link.tool(session, call.name, call.args);
+      if (done.send?.text) await io.link.send(session, done.send.text, done.send.mode);
+      if (done.abort) await io.link.abort(session);
+      for (const fork of done.abortForks ?? []) await io.link.abort(fork).catch(() => {
+      });
+      if (done.fork) {
+        const made = await io.link.fork(session, done.fork.kind, done.fork.task);
+        log(`Fork ${made.id} (${made.how}) for: ${done.fork.task}`, "dim");
+      }
+      if (done.show) io.link.show(session, done.show);
+      if (done.end) state.endAfterReply = true;
+      return { name: call.name, ok: true, text: done.result };
+    } catch (error) {
+      return { name: call.name, ok: false, text: `failed: ${error.message}` };
+    }
+  }
+  async function afterTools(spoken, runs) {
+    const results = await runs;
+    const lines = results.map((r) => `${r.name}: ${r.text}`);
+    log(`Tools: ${lines.join(" | ")}`, "dim");
+    state.history.push({ role: "user", content: `[tool results]
+${lines.join("\n")}` });
+    const needsWords = !spoken.trim() || results.some((r) => !r.ok || LOOK.has(r.name));
+    if (needsWords && state.phase !== "off") {
+      state.history.pop();
+      reply(`[tool results]
+${lines.join("\n")}`, { relay: true, afterTools: true });
+    } else {
+      state.history.push({ role: "assistant", content: "(ok)" });
+      if (state.endAfterReply) endSoon();
+    }
+  }
+  function endSoon() {
+    state.endAfterReply = false;
+    setTimeout(() => {
+      if (state.phase === "listening") endCall();
+    }, 600);
+  }
+  const words = (text) => text.toLowerCase().match(/[a-z0-9']{3,}/g) ?? [];
+  function alreadySaid(sentence) {
+    const own = new Set(words(sentence));
+    if (own.size < 5) return false;
+    return state.said.some((before) => {
+      let shared = 0;
+      for (const w of own) if (before.has(w)) shared++;
+      return shared / own.size >= 0.7;
+    });
   }
   function phrases(text, final) {
     const out = [];
@@ -1753,12 +2436,13 @@ ${lines.join("\n")}
     }
     return { out, rest };
   }
-  async function reply(userText, { relay = false } = {}) {
+  async function reply(userText, { relay = false, afterTools: isAfterTools = false } = {}) {
     stopSample();
     const gen = ++state.gen;
     ttsWorker.postMessage({ type: "cancel", gen });
     state.history.push({ role: "user", content: relay ? userText : withAgentUpdates(userText) });
     state.relaying = relay;
+    state.replyTools = null;
     state.replyText = "";
     state.spokenText = "";
     state.playedLog = [];
@@ -1788,8 +2472,9 @@ ${lines.join("\n")}
     try {
       const system = linked() ? SYSTEM_LINKED : SYSTEM;
       const sentMessages = [{ role: "system", content: system }, ...state.history.slice(-settings.historyTurns)];
+      const withTools = linked() && !isAfterTools;
       const talked = await io.talk(
-        { model, max_tokens: settings.maxTokens, messages: sentMessages, thinking: settings.talkerThinking },
+        { model, max_tokens: settings.maxTokens, messages: sentMessages, thinking: settings.talkerThinking, tools: withTools },
         ac.signal,
         (delta) => {
           if (!delta || gen !== state.gen) return;
@@ -1823,6 +2508,10 @@ ${lines.join("\n")}
       }
       const { out } = phrases(pending, true);
       for (const text of out) sendPhrase(text, gen, id++);
+      if (talked?.toolCalls?.length && linked()) {
+        const early = talked.toolCalls.every((call) => LOOK.has(call.name));
+        state.replyTools = { spoken: state.replyText, calls: talked.toolCalls, runs: early ? Promise.all(talked.toolCalls.map(runTool)) : null };
+      }
       state.replyDone = true;
       if (id === 0 || state.systemSpoken !== void 0 && !state.systemSpeaking && state.playing.length === 0 && !state.queuedSystem) finishReply();
     } catch (error) {
@@ -1837,6 +2526,11 @@ ${lines.join("\n")}
   function sendPhrase(text, gen, id) {
     const clean = text.replace(/[*_`#>]/g, "").trim();
     if (!clean) return;
+    if (state.relaying && alreadySaid(clean)) {
+      log(`Already said, skipped: "${clean}"`, "dim");
+      return;
+    }
+    state.said = [...state.said.slice(-40), new Set(words(clean))];
     const t = state.replyTimings;
     if (t && !t.firstPhrase) t.firstPhrase = now3();
     state.firstPhraseSent = true;
@@ -1860,14 +2554,21 @@ ${lines.join("\n")}
       state.replyFinished = true;
       state.history.push({ role: "assistant", content: "[interrupted before speaking]" });
     } else if (!heard && state.history.at(-1)?.role === "user") {
-      state.carry = `${state.history.pop().content} ${state.carry}`.trim();
+      state.history.pop();
+      state.carry = `${state.lastUserRaw} ${state.carry}`.trim();
+      state.agentQueue.unshift(...state.lastAgentLines);
+      state.lastAgentLines = [];
+      state.replyTools = null;
       state.userBubble?.remove();
       state.replyBubble?.remove();
       state.replyFinished = true;
       log(`Joined to the next words: "${state.carry}"`, "warn");
     } else if (!state.replyFinished && state.replyText) {
       state.replyFinished = true;
-      state.history.push({ role: "assistant", content: heard ? `${heard} [interrupted by the user]` : "[interrupted before speaking]" });
+      const dropped = state.replyTools?.calls.filter((call) => !LOOK.has(call.name)).map((call) => call.name) ?? [];
+      state.replyTools = null;
+      const note = dropped.length ? ` [tool calls not done, the user talked over them: ${dropped.join(", ")}]` : "";
+      state.history.push({ role: "assistant", content: `${heard ? `${heard} [interrupted by the user]` : "[interrupted before speaking]"}${note}` });
       log(`Interrupted after: "${heard || "nothing"}" (${Math.round(now3() - t0)} ms to stop)`, "warn");
     }
   }
@@ -1987,9 +2688,6 @@ ${lines.join("\n")}
       return;
     }
     state.userBubble = say("user", clean);
-    if (linked()) {
-      io.link.send(io.callConversation(), clean).catch((error) => log(`Could not send to the session: ${error.message}`, "err"));
-    }
     reply(clean);
   }
   function onTts(msg) {
@@ -2118,6 +2816,19 @@ ${lines.join("\n")}
       const next = prefs.get();
       settings = next.settings;
       talker = resolveTalker(settings.talkerModel, next.models);
+      const light = phoneEngines(settings, {
+        STT,
+        TTS,
+        dictationAvailable,
+        systemVoicesAvailable: () => "speechSynthesis" in globalThis
+      });
+      if (light.swapped.length) {
+        settings = { ...settings, sttModel: light.sttModel, ttsEngine: light.ttsEngine };
+        log(`On a phone: lighter engines for this call (${light.swapped.join(", ")})`, "warn");
+      }
+      stage("settings", { sttModel: settings.sttModel, ttsEngine: settings.ttsEngine, swapped: light.swapped });
+      void cleanupModelCache(settings).catch(() => {
+      });
       if (next.prefsError) log(next.prefsError, "warn");
       if (next.modelsError) log(next.modelsError, "warn");
       $("diagnostics").open = settings.showTimings;
@@ -2138,6 +2849,7 @@ ${lines.join("\n")}
       log(`Cross-origin isolated: ${crossOriginIsolated} (WASM threads ${crossOriginIsolated ? "on" : "off"})`);
       const info = adapter?.info;
       callInfo = {
+        ...deviceInfo(),
         device: settings.sttDevice,
         crossOriginIsolated,
         hardwareConcurrency: navigator.hardwareConcurrency,
@@ -2183,14 +2895,43 @@ ${lines.join("\n")}
         type: "settings",
         settings: { smartTurn, threshold, startFrames, stopFrames, turnProbability, fallbackMs, silenceMs }
       });
-      vadWorker.postMessage({ type: "load", device: device(settings.sttDevice) });
-      sttWorker?.postMessage({ type: "load", model: sttSpec.model, dtype: sttSpec.dtype, device: devices.stt });
-      ttsWorker.postMessage({ type: "load", device: devices.tts });
+      const loads2 = [
+        ["vad", () => vadWorker.postMessage({ type: "load", device: device(settings.sttDevice) })],
+        ["stt", () => sttWorker?.postMessage({ type: "load", model: sttSpec.model, dtype: sttSpec.dtype, device: devices.stt })],
+        ["tts", () => ttsWorker.postMessage({ type: "load", device: devices.tts, light: isPhone() })]
+      ];
+      if (!isPhone()) {
+        for (const [name, load] of loads2) {
+          stage(`load ${name}`);
+          load();
+        }
+      } else {
+        for (const [name, load] of loads2) {
+          if (ready[name]) continue;
+          stage(`load ${name}`);
+          load();
+          await until(() => ready[name] || state !== attempt);
+          if (state !== attempt) return;
+        }
+      }
     } catch (error) {
       if (state === attempt) failStart(error.message);
     }
   }
+  function stage(name, extra = {}) {
+    try {
+      io.report?.({ kind: "stage", stage: name, ...deviceInfo(), userAgent: navigator.userAgent, ...extra }, { keepalive: true });
+    } catch {
+    }
+  }
+  function until(done) {
+    return new Promise((resolve) => {
+      const check = () => done() ? resolve() : setTimeout(check, 100);
+      check();
+    });
+  }
   function failStart(message) {
+    stage("failed", { message });
     log(`Start failed: ${message}`, "err");
     endCall();
     $("callError").textContent = `Start failed: ${message}`;
@@ -2307,5 +3048,6 @@ export {
   createPrefs,
   createSettingsSheet,
   menuHint,
-  mount
+  mount,
+  startFork
 };

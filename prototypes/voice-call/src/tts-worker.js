@@ -1,9 +1,10 @@
 // PROTOTYPE. Kokoro-82M in the browser (kokoro-js). Speaks one phrase at a time; a cancel drops older phrases.
 import { KokoroTTS } from "kokoro-js";
 import { env } from "@huggingface/transformers";
+import { markModelUsed, TTS_REPOS, transformersProgress, useTransformersCache } from "./model-store.js";
 
 env.backends.onnx.wasm.wasmPaths = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/";
-env.allowLocalModels = false;
+useTransformersCache(env, "kokoro", [TTS_REPOS.kokoro]);
 
 const now = () => performance.timeOrigin + performance.now();
 let tts = null;
@@ -11,14 +12,21 @@ let generation = 0;
 const queue = [];
 let running = false;
 
-async function load({ device }) {
+async function load({ device, light }) {
     const t0 = now();
-    const dtype = device === "webgpu" ? "fp32" : "q8";
-    tts = await KokoroTTS.from_pretrained("onnx-community/Kokoro-82M-v1.0-ONNX", {
-        dtype,
-        device,
-        progress_callback: (p) => postMessage({ type: "progress", ...p }),
-    });
+    await markModelUsed("kokoro");
+    // `light` (a phone): fp16 on the GPU, half of fp32's 326 MB, so the tab is not killed for memory.
+    let dtype = device === "webgpu" ? (light ? "fp16" : "fp32") : "q8";
+    const progress_callback = await transformersProgress((p) => postMessage({ ...p, type: "progress" }));
+    try {
+        tts = await KokoroTTS.from_pretrained(TTS_REPOS.kokoro, { dtype, device, progress_callback });
+    } catch (error) {
+        if (device !== "webgpu") throw error;
+        // A phone's WebGPU can fail on this model: the CPU, at q8 (~90 MB), still works.
+        device = "wasm";
+        dtype = "q8";
+        tts = await KokoroTTS.from_pretrained(TTS_REPOS.kokoro, { dtype, device, progress_callback });
+    }
     await tts.generate("Hi.", { voice: "af_heart" });
     postMessage({ type: "ready", ms: Math.round(now() - t0), device, dtype, voices: Object.keys(tts.voices) });
 }
@@ -31,6 +39,7 @@ async function next() {
         if (job.gen < generation) continue;
         const t0 = now();
         try {
+            void markModelUsed("kokoro");
             const out = await tts.generate(job.text, { voice: job.voice, speed: job.speed });
             if (job.gen < generation) continue; // cancelled while it was made
             const audio = out.audio;

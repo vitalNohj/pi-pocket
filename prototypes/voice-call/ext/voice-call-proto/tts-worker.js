@@ -65248,22 +65248,133 @@ var M2 = class _M {
   }
 };
 
+// src/model-store.js
+var DB_NAME = "x.voice-call-proto.models";
+var STORE = "last-used";
+var CACHE_PREFIX = "voice-call-proto-model/";
+var modelFileCache = (id2) => CACHE_PREFIX + id2;
+var TTS_REPOS = {
+  kokoro: "onnx-community/Kokoro-82M-v1.0-ONNX",
+  supertonic: "onnx-community/Supertonic-TTS-2-ONNX",
+  "kitten-nano": "KittenML/kitten-tts-nano-0.8",
+  "kitten-mini": "KittenML/kitten-tts-mini-0.8",
+  mms: "Xenova/mms-tts-eng",
+  speecht5: "Xenova/speecht5_tts"
+};
+var dbRequest;
+function openTimes() {
+  dbRequest ??= new Promise((resolve, reject) => {
+    const request = indexedDB.open(DB_NAME, 1);
+    request.onupgradeneeded = () => request.result.createObjectStore(STORE);
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => resolve(request.result);
+  });
+  return dbRequest;
+}
+var touched = /* @__PURE__ */ new Map();
+async function markModelUsed(id2, firstSeen = false) {
+  const now2 = Date.now();
+  if (!firstSeen && now2 - (touched.get(id2) ?? 0) < 3e4) return;
+  try {
+    const db = await openTimes();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE, "readwrite");
+      const store = tx.objectStore(STORE);
+      const read = store.get(id2);
+      read.onsuccess = () => {
+        if ((!firstSeen || read.result === void 0) && (read.result ?? 0) < now2) store.put(now2, id2);
+      };
+      tx.oncomplete = resolve;
+      tx.onabort = () => reject(tx.error);
+    });
+    if (!firstSeen) touched.set(id2, now2);
+  } catch (error) {
+    console.warn("Cannot record model use:", error);
+  }
+}
+var networkFetch = globalThis.fetch.bind(globalThis);
+function watchDownload(response, file, report) {
+  if (!report || !response.ok || !response.body) return response;
+  const total = Number(response.headers.get("content-length")) || 0;
+  let loaded = 0;
+  const body = response.body.pipeThrough(new TransformStream({
+    transform(chunk, controller) {
+      loaded += chunk.byteLength;
+      report({ status: "progress", file, loaded, total });
+      controller.enqueue(chunk);
+    },
+    flush() {
+      report({ status: "done", file, loaded, total: total || loaded });
+    }
+  }));
+  return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
+}
+async function fetchModelFile(id2, url, { report, init, missing = false } = {}) {
+  let cache;
+  try {
+    cache = await globalThis.caches?.open(modelFileCache(id2));
+    const saved = await cache?.match(url);
+    if (saved) return saved;
+  } catch (error) {
+    console.warn("Cannot read model cache:", error);
+  }
+  let response = await networkFetch(url, init);
+  response = watchDownload(response, url, report);
+  if (cache && response.status === (missing ? 404 : 200)) {
+    try {
+      await cache.put(url, response.clone());
+    } catch (error) {
+      console.warn("Cannot write model cache:", error);
+    }
+  }
+  return response;
+}
+async function transformersProgress(report) {
+  let keys;
+  try {
+    const cache = await globalThis.caches?.open("transformers-cache");
+    keys = new Set((await cache?.keys() ?? []).map((key) => key.url));
+  } catch {
+    return report;
+  }
+  return (p3) => {
+    if (!keys.has(`https://huggingface.co/${p3.name}/resolve/main/${p3.file}`)) report(p3);
+  };
+}
+function useTransformersCache(env3, id2, repos = [id2]) {
+  env3.allowLocalModels = false;
+  env3.useBrowserCache = typeof globalThis.caches !== "undefined";
+  const paths = repos.map((repo) => `https://huggingface.co/${repo}/resolve/main/`);
+  const fetchOptional = (url, init) => {
+    const path = paths.find((prefix) => String(url).startsWith(prefix));
+    const optional = path && /^(preprocessor_config|generation_config)\.json$/.test(String(url).slice(path.length));
+    return optional ? fetchModelFile(id2, String(url), { init, missing: true }) : networkFetch(url, init);
+  };
+  if (typeof env3.fetch === "function") env3.fetch = fetchOptional;
+  else globalThis.fetch = fetchOptional;
+}
+
 // src/tts-worker.js
 __webpack_exports__env.backends.onnx.wasm.wasmPaths = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/";
-__webpack_exports__env.allowLocalModels = false;
+useTransformersCache(__webpack_exports__env, "kokoro", [TTS_REPOS.kokoro]);
 var now = () => performance.timeOrigin + performance.now();
 var tts = null;
 var generation = 0;
 var queue = [];
 var running = false;
-async function load({ device }) {
+async function load({ device, light }) {
   const t0 = now();
-  const dtype = device === "webgpu" ? "fp32" : "q8";
-  tts = await M2.from_pretrained("onnx-community/Kokoro-82M-v1.0-ONNX", {
-    dtype,
-    device,
-    progress_callback: (p3) => postMessage({ type: "progress", ...p3 })
-  });
+  await markModelUsed("kokoro");
+  let dtype = device === "webgpu" ? light ? "fp16" : "fp32" : "q8";
+  const progress_callback = await transformersProgress((p3) => postMessage({ ...p3, type: "progress" }));
+  try {
+    tts = await M2.from_pretrained(TTS_REPOS.kokoro, { dtype, device, progress_callback });
+  } catch (error) {
+    if (device !== "webgpu") throw error;
+    device = "wasm";
+    dtype = "q8";
+    tts = await M2.from_pretrained(TTS_REPOS.kokoro, { dtype, device, progress_callback });
+  }
   await tts.generate("Hi.", { voice: "af_heart" });
   postMessage({ type: "ready", ms: Math.round(now() - t0), device, dtype, voices: Object.keys(tts.voices) });
 }
@@ -65275,6 +65386,7 @@ async function next() {
     if (job.gen < generation) continue;
     const t0 = now();
     try {
+      void markModelUsed("kokoro");
       const out = await tts.generate(job.text, { voice: job.voice, speed: job.speed });
       if (job.gen < generation) continue;
       const audio = out.audio;

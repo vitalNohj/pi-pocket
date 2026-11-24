@@ -83,21 +83,21 @@ export const TALKER_TOOLS = [
     fn("session_status", "What the session's agent is doing now: working or idle, for how long, its last steps, and what waits in the queue. Use when the user asks how it is going."),
     fn("recent_updates", "The session's last final answer in full, and its last steps. Use when the user asks what exactly the agent said or did."),
     fn("changes", "The files changed in the session's folder (git status and a short diff summary). Use when the user asks what changed."),
-    // Tell: each one maps to one action of the session.
-    fn("queue_task", "Give the session new work, or a question only it can answer. It runs after its current work. This is the default for any request.",
-        { task: desc("The request, complete and clear, in the user's words where possible. Join a request said in several turns.") }, ["task"]),
-    fn("steer", "Change the work the session does now, at its next step. Only when the user changes or corrects the current work (\"use Kokoro instead\", \"skip the tests\").",
-        { change: desc("The change, complete and clear.") }, ["change"]),
-    fn("stop_work", "Stop the session's current run and drop its queue. Only after the user clearly said to stop and confirmed it."),
-    fn("note", "Keep something for the session that must not interrupt it: a by-the-way, a preference, a later idea. Notes go to the session together when it finishes its current work, or when the call ends.",
+    // Do: the code picks where the work runs (the main session, or a fork beside it). The talker only says what.
+    fn("do_task", "Get work done. The default for any request. Where it runs is decided for you: the main session when it is free or the task is part of its current work; else a fork that works beside it, so nothing waits.",
+        {
+            task: desc("The task, complete and clear, in the user's words where possible. Join a request said over several turns."),
+            part_of_current_work: { type: "boolean", description: "True when it changes, corrects, or adds to the work going on now (\"use Kokoro instead\", \"also add a test for it\"). False for a separate task." },
+        }, ["task", "part_of_current_work"]),
+    fn("ask", "A question about the work, the code, or the world. It is answered beside the main session, which is not interrupted; the answer comes back to you.",
+        {
+            question: desc("The question, complete and clear."),
+            about: { type: "string", enum: ["work", "code", "web"], description: "work: why or how the session did something; code: find something in the code; web: look it up online." },
+        }, ["question", "about"]),
+    fn("stop", "Stop work. Only after the user clearly said to stop, and confirmed which.",
+        { which: { type: "string", enum: ["main", "forks", "all"], description: "main: the main session; forks: the side tasks; all: both." } }, ["which"]),
+    fn("note", "Keep something for the main session that must not interrupt it: a by-the-way, a preference, a later idea. Notes go to it together when it finishes its current work, or when the call ends.",
         { note: desc("The note.") }, ["note"]),
-    // Helpers: the session is not interrupted; the answer comes back to the call.
-    fn("research", "A helper looks something up on the web and in documentation, and reports back to the call. The session is not interrupted.",
-        { question: desc("What to find out, complete and clear.") }, ["question"]),
-    fn("scout", "A helper reads the session's code, read-only, and reports back to the call (\"where do we handle the bubble drag?\"). The session is not interrupted.",
-        { question: desc("What to find in the code.") }, ["question"]),
-    fn("ask_session", "A read-only copy of the session, which knows all it knows, answers a question about its work (\"why did you pick Supertonic?\"). The session is not interrupted.",
-        { question: desc("The question.") }, ["question"]),
     // Call and screen.
     fn("show", "Open something on the user's screen, when it is better seen than heard.",
         { what: { type: "string", enum: ["session", "changes", "files"], description: "session: the session's conversation; changes: its diff; files: its files." } }, ["what"]),
@@ -145,6 +145,8 @@ export default function createVoiceCallProto(host: Host, web: Web) {
 
     /** Session id -> the people in a call with it, and how to stop their approval watch. */
     const calls = new Map<number, Map<string, () => void>>();
+    /** Every session's run start, from when the extension loads, so a call knows a run that began before it. */
+    const runsSince = new Map<number, number>();
     /** Notes kept for each session during a call; they go to it when its run ends, or when the call ends. */
     const notes = new Map<number, string[]>();
     /** The session's recent steps, for session_status and recent_updates: kept while a call is linked. */
@@ -216,6 +218,8 @@ export default function createVoiceCallProto(host: Host, web: Web) {
         let people = calls.get(session);
         if (people === undefined) calls.set(session, (people = new Map()));
         people.set(userId, stopApprovals);
+        // A run that began before the call: the page reads the session list's `busy` and sends it.
+        recentOf(session).busySince = runsSince.get(session) ?? (request.body.busy === true ? Date.now() : null);
 
         return { active: true };
     });
@@ -229,6 +233,7 @@ export default function createVoiceCallProto(host: Host, web: Web) {
     web.onDispose(
         host.on("run.started", ({ conversationId, session }) => {
             if (conversationId !== session) return;
+            runsSince.set(session, Date.now());
             if (calls.has(session)) recentOf(session).busySince = Date.now();
             tell(session, { kind: "started" });
         }),
@@ -236,6 +241,7 @@ export default function createVoiceCallProto(host: Host, web: Web) {
     web.onDispose(
         host.on("run.ended", ({ conversationId, session, outcome, failure }) => {
             if (conversationId !== session) return;
+            runsSince.delete(session);
             if (calls.has(session)) recentOf(session).busySince = null;
             tell(session, { kind: "ended", outcome, text: failure ?? "" });
         }),
@@ -504,24 +510,32 @@ export default function createVoiceCallProto(host: Host, web: Web) {
                 if (r.busySince === null) return { result: "Kept. The agent is idle: the page sends it now.", send: { text: takeNotes(session), mode: "followUp" } };
                 return { result: "Kept. It goes to the agent when it finishes its current work." };
             }
-            case "queue_task": {
+            case "do_task": {
                 const task = str("task");
                 if (!task) return { result: "No task given." };
-                return { result: r.busySince === null ? "Sent. The agent starts on it now." : "Queued. It runs after the current work.", send: { text: `🎙️ ${task}`, mode: "followUp" } };
+                const part = args.part_of_current_work === true;
+                // Free main session: it does the task. Part of its work: a steer. Else a fork beside it, up to the cap.
+                if (r.busySince === null) return { result: "The main session starts on it now.", send: { text: `🎙️ ${task}`, mode: "followUp" } };
+                if (part) return { result: "Sent to the main session's current work.", send: { text: `🎙️ ${task}`, mode: "steer" } };
+                const open = [...forks.values()].filter((f) => f.session === session).length;
+                if (open >= FORK_CAP) {
+                    return { result: `${FORK_CAP} side tasks already run: queued for the main session, after its current work.`, send: { text: `🎙️ ${task}`, mode: "followUp" } };
+                }
+                return { result: "The main session is busy: a fork starts on it beside it, in its own worktree. Its result comes back to you.", fork: { task, kind: "task" } };
             }
-            case "steer": {
-                const change = str("change");
-                if (!change) return { result: "No change given." };
-                return { result: "Sent to the current work.", send: { text: `🎙️ ${change}`, mode: "steer" } };
-            }
-            case "stop_work":
-                return { result: r.busySince === null ? "The agent was idle: nothing to stop." : "Stopped.", abort: r.busySince !== null };
-            case "research":
-            case "scout":
-            case "ask_session": {
+            case "ask": {
                 const question = str("question");
                 if (!question) return { result: "No question given." };
-                return { result: "Started. The answer comes back to the call when it is ready.", helper: { kind: name, question } };
+                const about = str("about") || "work";
+                return { result: "Asked. The answer comes back to you when it is ready.", fork: { task: question, kind: about === "web" ? "research" : about === "code" ? "scout" : "ask" } };
+            }
+            case "stop": {
+                const which = str("which") || "main";
+                const mine = [...forks.entries()].filter(([, f]) => f.session === session).map(([id]) => id);
+                const stopMain = which !== "forks" && r.busySince !== null;
+                const stopForks = which !== "main" ? mine : [];
+                const parts = [stopMain ? "the main session" : "", stopForks.length ? `${stopForks.length} side tasks` : ""].filter(Boolean);
+                return { result: parts.length ? `Stopped ${parts.join(" and ")}.` : "Nothing was working.", abort: stopMain, abortForks: stopForks };
             }
             case "show":
                 return { result: "Shown on the user's screen.", show: str("what") || "session" };
@@ -540,43 +554,44 @@ export default function createVoiceCallProto(host: Host, web: Web) {
             if (message !== null) tell(session, { kind: "notes", text: message });
         }),
     );
-    // ---------- helpers: research, scout, ask_session ----------
+    // ---------- forks: side tasks and questions beside the main session ----------
+    // The page makes each fork with the person's sign-in (POST /api/c/:id/fork), then records it here. A fork's final
+    // answer goes to the call, not to the main session. How it starts (full history, a summary, or fresh) is a setting.
 
-    /** Helper session id -> the call's session and the helper's kind. Its final answer goes to the call, not the session. */
-    const helpers = new Map<number, { session: number; kind: string }>();
-    const HELPER_BRIEF: Record<string, (q: string) => string> = {
-        research: (q) => `You are a research helper for a person on a voice call. Find out: ${q}\n\nUse web search and official docs. ` +
-            "Answer in at most 150 words of plain prose, main point first, no tables or code: a voice reads it aloud.",
-        scout: (q) => `You are a read-only code scout for a person on a voice call. Do not change any file, and run only commands ` +
-            `that read. Look in the code in this folder and answer: ${q}\n\nAnswer in at most 150 words of plain prose, main ` +
-            "point first. Name files only when needed: a voice reads it aloud.",
-    };
+    /** Fork session id -> the main session it works beside, its kind, and its task. */
+    const forks = new Map<number, { session: number; kind: string; task: string }>();
+    const FORK_CAP = 3;
 
-    web.conversationRoute("POST", "helper/:id", async (request) => {
-        const session = Number(request.conversation.id);
-        const kind = String(request.body.kind ?? "");
-        const question = String(request.body.question ?? "").trim();
-        if (!question) throw web.error(400, "No question");
-        const brief = HELPER_BRIEF[kind];
-        if (brief === undefined) throw web.error(400, `No helper ${kind}`);
-        const started = await request.linkedSessions.start(
-            { title: `Voice ${kind}: ${clip(question, 50)}`, message: brief(question), report: "none" },
-            `voice-${kind}-${randomUUID()}`,
-        );
-        helpers.set(Number(started.session), { session, kind });
-        return { helper: started.session };
-    }, { conversation: "id" });
-
-    // ask_session runs in a fork the page makes (it has the person's sign-in); this records it as the call's helper.
-    web.route("POST", "helper-track", async (request) => {
+    web.route("POST", "fork-track", async (request) => {
         const session = Number(request.body.session);
-        const helper = Number(request.body.helper);
+        const fork = Number(request.body.fork);
         const visible = request.sessions();
-        if (!visible.some((each) => each.id === session) || !visible.some((each) => each.id === helper)) {
+        if (!visible.some((each) => each.id === session) || !visible.some((each) => each.id === fork)) {
             throw web.error(404, "No such session");
         }
-        helpers.set(helper, { session, kind: "ask_session" });
+        forks.set(fork, { session, kind: String(request.body.kind ?? "task"), task: clip(String(request.body.task ?? ""), 200) });
         return {};
+    });
+
+    // A fresh side task: a new session linked to the main one, in its folder, with the model from the settings.
+    web.conversationRoute("POST", "fresh/:id", async (request) => {
+        const session = Number(request.conversation.id);
+        const message = String(request.body.message ?? "").trim();
+        if (!message) throw web.error(400, "No message");
+        // The settings list the talker's models, which are codex-lb's: a session names them with their provider.
+        const asked = typeof request.body.model === "string" ? request.body.model.trim() : "";
+        const model = asked ? (asked.includes("/") ? asked : `${PROVIDER}/${asked}`) : undefined;
+        const started = await request.linkedSessions.start(
+            { title: String(request.body.title ?? "Voice task").slice(0, 80), message, model, report: "none" },
+            `voice-fresh-${randomUUID()}`,
+        );
+        forks.set(Number(started.session), { session, kind: String(request.body.kind ?? "task"), task: clip(message, 200) });
+        return { session: started.session };
+    }, { conversation: "id" });
+
+    web.route("GET", "forks", async (request) => {
+        const session = Number(request.query.get("session"));
+        return [...forks.entries()].filter(([, f]) => f.session === session).map(([id, f]) => ({ id, ...f }));
     });
 
     web.route("POST", "notes", async (request) => {
@@ -587,10 +602,10 @@ export default function createVoiceCallProto(host: Host, web: Web) {
     // Each answer and tool result of a session in a call goes to the talker. Only the session itself, not its subagents.
     const inCall = (id: unknown) => calls.has(Number(id));
 
-    /** A helper's final answer: to the call it works for, once. */
-    function helperAnswer(conversationId: unknown, message: { content: { type: string }[] }) {
-        const helper = helpers.get(Number(conversationId));
-        if (helper === undefined) return;
+    /** A fork's final answer: to the call it works for. A question's fork is done then; a task's fork stays for more. */
+    function forkAnswer(conversationId: unknown, message: { content: { type: string }[] }) {
+        const fork = forks.get(Number(conversationId));
+        if (fork === undefined) return;
         if (message.content.some((part) => part.type === "toolCall")) return;
         const text = message.content
             .filter((part) => part.type === "text")
@@ -598,8 +613,8 @@ export default function createVoiceCallProto(host: Host, web: Web) {
             .join("\n")
             .trim();
         if (text === "") return;
-        helpers.delete(Number(conversationId));
-        tell(helper.session, { kind: "helper", tool: helper.kind, text: clip(text, 3000) });
+        forks.delete(Number(conversationId));
+        tell(fork.session, { kind: "helper", tool: fork.kind === "task" ? `side task "${clip(fork.task, 60)}"` : fork.kind, text: clip(text, 3000), fork: Number(conversationId) });
     }
 
     return defineExtension({
@@ -607,7 +622,7 @@ export default function createVoiceCallProto(host: Host, web: Web) {
         hooks: [
             hook(GenerationTask, {
                 afterResponse: (message, api) => {
-                    helperAnswer(api.conversationId, message as unknown as { content: { type: string }[] });
+                    forkAnswer(api.conversationId, message as unknown as { content: { type: string }[] });
                     if (!inCall(api.conversationId)) return;
                     const session = Number(api.conversationId);
                     const toolCalls = message.content.filter((part) => part.type === "toolCall");

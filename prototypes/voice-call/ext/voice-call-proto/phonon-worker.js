@@ -4940,7 +4940,18 @@ function disposedError() {
 }
 
 // src/tts-engines.js
+var namedVoices = (names) => names.map((name) => [name, name]);
+var kittenVoices = namedVoices(["Bella", "Jasper", "Luna", "Bruno", "Rosie", "Hugo", "Kiki", "Leo"]);
+var englishVoice = [["default", "Default (English)"]];
 var TTS_ENGINES = {
+  supertonic: {
+    voices: namedVoices(["F1", "F2", "F3", "F4", "F5", "M1", "M2", "M3", "M4", "M5"]),
+    defaultVoice: "F1"
+  },
+  "kitten-nano": { voices: kittenVoices, defaultVoice: "Bella" },
+  "kitten-mini": { voices: kittenVoices, defaultVoice: "Bella" },
+  mms: { voices: englishVoice, defaultVoice: "default" },
+  speecht5: { voices: englishVoice, defaultVoice: "default" },
   phonon: {
     label: "Phonon 31M",
     short: "Phonon",
@@ -4968,6 +4979,42 @@ var TTS_ENGINES = {
   }
 };
 
+// src/model-store.js
+var DB_NAME = "x.voice-call-proto.models";
+var STORE = "last-used";
+var dbRequest;
+function openTimes() {
+  dbRequest ??= new Promise((resolve, reject) => {
+    const request = indexedDB.open(DB_NAME, 1);
+    request.onupgradeneeded = () => request.result.createObjectStore(STORE);
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => resolve(request.result);
+  });
+  return dbRequest;
+}
+var touched = /* @__PURE__ */ new Map();
+async function markModelUsed(id, firstSeen = false) {
+  const now = Date.now();
+  if (!firstSeen && now - (touched.get(id) ?? 0) < 3e4) return;
+  try {
+    const db = await openTimes();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE, "readwrite");
+      const store = tx.objectStore(STORE);
+      const read = store.get(id);
+      read.onsuccess = () => {
+        if ((!firstSeen || read.result === void 0) && (read.result ?? 0) < now) store.put(now, id);
+      };
+      tx.oncomplete = resolve;
+      tx.onabort = () => reject(tx.error);
+    });
+    if (!firstSeen) touched.set(id, now);
+  } catch (error) {
+    console.warn("Cannot record model use:", error);
+  }
+}
+var networkFetch = globalThis.fetch.bind(globalThis);
+
 // src/phonon-worker.js
 var wasm3 = "https://cdn.jsdelivr.net/npm/phonon-tts@0.7.1/wasm";
 var model2 = "https://huggingface.co/gradium/phonon-31m-en/resolve/92741c5b07d085ff840e26fea8ce43110b87852f";
@@ -4990,9 +5037,11 @@ if (runtimeUrl.searchParams.has("phonon-runtime")) {
 }
 async function load(device) {
   const start = performance.now();
+  await markModelUsed("phonon");
   const files = /* @__PURE__ */ new Set();
   const instance = await PhononTTS.load({
     lang: "en",
+    cache: true,
     quant: dtype,
     device: device === "webgpu" ? "webgpu" : "cpu",
     threads: 1,
@@ -5010,7 +5059,8 @@ async function load(device) {
       ]))
     },
     voices: voiceIds,
-    onProgress: ({ file, loaded, total }) => {
+    onProgress: ({ file, loaded, total, cached }) => {
+      if (cached) return;
       files.add(file);
       postMessage({ type: "progress", status: "progress", file, loaded, total });
     }
@@ -5039,7 +5089,7 @@ async function next() {
   }
   running = true;
   while (queue.length) {
-    const { id, gen, text, voice = defaultVoice } = queue.shift();
+    const { id, gen, text, voice = defaultVoice, speed = 1 } = queue.shift();
     if (gen < generation) {
       continue;
     }
@@ -5047,13 +5097,9 @@ async function next() {
       if (!voiceIds.includes(voice)) {
         throw new Error("Unknown Phonon voice: " + voice);
       }
+      void markModelUsed("phonon");
       let start = performance.now();
-      const stream = tts.stream(text, { voice });
-      active = { gen, stream };
-      for await (const audio of stream) {
-        if (gen < generation) {
-          break;
-        }
+      const sendAudio = (audio, rate) => {
         const end = performance.now();
         postMessage({
           type: "audio",
@@ -5061,13 +5107,27 @@ async function next() {
           gen,
           text,
           audio,
-          rate: stream.sampleRate,
+          rate: Math.round(rate * speed),
           ms: Math.round(end - start),
           at: performance.timeOrigin + end
         }, [audio.buffer]);
         start = end;
+      };
+      if (typeof id === "string" && id.startsWith("sample-")) {
+        const audio = await tts.synth(text, { voice });
+        if (gen >= generation) sendAudio(audio, tts.sampleRate);
+        continue;
+      }
+      const stream = tts.stream(text, { voice });
+      active = { gen, stream };
+      for await (const audio of stream) {
+        if (gen < generation) {
+          break;
+        }
+        sendAudio(audio, stream.sampleRate);
       }
       await stream.done;
+      if (gen >= generation) postMessage({ type: "audio-done", id, gen });
     } catch (error) {
       if (gen >= generation) {
         postMessage({ type: "error", id, message: String(error?.stack ?? error) });

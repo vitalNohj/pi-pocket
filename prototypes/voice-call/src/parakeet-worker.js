@@ -2,7 +2,11 @@
 // the build points its `onnxruntime-web` at that version). Same messages as stt-worker.js. Only the newest request runs.
 // On WebGPU the encoder runs on the GPU (fp16 when the GPU has shader-f16, else fp32; int8 has no GPU kernels) and the
 // small decoder on WASM; on WASM both are int8. parakeet.js keeps the downloads in IndexedDB.
-import { fromHub } from "parakeet.js";
+import { fromHub, getModelConfig } from "parakeet.js";
+import { fetchModelFile, markModelUsed } from "./model-store.js";
+
+const fetchNetwork = globalThis.fetch.bind(globalThis);
+let modelId;
 
 const now = () => performance.timeOrigin + performance.now();
 let model = null;
@@ -20,6 +24,14 @@ async function hasF16() {
 
 async function load({ model: key, device }) {
     const t0 = now();
+    await markModelUsed(key);
+    modelId = key;
+    // The library keeps its weights in IndexedDB, but its Hub file listing lived only in the worker.
+    const repo = getModelConfig(key)?.repoId ?? key;
+    const api = `https://huggingface.co/api/models/${repo}`;
+    globalThis.fetch = (url, init) => typeof url === "string" &&
+        (url.startsWith(api + "/tree/") || url.startsWith(api + "?"))
+        ? fetchModelFile(key, url, { init }) : fetchNetwork(url, init);
     const gpu = device === "webgpu";
     const encoderQuant = gpu ? ((await hasF16()) ? "fp16" : "fp32") : "int8";
     model = await fromHub(key, {
@@ -27,6 +39,7 @@ async function load({ model: key, device }) {
         encoderQuant,
         decoderQuant: "int8",
         preprocessorBackend: "js",
+        cpuThreads: 1,
         // The page shows one "Loading models" figure: send what Transformers.js sends.
         progress: ({ loaded, total, file }) => postMessage({ type: "progress", status: "progress", file, loaded, total }),
     });
@@ -42,6 +55,7 @@ async function next() {
     pending = null;
     const t0 = now();
     try {
+        void markModelUsed(modelId);
         const out = await model.transcribe(audio, 16000);
         postMessage({ type: "text", id, text: (out.utterance_text ?? "").trim(), ms: Math.round(now() - t0), at: now() });
     } catch (error) {

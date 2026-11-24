@@ -11098,7 +11098,83 @@ async function fromHub(repoIdOrModelKey, options = {}) {
   }
 }
 
+// src/model-store.js
+var DB_NAME2 = "x.voice-call-proto.models";
+var STORE = "last-used";
+var CACHE_PREFIX = "voice-call-proto-model/";
+var modelFileCache = (id2) => CACHE_PREFIX + id2;
+var dbRequest;
+function openTimes() {
+  dbRequest ??= new Promise((resolve, reject) => {
+    const request = indexedDB.open(DB_NAME2, 1);
+    request.onupgradeneeded = () => request.result.createObjectStore(STORE);
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => resolve(request.result);
+  });
+  return dbRequest;
+}
+var touched = /* @__PURE__ */ new Map();
+async function markModelUsed(id2, firstSeen = false) {
+  const now2 = Date.now();
+  if (!firstSeen && now2 - (touched.get(id2) ?? 0) < 3e4) return;
+  try {
+    const db = await openTimes();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE, "readwrite");
+      const store = tx.objectStore(STORE);
+      const read = store.get(id2);
+      read.onsuccess = () => {
+        if ((!firstSeen || read.result === void 0) && (read.result ?? 0) < now2) store.put(now2, id2);
+      };
+      tx.oncomplete = resolve;
+      tx.onabort = () => reject(tx.error);
+    });
+    if (!firstSeen) touched.set(id2, now2);
+  } catch (error) {
+    console.warn("Cannot record model use:", error);
+  }
+}
+var networkFetch = globalThis.fetch.bind(globalThis);
+function watchDownload(response, file, report) {
+  if (!report || !response.ok || !response.body) return response;
+  const total = Number(response.headers.get("content-length")) || 0;
+  let loaded = 0;
+  const body = response.body.pipeThrough(new TransformStream({
+    transform(chunk, controller) {
+      loaded += chunk.byteLength;
+      report({ status: "progress", file, loaded, total });
+      controller.enqueue(chunk);
+    },
+    flush() {
+      report({ status: "done", file, loaded, total: total || loaded });
+    }
+  }));
+  return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
+}
+async function fetchModelFile(id2, url, { report, init, missing = false } = {}) {
+  let cache;
+  try {
+    cache = await globalThis.caches?.open(modelFileCache(id2));
+    const saved = await cache?.match(url);
+    if (saved) return saved;
+  } catch (error) {
+    console.warn("Cannot read model cache:", error);
+  }
+  let response = await networkFetch(url, init);
+  response = watchDownload(response, url, report);
+  if (cache && response.status === (missing ? 404 : 200)) {
+    try {
+      await cache.put(url, response.clone());
+    } catch (error) {
+      console.warn("Cannot write model cache:", error);
+    }
+  }
+  return response;
+}
+
 // src/parakeet-worker.js
+var fetchNetwork = globalThis.fetch.bind(globalThis);
+var modelId;
 var now = () => performance.timeOrigin + performance.now();
 var model = null;
 var pending = null;
@@ -11113,6 +11189,11 @@ async function hasF16() {
 }
 async function load({ model: key, device }) {
   const t0 = now();
+  await markModelUsed(key);
+  modelId = key;
+  const repo = getModelConfig(key)?.repoId ?? key;
+  const api = `https://huggingface.co/api/models/${repo}`;
+  globalThis.fetch = (url, init) => typeof url === "string" && (url.startsWith(api + "/tree/") || url.startsWith(api + "?")) ? fetchModelFile(key, url, { init }) : fetchNetwork(url, init);
   const gpu = device === "webgpu";
   const encoderQuant = gpu ? await hasF16() ? "fp16" : "fp32" : "int8";
   model = await fromHub(key, {
@@ -11120,6 +11201,7 @@ async function load({ model: key, device }) {
     encoderQuant,
     decoderQuant: "int8",
     preprocessorBackend: "js",
+    cpuThreads: 1,
     // The page shows one "Loading models" figure: send what Transformers.js sends.
     progress: ({ loaded, total, file }) => postMessage({ type: "progress", status: "progress", file, loaded, total })
   });
@@ -11133,6 +11215,7 @@ async function next() {
   pending = null;
   const t0 = now();
   try {
+    void markModelUsed(modelId);
     const out = await model.transcribe(audio, 16e3);
     postMessage({ type: "text", id: id2, text: (out.utterance_text ?? "").trim(), ms: Math.round(now() - t0), at: now() });
   } catch (error) {

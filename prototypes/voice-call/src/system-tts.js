@@ -90,8 +90,10 @@ export function createSystemSpeaker(onMessage) {
         terminate() {
             generation = Infinity;
             queue.length = 0;
-            current = null;
-            synth?.cancel();
+            if (current) {
+                current = null;
+                synth?.cancel();
+            }
         },
     };
 }
