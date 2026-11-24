@@ -183,7 +183,14 @@
     mask-image: linear-gradient(to bottom, transparent 0, #000 72px);
 }
 .vcp-call .vcp-chat > :first-child { margin-top: auto; }
-.vcp-call[data-phase="off"] .vcp-chat { flex: 0 1 auto; max-height: 34%; }
+/* Lines keep their full height: the chat scrolls, it never squeezes a line (agent lines hide overflow, so they would). */
+.vcp-call .vcp-chat > * { flex-shrink: 0; }
+/* Before a call with nothing said yet, the orb and Start call fill the panel, centred. Once there is a conversation,
+   they sit at the top at their own size, and the conversation takes all the rest. */
+.vcp-call[data-phase="off"] .vcp-chat { flex: 0 1 auto; }
+.vcp-call[data-phase="off"]:has(.vcp-chat > *) .vcp-hero { flex: 0 0 auto; gap: 10px; padding-block: 48px 12px; }
+.vcp-call[data-phase="off"]:has(.vcp-chat > *) .vcp-orb { width: 120px; height: 120px; }
+.vcp-call[data-phase="off"]:has(.vcp-chat > *) .vcp-chat { flex: 1 1 0; border-top: var(--vcp-border); }
 .vcp-call .msg { padding: 8px 12px; border-radius: 12px; max-width: 85%; white-space: pre-wrap; overflow-wrap: anywhere; }
 .vcp-call .msg.user { align-self: flex-end; background: color-mix(in srgb, var(--accent) 22%, var(--card)); }
 .vcp-call .msg.assistant { align-self: flex-start; background: var(--bg); border: var(--vcp-border); }
