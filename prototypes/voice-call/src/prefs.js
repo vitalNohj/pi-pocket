@@ -86,7 +86,7 @@ export const STT = {
 // Text to speech. `worker`: the Web Worker that runs it (`<worker>-worker.js`); `system`: the browser's own speech.
 export const TTS = {
     kokoro: { label: "Kokoro 82M", short: "Kokoro", worker: "tts", size: "~90–330 MB" },
-    phonon: { label: "Phonon 31M · streams", short: "Phonon", worker: "phonon", size: "~65 MB" },
+    phonon: { label: "Phonon 31M · streams", short: "Phonon", worker: "phonon", size: "~65 MB", streams: true },
     piper: { label: "Piper · light", short: "Piper", worker: "piper", size: "~63–121 MB per voice" },
     supertonic: { label: "Supertonic 2", short: "Supertonic 2", worker: "supertonic", size: "~263 MB" },
     "kitten-nano": { label: "Kitten TTS Nano", short: "Kitten Nano", worker: "kitten-nano", size: "~60 MB" },

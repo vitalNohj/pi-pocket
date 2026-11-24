@@ -97,11 +97,19 @@ export default function setup(pocket) {
         tool: (session, name, args) => pocket.api("tool", { session, name, args }),
         /** A fork beside the main session: a side task or a question. Its answer comes back to the call. */
         fork: (session, kind, task) => startFork({ core, api: (path, body) => pocket.api(path, body), session, kind, task }),
-        show(session, what) {
+        // The app's own Changes and Files panels are not open to extensions: the talker tells the user to tap them.
+        show(session) {
             if (session !== pocket.conversationId()) pocket.openConversation(session);
-            if (what === "session") pocket.closePanel();
-            // The app's own panels are not open to extensions yet: changes and files show the session for now.
-            else pocket.notify("info", what === "changes" ? "Open Changes in the top bar to see the diff." : "Open Files in the top bar.");
+            pocket.closePanel();
+        },
+        /** A question's fork is done: archive it, so it leaves the session list. */
+        archive: async (session) => {
+            const res = await fetch(`/api/sessions/${session}`, {
+                method: "POST",
+                headers: { "content-type": "application/json", "X-Pocket": "1" },
+                body: JSON.stringify({ archived: true }),
+            });
+            if (!res.ok) throw new Error(`${res.status} ${(await res.text()).slice(0, 200)}`);
         },
     };
     /** At the call's end, the notes not sent yet go to the session. */

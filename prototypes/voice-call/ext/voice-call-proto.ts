@@ -9,12 +9,20 @@ import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { appendFile, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { promisify } from "node:util";
 import { defineExtension, GenerationTask, hook, ToolTask } from "@earendil-works/pi-durable";
 import type { Host, Web } from "./_pocket.d.ts";
 
 const PROVIDER = "codex-lb";
+
+/** A side task's brief when it shares the main session's folder (no git there). As sharedFolder in src/forks.js. */
+function sharedFolderBrief(message: string): string {
+    return message
+        .replace("You work in your own git worktree. ", "You share the folder with the main session (no git here): touch only the files your task needs. ")
+        .replace("commit it on your branch. Do not merge it.", "leave it there.")
+        .replace(" Say the branch is ready to merge only when you committed a change.", "");
+}
 const CACHE_DIR = "/home/nohj/.cache/voice-call-proto";
 const PREFS_DIR = join(CACHE_DIR, "prefs");
 const PREFS_LIMIT = 20 * 1024;
@@ -94,14 +102,17 @@ export const TALKER_TOOLS = [
             question: desc("The question, complete and clear."),
             about: { type: "string", enum: ["work", "code", "web"], description: "work: why or how the session did something; code: find something in the code; web: look it up online." },
         }, ["question", "about"]),
-    fn("stop", "Stop work. Only after the user clearly said to stop, and confirmed which.",
-        { which: { type: "string", enum: ["main", "forks", "all"], description: "main: the main session; forks: the side tasks; all: both." } }, ["which"]),
+    fn("stop", "Stop work. Never in the same turn the user first asks: first say what you will stop and ask; call it only when the user's last words are a clear yes to that question.",
+        {
+            which: { type: "string", enum: ["main", "forks", "all"], description: "main: the main session; forks: the side tasks; all: both." },
+            confirmed: { type: "boolean", description: "True only when the user's last words are a clear yes to your question to stop." },
+        }, ["which", "confirmed"]),
     fn("note", "Keep something for the main session that must not interrupt it: a by-the-way, a preference, a later idea. Notes go to it together when it finishes its current work, or when the call ends.",
         { note: desc("The note.") }, ["note"]),
     // Call and screen.
     fn("show", "Open something on the user's screen, when it is better seen than heard.",
         { what: { type: "string", enum: ["session", "changes", "files"], description: "session: the session's conversation; changes: its diff; files: its files." } }, ["what"]),
-    fn("end_call", "End the call, after the user says goodbye and you said a short goodbye."),
+    fn("end_call", "End the call. Only when the user clearly ends the call (\"bye\", \"that's all, hang up\"), not for a thank you or a pause. Say a short goodbye with it."),
 ];
 const TOOL_NAMES = new Set(TALKER_TOOLS.map((each) => each.function.name));
 
@@ -541,11 +552,11 @@ export default function createVoiceCallProto(host: Host, web: Web) {
                 // Free main session: it does the task. Part of its work: a steer. Else a fork beside it, up to the cap.
                 if (r.busySince === null) return { result: "The main session starts on it now.", send: { text: `🎙️ ${task}`, mode: "followUp" } };
                 if (part) return { result: "Sent to the main session's current work.", send: { text: `🎙️ ${task}`, mode: "steer" } };
-                const open = [...forks.values()].filter((f) => f.session === session).length;
+                const open = [...forks.values()].filter((f) => f.session === session && f.kind === "task").length;
                 if (open >= FORK_CAP) {
-                    return { result: `${FORK_CAP} side tasks already run: queued for the main session, after its current work.`, send: { text: `🎙️ ${task}`, mode: "followUp" } };
+                    return { result: `Not started as a side task: ${FORK_CAP} side tasks already run. It is queued for the main session instead, after its current work. Say exactly that.`, send: { text: `🎙️ ${task}`, mode: "followUp" } };
                 }
-                return { result: "The main session is busy: a fork starts on it beside it, in its own worktree. Its result comes back to you.", fork: { task, kind: "task" } };
+                return { result: "The main session is busy, so a side task starts beside it. Its result comes back to you when it is done.", fork: { task, kind: "task" } };
             }
             case "ask": {
                 const question = str("question");
@@ -554,15 +565,27 @@ export default function createVoiceCallProto(host: Host, web: Web) {
                 return { result: "Asked. The answer comes back to you when it is ready.", fork: { task: question, kind: about === "web" ? "research" : about === "code" ? "scout" : "ask" } };
             }
             case "stop": {
+                // A stop needs the user's clear yes, which the page checks: it only lets this run in a turn that answers
+                // the talker's own question (see stopConfirmed in app.js).
+                if (args.confirmed !== true) {
+                    return { result: "Not stopped: ask the user first and wait for a clear yes, then call stop again with confirmed true." };
+                }
                 const which = str("which") || "main";
                 const mine = [...forks.entries()].filter(([, f]) => f.session === session).map(([id]) => id);
                 const stopMain = which !== "forks" && r.busySince !== null;
                 const stopForks = which !== "main" ? mine : [];
+                for (const id of stopForks) forks.delete(id);
                 const parts = [stopMain ? "the main session" : "", stopForks.length ? `${stopForks.length} side tasks` : ""].filter(Boolean);
                 return { result: parts.length ? `Stopped ${parts.join(" and ")}.` : "Nothing was working.", abort: stopMain, abortForks: stopForks };
             }
-            case "show":
-                return { result: "Shown on the user's screen.", show: str("what") || "session" };
+            case "show": {
+                const what = str("what") || "session";
+                // Extensions cannot open the app's own Changes and Files panels: say so, do not pretend.
+                if (what !== "session") {
+                    return { result: `The session is on screen. Pi cannot open its ${what === "changes" ? "Changes" : "Files"} panel itself: tell the user to tap ${what === "changes" ? "Changes" : "Files"} at the top.`, show: "session" };
+                }
+                return { result: "The session is on screen.", show: "session" };
+            }
             case "end_call":
                 return { result: "The call ends after your goodbye.", end: true };
             default:
@@ -605,12 +628,41 @@ export default function createVoiceCallProto(host: Host, web: Web) {
         // The settings list the talker's models, which are codex-lb's: a session names them with their provider.
         const asked = typeof request.body.model === "string" ? request.body.model.trim() : "";
         const model = asked ? (asked.includes("/") ? asked : `${PROVIDER}/${asked}`) : undefined;
+        // A task gets its own git worktree, as a fork does: a new branch from the main session's HEAD, beside the
+        // app's own worktrees. No git (or a session on a runner): it shares the folder, and its brief says so.
+        let cwd: string | undefined;
+        let how = "same folder";
+        let brief = message;
+        if (request.body.worktree === true) {
+            const from = host.cwdOf(request.conversation.id);
+            const name = `voice-${Date.now().toString(36)}`;
+            const place = join(host.dataDir, "worktrees", name);
+            try {
+                const top = (await run("git", ["-C", from, "rev-parse", "--show-toplevel"], { timeout: 5000 })).stdout.trim();
+                await run("git", ["-C", top, "worktree", "add", "-b", `pocket/${name}`, place], { timeout: 30_000 });
+                const inside = relative(top, from);
+                cwd = inside ? join(place, inside) : place;
+                how = "worktree";
+            } catch {
+                brief = sharedFolderBrief(message);
+            }
+        }
+        // `plan`: a question, read-only. A linked session must start with its message, and start cannot set plan mode:
+        // the page turns plan mode on as soon as this answers. Plan mode checks each tool call, and the model takes
+        // longer than that to make its first one; the brief says read-only too.
+        const plan = request.body.plan === true;
         const started = await request.linkedSessions.start(
-            { title: String(request.body.title ?? "Voice task").slice(0, 80), message, model, report: "none" },
+            {
+                title: String(request.body.title ?? "Voice task").slice(0, 80),
+                message: plan ? `${brief}\n\nRead only: change no file, run nothing that changes anything.` : brief,
+                model,
+                report: "none",
+                ...(cwd ? { cwd } : {}),
+            },
             `voice-fresh-${randomUUID()}`,
         );
         forks.set(Number(started.session), { session, kind: String(request.body.kind ?? "task"), task: clip(message, 200) });
-        return { session: started.session };
+        return { session: started.session, how };
     }, { conversation: "id" });
 
     web.route("GET", "forks", async (request) => {
@@ -638,7 +690,15 @@ export default function createVoiceCallProto(host: Host, web: Web) {
             .trim();
         if (text === "") return;
         forks.delete(Number(conversationId));
-        tell(fork.session, { kind: "helper", tool: fork.kind === "task" ? `side task "${clip(fork.task, 60)}"` : fork.kind, text: clip(text, 3000), fork: Number(conversationId) });
+        // A question's fork is done: the page archives it, so it leaves the session list. A task's fork stays, with its
+        // branch, until the user decides what to do with it.
+        tell(fork.session, {
+            kind: "helper",
+            tool: fork.kind === "task" ? `side task "${clip(fork.task, 60)}"` : fork.kind,
+            text: clip(text, 3000),
+            fork: Number(conversationId),
+            archive: fork.kind !== "task",
+        });
     }
 
     return defineExtension({

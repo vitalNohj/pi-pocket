@@ -45,11 +45,16 @@ How the call works:
 - The user wants work stopped: say what you will stop, wait for a clear yes, then stop.
 - A by-the-way, a preference, an idea for later: note. It waits until the main session finishes its current work.
 - "How is it going", "what did it say", "what changed": session_status, recent_updates, or changes. Never guess.
-- When a side task finishes, say what it did and that it is ready, then ask what to do next. Do not merge or decide
+- When a side task finishes, say what it did, then ask what to do next. Say it is ready to merge only when its answer
+  says it committed a change; if it changed nothing, say so. Do not merge or decide
   anything yourself: what the user says next goes to the main session.
 - Join a request the user said over several turns into one clear task. If it is unclear, ask first.
-- Before a tool call, say a few words ("I'll queue that."). After its result, say the outcome in one short sentence.
+- Before a tool call, say only a few neutral words ("On it."), never where it will run: the result says that.
+  After its result, say the outcome in one short sentence, exactly as the result says it.
+- A side task's answer that says nothing was changed or committed is not ready to merge: say what it said.
 - You cannot do work, read files, or browse yourself. Never pretend you did. Never invent results.
+- Never do a task yourself, even a small one: no poem, code, text, or answer that is the work. do_task it, and say
+  only that it is on its way; the agent's answer comes back to you.
 - Messages that start with [agent] tell you what the agent did. They are not from the user.
 - The agent cannot be approved by voice. When it waits for approval, tell the user to approve it on screen.
 
@@ -91,6 +96,7 @@ function freshState(gen = 0) {
             sttFor: null, // { id, kind: "spec" | "final", turnId }
             specText: null, // speculative transcript of the audio at the VAD stop
             specAudioLen: 0,
+            pendingSpeech: new Set(), // ids of this reply's phrases sent to the voice and not back yet
             early: null, // a talker reply started on the words of a pause, before the turn ended (startEarlyReply)
             abort: null,
             playing: [], // { source, start, end }: each buffer queued or playing
@@ -367,10 +373,19 @@ export function mount(root, io) {
         if (state.phase !== "user") setPhase("speaking");
         source.onended = () => {
             state.playing = state.playing.filter((p) => p !== item);
-            if (gen === state.gen && state.playing.length === 0 && state.replyDone) {
-                finishReply();
-            }
+            if (gen === state.gen) maybeFinishReply();
         };
+    }
+
+    /**
+     * The reply is over when its words are all made, every phrase sent to the voice came back, and nothing plays. A
+     * phrase still being made must hold it: else the reply ends between two phrases, and the next one leaves the call
+     * "speaking" for good.
+     */
+    function maybeFinishReply() {
+        if (!state.replyDone || state.playing.length || state.pendingSpeech.size) return;
+        if (!state.replyFinished) finishReply();
+        else if (state.phase === "speaking") setPhase("listening");
     }
 
     // The browser's or the system's voice: no audio comes back, only when each phrase starts and ends.
@@ -434,6 +449,10 @@ export function mount(root, io) {
             return;
         }
         state.agentSeen = true;
+        // A question's fork answered: it leaves the session list.
+        if (update.kind === "helper" && update.archive && update.fork) {
+            io.link.archive?.(update.fork).catch((error) => log(`Could not archive fork ${update.fork}: ${error.message}`, "warn"));
+        }
         if (update.kind === "started") state.agentBusy = true;
         if (update.kind === "ended") state.agentBusy = false;
         const line = agentLine(update);
@@ -452,7 +471,7 @@ export function mount(root, io) {
     function maybeRelay(urgent) {
         if (urgent) log(`Relay asked: ${state.agentQueue.length} updates, phase ${state.phase}, tts ${Boolean(ttsWorker)}`, "dim");
         if (!state.agentQueue.length || state.phase !== "listening" || !ttsWorker) return;
-        const hasUrgent = state.agentQueue.some((line) => /^(final answer|waits for approval|error|stopped)/.test(line));
+        const hasUrgent = state.agentQueue.some((line) => /^(final answer|waits for approval|error|stopped|the answer to your|the side task)/.test(line));
         const quietFor = now() - (state.lastSpokeAt ?? 0);
         if (!urgent && !hasUrgent && quietFor < 20_000) return;
         const lines = state.agentQueue.splice(0);
@@ -546,6 +565,11 @@ export function mount(root, io) {
         const session = io.callConversation?.();
         let args = {};
         try { args = JSON.parse(call.args || "{}"); } catch {}
+        // A stop needs a clear yes to the talker's own question, whatever the model says.
+        if (call.name === "stop" && !stopConfirmed()) {
+            log("stop held: the user did not confirm it", "warn");
+            return { name: call.name, ok: false, text: "Not stopped. Ask the user what to stop and wait for a clear yes; call stop only in the turn after that yes." };
+        }
         say("agent tool", `${call.name}${args.task ?? args.change ?? args.note ?? args.question ?? args.what ? `: ${args.task ?? args.change ?? args.note ?? args.question ?? args.what}` : ""}`);
         try {
             const done = await io.link.tool(session, call.name, call.args);
@@ -564,13 +588,28 @@ export function mount(root, io) {
         }
     }
 
+    /** True when the user's last words are a yes to the talker's question before them about stopping. */
+    function stopConfirmed() {
+        const turns = state.history.filter((m) => m.role === "user" || m.role === "assistant");
+        const lastUser = turns.findLastIndex((m) => m.role === "user" && !m.content.startsWith("[tool results]"));
+        if (lastUser < 1) return false;
+        const asked = turns[lastUser - 1];
+        const said = turns[lastUser].content.replace(/^\[agent\][\s\S]*?\[user\] /, "");
+        return asked.role === "assistant" && /\bstop/i.test(asked.content) && /\?/.test(asked.content)
+            && /\b(yes|yeah|yep|yup|sure|do it|go ahead|confirm(ed)?|ok(ay)?|please do|stop (it|them|both|all))\b/i.test(said)
+            && !/\b(no|don't|do not|wait|not yet|cancel)\b/i.test(said);
+    }
+
     /** After the tools: the talker says the outcome when it said nothing yet, a look tool answered, or a tool failed. */
     async function afterTools(spoken, runs) {
         const results = await runs;
         const lines = results.map((r) => `${r.name}: ${r.text}`);
         log(`Tools: ${lines.join(" | ")}`, "dim");
         state.history.push({ role: "user", content: `[tool results]\n${lines.join("\n")}` });
-        const needsWords = !spoken.trim() || results.some((r) => !r.ok || LOOK.has(r.name));
+        // Words up front ("I'll start that.") are said before the code decides where the work goes: when the result says
+        // something else (queued, not started; a panel to tap), the talker says it.
+        const SAY = /queued|Not started|Not stopped|tap |cannot|instead/i;
+        const needsWords = !spoken.trim() || results.some((r) => !r.ok || LOOK.has(r.name) || SAY.test(r.text));
         if (needsWords && state.phase !== "off") {
             state.history.pop();
             reply(`[tool results]\n${lines.join("\n")}`, { relay: true, afterTools: true });
@@ -631,6 +670,7 @@ export function mount(root, io) {
         state.playedLog = [];
         state.systemSpoken = settings.ttsEngine === "system" ? "" : undefined;
         state.replyDone = false;
+        state.pendingSpeech = new Set();
         state.replyFinished = false;
         state.firstPhraseSent = false;
         setPhase("thinking");
@@ -655,7 +695,8 @@ export function mount(root, io) {
         let pending = "";
         let id = 0;
         try {
-            const body = talkBody(state.history, isAfterTools);
+            // A relay (the agent's updates, or tool results) only speaks: no tools, so it never starts work again.
+            const body = talkBody(state.history, isAfterTools || relay);
             const sentMessages = body.messages;
             const early = relay || isAfterTools ? null : takeEarlyReply(body);
             if (early) {
@@ -722,6 +763,7 @@ export function mount(root, io) {
             }
             state.replyDone = true;
             if (id === 0 || (state.systemSpoken !== undefined && !state.systemSpeaking && state.playing.length === 0 && !state.queuedSystem)) finishReply();
+            else if (state.systemSpoken === undefined) maybeFinishReply();
         } catch (error) {
             if (ctx === callCtx && error.name !== "AbortError" && !ac.signal.aborted) {
                 log(String(error), "err");
@@ -747,6 +789,7 @@ export function mount(root, io) {
     }
 
     function requestSpeech(text, gen, id) {
+        state.pendingSpeech.add(id);
         // Voice and speed are live (for the engine the call started with). Already scheduled audio is not replayed.
         const live = prefs.get().settings;
         const voice = voiceFor({ ...live, ttsEngine: settings.ttsEngine });
@@ -935,7 +978,19 @@ export function mount(root, io) {
             log(`${TTS[settings.ttsEngine].short} ready on ${msg.device} (${msg.dtype}) in ${msg.ms} ms`);
             return checkReady();
         }
-        if (msg.type === "error") return workerError("TTS", msg.message);
+        if (msg.type === "error") {
+            // A phrase that failed is not waited for.
+            if (msg.id !== undefined && msg.gen === state.gen && state.pendingSpeech.delete(msg.id)) {
+                log(`TTS: ${msg.message}`, "err");
+                return maybeFinishReply();
+            }
+            return workerError("TTS", msg.message);
+        }
+        // A streamed phrase (Phonon) comes in several pieces, then audio-done.
+        if (msg.type === "audio-done") {
+            if (msg.gen === state.gen) state.pendingSpeech.delete(msg.id);
+            return maybeFinishReply();
+        }
         if (msg.type.startsWith("system-")) return onSystemSpeech(msg);
         if (msg.type === "audio") {
             if (typeof msg.id === "string") {
@@ -956,6 +1011,7 @@ export function mount(root, io) {
             }
             log(`${TTS[settings.ttsEngine].short}: ${msg.ms} ms for ${(msg.audio.length / msg.rate).toFixed(2)} s of speech`, "dim");
             play(msg.audio, msg.rate, msg.text, msg.gen, msg.id);
+            if (msg.gen === state.gen && !TTS[settings.ttsEngine].streams) state.pendingSpeech.delete(msg.id);
         }
     }
 
@@ -1019,6 +1075,7 @@ export function mount(root, io) {
         state.replyText = text;
         state.replyDone = true;
         state.replyFinished = false;
+        state.pendingSpeech = new Set();
         state.timings = state.replyTimings = null;
         say("assistant nudge", text);
         ttsWorker.postMessage({ type: "cancel", gen });

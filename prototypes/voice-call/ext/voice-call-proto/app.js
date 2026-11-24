@@ -166,7 +166,7 @@ var STT = {
 };
 var TTS = {
   kokoro: { label: "Kokoro 82M", short: "Kokoro", worker: "tts", size: "~90\u2013330 MB" },
-  phonon: { label: "Phonon 31M \xB7 streams", short: "Phonon", worker: "phonon", size: "~65 MB" },
+  phonon: { label: "Phonon 31M \xB7 streams", short: "Phonon", worker: "phonon", size: "~65 MB", streams: true },
   piper: { label: "Piper \xB7 light", short: "Piper", worker: "piper", size: "~63\u2013121 MB per voice" },
   supertonic: { label: "Supertonic 2", short: "Supertonic 2", worker: "supertonic", size: "~263 MB" },
   "kitten-nano": { label: "Kitten TTS Nano", short: "Kitten Nano", worker: "kitten-nano", size: "~60 MB" },
@@ -1408,7 +1408,7 @@ function setForkSettings(patch) {
 }
 var VOICE = "Your final answer goes to a person on a voice call: at most 150 words of plain prose, main point first, no tables, no code blocks; name a file only when it matters.";
 var BRIEF = {
-  task: (t) => `\u{1F399}\uFE0F A side task from the voice call, done beside the main session. You work in your own git worktree. Do the task, check it, and commit it on your branch. Do not merge it. ${VOICE} Say what you did, and that the branch is ready to merge.
+  task: (t) => `\u{1F399}\uFE0F A side task from the voice call, done beside the main session. You work in your own git worktree. Do the task, check it, and commit it on your branch. Do not merge it. ${VOICE} Say what you did and whether it worked. Say the branch is ready to merge only when you committed a change.
 
 Task: ${t}`,
   ask: (t) => `\u{1F399}\uFE0F A question from the voice call about the work in this session. Answer from what you know. Do not change any file. ${VOICE}
@@ -1427,8 +1427,9 @@ async function startFork({ core, api, session, kind, task }) {
   const title = `\u{1F399}\uFE0F ${kind === "task" ? "" : `${kind}: `}${task.slice(0, 60)}`;
   const worktree = kind === "task";
   if (forkStart === "fresh") {
-    const { session: id2 } = await api(`fresh/${session}`, { message, model: forkModel, title, kind });
-    return { id: id2, how: "fresh" };
+    const { session: id2, how } = await api(`fresh/${session}`, { message, model: forkModel, title, kind, worktree, plan: !worktree });
+    if (!worktree) await core(`/api/c/${id2}/plan`, { on: true });
+    return { id: id2, how: `fresh, ${worktree ? how : "plan mode"}` };
   }
   let id;
   let shared = !worktree;
@@ -1439,15 +1440,27 @@ async function startFork({ core, api, session, kind, task }) {
     ({ id } = await core(`/api/c/${session}/fork`, {}));
     shared = true;
   }
-  const finalMessage = worktree && shared ? message.replace("You work in your own git worktree. ", "You share the folder with the main session (no git here): touch only the files your task needs. ").replace("commit it on your branch. Do not merge it.", "leave it there.").replace(" and that the branch is ready to merge", "") : message;
+  const finalMessage = worktree && shared ? sharedFolder(message) : message;
   await api("fork-track", { session, fork: id, kind, task });
-  if (forkStart === "summary") {
-    await core(`/api/c/${id}/compact`, {
-      instructions: "Keep what the next task needs: the goal, the decisions, the files and their state, open work."
-    });
-  }
+  if (!worktree) await core(`/api/c/${id}/plan`, { on: true });
+  if (forkStart === "summary") await compactThenWait(core, id);
   await core(`/api/c/${id}/submit`, { text: finalMessage, requestId: `voice-fork-${crypto.randomUUID()}` });
-  return { id, how: `${forkStart}${worktree ? shared ? ", same folder" : ", worktree" : ""}` };
+  return { id, how: `${forkStart}${worktree ? shared ? ", same folder" : ", worktree" : ", plan mode"}` };
+}
+function sharedFolder(message) {
+  return message.replace("You work in your own git worktree. ", "You share the folder with the main session (no git here): touch only the files your task needs. ").replace("commit it on your branch. Do not merge it.", "leave it there.").replace(" Say the branch is ready to merge only when you committed a change.", "");
+}
+async function compactThenWait(core, id) {
+  await core(`/api/c/${id}/compact`, {
+    instructions: "Keep what the next task needs: the goal, the decisions, the files and their state, open work."
+  });
+  for (let waited = 0; waited < 12e4; waited += 500) {
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    const res = await fetch("/api/sessions", { headers: { "X-Pocket": "1" } });
+    const list = res.ok ? await res.json() : [];
+    const row = (list.sessions ?? list).find?.((each) => each.id === id);
+    if (row && row.busy !== true) return;
+  }
 }
 
 // src/settings.js
@@ -1952,11 +1965,16 @@ How the call works:
 - The user wants work stopped: say what you will stop, wait for a clear yes, then stop.
 - A by-the-way, a preference, an idea for later: note. It waits until the main session finishes its current work.
 - "How is it going", "what did it say", "what changed": session_status, recent_updates, or changes. Never guess.
-- When a side task finishes, say what it did and that it is ready, then ask what to do next. Do not merge or decide
+- When a side task finishes, say what it did, then ask what to do next. Say it is ready to merge only when its answer
+  says it committed a change; if it changed nothing, say so. Do not merge or decide
   anything yourself: what the user says next goes to the main session.
 - Join a request the user said over several turns into one clear task. If it is unclear, ask first.
-- Before a tool call, say a few words ("I'll queue that."). After its result, say the outcome in one short sentence.
+- Before a tool call, say only a few neutral words ("On it."), never where it will run: the result says that.
+  After its result, say the outcome in one short sentence, exactly as the result says it.
+- A side task's answer that says nothing was changed or committed is not ready to merge: say what it said.
 - You cannot do work, read files, or browse yourself. Never pretend you did. Never invent results.
+- Never do a task yourself, even a small one: no poem, code, text, or answer that is the work. do_task it, and say
+  only that it is on its way; the agent's answer comes back to you.
 - Messages that start with [agent] tell you what the agent did. They are not from the user.
 - The agent cannot be approved by voice. When it waits for approval, tell the user to approve it on screen.
 
@@ -2012,6 +2030,8 @@ function freshState(gen = 0) {
     specText: null,
     // speculative transcript of the audio at the VAD stop
     specAudioLen: 0,
+    pendingSpeech: /* @__PURE__ */ new Set(),
+    // ids of this reply's phrases sent to the voice and not back yet
     early: null,
     // a talker reply started on the words of a pause, before the turn ended (startEarlyReply)
     abort: null,
@@ -2278,10 +2298,13 @@ function mount(root, io) {
     if (state.phase !== "user") setPhase("speaking");
     source.onended = () => {
       state.playing = state.playing.filter((p) => p !== item);
-      if (gen === state.gen && state.playing.length === 0 && state.replyDone) {
-        finishReply();
-      }
+      if (gen === state.gen) maybeFinishReply();
     };
+  }
+  function maybeFinishReply() {
+    if (!state.replyDone || state.playing.length || state.pendingSpeech.size) return;
+    if (!state.replyFinished) finishReply();
+    else if (state.phase === "speaking") setPhase("listening");
   }
   function onSystemSpeech(msg) {
     if (msg.gen !== state.gen) return;
@@ -2333,6 +2356,9 @@ function mount(root, io) {
       return;
     }
     state.agentSeen = true;
+    if (update.kind === "helper" && update.archive && update.fork) {
+      io.link.archive?.(update.fork).catch((error) => log(`Could not archive fork ${update.fork}: ${error.message}`, "warn"));
+    }
     if (update.kind === "started") state.agentBusy = true;
     if (update.kind === "ended") state.agentBusy = false;
     const line = agentLine(update);
@@ -2348,7 +2374,7 @@ function mount(root, io) {
   function maybeRelay(urgent) {
     if (urgent) log(`Relay asked: ${state.agentQueue.length} updates, phase ${state.phase}, tts ${Boolean(ttsWorker)}`, "dim");
     if (!state.agentQueue.length || state.phase !== "listening" || !ttsWorker) return;
-    const hasUrgent = state.agentQueue.some((line) => /^(final answer|waits for approval|error|stopped)/.test(line));
+    const hasUrgent = state.agentQueue.some((line) => /^(final answer|waits for approval|error|stopped|the answer to your|the side task)/.test(line));
     const quietFor = now3() - (state.lastSpokeAt ?? 0);
     if (!urgent && !hasUrgent && quietFor < 2e4) return;
     const lines = state.agentQueue.splice(0);
@@ -2425,6 +2451,10 @@ ${agentLines.join("\n")}
       args = JSON.parse(call.args || "{}");
     } catch {
     }
+    if (call.name === "stop" && !stopConfirmed()) {
+      log("stop held: the user did not confirm it", "warn");
+      return { name: call.name, ok: false, text: "Not stopped. Ask the user what to stop and wait for a clear yes; call stop only in the turn after that yes." };
+    }
     say("agent tool", `${call.name}${args.task ?? args.change ?? args.note ?? args.question ?? args.what ? `: ${args.task ?? args.change ?? args.note ?? args.question ?? args.what}` : ""}`);
     try {
       const done = await io.link.tool(session, call.name, call.args);
@@ -2443,13 +2473,22 @@ ${agentLines.join("\n")}
       return { name: call.name, ok: false, text: `failed: ${error.message}` };
     }
   }
+  function stopConfirmed() {
+    const turns = state.history.filter((m) => m.role === "user" || m.role === "assistant");
+    const lastUser = turns.findLastIndex((m) => m.role === "user" && !m.content.startsWith("[tool results]"));
+    if (lastUser < 1) return false;
+    const asked = turns[lastUser - 1];
+    const said = turns[lastUser].content.replace(/^\[agent\][\s\S]*?\[user\] /, "");
+    return asked.role === "assistant" && /\bstop/i.test(asked.content) && /\?/.test(asked.content) && /\b(yes|yeah|yep|yup|sure|do it|go ahead|confirm(ed)?|ok(ay)?|please do|stop (it|them|both|all))\b/i.test(said) && !/\b(no|don't|do not|wait|not yet|cancel)\b/i.test(said);
+  }
   async function afterTools(spoken, runs) {
     const results = await runs;
     const lines = results.map((r) => `${r.name}: ${r.text}`);
     log(`Tools: ${lines.join(" | ")}`, "dim");
     state.history.push({ role: "user", content: `[tool results]
 ${lines.join("\n")}` });
-    const needsWords = !spoken.trim() || results.some((r) => !r.ok || LOOK.has(r.name));
+    const SAY = /queued|Not started|Not stopped|tap |cannot|instead/i;
+    const needsWords = !spoken.trim() || results.some((r) => !r.ok || LOOK.has(r.name) || SAY.test(r.text));
     if (needsWords && state.phase !== "off") {
       state.history.pop();
       reply(`[tool results]
@@ -2503,6 +2542,7 @@ ${lines.join("\n")}`, { relay: true, afterTools: true });
     state.playedLog = [];
     state.systemSpoken = settings.ttsEngine === "system" ? "" : void 0;
     state.replyDone = false;
+    state.pendingSpeech = /* @__PURE__ */ new Set();
     state.replyFinished = false;
     state.firstPhraseSent = false;
     setPhase("thinking");
@@ -2525,7 +2565,7 @@ ${lines.join("\n")}`, { relay: true, afterTools: true });
     let pending = "";
     let id = 0;
     try {
-      const body = talkBody(state.history, isAfterTools);
+      const body = talkBody(state.history, isAfterTools || relay);
       const sentMessages = body.messages;
       const early = relay || isAfterTools ? null : takeEarlyReply(body);
       if (early) {
@@ -2587,6 +2627,7 @@ ${lines.join("\n")}`, { relay: true, afterTools: true });
       }
       state.replyDone = true;
       if (id === 0 || state.systemSpoken !== void 0 && !state.systemSpeaking && state.playing.length === 0 && !state.queuedSystem) finishReply();
+      else if (state.systemSpoken === void 0) maybeFinishReply();
     } catch (error) {
       if (ctx === callCtx && error.name !== "AbortError" && !ac.signal.aborted) {
         log(String(error), "err");
@@ -2610,6 +2651,7 @@ ${lines.join("\n")}`, { relay: true, afterTools: true });
     requestSpeech(clean, gen, id);
   }
   function requestSpeech(text, gen, id) {
+    state.pendingSpeech.add(id);
     const live = prefs.get().settings;
     const voice = voiceFor({ ...live, ttsEngine: settings.ttsEngine });
     ttsWorker.postMessage({ type: "say", text, gen, id, voice, speed: live.speed });
@@ -2776,7 +2818,17 @@ ${lines.join("\n")}`, { relay: true, afterTools: true });
       log(`${TTS[settings.ttsEngine].short} ready on ${msg.device} (${msg.dtype}) in ${msg.ms} ms`);
       return checkReady();
     }
-    if (msg.type === "error") return workerError("TTS", msg.message);
+    if (msg.type === "error") {
+      if (msg.id !== void 0 && msg.gen === state.gen && state.pendingSpeech.delete(msg.id)) {
+        log(`TTS: ${msg.message}`, "err");
+        return maybeFinishReply();
+      }
+      return workerError("TTS", msg.message);
+    }
+    if (msg.type === "audio-done") {
+      if (msg.gen === state.gen) state.pendingSpeech.delete(msg.id);
+      return maybeFinishReply();
+    }
     if (msg.type.startsWith("system-")) return onSystemSpeech(msg);
     if (msg.type === "audio") {
       if (typeof msg.id === "string") {
@@ -2797,6 +2849,7 @@ ${lines.join("\n")}`, { relay: true, afterTools: true });
       }
       log(`${TTS[settings.ttsEngine].short}: ${msg.ms} ms for ${(msg.audio.length / msg.rate).toFixed(2)} s of speech`, "dim");
       play(msg.audio, msg.rate, msg.text, msg.gen, msg.id);
+      if (msg.gen === state.gen && !TTS[settings.ttsEngine].streams) state.pendingSpeech.delete(msg.id);
     }
   }
   function progress(kind, p) {
@@ -2853,6 +2906,7 @@ ${lines.join("\n")}`, { relay: true, afterTools: true });
     state.replyText = text;
     state.replyDone = true;
     state.replyFinished = false;
+    state.pendingSpeech = /* @__PURE__ */ new Set();
     state.timings = state.replyTimings = null;
     say("assistant nudge", text);
     ttsWorker.postMessage({ type: "cancel", gen });
