@@ -210,8 +210,9 @@
     align-items: center;
     padding-block: 32px;
 }
+/* The app's wide sheet width, as the other wide sheets use. */
 .sheet:has(> .sheet-body > .vcp-settings) {
-    max-width: 520px;
+    max-width: 760px;
     max-height: calc(100dvh - 64px);
     border: 1px solid var(--line);
     border-radius: 12px;
@@ -258,6 +259,17 @@
     padding: 16px 16px 24px;
 }
 .vcp-settings .vcp-sheet-body p { margin: 0; }
+/* Sections: one column on a narrow sheet, two on a wide one. Anything that is not a section spans both. */
+.vcp-settings .vcp-sheet-body { column-gap: 16px; row-gap: 16px; align-items: start; }
+.vcp-settings .vcp-sheet-body > :not(.vcp-section) { grid-column: 1 / -1; }
+.vcp-settings .vcp-section { display: grid; gap: 8px; min-width: 0; }
+.vcp-settings .vcp-section > .vcp-label { margin: 0; }
+@container vcp-sheet (min-width: 640px) {
+    .vcp-settings .vcp-sheet-body { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    /* In a half-width column, put a row's control under its text when space is short. */
+    .vcp-settings .vcp-section .vcp-row { flex-wrap: wrap; }
+    .vcp-settings .vcp-section .vcp-row > .vcp-row-text { flex: 1 1 180px; }
+}
 .vcp-settings .vcp-label {
     display: flex;
     align-items: center;

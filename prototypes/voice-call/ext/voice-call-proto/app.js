@@ -947,6 +947,8 @@ function createSettingsSheet(pocket, prefs) {
   const { html, useState, useEffect, useLayoutEffect, useRef, Switch } = pocket;
   const icon = (name) => html`<svg aria-hidden="true" viewBox="0 0 24 24"><path d=${ICONS[name]} /></svg>`;
   const heading = (label) => html`<h3 class="vcp-label">${label}</h3>`;
+  const section = (label, ...content) => html`<section class="vcp-section">${heading(label)}${content}</section>`;
+  const hint = (text) => html`<div class="vcp-hint">${text}</div>`;
   const badge = (label, tone = "") => html`<span class=${`vcp-badge ${tone}`}>${label}</span>`;
   const card = (...rows) => html`<div class="vcp-card">${rows}</div>`;
   const stack = (...fields) => html`<div class="vcp-stack">${fields}</div>`;
@@ -1025,43 +1027,40 @@ function createSettingsSheet(pocket, prefs) {
     return [
       note("Coming with the speech host."),
       html`<p>The machines that can run speech for calls. ${badge("Owner", "owner")}</p>`,
-      card(
+      section("Hosts", card(
         row("This browser", "Local speech engines", badge("Always"), ""),
         row("Pi Pocket server", "opti-nohj \xB7 no GPU \xB7 6 cores", hostSwitch("Pi Pocket server"), "off"),
         ...runners.map((r) => row(r.name, runnerSub(r), hostSwitch(r.name), runnerDot(r)))
-      ),
-      heading("Default host for Auto"),
-      card(stack(
+      )),
+      section("Default host for Auto", card(stack(
         pick("Default host", "browser", [
           ["browser", "This browser only"],
           ...runners.map((r) => [`runner:${r.id}`, `${r.name}, then this browser`])
         ], void 0, true),
         field("Calls at the same time on one host", range("Calls at the same time", 4, [1, 8, 1], void 0, String, true))
-      ))
+      )))
     ];
   }
   function models() {
     return [
       note("Coming with the speech host."),
       html`<p>Models download on the host that runs them, the first time a call needs them.</p>`,
-      heading("This browser"),
-      card(
+      section("This browser", card(
         row("Kokoro-82M", "Voice \xB7 fp32 \xB7 326 MB", unavailableButton("Remove")),
         row("Moonshine base", "Speech to text \xB7 fp32 \xB7 245 MB", unavailableButton("Remove")),
         row("Smart Turn v3.2 + Silero v6", "Listening \xB7 10 MB", unavailableButton("Remove"))
-      ),
-      heading(html`Monolith ${badge("Needs server work", "later")}`),
-      card(
+      )),
+      section(html`Monolith ${badge("Needs server work", "later")}`, card(
         row("Parakeet TDT v3", "Speech to text \xB7 int8 \xB7 640 MB", unavailableButton("Download")),
         row("Kokoro-82M", "Voice \xB7 int8 \xB7 132 MB", unavailableButton("Download"))
-      )
+      ))
     ];
   }
   function keys() {
     return [
       note("Coming with the speech host."),
       html`<p>Cloud voices and speech to text. Keys stay on the server. ${badge("Owner", "owner")}</p>`,
-      card(
+      section("Services", card(
         ...[
           ["Cartesia", "Voice \xB7 fast first audio"],
           ["ElevenLabs", "Voice"],
@@ -1069,12 +1068,14 @@ function createSettingsSheet(pocket, prefs) {
           ["OpenAI", "Voice, speech to text"],
           ["Google Cloud", "Voice (Chirp 3 HD), speech to text"]
         ].map(([title, sub]) => row(title, sub, unavailableButton("Add key")))
-      ),
-      row(
-        "Ask before a call uses the cloud",
-        "When a local engine fails and the next one is in the cloud",
-        switchFor("Ask before using the cloud", true, void 0, true)
-      )
+      )),
+      section("When a local engine fails", card(
+        row(
+          "Ask before a call uses the cloud",
+          "When the next engine in the list is in the cloud",
+          switchFor("Ask before using the cloud", true, void 0, true)
+        )
+      ))
     ];
   }
   return function Settings({ close }) {
@@ -1164,7 +1165,8 @@ function createSettingsSheet(pocket, prefs) {
     const modelError = modelsError && html`<p class="vcp-inline-error" role="status">${modelsError}</p>`;
     function main() {
       return [
-        html`<p>Talk with Pi in a session. A fast model answers you. A new call uses these settings.</p>`,
+        html`<p class="vcp-intro">Talk with Pi in a session: your words go to the session, and a fast model
+                    speaks for it. A new call uses these settings.</p>`,
         card(
           row("Your next call", "What each part will use on this device", badge("This browser")),
           html`<div class="vcp-engines">
@@ -1174,56 +1176,52 @@ function createSettingsSheet(pocket, prefs) {
                         ${cell("Talker", talkerLabel(talker), "Server \xB7 codex-lb")}
                     </div>`
         ),
-        heading("Where speech runs"),
-        card(
-          where(runners),
-          html`<div class="vcp-hint vcp-where-hint">Only this browser works now. The server and runners need the speech host: coming.</div>`,
-          row(
-            "Use this computer's engines",
-            html`Run speech on this computer, before any other host.
-                        ${badge("Desktop app, later", "later")}`,
-            switchFor("Use this computer's engines", false, void 0, true)
-          )
-        ),
-        heading("Speech to text"),
-        card(stack(
-          field("Engine", sttPick),
-          html`<div class="vcp-hint">${STT[s.sttModel].dictation ? "Uses Pi Pocket's dictation: Google's servers in Chrome, this computer's own model in the desktop app. Voice detection still decides when you are done." : "Runs in this browser. Moonshine is fastest; Whisper small and turbo are more accurate and need a GPU."}</div>`
-        )),
-        heading("Voice"),
-        card(
-          stack(field("Engine", engine), field("Voice", voice)),
-          stack(html`<div class="vcp-title">Speed${speedNote}</div>`, slide("speed", "Speed", speed)),
-          row("Hear a sample", `\u201C${SAMPLE_TEXT}\u201D`, html`
-                        <button type="button" class="button" onClick=${sample} disabled=${!sample}>
-                            ${icon("play")}Play sample
-                        </button>`)
-        ),
-        heading("Conversation"),
-        card(
-          row("Talker", "The fast model that answers you. The session keeps its own model.", model),
-          modelError,
-          row(
-            "Talker thinking",
-            "Off is fastest: the talker answers at once, the session does the hard work.",
-            select("talkerThinking", "Talker thinking", Object.entries(THINKING))
+        section("Listening", card(
+          stack(
+            field("Speech to text", sttPick),
+            hint(STT[s.sttModel].dictation ? "Pi Pocket's dictation: Google in Chrome, this computer's own model in the desktop app." : "Runs in this browser. Moonshine is fastest. Parakeet and the larger Whisper models are more accurate and need a GPU.")
           ),
           stack(
             html`<div class="vcp-title">When you pause</div>`,
             segments("When you pause", "vcp-pause", PAUSES, s.fallbackMs, (n) => set("fallbackMs", n)),
-            html`<div class="vcp-hint">${pauseNote}</div>`
+            hint(pauseNote)
           ),
           row(
             "Talking over Pi stops it",
             "Pi keeps only the words you heard",
             toggle("bargeIn", "Talking over Pi stops it")
-          ),
-          row(
-            "Check in when it is quiet",
-            "A short line, no model: \u201CI'm here whenever you're ready.\u201D",
-            select("nudge", "Check in when it is quiet", Object.entries(NUDGES))
           )
-        ),
+        )),
+        section("Voice", card(
+          stack(field("Engine", engine), field("Voice", voice)),
+          stack(html`<div class="vcp-title">Speed${speedNote}</div>`, slide("speed", "Speed", speed)),
+          row("Hear a sample", `\u201C${SAMPLE_TEXT}\u201D`, html`
+                        <button type="button" class="button" onClick=${sample} disabled=${!sample}>
+                            ${icon("play")}Play
+                        </button>`)
+        )),
+        section("Talker", card(
+          stack(
+            field("Model", model),
+            modelError,
+            field("Thinking", select("talkerThinking", "Talker thinking", Object.entries(THINKING))),
+            hint("The fast model that speaks for the session. Off is fastest; the session keeps its own model and does the hard work.")
+          ),
+          stack(
+            field("Check in when it is quiet", select("nudge", "Check in when it is quiet", Object.entries(NUDGES))),
+            hint("A short fixed line, no model: \u201CI'm here whenever you're ready.\u201D")
+          )
+        )),
+        section("Where speech runs", card(
+          where(runners),
+          html`<div class="vcp-hint vcp-where-hint">Only this browser works now. The server and runners need the speech host: coming.</div>`,
+          row(
+            "Use this computer's engines",
+            html`Before any other host.
+                        ${badge("Desktop app, later", "later")}`,
+            switchFor("Use this computer's engines", false, void 0, true)
+          )
+        )),
         html`<div class="vcp-card vcp-advanced-row">
                     <button type="button" class="vcp-row" ref=${next} onClick=${() => {
           mainScroll.current = body.current.scrollTop;
@@ -1238,16 +1236,14 @@ function createSettingsSheet(pocket, prefs) {
     function parts() {
       return [
         note("Listening, speech to text, and voice run in this browser. The talker runs on the server."),
-        heading("Voice detection"),
-        card(stack(
+        section("Voice detection", card(stack(
           field("Speech threshold", slide("threshold", "Speech threshold", decimal)),
           grid(
             field("Speech starts after", slide("startFrames", "Speech starts after", ms, FRAME_MS)),
             field("Speech stops after", slide("stopFrames", "Speech stops after", ms, FRAME_MS))
           )
-        )),
-        heading("Turn end"),
-        card(
+        ))),
+        section("Turn end", card(
           row("Smart Turn", "Use Smart Turn to decide when you are done", toggle("smartTurn", "Smart Turn")),
           stack(
             field("Done when sure above", slide("turnProbability", "Done when sure above", decimal)),
@@ -1256,24 +1252,21 @@ function createSettingsSheet(pocket, prefs) {
               field("Silence timer (without Smart Turn)", slide("silenceMs", "Silence timer", ms))
             )
           )
-        ),
-        heading("Speech to text"),
-        card(
+        )),
+        section("Speech to text", card(
           stack(grid(
             field("Model", sttPick),
             field("Device", select("sttDevice", "Speech to text device", Object.entries(DEVICES)))
           )),
           row("Start early", "Transcribe when you pause, before the turn ends", toggle("startEarly", "Start early"))
-        ),
-        heading("Voice (text to speech)"),
-        card(stack(
+        )),
+        section("Voice (text to speech)", card(stack(
           field("Engine", engine),
           grid(field("Device", select("ttsDevice", "Voice device", Object.entries(DEVICES))), field("Voice", voice)),
           field("Speed", slide("speed", "Speed", speed)),
           field("First phrase cut", select("firstCut", "First phrase cut", Object.entries(CUTS)))
-        )),
-        heading("Talker"),
-        card(stack(
+        ))),
+        section("Talker", card(stack(
           field("Model", model),
           modelError,
           field("Thinking", select("talkerThinking", "Talker thinking", Object.entries(THINKING))),
@@ -1281,20 +1274,20 @@ function createSettingsSheet(pocket, prefs) {
             field("Longest answer", select("maxTokens", "Longest answer", TOKEN_LIMITS.map((n) => [n, `${n} tokens`]))),
             field("Turns of history it reads", select("historyTurns", "Turns of history it reads", HISTORY_LIMITS.map((n) => [n, `Last ${n}`])))
           )
-        ))
+        )))
       ];
     }
     function timings() {
       return [
         html`<p>See the time from when you stop talking to when you hear Pi.</p>`,
-        card(
+        section("Timings", card(
           row(
             "Save turn timings",
             "Times and engine names only, never audio or words",
             toggle("saveTimings", "Save turn timings")
           ),
           row("Show timings in the call", "Open Diagnostics by default", toggle("showTimings", "Show timings in the call"))
-        )
+        ))
       ];
     }
     function tabKey(event) {
