@@ -46,7 +46,7 @@ export default function setup(pocket) {
         });
 
         try {
-            const { text, server } = await pocket.api("talk", { ...payload, id, sentAt: Date.now() }, { signal });
+            const { text, server, toolCalls } = await pocket.api("talk", { ...payload, id, sentAt: Date.now() }, { signal });
             const answered = Math.round(performance.now() - t0);
 
             // Words whose event was dropped or late.
@@ -56,7 +56,7 @@ export default function setup(pocket) {
 
             // firstEvent: when the first words reached this page through the app's event stream (null: none did, and
             // the words came only with the route's answer at `answered`).
-            return { server, roundTrip: answered, answered, firstEvent, gotByEvent: got.length, total: text.length };
+            return { server, roundTrip: answered, answered, firstEvent, gotByEvent: got.length, total: text.length, toolCalls: toolCalls ?? [] };
         } finally {
             stop();
         }
@@ -78,18 +78,51 @@ export default function setup(pocket) {
 
     // The bubble first: the call tells it its state as soon as it mounts.
     const bubble = createBubble();
-    // The session behind the call: the person's words go to it as their own messages, and its agent's work comes back
-    // as `thinker` events, which the talker says.
+    // The session behind the call: the talker's tools reach it, with this person's own sign-in and checks; its agent's
+    // work comes back as `thinker` events, which the talker says.
+    const core = async (path, body) => {
+        const res = await fetch(path, {
+            method: "POST",
+            headers: { "content-type": "application/json", "X-Pocket": "1" },
+            body: JSON.stringify(body),
+        });
+        if (!res.ok) throw new Error(`${res.status} ${(await res.text()).slice(0, 200)}`);
+        return res.json();
+    };
     const link = {
-        async send(session, text) {
-            const res = await fetch(`/api/c/${session}/submit`, {
-                method: "POST",
-                headers: { "content-type": "application/json", "X-Pocket": "1" },
-                body: JSON.stringify({ text: `🎙️ ${text}`, mode: "steer", requestId: `voice-${crypto.randomUUID()}` }),
+        /** A message in the session: `followUp` waits for its current work, `steer` goes in at its next step. */
+        send: (session, text, mode = "followUp") =>
+            core(`/api/c/${session}/submit`, { text, mode, requestId: `voice-${crypto.randomUUID()}` }),
+        abort: (session) => core(`/api/c/${session}/abort`, {}),
+        tool: (session, name, args) => pocket.api("tool", { session, name, args }),
+        async helper(session, kind, question) {
+            if (kind !== "ask_session") return pocket.api(`helper/${session}`, { kind, question });
+            // A read-only copy of the session answers: a fork, which knows all the session knows.
+            const { id } = await core(`/api/c/${session}/fork`, {});
+            await pocket.api("helper-track", { session, helper: id });
+            await core(`/api/c/${id}/submit`, {
+                text: `A person on a voice call asks about the work in this session. Answer from what you know; do not ` +
+                    `change any file or run any command that changes something. At most 120 words of plain prose, main ` +
+                    `point first: a voice reads it aloud.\n\nQuestion: ${question}`,
+                requestId: `voice-ask-${crypto.randomUUID()}`,
             });
-            if (!res.ok) throw new Error(`${res.status} ${(await res.text()).slice(0, 200)}`);
+        },
+        show(session, what) {
+            if (session !== pocket.conversationId()) pocket.openConversation(session);
+            if (what === "session") pocket.closePanel();
+            // The app's own panels are not open to extensions yet: changes and files show the session for now.
+            else pocket.notify("info", what === "changes" ? "Open Changes in the top bar to see the diff." : "Open Files in the top bar.");
         },
     };
+    /** At the call's end, the notes not sent yet go to the session. */
+    async function flushNotes(session) {
+        try {
+            const { text } = await pocket.api("notes", { session });
+            if (text) await link.send(session, text, "followUp");
+        } catch (error) {
+            pocket.notify("error", `Voice call notes: ${error.message}`);
+        }
+    }
     const setLinked = (session, active) =>
         pocket.api("call", { session, active }).catch((error) => pocket.notify("error", `Voice call: ${error.message}`));
     const stopThinker = pocket.on("thinker", (update) => call.agent(update));
@@ -110,7 +143,9 @@ export default function setup(pocket) {
         onState: (next) => {
             latest = next;
             if (!next.active && callConversation !== null) {
-                setLinked(callConversation, false);
+                // Notes first: unlinking forgets them on the server.
+                const ended = callConversation;
+                flushNotes(ended).finally(() => setLinked(ended, false));
                 callConversation = null;
             }
             bubble.update();

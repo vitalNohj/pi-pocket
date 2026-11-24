@@ -62,7 +62,69 @@ function cachedProvider(): Promise<Provider> {
     return providerCache.value;
 }
 
-type Message = { role: "system" | "user" | "assistant"; content: string };
+type ToolCall = { id: string; type: "function"; function: { name: string; arguments: string } };
+type Message =
+    | { role: "system" | "user"; content: string }
+    | { role: "assistant"; content: string | null; tool_calls?: ToolCall[] }
+    | { role: "tool"; tool_call_id: string; content: string };
+
+// ---------- the talker's tools ----------
+// The talker is the session's voice. It reaches the session only through these tools: with no tool call, nothing the
+// person says goes to the session. The code, not the model, does each action.
+
+const fn = (name: string, description: string, properties: Record<string, unknown> = {}, required: string[] = []) => ({
+    type: "function" as const,
+    function: { name, description, parameters: { type: "object", properties, required, additionalProperties: false } },
+});
+const desc = (description: string) => ({ type: "string", description });
+
+export const TALKER_TOOLS = [
+    // Look: no change to the session.
+    fn("session_status", "What the session's agent is doing now: working or idle, for how long, its last steps, and what waits in the queue. Use when the user asks how it is going."),
+    fn("recent_updates", "The session's last final answer in full, and its last steps. Use when the user asks what exactly the agent said or did."),
+    fn("changes", "The files changed in the session's folder (git status and a short diff summary). Use when the user asks what changed."),
+    // Tell: each one maps to one action of the session.
+    fn("queue_task", "Give the session new work, or a question only it can answer. It runs after its current work. This is the default for any request.",
+        { task: desc("The request, complete and clear, in the user's words where possible. Join a request said in several turns.") }, ["task"]),
+    fn("steer", "Change the work the session does now, at its next step. Only when the user changes or corrects the current work (\"use Kokoro instead\", \"skip the tests\").",
+        { change: desc("The change, complete and clear.") }, ["change"]),
+    fn("stop_work", "Stop the session's current run and drop its queue. Only after the user clearly said to stop and confirmed it."),
+    fn("note", "Keep something for the session that must not interrupt it: a by-the-way, a preference, a later idea. Notes go to the session together when it finishes its current work, or when the call ends.",
+        { note: desc("The note.") }, ["note"]),
+    // Helpers: the session is not interrupted; the answer comes back to the call.
+    fn("research", "A helper looks something up on the web and in documentation, and reports back to the call. The session is not interrupted.",
+        { question: desc("What to find out, complete and clear.") }, ["question"]),
+    fn("scout", "A helper reads the session's code, read-only, and reports back to the call (\"where do we handle the bubble drag?\"). The session is not interrupted.",
+        { question: desc("What to find in the code.") }, ["question"]),
+    fn("ask_session", "A read-only copy of the session, which knows all it knows, answers a question about its work (\"why did you pick Supertonic?\"). The session is not interrupted.",
+        { question: desc("The question.") }, ["question"]),
+    // Call and screen.
+    fn("show", "Open something on the user's screen, when it is better seen than heard.",
+        { what: { type: "string", enum: ["session", "changes", "files"], description: "session: the session's conversation; changes: its diff; files: its files." } }, ["what"]),
+    fn("end_call", "End the call, after the user says goodbye and you said a short goodbye."),
+];
+const TOOL_NAMES = new Set(TALKER_TOOLS.map((each) => each.function.name));
+
+/** Only the message shapes the talker may send, so a page cannot send the provider anything else. */
+function cleanMessages(list: unknown[]): Message[] {
+    const out: Message[] = [];
+    for (const raw of list) {
+        const m = raw as Record<string, unknown>;
+        if ((m.role === "system" || m.role === "user") && typeof m.content === "string") {
+            out.push({ role: m.role, content: m.content });
+        } else if (m.role === "assistant") {
+            const calls = Array.isArray(m.tool_calls)
+                ? (m.tool_calls as ToolCall[])
+                    .filter((c) => typeof c?.id === "string" && TOOL_NAMES.has(c.function?.name) && typeof c.function?.arguments === "string")
+                    .map((c) => ({ id: c.id, type: "function" as const, function: { name: c.function.name, arguments: c.function.arguments } }))
+                : [];
+            out.push({ role: "assistant", content: typeof m.content === "string" ? m.content : null, ...(calls.length ? { tool_calls: calls } : {}) });
+        } else if (m.role === "tool" && typeof m.tool_call_id === "string" && typeof m.content === "string") {
+            out.push({ role: "tool", tool_call_id: m.tool_call_id, content: m.content.slice(0, 8000) });
+        }
+    }
+    return out;
+}
 
 /** A short line for a tool call: its name and its main argument. */
 function callLine(name: string, args: unknown): string {
@@ -83,18 +145,37 @@ export default function createVoiceCallProto(host: Host, web: Web) {
 
     /** Session id -> the people in a call with it, and how to stop their approval watch. */
     const calls = new Map<number, Map<string, () => void>>();
+    /** Notes kept for each session during a call; they go to it when its run ends, or when the call ends. */
+    const notes = new Map<number, string[]>();
+    /** The session's recent steps, for session_status and recent_updates: kept while a call is linked. */
+    const recent = new Map<number, { busySince: number | null; steps: string[]; answer: string }>();
+    const recentOf = (session: number) => {
+        let entry = recent.get(session);
+        if (entry === undefined) recent.set(session, (entry = { busySince: null, steps: [], answer: "" }));
+        return entry;
+    };
 
     function stopCall(session: number, userId: string) {
         const people = calls.get(session);
         people?.get(userId)?.();
         people?.delete(userId);
-        if (people?.size === 0) calls.delete(session);
+        if (people?.size === 0) {
+            calls.delete(session);
+            recent.delete(session);
+        }
     }
 
     /** What the session's agent did, to the tabs of each person in a call with it. Small: the talker reads it. */
     function tell(session: number, update: Record<string, unknown>) {
         const people = calls.get(session);
         if (people === undefined) return;
+        // Kept for session_status and recent_updates.
+        const r = recentOf(session);
+        const line = `${update.kind}${typeof update.tool === "string" ? ` ${update.tool}` : ""}: ${clip(String(update.text ?? ""), 200)}`;
+        // A run that was going when the call started shows itself by its next step.
+        if (r.busySince === null && ["thinking", "tool", "result", "note"].includes(String(update.kind))) r.busySince = Date.now();
+        if (update.kind === "answer") r.answer = String(update.text ?? "");
+        else if (update.kind !== "thinking" && update.kind !== "notes") r.steps = [...r.steps.slice(-29), line];
         for (const userId of people.keys()) {
             web.send("thinker", { session, at: Date.now(), ...update }, { to: userId });
         }
@@ -147,12 +228,16 @@ export default function createVoiceCallProto(host: Host, web: Web) {
 
     web.onDispose(
         host.on("run.started", ({ conversationId, session }) => {
-            if (conversationId === session) tell(session, { kind: "started" });
+            if (conversationId !== session) return;
+            if (calls.has(session)) recentOf(session).busySince = Date.now();
+            tell(session, { kind: "started" });
         }),
     );
     web.onDispose(
         host.on("run.ended", ({ conversationId, session, outcome, failure }) => {
-            if (conversationId === session) tell(session, { kind: "ended", outcome, text: failure ?? "" });
+            if (conversationId !== session) return;
+            if (calls.has(session)) recentOf(session).busySince = null;
+            tell(session, { kind: "ended", outcome, text: failure ?? "" });
         }),
     );
 
@@ -220,13 +305,14 @@ export default function createVoiceCallProto(host: Host, web: Web) {
     // route answers with the whole text when it is done, so the page can add any words whose event came late.
     web.route("POST", "talk", async ({ body, user, signal }) => {
         const handlerAt = Date.now();
-        const { id, model, messages, max_tokens, thinking, sentAt } = body as {
+        const { id, model, messages, max_tokens, thinking, sentAt, tools: withTools } = body as {
             id?: unknown;
             model?: unknown;
             messages?: unknown;
             max_tokens?: unknown;
             thinking?: unknown;
             sentAt?: unknown;
+            tools?: unknown;
         };
         const effort = typeof thinking === "string" && ["none", "minimal", "low", "medium", "high"].includes(thinking)
             ? thinking
@@ -239,9 +325,11 @@ export default function createVoiceCallProto(host: Host, web: Web) {
         const t0 = Date.now();
         const p = await cachedProvider();
         const tProvider = Date.now();
-        const sent = messages as Message[];
+        const sent = cleanMessages(messages);
         const system = sent[0]?.role === "system" ? sent[0] : null;
-        const history = (system ? sent.slice(1) : sent).slice(-40);
+        let history = (system ? sent.slice(1) : sent).slice(-40);
+        // A cut must not start inside a tool exchange: drop leading tool results whose call was cut off.
+        while (history[0]?.role === "tool") history = history.slice(1);
         const upstream = await fetch(`${p.baseUrl}/chat/completions`, {
             method: "POST",
             signal,
@@ -252,6 +340,7 @@ export default function createVoiceCallProto(host: Host, web: Web) {
                 stream: true,
                 max_tokens: typeof max_tokens === "number" ? Math.min(max_tokens, 1000) : 300,
                 ...(effort === undefined ? {} : { reasoning_effort: effort }),
+                ...(withTools === true ? { tools: TALKER_TOOLS } : {}),
             }),
         });
 
@@ -262,6 +351,7 @@ export default function createVoiceCallProto(host: Host, web: Web) {
         const tHeaders = Date.now();
         let tFirst = 0;
         let text = "";
+        const calls: { id: string; name: string; args: string }[] = [];
         let unsent = "";
         let buffer = "";
         let last = 0;
@@ -294,13 +384,29 @@ export default function createVoiceCallProto(host: Host, web: Web) {
                 }
 
                 try {
-                    const delta = (
-                        JSON.parse(line.slice(5)) as { choices?: { delta?: { content?: string } }[] }
-                    ).choices?.[0]?.delta?.content;
+                    const choice = (
+                        JSON.parse(line.slice(5)) as {
+                            choices?: {
+                                delta?: {
+                                    content?: string;
+                                    tool_calls?: { index?: number; id?: string; function?: { name?: string; arguments?: string } }[];
+                                };
+                            }[];
+                        }
+                    ).choices?.[0]?.delta;
+                    const delta = choice?.content;
 
                     if (delta) {
                         text += delta;
                         unsent += delta;
+                    }
+
+                    for (const part of choice?.tool_calls ?? []) {
+                        const at = part.index ?? calls.length;
+                        const call = (calls[at] ??= { id: "", name: "", args: "" });
+                        if (part.id) call.id = part.id;
+                        if (part.function?.name) call.name += part.function.name;
+                        if (part.function?.arguments) call.args += part.function.arguments;
                     }
                 } catch {
                     // A line that is not JSON: skip it.
@@ -327,17 +433,181 @@ export default function createVoiceCallProto(host: Host, web: Web) {
             effort: effort ?? "default",
         };
 
-        return { text, server };
+        const toolCalls = calls
+            .filter((call) => call !== undefined && TOOL_NAMES.has(call.name))
+            .map((call, index) => ({ id: call.id || `call_${Date.now()}_${index}`, name: call.name, args: call.args || "{}" }));
+
+        return { text, server, toolCalls };
+    });
+
+    // ---------- the tools, run for the page ----------
+
+    // The page does each send, stop, and helper start itself, with the person's own sign-in and checks; this route
+    // decides what the tool means and answers the look tools.
+
+    /** Notes waiting for a session, as one message; empties the list. */
+    function takeNotes(session: number): string | null {
+        const list = notes.get(session);
+        if (list === undefined || list.length === 0) return null;
+        notes.delete(session);
+        return `🎙️ Notes from the voice call (no reply needed unless one asks for something):\n${list.map((n) => `- ${n}`).join("\n")}`;
+    }
+
+    web.route("POST", "tool", async (request) => {
+        const session = Number(request.body.session);
+        const name = String(request.body.name ?? "");
+        let args: Record<string, unknown> = {};
+        try {
+            args = JSON.parse(String(request.body.args ?? "{}")) as Record<string, unknown>;
+        } catch {
+            return { result: "The tool arguments were not valid JSON." };
+        }
+        if (!request.sessions().some((each) => each.id === session)) throw web.error(404, "No such session");
+        const r = recentOf(session);
+        const str = (key: string) => (typeof args[key] === "string" ? (args[key] as string).trim() : "");
+
+        switch (name) {
+            case "session_status": {
+                const busy = r.busySince !== null;
+                const minutes = busy ? Math.round((Date.now() - (r.busySince as number)) / 60_000) : 0;
+                return {
+                    result: [
+                        busy ? `The agent is working, for ${minutes < 1 ? "less than a minute" : `${minutes} min`}.` : "The agent is idle.",
+                        r.steps.length ? `Last steps:\n${r.steps.slice(-6).join("\n")}` : "No steps seen during this call.",
+                        (notes.get(session)?.length ?? 0) ? `${notes.get(session)!.length} notes wait for when it finishes.` : "",
+                    ].filter(Boolean).join("\n"),
+                };
+            }
+            case "recent_updates":
+                return {
+                    result: [r.answer ? `Last final answer:\n${clip(r.answer, 4000)}` : "No final answer during this call yet.",
+                        r.steps.length ? `Last steps:\n${r.steps.slice(-12).join("\n")}` : ""].filter(Boolean).join("\n\n"),
+                };
+            case "changes": {
+                const cwd = request.sessions().find((each) => each.id === session)?.cwd;
+                if (!cwd) return { result: "The session has no folder." };
+                try {
+                    const status = (await run("git", ["-C", cwd, "status", "--short"], { timeout: 5000 })).stdout.trim();
+                    const stat = (await run("git", ["-C", cwd, "diff", "--shortstat"], { timeout: 5000 })).stdout.trim();
+                    return { result: status ? `Changed files:\n${clip(status, 2000)}\n${stat}` : "No uncommitted changes." };
+                } catch {
+                    return { result: "The session's folder is not a git repository here (it can be on a runner)." };
+                }
+            }
+            case "note": {
+                const note = str("note");
+                if (!note) return { result: "Empty note: nothing kept." };
+                const list = notes.get(session) ?? [];
+                list.push(note);
+                notes.set(session, list);
+                // An idle session gets it at once: there is no work to interrupt.
+                if (r.busySince === null) return { result: "Kept. The agent is idle: the page sends it now.", send: { text: takeNotes(session), mode: "followUp" } };
+                return { result: "Kept. It goes to the agent when it finishes its current work." };
+            }
+            case "queue_task": {
+                const task = str("task");
+                if (!task) return { result: "No task given." };
+                return { result: r.busySince === null ? "Sent. The agent starts on it now." : "Queued. It runs after the current work.", send: { text: `🎙️ ${task}`, mode: "followUp" } };
+            }
+            case "steer": {
+                const change = str("change");
+                if (!change) return { result: "No change given." };
+                return { result: "Sent to the current work.", send: { text: `🎙️ ${change}`, mode: "steer" } };
+            }
+            case "stop_work":
+                return { result: r.busySince === null ? "The agent was idle: nothing to stop." : "Stopped.", abort: r.busySince !== null };
+            case "research":
+            case "scout":
+            case "ask_session": {
+                const question = str("question");
+                if (!question) return { result: "No question given." };
+                return { result: "Started. The answer comes back to the call when it is ready.", helper: { kind: name, question } };
+            }
+            case "show":
+                return { result: "Shown on the user's screen.", show: str("what") || "session" };
+            case "end_call":
+                return { result: "The call ends after your goodbye.", end: true };
+            default:
+                return { result: `No tool named ${name}.` };
+        }
+    });
+
+    // Notes go to the session when its run ends. The page sends them (it has the person's sign-in); this says when.
+    web.onDispose(
+        host.on("run.ended", ({ conversationId, session }) => {
+            if (conversationId !== session || !calls.has(session)) return;
+            const message = takeNotes(session);
+            if (message !== null) tell(session, { kind: "notes", text: message });
+        }),
+    );
+    // ---------- helpers: research, scout, ask_session ----------
+
+    /** Helper session id -> the call's session and the helper's kind. Its final answer goes to the call, not the session. */
+    const helpers = new Map<number, { session: number; kind: string }>();
+    const HELPER_BRIEF: Record<string, (q: string) => string> = {
+        research: (q) => `You are a research helper for a person on a voice call. Find out: ${q}\n\nUse web search and official docs. ` +
+            "Answer in at most 150 words of plain prose, main point first, no tables or code: a voice reads it aloud.",
+        scout: (q) => `You are a read-only code scout for a person on a voice call. Do not change any file, and run only commands ` +
+            `that read. Look in the code in this folder and answer: ${q}\n\nAnswer in at most 150 words of plain prose, main ` +
+            "point first. Name files only when needed: a voice reads it aloud.",
+    };
+
+    web.conversationRoute("POST", "helper/:id", async (request) => {
+        const session = Number(request.conversation.id);
+        const kind = String(request.body.kind ?? "");
+        const question = String(request.body.question ?? "").trim();
+        if (!question) throw web.error(400, "No question");
+        const brief = HELPER_BRIEF[kind];
+        if (brief === undefined) throw web.error(400, `No helper ${kind}`);
+        const started = await request.linkedSessions.start(
+            { title: `Voice ${kind}: ${clip(question, 50)}`, message: brief(question), report: "none" },
+            `voice-${kind}-${randomUUID()}`,
+        );
+        helpers.set(Number(started.session), { session, kind });
+        return { helper: started.session };
+    }, { conversation: "id" });
+
+    // ask_session runs in a fork the page makes (it has the person's sign-in); this records it as the call's helper.
+    web.route("POST", "helper-track", async (request) => {
+        const session = Number(request.body.session);
+        const helper = Number(request.body.helper);
+        const visible = request.sessions();
+        if (!visible.some((each) => each.id === session) || !visible.some((each) => each.id === helper)) {
+            throw web.error(404, "No such session");
+        }
+        helpers.set(helper, { session, kind: "ask_session" });
+        return {};
+    });
+
+    web.route("POST", "notes", async (request) => {
+        // At the call's end: the notes not sent yet, for the page to send.
+        return { text: takeNotes(Number(request.body.session)) };
     });
 
     // Each answer and tool result of a session in a call goes to the talker. Only the session itself, not its subagents.
     const inCall = (id: unknown) => calls.has(Number(id));
+
+    /** A helper's final answer: to the call it works for, once. */
+    function helperAnswer(conversationId: unknown, message: { content: { type: string }[] }) {
+        const helper = helpers.get(Number(conversationId));
+        if (helper === undefined) return;
+        if (message.content.some((part) => part.type === "toolCall")) return;
+        const text = message.content
+            .filter((part) => part.type === "text")
+            .map((part) => (part as unknown as { text: string }).text)
+            .join("\n")
+            .trim();
+        if (text === "") return;
+        helpers.delete(Number(conversationId));
+        tell(helper.session, { kind: "helper", tool: helper.kind, text: clip(text, 3000) });
+    }
 
     return defineExtension({
         name: "voice-call-proto",
         hooks: [
             hook(GenerationTask, {
                 afterResponse: (message, api) => {
+                    helperAnswer(api.conversationId, message as unknown as { content: { type: string }[] });
                     if (!inCall(api.conversationId)) return;
                     const session = Number(api.conversationId);
                     const toolCalls = message.content.filter((part) => part.type === "toolCall");

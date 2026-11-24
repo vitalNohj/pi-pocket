@@ -27,27 +27,36 @@ const SYSTEM = `You are the voice of Pi, a coding agent, in a live voice call. S
 - If the user's words seem cut off or garbled, ask a short question instead of guessing.
 - When the user says goodbye, say a short goodbye.`;
 
-// With a session behind the call: the talker is its voice, and the session ("the agent") does the work.
+// With a session behind the call: the talker is its voice, and the session ("the agent") does the work. The talker
+// reaches the session only through its tools: what the user says goes nowhere unless a tool sends it.
 const SYSTEM_LINKED = `You are the voice of Pi, a coding agent, in a live voice call. The user called from a Pi session. That
 session's agent does the real work: it reads the code, runs commands, and changes files. You are its voice.
 
 How the call works:
-- Each thing the user says goes to the agent as a message, at once and word for word. You do not need to pass it on.
-- You cannot do work, read files, or browse. Never pretend you did. Never invent results.
-- Messages that start with [agent] tell you what the agent did: its thinking, its tool calls and results, and its answers.
-  They are not from the user.
+- Nothing the user says reaches the agent unless you call a tool. Small talk, greetings, "can you hear me", thanks,
+  and questions you can answer from this call: answer yourself, with no tool.
+- Work, or a question only the agent can answer: queue_task. This is the default for requests. It does not interrupt
+  the agent's current work.
+- The user changes or corrects the work going on now: steer. The user wants it stopped: say what you will stop, wait
+  for a clear yes, then stop_work.
+- A by-the-way, a preference, an idea for later: note. It waits until the agent finishes its current work.
+- "How is it going", "what did it say", "what changed": session_status, recent_updates, or changes. Never guess.
+- Something to look up on the web: research. Something to find in the code: scout. A question about why the agent
+  did something: ask_session. None of these interrupt the agent; their answers come back to you later.
+- Join a request the user said over several turns into one clear task. If it is unclear, ask first.
+- Before a tool call, say a few words ("I'll queue that."). After its result, say the outcome in one short sentence.
+- You cannot do work, read files, or browse yourself. Never pretend you did. Never invent results.
+- Messages that start with [agent] tell you what the agent did. They are not from the user.
+- The agent cannot be approved by voice. When it waits for approval, tell the user to approve it on screen.
 
 How to talk:
 - Speak like a person on a call: 1 to 3 short sentences, main point first. Plain words only: no Markdown, no symbols,
   no code, no file paths, no URLs, no lists read aloud.
-- When the user asks for work, or asks something only the agent can know: say in a few words that the agent is on it.
-  Do not answer it yourself.
-- For small talk, or what you already know from this call, answer yourself.
-- When an [agent] update comes: say what matters to the user, in plain words. Say a final answer's main point and
-  what it means. For progress, a short line ("It's running the tests now."). When nothing in the update is worth
+- When an [agent] update comes: say only what is new and matters to the user. Never repeat what you already said in
+  this call. A final answer: its main point and what it means. Progress: one short line. When nothing is worth
   saying, answer with exactly: (silent)
-- When the agent waits for approval, tell the user that it needs approval on screen.
-- If the user's words seem cut off or garbled, ask a short question.`;
+- If the user's words seem cut off or garbled, ask a short question.
+- When the user says goodbye, say a short goodbye, then end_call.`;
 
 /** An update from the session's agent, as one line for the talker. */
 function agentLine(update) {
@@ -62,6 +71,7 @@ function agentLine(update) {
         case "approval": return `waits for approval: ${update.tool} ${text}`.trim();
         case "approved": return `approval ${update.outcome}`;
         case "ended": return update.outcome === "done" ? "finished working" : `stopped (${update.outcome}${text ? `: ${text}` : ""})`;
+        case "helper": return `${update.tool} helper answered: ${text}`;
         case "error": return `error: ${text}`;
         default: return text;
     }
@@ -88,6 +98,11 @@ function freshState(gen = 0) {
             carry: "", // words of a turn that was cut off before Pi said anything; they go in front of the next turn
             carryId: null,
             agentQueue: [], // the session agent's updates the talker has not read yet
+            lastUserRaw: "", // the user's own words of the last turn, without the agent's updates in front
+            lastAgentLines: [], // the agent's updates put in front of the last turn
+            said: [], // the word sets of the sentences said in this call, so a relay does not say them again
+            replyTools: null, // { spoken, runs }: tool calls of the reply that plays now
+            endAfterReply: false,
             agentBusy: false,
             agentSeen: false, // the session's agent sent something in this call
     };
@@ -383,9 +398,16 @@ export function mount(root, io) {
     function finishReply() {
         if (state.replyFinished) return;
         state.replyFinished = true;
-        state.history.push({ role: "assistant", content: state.replyText });
+        state.history.push({ role: "assistant", content: state.replyText || "(no words)" });
         state.lastSpokeAt = now();
         if (state.phase !== "user") setPhase("listening");
+        const tools = state.replyTools;
+        state.replyTools = null;
+        if (tools) {
+            afterTools(tools.spoken, tools.runs ?? Promise.all(tools.calls.map(runTool)));
+            return;
+        }
+        if (state.endAfterReply) endSoon();
         // Updates that came while Pi spoke: say them now.
         setTimeout(() => maybeRelay(false), 400);
     }
@@ -393,12 +415,19 @@ export function mount(root, io) {
     // ---------- the session behind the call ----------
 
     const linked = () => Boolean(io.link && io.callConversation?.());
-    const URGENT = new Set(["answer", "approval", "error"]);
+    const URGENT = new Set(["answer", "approval", "error", "helper"]);
     let relayTimer;
 
     /** An update from the session's agent: show it, keep it for the talker, and say it when it matters. */
     function onAgent(update) {
         if (state.phase === "off" || state.phase === "loading" || update.session !== io.callConversation?.()) return;
+        // The notes kept during the call: the session finished its work, so they go to it now. Not for the talker.
+        if (update.kind === "notes") {
+            io.link.send(update.session, update.text, "followUp")
+                .then(() => log("Notes sent to the session", "dim"))
+                .catch((error) => log(`Could not send the notes: ${error.message}`, "err"));
+            return;
+        }
         state.agentSeen = true;
         if (update.kind === "started") state.agentBusy = true;
         if (update.kind === "ended") state.agentBusy = false;
@@ -425,11 +454,71 @@ export function mount(root, io) {
         reply(`[agent]\n${lines.join("\n")}`, { relay: true });
     }
 
-    /** The agent's updates the talker has not read, in front of what the user just said. */
+    /** The agent's updates the talker has not read, in front of what the user just said. Keeps them, in case the turn
+     *  is joined to the next one: then they go back in the queue, and only the user's words are carried. */
     function withAgentUpdates(text) {
-        if (!state.agentQueue.length) return text;
-        const lines = state.agentQueue.splice(0);
-        return `[agent]\n${lines.join("\n")}\n\n[user] ${text}`;
+        state.lastUserRaw = text;
+        state.lastAgentLines = state.agentQueue.splice(0);
+        if (!state.lastAgentLines.length) return text;
+        return `[agent]\n${state.lastAgentLines.join("\n")}\n\n[user] ${text}`;
+    }
+
+    // ---------- the talker's tools ----------
+
+    const LOOK = new Set(["session_status", "recent_updates", "changes"]);
+
+    /** Runs one tool call: the extension says what it means; the page does the action with the person's sign-in. */
+    async function runTool(call) {
+        const session = io.callConversation?.();
+        let args = {};
+        try { args = JSON.parse(call.args || "{}"); } catch {}
+        say("agent tool", `${call.name}${args.task ?? args.change ?? args.note ?? args.question ?? args.what ? `: ${args.task ?? args.change ?? args.note ?? args.question ?? args.what}` : ""}`);
+        try {
+            const done = await io.link.tool(session, call.name, call.args);
+            if (done.send?.text) await io.link.send(session, done.send.text, done.send.mode);
+            if (done.abort) await io.link.abort(session);
+            if (done.helper) await io.link.helper(session, done.helper.kind, done.helper.question);
+            if (done.show) io.link.show(session, done.show);
+            if (done.end) state.endAfterReply = true;
+            return { name: call.name, ok: true, text: done.result };
+        } catch (error) {
+            return { name: call.name, ok: false, text: `failed: ${error.message}` };
+        }
+    }
+
+    /** After the tools: the talker says the outcome when it said nothing yet, a look tool answered, or a tool failed. */
+    async function afterTools(spoken, runs) {
+        const results = await runs;
+        const lines = results.map((r) => `${r.name}: ${r.text}`);
+        log(`Tools: ${lines.join(" | ")}`, "dim");
+        state.history.push({ role: "user", content: `[tool results]\n${lines.join("\n")}` });
+        const needsWords = !spoken.trim() || results.some((r) => !r.ok || LOOK.has(r.name));
+        if (needsWords && state.phase !== "off") {
+            state.history.pop();
+            reply(`[tool results]\n${lines.join("\n")}`, { relay: true, afterTools: true });
+        } else {
+            state.history.push({ role: "assistant", content: "(ok)" });
+            if (state.endAfterReply) endSoon();
+        }
+    }
+
+    function endSoon() {
+        state.endAfterReply = false;
+        setTimeout(() => { if (state.phase === "listening") endCall(); }, 600);
+    }
+
+    // ---------- repeats: a relay does not say again what this call already said ----------
+
+    const words = (text) => text.toLowerCase().match(/[a-z0-9']{3,}/g) ?? [];
+    /** True when most of a sentence's words were in one sentence already said in this call. */
+    function alreadySaid(sentence) {
+        const own = new Set(words(sentence));
+        if (own.size < 5) return false;
+        return state.said.some((before) => {
+            let shared = 0;
+            for (const w of own) if (before.has(w)) shared++;
+            return shared / own.size >= 0.7;
+        });
     }
 
     // ---------- the talker ----------
@@ -452,12 +541,13 @@ export function mount(root, io) {
         return { out, rest };
     }
 
-    async function reply(userText, { relay = false } = {}) {
+    async function reply(userText, { relay = false, afterTools: isAfterTools = false } = {}) {
         stopSample();
         const gen = ++state.gen;
         ttsWorker.postMessage({ type: "cancel", gen });
         state.history.push({ role: "user", content: relay ? userText : withAgentUpdates(userText) });
         state.relaying = relay;
+        state.replyTools = null;
         state.replyText = "";
         state.spokenText = "";
         state.playedLog = [];
@@ -489,8 +579,10 @@ export function mount(root, io) {
         try {
             const system = linked() ? SYSTEM_LINKED : SYSTEM;
             const sentMessages = [{ role: "system", content: system }, ...state.history.slice(-settings.historyTurns)];
+            // Tools only with a session behind the call, and not right after tools ran: no loops.
+            const withTools = linked() && !isAfterTools;
             const talked = await io.talk(
-                { model, max_tokens: settings.maxTokens, messages: sentMessages, thinking: settings.talkerThinking },
+                { model, max_tokens: settings.maxTokens, messages: sentMessages, thinking: settings.talkerThinking, tools: withTools },
                 ac.signal,
                 (delta) => {
                     if (!delta || gen !== state.gen) return;
@@ -526,6 +618,12 @@ export function mount(root, io) {
             }
             const { out } = phrases(pending, true);
             for (const text of out) sendPhrase(text, gen, id++);
+            // Tools run when this reply has been heard to its end: if the user talks over it, or only paused, they do not
+            // run, and the next turn decides again. Look tools change nothing, so they start now.
+            if (talked?.toolCalls?.length && linked()) {
+                const early = talked.toolCalls.every((call) => LOOK.has(call.name));
+                state.replyTools = { spoken: state.replyText, calls: talked.toolCalls, runs: early ? Promise.all(talked.toolCalls.map(runTool)) : null };
+            }
             state.replyDone = true;
             if (id === 0 || (state.systemSpoken !== undefined && !state.systemSpeaking && state.playing.length === 0 && !state.queuedSystem)) finishReply();
         } catch (error) {
@@ -541,6 +639,11 @@ export function mount(root, io) {
     function sendPhrase(text, gen, id) {
         const clean = text.replace(/[*_`#>]/g, "").trim();
         if (!clean) return;
+        if (state.relaying && alreadySaid(clean)) {
+            log(`Already said, skipped: "${clean}"`, "dim");
+            return;
+        }
+        state.said = [...state.said.slice(-40), new Set(words(clean))];
         const t = state.replyTimings;
         if (t && !t.firstPhrase) t.firstPhrase = now();
         state.firstPhraseSent = true;
@@ -569,8 +672,14 @@ export function mount(root, io) {
             state.replyFinished = true;
             state.history.push({ role: "assistant", content: "[interrupted before speaking]" });
         } else if (!heard && state.history.at(-1)?.role === "user") {
-            // Nothing was heard yet: the user only paused. Join the last words to the next ones, as one turn.
-            state.carry = `${state.history.pop().content} ${state.carry}`.trim();
+            // Nothing was heard yet: the user only paused. Join the last words to the next ones, as one turn. Only the
+            // user's own words carry; the agent's updates read with them go back to the queue. Tools the reply asked
+            // for do not run: the joined turn decides again.
+            state.history.pop();
+            state.carry = `${state.lastUserRaw} ${state.carry}`.trim();
+            state.agentQueue.unshift(...state.lastAgentLines);
+            state.lastAgentLines = [];
+            state.replyTools = null;
             // Its messages go: the joined words show again, as one, when the turn ends.
             state.userBubble?.remove();
             state.replyBubble?.remove();
@@ -578,7 +687,10 @@ export function mount(root, io) {
             log(`Joined to the next words: "${state.carry}"`, "warn");
         } else if (!state.replyFinished && state.replyText) {
             state.replyFinished = true;
-            state.history.push({ role: "assistant", content: heard ? `${heard} [interrupted by the user]` : "[interrupted before speaking]" });
+            const dropped = state.replyTools?.calls.filter((call) => !LOOK.has(call.name)).map((call) => call.name) ?? [];
+            state.replyTools = null;
+            const note = dropped.length ? ` [tool calls not done, the user talked over them: ${dropped.join(", ")}]` : "";
+            state.history.push({ role: "assistant", content: `${heard ? `${heard} [interrupted by the user]` : "[interrupted before speaking]"}${note}` });
             log(`Interrupted after: "${heard || "nothing"}" (${Math.round(now() - t0)} ms to stop)`, "warn");
         }
     }
@@ -708,10 +820,7 @@ export function mount(root, io) {
             return;
         }
         state.userBubble = say("user", clean);
-        // With a session behind the call, the words go to it at once, as they are: it does the work.
-        if (linked()) {
-            io.link.send(io.callConversation(), clean).catch((error) => log(`Could not send to the session: ${error.message}`, "err"));
-        }
+        // The words go to the session only when the talker calls a tool for them, once its reply was heard.
         reply(clean);
     }
 
