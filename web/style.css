@@ -4483,9 +4483,16 @@ pre.diff .del {
 }
 
 @media (hover: hover) {
-    .mode-switch button:hover {
+    .mode-switch button:hover:not(:disabled) {
         color: var(--text);
     }
+}
+
+/* A message on its way went as it was chosen: the three wait with the box. */
+.mode-switch button:disabled,
+.mode-pick-button:disabled {
+    opacity: 0.5;
+    cursor: default;
 }
 
 .mode-switch button.on {
@@ -4608,6 +4615,17 @@ pre.diff .del {
 
 .send-button:disabled {
     pointer-events: none;
+}
+
+/* A message on its way: its spinner cancels it. */
+.send-button.cancel {
+    cursor: pointer;
+}
+
+@media (hover: hover) {
+    .send-button.cancel:hover {
+        color: var(--text);
+    }
 }
 
 .send-button.ready {
@@ -19466,9 +19484,15 @@ textarea.notes {
     background-clip: padding-box;
 }
 
-.pip-composer .pip-send {
+.pip-composer .pip-send,
+.pip-composer .pip-cancel {
     background-color: var(--card-2);
     color: var(--faint);
+}
+
+/* A message on its way: its spinner cancels it. */
+.pip-composer .pip-cancel:disabled {
+    pointer-events: none;
 }
 
 /* iOS zooms into a text field smaller than 16px as it takes focus: PiP's box keeps the app's touch size. */

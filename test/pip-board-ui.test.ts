@@ -141,7 +141,9 @@ async function holdingSends(steps: () => Promise<void>, fail = false) {
 
 /** Send `words` from the session's box: its request reaches the server (`path`), not its answer. */
 async function lost(path: string, words: string) {
-    await page.evaluate(`const real = window.fetch;
+    // A message is not tried again here: as after its 90 seconds, the box has its words back.
+    await page.evaluate(`(await import('/outbox.js')).sendLimits.waits = [1e6];
+        const real = window.fetch;
         window.fetch = async (url, init) => {
             if (!String(url).endsWith('${path}')) {
                 return real(url, init);
@@ -155,8 +157,10 @@ async function lost(path: string, words: string) {
         };`);
     await type(BOX, words);
     await page.press("Enter");
-    await see(`window.lost && !document.querySelector('.pane .send-button').disabled`, "lost");
-    await page.evaluate(`window.lost = false`);
+    await see(`window.lost && !document.querySelector('${BOX}').readOnly`, "lost");
+    await page.evaluate(
+        `window.lost = false; (await import('/outbox.js')).sendLimits.waits = [1000, 2000, 4000, 8000]`,
+    );
 }
 
 /** A fresh tab on the background session, PiP closed, in `mode`. */
@@ -257,7 +261,8 @@ test("Board: the ways in open it, and Back, Alt+A, and its × close it", real, a
     await type(BOARD_BOX, "");
     await page.evaluate(`${PIP}.closePip()`);
     await backTo(background, "the session");
-    assert.equal(await inPage(`document.querySelector('.pane .composer textarea').value`), "");
+    await see(`document.querySelector('${BOX}') !== null`, "the session's box, drawn again");
+    assert.equal(await inPage(`document.querySelector('${BOX}').value`), "");
 
     // A notification's link, from a fresh tab at home.
     await page.navigate(`${base}/?pip=1`);
@@ -466,17 +471,327 @@ test("PiP's one box: its words, file, quote, and send on its way move with it", 
         await see(`window.sends === 1`, "the send on its way");
         await place("floating");
         await floating("in the corner");
-        assert.deepEqual(await shown(".pip-panel"), ["", "notes.txt", null, true], "on its way");
+        // Its words stay in the box, read only, while they go: nothing seems lost, and Enter sends nothing twice.
+        assert.deepEqual(
+            await shown(".pip-panel"),
+            ["half a thought", "notes.txt", null, true],
+            "on its way",
+        );
+        assert.equal(
+            await inPage(`document.querySelector('.pip-panel .pip-composer textarea').readOnly`),
+            true,
+        );
+        await see(
+            `document.querySelector('.pip-panel .pip-steps.working')?.textContent.includes('Sending…')`,
+            "Sending… where PiP says Thinking",
+        );
         await page.press("Enter");
         await page.evaluate(`${STORE}.quoteReply('still red'); window.release()`);
     });
     await until(async () => lastAsked.includes("still red"), "PiP asked");
     await see(`document.querySelector('.pip-attachment') === null`, "sent with its file");
+    await see(
+        `document.querySelector('.pip-panel .pip-composer textarea').value === ''`,
+        "the words leave the box once they went",
+    );
     assert.equal(await inPage(`window.sends`), 1, "once");
     await see(
         `document.querySelector('.composer textarea')?.value === '> still red\\n'`,
         "Reply's, in the session's box",
     );
+    await page.evaluate(`${PIP}.closePip()`);
+});
+
+test("Sending… shows in the status line from Send until the message shows", real, async () => {
+    await fresh("board");
+    await holdingSends(async () => {
+        await type(BOX, "show me going");
+        await page.evaluate(`document.querySelector('${BOX}').focus()`);
+        await page.press("Enter");
+        await see(`window.sends === 1`, "the send on its way");
+        await see(
+            `document.querySelector('.pane .live-line .live-state')?.textContent.trim() === 'Sending…'`,
+            "Sending… where Thinking shows",
+        );
+        assert.equal(await inPage(`document.querySelector('${BOX}').value`), "show me going");
+        // Another message shows first, someone else's: it is not this one, so the line still says Sending….
+        await app.commands.submit(background, owner(app), {
+            text: "someone else's words",
+            requestId: crypto.randomUUID(),
+        });
+        await see(
+            `[...${STORE}.store.state.view.entries.values()].some((entry) => entry.kind === 'user' && entry.text === "someone else's words")`,
+            "the other message shows",
+        );
+        assert.equal(
+            await inPage(
+                `document.querySelector('.pane .live-line .live-state')?.textContent.trim()`,
+            ),
+            "Sending…",
+            "still on its way",
+        );
+        await page.evaluate(`window.release()`);
+    });
+    await see(`document.querySelector('${BOX}').value === ''`, "the box empties once it went");
+    await see(
+        `!document.querySelector('.pane .live-line')?.textContent.includes('Sending…')`,
+        "the line moves on once the message shows",
+    );
+});
+
+test(
+    "A send the server did not answer goes again by itself, as the same message",
+    real,
+    async () => {
+        const sent = async () =>
+            (await app.transcripts.allEntries(background, true)).filter(
+                (entry) => entry.kind === "user" && entry.text.includes("try me again"),
+            ).length;
+
+        await fresh("board");
+        // The first try reaches the server and its answer is lost; the second gets a 502; the third goes through.
+        await page.evaluate(`const real = window.fetch;
+        window.ids = [];
+        window.fetch = async (url, init) => {
+            if (!String(url).endsWith('/submit')) {
+                return real(url, init);
+            }
+
+            window.ids.push(JSON.parse(init.body).requestId);
+
+            if (window.ids.length === 1) {
+                await real(url, init);
+
+                throw new TypeError('Failed to fetch');
+            }
+
+            return window.ids.length === 2 ? new Response('{}', { status: 502 }) : real(url, init);
+        };
+        window.unlose = () => { window.fetch = real; };`);
+
+        try {
+            await type(BOX, "try me again");
+            await page.evaluate(`document.querySelector('${BOX}').focus()`);
+            await page.press("Enter");
+            await see(
+                `document.querySelector('.pane .live-line [data-part="live-sending"]')?.textContent.includes('Trying again')`,
+                "the line says it tries again",
+            );
+            assert.deepEqual(
+                await inPage(
+                    `[document.querySelector('${BOX}').value, document.querySelector('${BOX}').readOnly]`,
+                ),
+                ["try me again", true],
+                "the words stay in the box, read only, meanwhile",
+            );
+            await see(`document.querySelector('${BOX}').value === ''`, "it went, by itself");
+            const ids = await inPage<string[]>(`window.ids`);
+
+            assert.equal(ids.length, 3, "three tries");
+            assert.equal(new Set(ids).size, 1, "one request id");
+            assert.equal(await sent(), 1, "once");
+            await see(
+                `!document.querySelector('.pane .live-line')?.textContent.includes('Sending…')`,
+                "the line moves on once the message shows",
+            );
+        } finally {
+            await page.evaluate(`window.unlose?.()`);
+        }
+    },
+);
+
+test("The spinner cancels a send on its way, and the words stay in the box", real, async () => {
+    const BUTTON = ".pane .send-button";
+
+    await fresh("board");
+    // No try gets an answer.
+    await page.evaluate(`const real = window.fetch;
+        window.tries = 0;
+        window.fetch = (url, init) => {
+            if (!String(url).endsWith('/submit')) {
+                return real(url, init);
+            }
+
+            window.tries++;
+
+            return new Promise((resolve, reject) =>
+                init.signal.addEventListener('abort', () => reject(new DOMException('stopped', 'AbortError'))));
+        };
+        window.unlose = () => { window.fetch = real; };`);
+
+    try {
+        await type(BOX, "never mind this");
+        await page.evaluate(`document.querySelector('${BOX}').focus()`);
+        await page.press("Enter");
+        await see(
+            `window.tries === 1 && document.querySelector('${BUTTON}').getAttribute('aria-label') === 'Cancel sending'`,
+            "the spinner cancels",
+        );
+        await page.click({ selector: BUTTON });
+        await see(
+            `document.querySelector('${BOX}').value === 'never mind this' && !document.querySelector('${BOX}').readOnly`,
+            "the words, back to change",
+        );
+        await see(
+            `!document.querySelector('.pane .live-line')?.textContent.includes('Sending…') &&
+                document.querySelector('${BUTTON}').getAttribute('aria-label') === 'Send'`,
+            "no send on its way",
+        );
+        await see(
+            `${STORE}.store.state.notices.some((notice) => notice.message.includes('Sending cancelled'))`,
+            "a notice says so",
+        );
+        assert.equal(await inPage(`window.tries`), 1, "no try after the cancel");
+    } finally {
+        await page.evaluate(`window.unlose?.()`);
+    }
+
+    await type(BOX, "");
+});
+
+test("PiP's spinner cancels a send on its way, beside Stop while PiP works", real, async () => {
+    const CANCEL = ".pip-panel .pip-cancel";
+    const WORDS = ".pip-panel .pip-composer textarea";
+    /** The buttons after the box's microphone, by their names. */
+    const buttons = () =>
+        inPage<string[]>(
+            `[...document.querySelectorAll('.pip-panel .pip-composer .pip-cancel, .pip-panel .pip-composer .pip-send')].map((each) => each.getAttribute('aria-label'))`,
+        );
+    /** No try gets an answer, until `window.unlose()`. */
+    const unanswered = () =>
+        page.evaluate(`const real = window.fetch;
+            window.tries = 0;
+            window.fetch = (url, init) => {
+                if (!String(url).endsWith('/submit')) {
+                    return real(url, init);
+                }
+
+                window.tries++;
+
+                return new Promise((resolve, reject) =>
+                    init.signal.addEventListener('abort', () => reject(new DOMException('stopped', 'AbortError'))));
+            };
+            window.unlose = () => { window.fetch = real; };`);
+
+    const cancelled = async (what: string) => {
+        await see(`window.tries === 1 && !document.querySelector('${CANCEL}')?.disabled`, what);
+        await page.click({ selector: CANCEL });
+        await see(
+            `document.querySelector('${WORDS}').value === 'never mind, PiP' && !document.querySelector('${WORDS}').readOnly && document.querySelector('${CANCEL}') === null`,
+            "the words, back to change",
+        );
+        assert.equal(await inPage(`window.tries`), 1, "no try after the cancel");
+    };
+
+    let answer = () => {};
+
+    await fresh("floating");
+    await page.evaluate(`${PIP}.openPip()`);
+    await floating("in the corner");
+
+    try {
+        // PiP idle: the spinner is the only button.
+        await unanswered();
+        await type(WORDS, "never mind, PiP");
+        await page.press("Enter");
+        await see(`document.querySelector('${CANCEL}') !== null`, "the spinner");
+        assert.deepEqual(await buttons(), ["Cancel sending"]);
+        await cancelled("on its way, PiP idle");
+        assert.deepEqual(await buttons(), ["Send to PiP"]);
+        await page.evaluate(`window.unlose()`);
+
+        // PiP at work: the spinner, then Stop.
+        thinking = new Promise((resolve) => (answer = resolve));
+        await type(WORDS, "work on this");
+        await page.press("Enter");
+        await see(
+            `document.querySelector('${WORDS}').value === '' && document.querySelector('.pip-panel .pip-send')?.getAttribute('aria-label') === 'Stop PiP'`,
+            "PiP works",
+        );
+        await unanswered();
+        await type(WORDS, "never mind, PiP");
+        await page.press("Enter");
+        await see(`document.querySelector('${CANCEL}') !== null`, "the spinner");
+        assert.deepEqual(await buttons(), ["Cancel sending", "Stop PiP"]);
+        await cancelled("on its way, PiP at work");
+    } finally {
+        await page.evaluate(`window.unlose?.()`);
+        answer();
+        thinking = Promise.resolve();
+    }
+
+    await type(WORDS, "");
+    await see(
+        `document.querySelector('.pip-panel')?.textContent.includes('PiP heard: work on this')`,
+        "PiP's run ended",
+    );
+});
+
+test("PiP sends a message again under its first request id after a lost answer", real, async () => {
+    await fresh("floating");
+    await page.evaluate(`${PIP}.openPip()`);
+    await floating("in the corner");
+    await page.evaluate(`const real = window.fetch;
+        window.ids = [];
+        window.fetch = async (url, init) => {
+            if (!String(url).endsWith('/submit')) {
+                return real(url, init);
+            }
+
+            window.ids.push(JSON.parse(init.body).requestId);
+            await real(url, init);
+            window.reached = true;
+
+            // The server has it, and its answer never comes.
+            return new Promise(() => {});
+        };
+        window.unlose = () => { window.fetch = real; };`);
+
+    try {
+        await type(".pip-composer textarea", "only once please");
+        await page.press("Enter");
+        await see(`window.reached && window.ids.length === 1`, "the first try, on the server");
+        await see(
+            `document.querySelector('.pip-composer textarea').value === 'only once please'`,
+            "the words stay while no answer comes",
+        );
+        // A reload keeps the words and their request id: sent again, they go once.
+        const first = await inPage<string>(`window.ids[0]`);
+
+        await page.navigate(`${base}/s/${background}`);
+        await see(`${STORE}.store.state.streamId && ${PIP}.pipAvailable()`, "connected again");
+        await page.evaluate(`${PIP}.openPip()`);
+        await floating("in the corner again");
+        await see(
+            `document.querySelector('.pip-composer textarea')?.value === 'only once please'`,
+            "the words came back",
+        );
+        await page.evaluate(`const real = window.fetch;
+            window.ids = [];
+            window.fetch = async (url, init) => {
+                if (String(url).endsWith('/submit')) {
+                    window.ids.push(JSON.parse(init.body).requestId);
+                }
+
+                return real(url, init);
+            };
+            window.unlose = () => { window.fetch = real; };`);
+        await page.evaluate(`document.querySelector('.pip-composer textarea').focus()`);
+        await page.press("Enter");
+        await see(`document.querySelector('.pip-composer textarea').value === ''`, "sent again");
+        const ids = await inPage<string[]>(`window.ids`);
+
+        assert.deepEqual(ids, [first], "the same request id");
+    } finally {
+        await page.evaluate(`window.unlose?.()`);
+    }
+
+    // PiP's run ends here: the next test holds the model, and a run of PiP's left over would wait on it.
+    await see(
+        `document.querySelector('.pip-panel')?.textContent.includes('PiP heard: only once please')`,
+        "PiP answered",
+    );
+
     await page.evaluate(`${PIP}.closePip()`);
 });
 
@@ -559,7 +874,8 @@ test("PiP turned off in Extensions closes the board", real, async () => {
 });
 
 test("A session's send on its way, its box shown again: once, or all back", real, async () => {
-    // Its words, the quote and file with their ×, Dictate, and Send: what is on its way is locked.
+    // Its words, the quote and file with their ×, and Dictate: what is on its way is locked. Send, last, is the
+    // spinner that cancels it meanwhile.
     const LOCKS =
         ".pane .quote-remove, .pane .files button, .pane .composer-mic, .pane .send-button";
     const held = () =>
@@ -595,11 +911,15 @@ test("A session's send on its way, its box shown again: once, or all back", real
         assert.deepEqual(await held(), [
             "> this part\nonly once ",
             "this part",
-            [true, true, true, true],
+            [true, true, true, false],
         ]);
+        assert.equal(
+            await inPage(`document.querySelector('.pane .send-button').getAttribute('aria-label')`),
+            "Cancel sending",
+        );
         await type(BOX, "changed");
     }, true);
-    await see(`!document.querySelector('.pane .send-button').disabled`, "failed");
+    await see(`!document.querySelector('${BOX}').readOnly`, "failed");
     assert.deepEqual(await held(), [
         "> this part\nonly once ",
         "this part",
