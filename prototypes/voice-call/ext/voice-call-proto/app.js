@@ -42,6 +42,11 @@ var PAGE_HTML = `
         <div id="summary"></div>
         <button type="button" class="button vcp-quiet" id="clear">Clear history</button>
         <div class="muted">Speech probability: <span id="prob">0.00</span></div>
+        <details class="vcp-prompt">
+            <summary>What the talker got (last turn)</summary>
+            <pre class="vcp-prompt-head" id="promptHead">Shows after the first reply.</pre>
+            <pre class="vcp-prompt-body" id="prompt"></pre>
+        </details>
         <div class="vcp-log" id="log" role="region" aria-label="Call log" tabindex="0"></div>
     </div>
 </details>`;
@@ -115,6 +120,9 @@ var DEFAULTS = Object.freeze({
   talkerModel: "claude-haiku-5-5",
   // "none" measured 0.8 s to the first word on Haiku 5.5 through codex-lb, against 1.8 s at its default.
   talkerThinking: "none",
+  // Who decides where a task goes: "code" (the talker says only whether it is part of the current work) or "model"
+  // (the talker sees the main session and the open side tasks, and picks). Two ways, to compare on real calls.
+  routing: "code",
   maxTokens: 300,
   historyTurns: 20,
   bargeIn: true,
@@ -185,6 +193,10 @@ var CUTS = { comma: "At a comma after 24 characters", sentence: "At the end of a
 var NUDGES = { 0: "Off", 8: "8 s", 15: "15 s", 30: "30 s" };
 var TOKEN_LIMITS = [150, 300, 600];
 var THINKING = { none: "Off (fastest)", minimal: "Minimal", low: "Low", medium: "Medium", default: "Model's default" };
+var ROUTING = {
+  code: "The code decides",
+  model: "The talker picks"
+};
 var HISTORY_LIMITS = [20, 40];
 var VOICES = [
   "af_heart",
@@ -250,7 +262,8 @@ var CHOICES = {
   nudge: Object.keys(NUDGES).map(Number),
   maxTokens: TOKEN_LIMITS,
   historyTurns: HISTORY_LIMITS,
-  talkerThinking: Object.keys(THINKING)
+  talkerThinking: Object.keys(THINKING),
+  routing: Object.keys(ROUTING)
 };
 function mergePrefs(saved) {
   const settings = { ...DEFAULTS };
@@ -1815,7 +1828,9 @@ function createSettingsSheet(pocket, prefs) {
               [["", "The main session's model"], ...talkers.map((id) => [id, talkerLabel(id)])],
               (id) => setForks({ forkModel: id })
             )),
-            hint("When the main session is busy, a new task runs in a fork beside it, in its own worktree, 3 at most. Questions run in a fork too, so the work is never interrupted.")
+            field("Where a task goes", select("routing", "Where a task goes", Object.entries(ROUTING))),
+            hint(s.routing === "model" ? "The talker sees the main session and the open side tasks, and picks one. The code only keeps the limit of 3 side tasks. Read at the start of a call." : "The code decides: the main session when it is idle or the task is part of its work, else a new side task, 3 at most. Read at the start of a call."),
+            hint("Side tasks work in a fork beside the main session, in their own worktree. Questions run in a fork too, so the work is never interrupted.")
           )
         )),
         section("Where speech runs", card(
@@ -1958,8 +1973,9 @@ session's agent does the real work: it reads the code, runs commands, and change
 How the call works:
 - Nothing the user says reaches the agent unless you call a tool. Small talk, greetings, "can you hear me", thanks,
   and questions you can answer from this call: answer yourself, with no tool.
-- Work: do_task. Say whether it is part of the work going on now. Where it runs is decided for you: the main
-  session, or a side task beside it that never interrupts it. Say what the tool result says.
+- Work: do_task. Say what the tool result says about where it went.
+- A quick look at the code ("what is in that file", "where is X"): read or search, and answer yourself. A question
+  that needs real study or the web: ask.
 - A question only the agent, the code, or the web can answer: ask. It never interrupts the work; the answer comes
   back to you later.
 - The user wants work stopped: say what you will stop, wait for a clear yes, then stop.
@@ -1972,7 +1988,7 @@ How the call works:
 - Before a tool call, say only a few neutral words ("On it."), never where it will run: the result says that.
   After its result, say the outcome in one short sentence, exactly as the result says it.
 - A side task's answer that says nothing was changed or committed is not ready to merge: say what it said.
-- You cannot do work, read files, or browse yourself. Never pretend you did. Never invent results.
+- You cannot change files, run commands, or browse yourself. Never pretend you did. Never invent results.
 - Never do a task yourself, even a small one: no poem, code, text, or answer that is the work. do_task it, and say
   only that it is on its way; the agent's answer comes back to you.
 - Messages that start with [agent] tell you what the agent did. They are not from the user.
@@ -1986,6 +2002,13 @@ How to talk:
   saying, answer with exactly: (silent)
 - If the user's words seem cut off or garbled, ask a short question.
 - When the user says goodbye, say a short goodbye, then end_call.`;
+var ROUTING_RULES = `
+
+Where work goes (you pick it):
+- Each user turn ends with a [work] list: the main session and the open side tasks, with what each is doing.
+- do_task's where: main_now when the task changes or adds to the main session's current work; side:<id> when it
+  belongs with that side task's work; main_next when it should follow the main session's current work; new_side_task
+  for separate work that should not wait. Pick as you would with no limit; new_side_task only when [work] allows it.`;
 function agentLine(update) {
   const text = update.text ?? "";
   switch (update.kind) {
@@ -2149,6 +2172,25 @@ function mount(root, io) {
   }
   function row(label, ms2, note = "") {
     return `<tr><td>${label}</td><td class="num">${ms2 === null || ms2 === void 0 ? "\u2014" : Math.round(ms2)}</td><td>${note}</td></tr>`;
+  }
+  let firstPrompt = null;
+  function showPrompt(sent, usage, work) {
+    if (!sent) return;
+    const system = sent.messages?.[0]?.role === "system" ? sent.messages[0].content : "";
+    firstPrompt ??= { system, tools: sent.tools?.join(",") ?? "" };
+    const sameStart = firstPrompt.system === system && firstPrompt.tools === (sent.tools?.join(",") ?? "");
+    const chars = JSON.stringify(sent.messages).length;
+    const box = $("prompt");
+    if (!box) return;
+    const head = [
+      `Model ${sent.model} \xB7 thinking ${sent.reasoning_effort ?? "default"} \xB7 ${sent.messages.length} messages \xB7 ${chars} chars`,
+      `System prompt ${system.length} chars \xB7 tools ${sent.tools?.length ?? 0} (${sent.toolsChars} chars)`,
+      usage ? `Tokens: ${usage.prompt} in, ${usage.cached} cached (${usage.prompt ? Math.round(100 * usage.cached / usage.prompt) : 0}%), ${usage.output} out` : "Tokens: the provider sent no usage",
+      sameStart ? "Start of the request: the same as the call's first (cache-safe)" : "Start of the request CHANGED since the call's first: the cache restarts",
+      work ? "[work] list added at the end of the user turn" : ""
+    ].filter(Boolean).join("\n");
+    $("promptHead").textContent = head;
+    box.textContent = JSON.stringify({ ...sent, toolsChars: void 0 }, null, 2);
   }
   function showTimings() {
     const t = state.timings;
@@ -2394,15 +2436,29 @@ ${agentLines.join("\n")}
 [user] ${text}`;
   }
   function talkBody(history, isAfterTools = false) {
-    const system = linked() ? SYSTEM_LINKED : SYSTEM;
+    const system = linked() ? SYSTEM_LINKED + (settings.routing === "model" ? ROUTING_RULES : "") : SYSTEM;
     return {
       model: talker,
       max_tokens: settings.maxTokens,
       messages: [{ role: "system", content: system }, ...history.slice(-settings.historyTurns)],
       thinking: settings.talkerThinking,
       // Tools only with a session behind the call, and not right after tools ran: no loops.
-      tools: linked() && !isAfterTools
+      tools: linked() && !isAfterTools,
+      routing: settings.routing,
+      session: io.callConversation?.() ?? null
     };
+  }
+  function keepWork(sentMessages, work) {
+    if (!work) return;
+    const sentTurn = sentMessages[sentMessages.length - 1];
+    for (let i = state.history.length - 1; i >= 0; i--) {
+      if (state.history[i].role === "user" && state.history[i].content === sentTurn?.content) {
+        state.history[i] = { ...state.history[i], content: `${sentTurn.content}
+
+${work}` };
+        return;
+      }
+    }
   }
   function startEarlyReply(text) {
     dropEarlyReply();
@@ -2443,7 +2499,7 @@ ${agentLines.join("\n")}
     io.warm().catch(() => {
     });
   }
-  const LOOK = /* @__PURE__ */ new Set(["session_status", "recent_updates", "changes"]);
+  const LOOK = /* @__PURE__ */ new Set(["session_status", "recent_updates", "changes", "read", "search"]);
   async function runTool(call) {
     const session = io.callConversation?.();
     let args = {};
@@ -2458,7 +2514,7 @@ ${agentLines.join("\n")}
     say("agent tool", `${call.name}${args.task ?? args.change ?? args.note ?? args.question ?? args.what ? `: ${args.task ?? args.change ?? args.note ?? args.question ?? args.what}` : ""}`);
     try {
       const done = await io.link.tool(session, call.name, call.args);
-      if (done.send?.text) await io.link.send(session, done.send.text, done.send.mode);
+      if (done.send?.text) await io.link.send(done.sendTo ?? session, done.send.text, done.send.mode);
       if (done.abort) await io.link.abort(session);
       for (const fork of done.abortForks ?? []) await io.link.abort(fork).catch(() => {
       });
@@ -2612,7 +2668,10 @@ ${lines.join("\n")}`, { relay: true, afterTools: true });
       if (talked) {
         const firstOnPage = t?.ttft == null ? null : Math.round(t.ttft);
         log(`Talker: server first words ${talked.server?.firstDelta ?? "\u2014"} ms (provider answered ${talked.server?.headers} ms), page first words ${firstOnPage ?? "\u2014"} ms, whole reply ${talked.roundTrip} ms`, "dim");
-        report({ kind: "talker", model, ...talked, firstOnPage, messages: sentMessages.length, chars: JSON.stringify(sentMessages).length });
+        keepWork(sentMessages, talked.work);
+        const { sent, ...rest } = talked;
+        report({ kind: "talker", model, ...rest, firstOnPage, messages: sentMessages.length, chars: JSON.stringify(sentMessages).length });
+        showPrompt(sent, talked.usage, talked.work);
       }
       if (gen !== state.gen) return;
       if (relay && state.replyText.trim().toLowerCase().startsWith(SILENT)) {

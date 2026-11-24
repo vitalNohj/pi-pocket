@@ -28,6 +28,9 @@ export const DEFAULTS = Object.freeze({
     talkerModel: "claude-haiku-5-5",
     // "none" measured 0.8 s to the first word on Haiku 5.5 through codex-lb, against 1.8 s at its default.
     talkerThinking: "none",
+    // Who decides where a task goes: "code" (the talker says only whether it is part of the current work) or "model"
+    // (the talker sees the main session and the open side tasks, and picks). Two ways, to compare on real calls.
+    routing: "code",
     maxTokens: 300,
     historyTurns: 20,
     bargeIn: true,
@@ -106,6 +109,10 @@ export const NUDGES = { 0: "Off", 8: "8 s", 15: "15 s", 30: "30 s" };
 export const TOKEN_LIMITS = [150, 300, 600];
 /** The talker's thinking, sent as the provider's `reasoning_effort`; "default" sends none and lets the model choose. */
 export const THINKING = { none: "Off (fastest)", minimal: "Minimal", low: "Low", medium: "Medium", default: "Model's default" };
+export const ROUTING = {
+    code: "The code decides",
+    model: "The talker picks",
+};
 export const HISTORY_LIMITS = [20, 40];
 
 // Kokoro 1.2.1's tts.voices list. A person can pick a voice without loading the model first.
@@ -147,6 +154,7 @@ const CHOICES = {
     maxTokens: TOKEN_LIMITS,
     historyTurns: HISTORY_LIMITS,
     talkerThinking: Object.keys(THINKING),
+    routing: Object.keys(ROUTING),
 };
 
 export function mergePrefs(saved) {

@@ -1,6 +1,6 @@
 // PROTOTYPE: content of Pi Pocket's Voice calls sheet. The app supplies the dialog and the switches.
 import {
-    CUTS, DEVICES, FRAME_MS, HISTORY_LIMITS, NUDGES, RANGES, SAMPLE_TEXT, STT, THINKING, TOKEN_LIMITS, TTS, VOICES,
+    CUTS, DEVICES, FRAME_MS, HISTORY_LIMITS, NUDGES, RANGES, ROUTING, SAMPLE_TEXT, STT, THINKING, TOKEN_LIMITS, TTS, VOICES,
     VOICE_KEY, resolveTalker, talkerLabel, voiceLabel,
 } from "./prefs.js";
 import { TTS_ENGINES } from "./tts-engines.js";
@@ -351,7 +351,11 @@ export function createSettingsSheet(pocket, prefs) {
                         forks.forkStart === "fresh" && field("Model of a fresh one", pick("Model of a fresh one", forks.forkModel,
                             [["", "The main session's model"], ...talkers.map((id) => [id, talkerLabel(id)])],
                             (id) => setForks({ forkModel: id }))),
-                        hint("When the main session is busy, a new task runs in a fork beside it, in its own worktree, 3 at most. Questions run in a fork too, so the work is never interrupted."),
+                        field("Where a task goes", select("routing", "Where a task goes", Object.entries(ROUTING))),
+                        hint(s.routing === "model"
+                            ? "The talker sees the main session and the open side tasks, and picks one. The code only keeps the limit of 3 side tasks. Read at the start of a call."
+                            : "The code decides: the main session when it is idle or the task is part of its work, else a new side task, 3 at most. Read at the start of a call."),
+                        hint("Side tasks work in a fork beside the main session, in their own worktree. Questions run in a fork too, so the work is never interrupted."),
                     ),
                 )),
                 section("Where speech runs", card(

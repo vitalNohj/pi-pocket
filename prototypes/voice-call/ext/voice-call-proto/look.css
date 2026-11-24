@@ -204,6 +204,9 @@
 .vcp-call .num { text-align: right; font-variant-numeric: tabular-nums; }
 .vcp-call #summary:not(:empty) { margin-top: 8px; font-weight: 600; }
 .vcp-call .vcp-log { font: 12px/1.4 ui-monospace, monospace; max-height: min(30dvh, 240px); overflow: auto; }
+.vcp-call .vcp-prompt summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+.vcp-call .vcp-prompt pre { font: 12px/1.4 ui-monospace, monospace; white-space: pre-wrap; word-break: break-word; margin: 6px 0 0; }
+.vcp-call .vcp-prompt-body { max-height: min(40dvh, 360px); overflow: auto; color: var(--muted); }
 .vcp-call .line.dim { color: var(--muted); }
 .vcp-call .line.err { color: var(--err); }
 .vcp-call .line.warn { color: var(--warn); }

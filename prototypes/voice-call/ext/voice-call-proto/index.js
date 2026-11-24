@@ -46,7 +46,7 @@ export default function setup(pocket) {
         });
 
         try {
-            const { text, server, toolCalls } = await pocket.api("talk", { ...payload, id, sentAt: Date.now() }, { signal });
+            const { text, server, toolCalls, usage, sent, work } = await pocket.api("talk", { ...payload, id, sentAt: Date.now() }, { signal });
             const answered = Math.round(performance.now() - t0);
 
             // Words whose event was dropped or late.
@@ -56,7 +56,7 @@ export default function setup(pocket) {
 
             // firstEvent: when the first words reached this page through the app's event stream (null: none did, and
             // the words came only with the route's answer at `answered`).
-            return { server, roundTrip: answered, answered, firstEvent, gotByEvent: got.length, total: text.length, toolCalls: toolCalls ?? [] };
+            return { server, roundTrip: answered, answered, firstEvent, gotByEvent: got.length, total: text.length, toolCalls: toolCalls ?? [], usage, sent, work };
         } finally {
             stop();
         }

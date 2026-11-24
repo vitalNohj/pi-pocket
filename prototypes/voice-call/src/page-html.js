@@ -42,6 +42,11 @@ export const PAGE_HTML = `
         <div id="summary"></div>
         <button type="button" class="button vcp-quiet" id="clear">Clear history</button>
         <div class="muted">Speech probability: <span id="prob">0.00</span></div>
+        <details class="vcp-prompt">
+            <summary>What the talker got (last turn)</summary>
+            <pre class="vcp-prompt-head" id="promptHead">Shows after the first reply.</pre>
+            <pre class="vcp-prompt-body" id="prompt"></pre>
+        </details>
         <div class="vcp-log" id="log" role="region" aria-label="Call log" tabindex="0"></div>
     </div>
 </details>`;

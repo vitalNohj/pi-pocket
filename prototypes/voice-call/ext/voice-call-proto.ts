@@ -91,6 +91,16 @@ export const TALKER_TOOLS = [
     fn("session_status", "What the session's agent is doing now: working or idle, for how long, its last steps, and what waits in the queue. Use when the user asks how it is going."),
     fn("recent_updates", "The session's last final answer in full, and its last steps. Use when the user asks what exactly the agent said or did."),
     fn("changes", "The files changed in the session's folder (git status and a short diff summary). Use when the user asks what changed."),
+    fn("read", "Read a file in the session's folder, or list a folder. For a quick look at the code; a deep question goes to ask.",
+        {
+            path: desc("The path, relative to the session's folder."),
+            from_line: { type: "integer", description: "The first line to read (1 when not given). At most 200 lines come back." },
+        }, ["path"]),
+    fn("search", "Search the session's folder for text (a regular expression). Gives file, line, and the line. For finding where something is.",
+        {
+            pattern: desc("What to find: plain words or an extended regular expression."),
+            path: desc("A sub-folder or file to search in, relative to the session's folder. The whole folder when not given."),
+        }, ["pattern"]),
     // Do: the code picks where the work runs (the main session, or a fork beside it). The talker only says what.
     fn("do_task", "Get work done. The default for any request. Where it runs is decided for you: the main session when it is free or the task is part of its current work; else a fork that works beside it, so nothing waits.",
         {
@@ -114,7 +124,35 @@ export const TALKER_TOOLS = [
         { what: { type: "string", enum: ["session", "changes", "files"], description: "session: the session's conversation; changes: its diff; files: its files." } }, ["what"]),
     fn("end_call", "End the call. Only when the user clearly ends the call (\"bye\", \"that's all, hang up\"), not for a thank you or a pause. Say a short goodbye with it."),
 ];
+
+// The same tools when the talker picks where work goes (the routing setting "model"): do_task names a place. The list
+// of places comes in the user's turn, as [work]; the code only keeps the limit of side tasks.
+export const TALKER_TOOLS_PICK = TALKER_TOOLS.map((tool) => tool.function.name !== "do_task" ? tool : fn("do_task",
+    "Get work done. The default for any request. You pick where it goes, from the [work] list in the user's turn.",
+    {
+        task: desc("The task, complete and clear, in the user's words where possible. Join a request said over several turns."),
+        where: desc("main_now: into the main session's current work, at its next step (it changes or adds to that work). " +
+            "main_next: the main session, after its current work (at once when it is idle). " +
+            "new_side_task: a new side task beside the main session (only when [work] offers it). " +
+            "side:<id>: an open side task from [work], for work that belongs with it."),
+    }, ["task", "where"]));
 const TOOL_NAMES = new Set(TALKER_TOOLS.map((each) => each.function.name));
+
+/** The longest a read or search answer may be: the talker reads it every turn after. */
+const LOOK_LIMIT = 6000;
+
+/** A path inside the session's folder, or null when it leaves it (`..`, an absolute path elsewhere, a link out). */
+async function inside(root: string, path: string): Promise<string | null> {
+    const { realpath } = await import("node:fs/promises");
+    const { resolve, sep } = await import("node:path");
+    try {
+        const top = await realpath(root);
+        const real = await realpath(resolve(top, path || "."));
+        return real === top || real.startsWith(top + sep) ? real : null;
+    } catch {
+        return null;
+    }
+}
 
 /** Only the message shapes the talker may send, so a page cannot send the provider anything else. */
 function cleanMessages(list: unknown[]): Message[] {
@@ -346,7 +384,8 @@ export default function createVoiceCallProto(host: Host, web: Web) {
     // route answers with the whole text when it is done, so the page can add any words whose event came late.
     web.route("POST", "talk", async ({ body, user, signal }) => {
         const handlerAt = Date.now();
-        const { id, model, messages, max_tokens, thinking, sentAt, tools: withTools } = body as {
+        const { id, model, messages, max_tokens, thinking, sentAt, tools: withTools, routing, session: callSession } = body as {
+            session?: unknown;
             id?: unknown;
             model?: unknown;
             messages?: unknown;
@@ -354,6 +393,7 @@ export default function createVoiceCallProto(host: Host, web: Web) {
             thinking?: unknown;
             sentAt?: unknown;
             tools?: unknown;
+            routing?: unknown;
         };
         const effort = typeof thinking === "string" && ["none", "minimal", "low", "medium", "high"].includes(thinking)
             ? thinking
@@ -371,18 +411,34 @@ export default function createVoiceCallProto(host: Host, web: Web) {
         let history = (system ? sent.slice(1) : sent).slice(-40);
         // A cut must not start inside a tool exchange: drop leading tool results whose call was cut off.
         while (history[0]?.role === "tool") history = history.slice(1);
+        // The talker picks where work goes: the places go at the end of the user's turn, never in the system prompt, so
+        // the cached start stays the same. The page keeps the turn as sent, so the next request starts the same way.
+        let work: string | null = null;
+        if (withTools === true && routing === "model" && typeof callSession === "number") {
+            const last = history[history.length - 1];
+            if (last?.role === "user" && !last.content.includes("\n[work]\n")) {
+                work = workList(callSession);
+                history = [...history.slice(0, -1), { role: "user", content: `${last.content}\n\n${work}` }];
+            }
+        }
+        // The tool list is the same for a whole call (the routing setting is read when the call starts), so the cached
+        // start of the request (system prompt, tools) stays the same from turn to turn.
+        const tools = withTools === true ? (routing === "model" ? TALKER_TOOLS_PICK : TALKER_TOOLS) : undefined;
+        const upstreamBody = {
+            model,
+            messages: system ? [system, ...history] : history,
+            stream: true,
+            // The last chunk carries the token counts, with how many came from the provider's cache.
+            stream_options: { include_usage: true },
+            max_tokens: typeof max_tokens === "number" ? Math.min(max_tokens, 1000) : 300,
+            ...(effort === undefined ? {} : { reasoning_effort: effort }),
+            ...(tools ? { tools } : {}),
+        };
         const upstream = await fetch(`${p.baseUrl}/chat/completions`, {
             method: "POST",
             signal,
             headers: { authorization: `Bearer ${p.key}`, "content-type": "application/json" },
-            body: JSON.stringify({
-                model,
-                messages: system ? [system, ...history] : history,
-                stream: true,
-                max_tokens: typeof max_tokens === "number" ? Math.min(max_tokens, 1000) : 300,
-                ...(effort === undefined ? {} : { reasoning_effort: effort }),
-                ...(withTools === true ? { tools: TALKER_TOOLS } : {}),
-            }),
+            body: JSON.stringify(upstreamBody),
         });
 
         if (!upstream.ok || upstream.body === null) {
@@ -393,6 +449,7 @@ export default function createVoiceCallProto(host: Host, web: Web) {
         let tFirst = 0;
         let text = "";
         const calls: { id: string; name: string; args: string }[] = [];
+        let usage: { prompt: number; cached: number; output: number } | null = null;
         let unsent = "";
         let buffer = "";
         let last = 0;
@@ -425,8 +482,18 @@ export default function createVoiceCallProto(host: Host, web: Web) {
                 }
 
                 try {
+                    const parsed = JSON.parse(line.slice(5)) as {
+                        usage?: { prompt_tokens?: number; completion_tokens?: number; prompt_tokens_details?: { cached_tokens?: number } };
+                    };
+                    if (parsed.usage) {
+                        usage = {
+                            prompt: parsed.usage.prompt_tokens ?? 0,
+                            cached: parsed.usage.prompt_tokens_details?.cached_tokens ?? 0,
+                            output: parsed.usage.completion_tokens ?? 0,
+                        };
+                    }
                     const choice = (
-                        JSON.parse(line.slice(5)) as {
+                        parsed as {
                             choices?: {
                                 delta?: {
                                     content?: string;
@@ -478,7 +545,13 @@ export default function createVoiceCallProto(host: Host, web: Web) {
             .filter((call) => call !== undefined && TOOL_NAMES.has(call.name))
             .map((call, index) => ({ id: call.id || `call_${Date.now()}_${index}`, name: call.name, args: call.args || "{}" }));
 
-        return { text, server, toolCalls };
+        // What went to the provider, as it went (the key is in a header, not here): Diagnostics shows it.
+        const sentRequest = {
+            ...upstreamBody,
+            tools: tools?.map((tool) => tool.function.name),
+            toolsChars: tools ? JSON.stringify(tools).length : 0,
+        };
+        return { text, server, toolCalls, usage, sent: sentRequest, ...(work ? { work } : {}) };
     });
 
     // ---------- the tools, run for the page ----------
@@ -492,6 +565,92 @@ export default function createVoiceCallProto(host: Host, web: Web) {
         if (list === undefined || list.length === 0) return null;
         notes.delete(session);
         return `🎙️ Notes from the voice call (no reply needed unless one asks for something):\n${list.map((n) => `- ${n}`).join("\n")}`;
+    }
+
+    /** Answers the read and search tools, inside the session's folder only. */
+    async function look(name: string, cwd: string | undefined, args: Record<string, unknown>): Promise<string> {
+        if (!cwd) return "The session has no folder.";
+        const path = typeof args.path === "string" ? args.path.trim() : "";
+        const where = await inside(cwd, path);
+        if (where === null) {
+            return path ? `No such file or folder in the session's folder: ${path}` : "The session's folder is not on this server (it can be on a runner).";
+        }
+        const { stat, readdir } = await import("node:fs/promises");
+        if (name === "read") {
+            const info = await stat(where);
+            if (info.isDirectory()) {
+                const entries = await readdir(where, { withFileTypes: true });
+                const list = entries.filter((e) => e.name !== ".git").slice(0, 200)
+                    .map((e) => (e.isDirectory() ? `${e.name}/` : e.name)).sort();
+                return clip(`${path || "."}: ${entries.length} entries\n${list.join("\n")}`, LOOK_LIMIT);
+            }
+            if (info.size > 2_000_000) return `${path}: ${info.size} bytes, too large to read by voice.`;
+            const text = await readFile(where, "utf8");
+            if (text.includes("\u0000")) return `${path}: a binary file.`;
+            const lines = text.split("\n");
+            const from = Math.max(1, Math.floor(Number(args.from_line) || 1));
+            const part = lines.slice(from - 1, from - 1 + 200);
+            const shown = part.map((line, i) => `${from + i}: ${line}`).join("\n");
+            return clip(`${path} (${lines.length} lines; ${from} to ${from + part.length - 1})\n${shown}`, LOOK_LIMIT);
+        }
+        // search: git grep in a repository (it skips ignored files), else grep. Arguments, never a shell.
+        const pattern = typeof args.pattern === "string" ? args.pattern : "";
+        if (!pattern.trim()) return "No pattern given.";
+        const { relative: rel } = await import("node:path");
+        const root = (await inside(cwd, "")) as string;
+        const target = rel(root, where) || ".";
+        const out = await run("git", ["-C", root, "grep", "-n", "-I", "-E", "--max-count=5", "-e", pattern, "--", target], { timeout: 5000, maxBuffer: 4_000_000 })
+            .catch((error: { code?: number; stdout?: string }) => {
+                if (error.code === 1) return { stdout: "" };
+                return run("grep", ["-r", "-n", "-I", "-E", "--max-count=5", "--exclude-dir=.git", "--exclude-dir=node_modules", "-e", pattern, "--", target], { cwd: root, timeout: 5000, maxBuffer: 4_000_000 })
+                    .catch((inner: { code?: number }) => ({ stdout: inner.code === 1 ? "" : "The search failed." }));
+            });
+        const found = out.stdout.trim().split("\n").filter(Boolean);
+        if (!found.length) return `Nothing matches ${pattern}.`;
+        return clip(`${found.length >= 80 ? "At least " : ""}${found.length} matching lines:\n${found.slice(0, 80).map((l) => clip(l, 200)).join("\n")}`, LOOK_LIMIT);
+    }
+
+    /** The places work can go now, for the talker that picks (routing "model"): the main session and the open side tasks. */
+    function workList(session: number): string {
+        const r = recentOf(session);
+        const open = [...forks.entries()].filter(([, f]) => f.session === session && f.kind === "task");
+        const minutes = (since: number) => Math.max(0, Math.round((Date.now() - since) / 60_000));
+        const lines = [
+            `main: ${r.busySince === null ? "idle" : `working for ${minutes(r.busySince)} min${r.steps.length ? `, last step: ${clip(r.steps[r.steps.length - 1], 120)}` : ""}`}`,
+            ...open.map(([id, f]) => `side:${id}: ${runsSince.has(id) ? "working" : "idle"} on: ${clip(f.task, 120)}`),
+            open.length >= FORK_CAP ? `new_side_task: not allowed (${FORK_CAP} side tasks run)` : `new_side_task: allowed (${open.length} of ${FORK_CAP} run)`,
+        ];
+        return `[work]\n${lines.join("\n")}\n[/work]`;
+    }
+
+    /** Where do_task sends the work when the talker picks it (routing "model"). The code only keeps the limit. */
+    function picked(session: number, task: string, where: string): Record<string, unknown> {
+        const busy = recentOf(session).busySince !== null;
+        const open = [...forks.entries()].filter(([, f]) => f.session === session && f.kind === "task");
+        if (where === "main_now") {
+            return busy
+                ? { result: "Sent into the main session's current work.", send: { text: `🎙️ ${task}`, mode: "steer" } }
+                : { result: "The main session is idle: it starts on it now.", send: { text: `🎙️ ${task}`, mode: "followUp" } };
+        }
+        if (where === "main_next") {
+            return { result: busy ? "Queued for the main session, after its current work." : "The main session starts on it now.", send: { text: `🎙️ ${task}`, mode: "followUp" } };
+        }
+        if (where.startsWith("side:")) {
+            const id = Number(where.slice(5));
+            const fork = open.find(([each]) => each === id);
+            if (!fork) return { result: `There is no open side task ${where.slice(5)}: it may have finished. Not sent; ask the user where it should go.` };
+            const running = runsSince.has(id);
+            return {
+                result: running ? `Sent into side task ${id}'s current work.` : `Side task ${id} starts on it now.`,
+                sendTo: id,
+                send: { text: `🎙️ ${task}`, mode: running ? "steer" : "followUp" },
+            };
+        }
+        // new_side_task, and anything else.
+        if (open.length >= FORK_CAP) {
+            return { result: `Not started: ${FORK_CAP} side tasks already run, so a new one is not allowed. Queued for the main session instead, after its current work.`, send: { text: `🎙️ ${task}`, mode: "followUp" } };
+        }
+        return { result: "A new side task starts beside the main session. Its result comes back to you when it is done.", fork: { task, kind: "task" } };
     }
 
     web.route("POST", "tool", async (request) => {
@@ -545,9 +704,19 @@ export default function createVoiceCallProto(host: Host, web: Web) {
                 if (r.busySince === null) return { result: "Kept. The agent is idle: the page sends it now.", send: { text: takeNotes(session), mode: "followUp" } };
                 return { result: "Kept. It goes to the agent when it finishes its current work." };
             }
+            case "read":
+            case "search": {
+                const cwd = request.sessions().find((each) => each.id === session)?.cwd;
+                try {
+                    return { result: await look(name, cwd, args) };
+                } catch (error) {
+                    return { result: `Could not ${name}: ${error instanceof Error ? error.message : String(error)}` };
+                }
+            }
             case "do_task": {
                 const task = str("task");
                 if (!task) return { result: "No task given." };
+                if (typeof args.where === "string") return picked(session, task, args.where.trim());
                 const part = args.part_of_current_work === true;
                 // Free main session: it does the task. Part of its work: a steer. Else a fork beside it, up to the cap.
                 if (r.busySince === null) return { result: "The main session starts on it now.", send: { text: `🎙️ ${task}`, mode: "followUp" } };
