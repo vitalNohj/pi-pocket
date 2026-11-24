@@ -132,6 +132,7 @@ export default function setup(pocket) {
     const call = mount(callRoot, {
         base,
         talk,
+        warm: () => pocket.api("warm", {}),
         prefs,
         link,
         openSettings: () => pocket.openSheet("settings"),

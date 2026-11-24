@@ -398,7 +398,7 @@ export function createSettingsSheet(pocket, prefs) {
                         field("Model", sttPick),
                         field("Device", select("sttDevice", "Speech to text device", Object.entries(DEVICES))),
                     )),
-                    row("Start early", "Transcribe when you pause, before the turn ends", toggle("startEarly", "Start early")),
+                    row("Start early", "When you pause, transcribe and start the reply before the turn ends", toggle("startEarly", "Start early")),
                 )),
                 section("Voice (text to speech)", card(stack(
                     field("Engine", engine),

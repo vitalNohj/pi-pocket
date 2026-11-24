@@ -296,6 +296,30 @@ export default function createVoiceCallProto(host: Host, web: Web) {
         }
     });
 
+    // Opens the connection to the talker's provider before a reply needs it: the page calls it when the user starts or
+    // pauses talking. Node keeps an idle connection only a few seconds, so a reply after a pause would pay a new TLS
+    // handshake. At most one at a time, and once in 2 s.
+    let warming: Promise<unknown> | null = null;
+    let warmedAt = 0;
+    web.route("POST", "warm", async () => {
+        if (warming === null && Date.now() - warmedAt > 2000) {
+            warmedAt = Date.now();
+            warming = cachedProvider()
+                .then(async (p) => {
+                    const res = await fetch(`${p.baseUrl}/models`, {
+                        headers: { authorization: `Bearer ${p.key}` },
+                        signal: AbortSignal.timeout(5000),
+                    });
+                    await res.arrayBuffer();
+                })
+                .catch(() => {})
+                .finally(() => {
+                    warming = null;
+                });
+        }
+        return {};
+    });
+
     web.route("POST", "timings", async ({ body, user }) => {
         if (JSON.stringify(body).length > 20 * 1024) {
             throw web.error(413, "Timings body is more than 20 KB");

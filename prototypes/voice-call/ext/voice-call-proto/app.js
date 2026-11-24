@@ -1851,7 +1851,7 @@ function createSettingsSheet(pocket, prefs) {
             field("Model", sttPick),
             field("Device", select("sttDevice", "Speech to text device", Object.entries(DEVICES)))
           )),
-          row("Start early", "Transcribe when you pause, before the turn ends", toggle("startEarly", "Start early"))
+          row("Start early", "When you pause, transcribe and start the reply before the turn ends", toggle("startEarly", "Start early"))
         )),
         section("Voice (text to speech)", card(stack(
           field("Engine", engine),
@@ -2012,6 +2012,8 @@ function freshState(gen = 0) {
     specText: null,
     // speculative transcript of the audio at the VAD stop
     specAudioLen: 0,
+    early: null,
+    // a talker reply started on the words of a pause, before the turn ended (startEarlyReply)
     abort: null,
     playing: [],
     // { source, start, end }: each buffer queued or playing
@@ -2356,11 +2358,64 @@ ${lines.join("\n")}`, { relay: true });
   function withAgentUpdates(text) {
     state.lastUserRaw = text;
     state.lastAgentLines = state.agentQueue.splice(0);
-    if (!state.lastAgentLines.length) return text;
+    return userContent(text, state.lastAgentLines);
+  }
+  function userContent(text, agentLines = state.agentQueue) {
+    if (!agentLines.length) return text;
     return `[agent]
-${state.lastAgentLines.join("\n")}
+${agentLines.join("\n")}
 
 [user] ${text}`;
+  }
+  function talkBody(history, isAfterTools = false) {
+    const system = linked() ? SYSTEM_LINKED : SYSTEM;
+    return {
+      model: talker,
+      max_tokens: settings.maxTokens,
+      messages: [{ role: "system", content: system }, ...history.slice(-settings.historyTurns)],
+      thinking: settings.talkerThinking,
+      // Tools only with a session behind the call, and not right after tools ran: no loops.
+      tools: linked() && !isAfterTools
+    };
+  }
+  function startEarlyReply(text) {
+    dropEarlyReply();
+    const clean = `${state.carry ?? ""} ${text.replace(/^\[.*?\]$/, "")}`.trim();
+    if (!clean || isNoise(clean) || !ttsWorker) return;
+    const body = talkBody([...state.history, { role: "user", content: userContent(clean) }]);
+    const ac = new AbortController();
+    replyRequests.add(ac);
+    const early = { clean, key: JSON.stringify(body), ac, deltas: [], listener: null, at: now3(), firstAt: null };
+    early.done = io.talk(body, ac.signal, (delta) => {
+      early.firstAt ??= now3();
+      early.deltas.push(delta);
+      early.listener?.(delta);
+    }).finally(() => replyRequests.delete(ac));
+    early.done.catch(() => {
+    });
+    state.early = early;
+    log(`Early reply started on: "${clean}"`, "dim");
+  }
+  function dropEarlyReply() {
+    if (!state.early) return;
+    state.early.ac.abort();
+    state.early = null;
+  }
+  function takeEarlyReply(body) {
+    const early = state.early;
+    state.early = null;
+    if (!early) return null;
+    if (early.key === JSON.stringify(body)) return early;
+    early.ac.abort();
+    return null;
+  }
+  const isNoise = (text) => /^(\.|you|thank you\.?)$/i.test(text);
+  let lastWarm = 0;
+  function warmTalker() {
+    if (!io.warm || now3() - lastWarm < 3e3) return;
+    lastWarm = now3();
+    io.warm().catch(() => {
+    });
   }
   const LOOK = /* @__PURE__ */ new Set(["session_status", "recent_updates", "changes"]);
   async function runTool(call) {
@@ -2470,31 +2525,49 @@ ${lines.join("\n")}`, { relay: true, afterTools: true });
     let pending = "";
     let id = 0;
     try {
-      const system = linked() ? SYSTEM_LINKED : SYSTEM;
-      const sentMessages = [{ role: "system", content: system }, ...state.history.slice(-settings.historyTurns)];
-      const withTools = linked() && !isAfterTools;
-      const talked = await io.talk(
-        { model, max_tokens: settings.maxTokens, messages: sentMessages, thinking: settings.talkerThinking, tools: withTools },
-        ac.signal,
-        (delta) => {
-          if (!delta || gen !== state.gen) return;
-          if (t && !t.firstToken) {
-            t.firstToken = now3();
-            t.ttft = now3() - t0;
-          }
-          state.replyText += delta;
-          if (t) t.replyLength = state.replyText.length;
-          pending += delta;
-          if (maybeSilent()) return;
-          const chat = $("chat");
-          const atEnd = chat.scrollHeight - chat.scrollTop - chat.clientHeight < 8;
-          bubble.textContent = state.replyText;
-          if (atEnd) chat.scrollTop = chat.scrollHeight;
-          const { out: out2, rest } = phrases(pending, false);
-          pending = rest;
-          for (const text of out2) sendPhrase(text, gen, id++);
+      const body = talkBody(state.history, isAfterTools);
+      const sentMessages = body.messages;
+      const early = relay || isAfterTools ? null : takeEarlyReply(body);
+      if (early) {
+        replyRequests.add(early.ac);
+        ac.signal.addEventListener("abort", () => early.ac.abort(), { once: true });
+        if (t) {
+          t.early = true;
+          t.earlyLeadMs = Math.round(t0 - early.at);
         }
-      );
+        log(`Early reply used: started ${Math.round(t0 - early.at)} ms before the turn ended${early.firstAt ? `, first words ${Math.round(early.firstAt - early.at)} ms after its start` : ""}`, "ok");
+      }
+      const onDelta = (delta) => {
+        if (!delta || gen !== state.gen) return;
+        if (t && !t.firstToken) {
+          t.firstToken = now3();
+          t.ttft = now3() - t0;
+        }
+        state.replyText += delta;
+        if (t) t.replyLength = state.replyText.length;
+        pending += delta;
+        if (maybeSilent()) return;
+        const chat = $("chat");
+        const atEnd = chat.scrollHeight - chat.scrollTop - chat.clientHeight < 8;
+        bubble.textContent = state.replyText;
+        if (atEnd) chat.scrollTop = chat.scrollHeight;
+        const { out: out2, rest } = phrases(pending, false);
+        pending = rest;
+        for (const text of out2) sendPhrase(text, gen, id++);
+      };
+      let talked;
+      if (early) {
+        for (const delta of early.deltas) onDelta(delta);
+        early.listener = onDelta;
+        try {
+          talked = await early.done;
+        } finally {
+          replyRequests.delete(early.ac);
+        }
+        if (ac.signal.aborted) return;
+      } else {
+        talked = await io.talk(body, ac.signal, onDelta);
+      }
       if (ctx !== callCtx) return;
       if (talked) {
         const firstOnPage = t?.ttft == null ? null : Math.round(t.ttft);
@@ -2509,8 +2582,8 @@ ${lines.join("\n")}`, { relay: true, afterTools: true });
       const { out } = phrases(pending, true);
       for (const text of out) sendPhrase(text, gen, id++);
       if (talked?.toolCalls?.length && linked()) {
-        const early = talked.toolCalls.every((call) => LOOK.has(call.name));
-        state.replyTools = { spoken: state.replyText, calls: talked.toolCalls, runs: early ? Promise.all(talked.toolCalls.map(runTool)) : null };
+        const early2 = talked.toolCalls.every((call) => LOOK.has(call.name));
+        state.replyTools = { spoken: state.replyText, calls: talked.toolCalls, runs: early2 ? Promise.all(talked.toolCalls.map(runTool)) : null };
       }
       state.replyDone = true;
       if (id === 0 || state.systemSpoken !== void 0 && !state.systemSpeaking && state.playing.length === 0 && !state.queuedSystem) finishReply();
@@ -2592,6 +2665,8 @@ ${lines.join("\n")}`, { relay: true, afterTools: true });
           interrupt();
         }
         if (state.sttFor?.kind === "final") state.carryId = state.sttFor.id;
+        dropEarlyReply();
+        warmTalker();
         setPhase("user");
         state.turnId++;
         state.specText = null;
@@ -2599,6 +2674,7 @@ ${lines.join("\n")}`, { relay: true, afterTools: true });
       case "vad-stop": {
         state.timings = { speechEnd: msg.speechEndAt, vadStop: msg.at };
         log(`VAD stop (${(msg.audio.length / 16e3).toFixed(1)} s of audio)`);
+        warmTalker();
         if (settings.startEarly && sttWorker) {
           state.specAudioLen = msg.audio.length;
           state.specText = null;
@@ -2642,6 +2718,7 @@ ${lines.join("\n")}`, { relay: true, afterTools: true });
           t.specUsed = true;
           if (state.specText !== null) userTurn(state.specText, state.specMs);
         } else {
+          dropEarlyReply();
           const id = ++state.sttId;
           state.sttFor = { id, kind: "final", turnId: state.turnId, len: msg.audio.length };
           sttWorker.postMessage({ type: "transcribe", id, audio: msg.audio }, [msg.audio.buffer]);
@@ -2672,6 +2749,7 @@ ${lines.join("\n")}`, { relay: true, afterTools: true });
     if (state.sttFor.kind === "spec") {
       state.specText = msg.text;
       state.specMs = msg.ms;
+      if (state.phase === "user") startEarlyReply(msg.text);
     } else userTurn(msg.text, msg.ms);
   }
   function userTurn(text, ms2) {
@@ -2682,7 +2760,8 @@ ${lines.join("\n")}`, { relay: true, afterTools: true });
     }
     const clean = `${state.carry ?? ""} ${text.replace(/^\[.*?\]$/, "")}`.trim();
     state.carry = "";
-    if (!clean || /^(\.|you|thank you\.?)$/i.test(clean)) {
+    if (!clean || isNoise(clean)) {
+      dropEarlyReply();
       log("Empty or noise transcript: ignored", "dim");
       setPhase("listening");
       return;

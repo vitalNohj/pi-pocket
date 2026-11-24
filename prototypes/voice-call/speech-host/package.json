@@ -1,0 +1,21 @@
+{
+    "name": "pi-pocket-speech-host",
+    "version": "0.1.0",
+    "private": true,
+    "type": "module",
+    "engines": {
+        "node": ">=22.19.0"
+    },
+    "scripts": {
+        "start": "node host.ts",
+        "test": "node --test --test-concurrency=1 test/*.test.ts",
+        "check": "tsc --noEmit"
+    },
+    "dependencies": {
+        "sherpa-onnx-node": "1.13.8"
+    },
+    "devDependencies": {
+        "@types/node": "^22.19.0",
+        "typescript": "~5.9.3"
+    }
+}

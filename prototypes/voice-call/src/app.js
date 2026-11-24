@@ -91,6 +91,7 @@ function freshState(gen = 0) {
             sttFor: null, // { id, kind: "spec" | "final", turnId }
             specText: null, // speculative transcript of the audio at the VAD stop
             specAudioLen: 0,
+            early: null, // a talker reply started on the words of a pause, before the turn ended (startEarlyReply)
             abort: null,
             playing: [], // { source, start, end }: each buffer queued or playing
             playedLog: [], // { id, start, end, text }: each phrase, over all its buffers (a streamed one has several)
@@ -463,8 +464,77 @@ export function mount(root, io) {
     function withAgentUpdates(text) {
         state.lastUserRaw = text;
         state.lastAgentLines = state.agentQueue.splice(0);
-        if (!state.lastAgentLines.length) return text;
-        return `[agent]\n${state.lastAgentLines.join("\n")}\n\n[user] ${text}`;
+        return userContent(text, state.lastAgentLines);
+    }
+
+    /** The user's turn as the talker reads it: the agent's updates that came meanwhile, then the user's words. */
+    function userContent(text, agentLines = state.agentQueue) {
+        if (!agentLines.length) return text;
+        return `[agent]\n${agentLines.join("\n")}\n\n[user] ${text}`;
+    }
+
+    /** What a reply sends to the talker, after its user turn is in `history`. */
+    function talkBody(history, isAfterTools = false) {
+        const system = linked() ? SYSTEM_LINKED : SYSTEM;
+        return {
+            model: talker,
+            max_tokens: settings.maxTokens,
+            messages: [{ role: "system", content: system }, ...history.slice(-settings.historyTurns)],
+            thinking: settings.talkerThinking,
+            // Tools only with a session behind the call, and not right after tools ran: no loops.
+            tools: linked() && !isAfterTools,
+        };
+    }
+
+    // ---------- an early reply ----------
+
+    // When the words of a pause are known before Smart Turn says the turn is over, the talker starts on them at once.
+    // Its words wait, unheard, until the turn ends on that same audio; then the reply takes them, and it is often
+    // already done. If the user goes on talking, or the turn is other words, it is dropped (nothing ran: tools only
+    // run once a reply is heard).
+    function startEarlyReply(text) {
+        dropEarlyReply();
+        const clean = `${state.carry ?? ""} ${text.replace(/^\[.*?\]$/, "")}`.trim();
+        if (!clean || isNoise(clean) || !ttsWorker) return;
+        const body = talkBody([...state.history, { role: "user", content: userContent(clean) }]);
+        const ac = new AbortController();
+        replyRequests.add(ac);
+        const early = { clean, key: JSON.stringify(body), ac, deltas: [], listener: null, at: now(), firstAt: null };
+        early.done = io.talk(body, ac.signal, (delta) => {
+            early.firstAt ??= now();
+            early.deltas.push(delta);
+            early.listener?.(delta);
+        }).finally(() => replyRequests.delete(ac));
+        early.done.catch(() => {});
+        state.early = early;
+        log(`Early reply started on: "${clean}"`, "dim");
+    }
+
+    function dropEarlyReply() {
+        if (!state.early) return;
+        state.early.ac.abort();
+        state.early = null;
+    }
+
+    /** The early reply, if it was made for exactly this request; it is taken once. */
+    function takeEarlyReply(body) {
+        const early = state.early;
+        state.early = null;
+        if (!early) return null;
+        if (early.key === JSON.stringify(body)) return early;
+        early.ac.abort();
+        return null;
+    }
+
+    const isNoise = (text) => /^(\.|you|thank you\.?)$/i.test(text);
+
+    // The connection to the talker's provider closes after a few idle seconds; a new one costs a TLS handshake on the
+    // reply's path. When the user starts or pauses talking, the server opens it again (at most once in 3 s).
+    let lastWarm = 0;
+    function warmTalker() {
+        if (!io.warm || now() - lastWarm < 3000) return;
+        lastWarm = now();
+        io.warm().catch(() => {});
     }
 
     // ---------- the talker's tools ----------
@@ -585,14 +655,20 @@ export function mount(root, io) {
         let pending = "";
         let id = 0;
         try {
-            const system = linked() ? SYSTEM_LINKED : SYSTEM;
-            const sentMessages = [{ role: "system", content: system }, ...state.history.slice(-settings.historyTurns)];
-            // Tools only with a session behind the call, and not right after tools ran: no loops.
-            const withTools = linked() && !isAfterTools;
-            const talked = await io.talk(
-                { model, max_tokens: settings.maxTokens, messages: sentMessages, thinking: settings.talkerThinking, tools: withTools },
-                ac.signal,
-                (delta) => {
+            const body = talkBody(state.history, isAfterTools);
+            const sentMessages = body.messages;
+            const early = relay || isAfterTools ? null : takeEarlyReply(body);
+            if (early) {
+                // The early reply is this one: its request stops with this reply now.
+                replyRequests.add(early.ac);
+                ac.signal.addEventListener("abort", () => early.ac.abort(), { once: true });
+                if (t) {
+                    t.early = true;
+                    t.earlyLeadMs = Math.round(t0 - early.at);
+                }
+                log(`Early reply used: started ${Math.round(t0 - early.at)} ms before the turn ended${early.firstAt ? `, first words ${Math.round(early.firstAt - early.at)} ms after its start` : ""}`, "ok");
+            }
+            const onDelta = (delta) => {
                     if (!delta || gen !== state.gen) return;
                     if (t && !t.firstToken) {
                         t.firstToken = now();
@@ -609,8 +685,20 @@ export function mount(root, io) {
                     const { out, rest } = phrases(pending, false);
                     pending = rest;
                     for (const text of out) sendPhrase(text, gen, id++);
-                },
-            );
+            };
+            let talked;
+            if (early) {
+                for (const delta of early.deltas) onDelta(delta);
+                early.listener = onDelta;
+                try {
+                    talked = await early.done;
+                } finally {
+                    replyRequests.delete(early.ac);
+                }
+                if (ac.signal.aborted) return;
+            } else {
+                talked = await io.talk(body, ac.signal, onDelta);
+            }
             if (ctx !== callCtx) return;
             // Where the talker's time went: on the server (provider read, provider answer, first words) and in the page.
             if (talked) {
@@ -727,6 +815,9 @@ export function mount(root, io) {
                 }
                 // A transcript still on its way belongs with these new words.
                 if (state.sttFor?.kind === "final") state.carryId = state.sttFor.id;
+                // The user goes on: an early reply on the words before is for a turn that did not end.
+                dropEarlyReply();
+                warmTalker();
                 setPhase("user");
                 state.turnId++;
                 state.specText = null;
@@ -734,6 +825,7 @@ export function mount(root, io) {
             case "vad-stop": {
                 state.timings = { speechEnd: msg.speechEndAt, vadStop: msg.at };
                 log(`VAD stop (${(msg.audio.length / 16000).toFixed(1)} s of audio)`);
+                warmTalker();
                 // Speculative STT: start now, so the text is often ready when Smart Turn says the turn is over.
                 if (settings.startEarly && sttWorker) {
                     state.specAudioLen = msg.audio.length;
@@ -780,6 +872,7 @@ export function mount(root, io) {
                     t.specUsed = true;
                     if (state.specText !== null) userTurn(state.specText, state.specMs);
                 } else {
+                    dropEarlyReply();
                     const id = ++state.sttId;
                     state.sttFor = { id, kind: "final", turnId: state.turnId, len: msg.audio.length };
                     sttWorker.postMessage({ type: "transcribe", id, audio: msg.audio }, [msg.audio.buffer]);
@@ -811,6 +904,8 @@ export function mount(root, io) {
         if (state.sttFor.kind === "spec") {
             state.specText = msg.text;
             state.specMs = msg.ms;
+            // The turn may not be over: start the talker on these words now, unheard until it is.
+            if (state.phase === "user") startEarlyReply(msg.text);
         } else userTurn(msg.text, msg.ms);
     }
 
@@ -822,7 +917,8 @@ export function mount(root, io) {
         }
         const clean = `${state.carry ?? ""} ${text.replace(/^\[.*?\]$/, "")}`.trim();
         state.carry = "";
-        if (!clean || /^(\.|you|thank you\.?)$/i.test(clean)) {
+        if (!clean || isNoise(clean)) {
+            dropEarlyReply();
             log("Empty or noise transcript: ignored", "dim");
             setPhase("listening");
             return;
