@@ -11,7 +11,15 @@ import { useDragToClose } from "./gestures.js";
 import { createPipDraft } from "./pip-attachments.js";
 import { personStorage } from "./person-storage.js";
 import { splitQuote, withQuote } from "./quote-text.js";
-import { forgetRequest, keptRequest, requestFor, sendStatus, submitMessage } from "./outbox.js";
+import {
+    cancelSend,
+    forgetRequest,
+    keptRequest,
+    requestFor,
+    sendGoing,
+    sendStatus,
+    submitMessage,
+} from "./outbox.js";
 import { fingerprint } from "./text-hash.js";
 import { usePipResize } from "./pip-window.js";
 import {
@@ -909,6 +917,9 @@ function Composer({ id, busy, board = false }) {
     const hasMessage = text.trim() !== "" || files.length > 0 || Boolean(quote);
     const sendDisabled =
         !hasMessage || (uploading && !COMPACT.test(text.trim())) || Boolean(pending);
+    // The box's message, still on its way to the server: the request id kept for it says which send it is.
+    const cancellable =
+        Boolean(pending) && id !== undefined && sendGoing(id, keptRequest(PIP_REQUEST)?.requestId);
 
     useLayoutEffect(() => {
         const unsubscribe = composerDraft.subscribe(setSaved);
@@ -1196,6 +1207,26 @@ function Composer({ id, busy, board = false }) {
             ></textarea>
             <${MicButton} dictation=${dictation} disabled=${Boolean(pending)} class="pip-mic" size=${18} />
             ${
+                // The box's message on its way: its spinner cancels it while the server has not answered, as the
+                // session's does (`outbox.js`), and the words stay in the box.
+                pending &&
+                !pending.compact &&
+                html`<button
+                    type="button"
+                    class="icon-button pip-cancel"
+                    aria-label="Cancel sending"
+                    title="Cancel sending: your words stay in the box"
+                    disabled=${!cancellable}
+                    onMouseDown=${
+                        // The focus stays in the box, which has its words back.
+                        (event) => event.preventDefault()
+                    }
+                    onClick=${() => cancelSend(id, keptRequest(PIP_REQUEST)?.requestId)}
+                >
+                    <${Spinner} />
+                </button>`
+            }
+            ${
                 // While a message goes, its words stay in the box, and Stop stays for the run it may join.
                 busy && (!hasMessage || pending)
                     ? html`<button
@@ -1207,7 +1238,8 @@ function Composer({ id, busy, board = false }) {
                       >
                           <${Icon} name="stop" size=${18} />
                       </button>`
-                    : html`<button
+                    : !(pending && !pending.compact) &&
+                      html`<button
                           type="submit"
                           class="icon-button pip-send"
                           data-part=${board ? "send-button" : undefined}

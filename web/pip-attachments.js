@@ -147,6 +147,7 @@ export function createPipDraft({ loadText, saveText, upload, onError }) {
 
             const token = {
                 generation,
+                compact,
                 text: state.text,
                 files: compact ? [] : [...state.files],
             };

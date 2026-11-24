@@ -19487,9 +19487,15 @@ textarea.notes {
     background-clip: padding-box;
 }
 
-.pip-composer .pip-send {
+.pip-composer .pip-send,
+.pip-composer .pip-cancel {
     background-color: var(--card-2);
     color: var(--faint);
+}
+
+/* A message on its way: its spinner cancels it. */
+.pip-composer .pip-cancel:disabled {
+    pointer-events: none;
 }
 
 /* iOS zooms into a text field smaller than 16px as it takes focus: PiP's box keeps the app's touch size. */

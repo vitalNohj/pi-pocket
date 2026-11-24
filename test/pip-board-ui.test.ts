@@ -649,6 +649,84 @@ test("The spinner cancels a send on its way, and the words stay in the box", rea
     await type(BOX, "");
 });
 
+test("PiP's spinner cancels a send on its way, beside Stop while PiP works", real, async () => {
+    const CANCEL = ".pip-panel .pip-cancel";
+    const WORDS = ".pip-panel .pip-composer textarea";
+    /** The buttons after the box's microphone, by their names. */
+    const buttons = () =>
+        inPage<string[]>(
+            `[...document.querySelectorAll('.pip-panel .pip-composer .pip-cancel, .pip-panel .pip-composer .pip-send')].map((each) => each.getAttribute('aria-label'))`,
+        );
+    /** No try gets an answer, until `window.unlose()`. */
+    const unanswered = () =>
+        page.evaluate(`const real = window.fetch;
+            window.tries = 0;
+            window.fetch = (url, init) => {
+                if (!String(url).endsWith('/submit')) {
+                    return real(url, init);
+                }
+
+                window.tries++;
+
+                return new Promise((resolve, reject) =>
+                    init.signal.addEventListener('abort', () => reject(new DOMException('stopped', 'AbortError'))));
+            };
+            window.unlose = () => { window.fetch = real; };`);
+
+    const cancelled = async (what: string) => {
+        await see(`window.tries === 1 && !document.querySelector('${CANCEL}')?.disabled`, what);
+        await page.click({ selector: CANCEL });
+        await see(
+            `document.querySelector('${WORDS}').value === 'never mind, PiP' && !document.querySelector('${WORDS}').readOnly && document.querySelector('${CANCEL}') === null`,
+            "the words, back to change",
+        );
+        assert.equal(await inPage(`window.tries`), 1, "no try after the cancel");
+    };
+
+    let answer = () => {};
+
+    await fresh("floating");
+    await page.evaluate(`${PIP}.openPip()`);
+    await floating("in the corner");
+
+    try {
+        // PiP idle: the spinner is the only button.
+        await unanswered();
+        await type(WORDS, "never mind, PiP");
+        await page.press("Enter");
+        await see(`document.querySelector('${CANCEL}') !== null`, "the spinner");
+        assert.deepEqual(await buttons(), ["Cancel sending"]);
+        await cancelled("on its way, PiP idle");
+        assert.deepEqual(await buttons(), ["Send to PiP"]);
+        await page.evaluate(`window.unlose()`);
+
+        // PiP at work: the spinner, then Stop.
+        thinking = new Promise((resolve) => (answer = resolve));
+        await type(WORDS, "work on this");
+        await page.press("Enter");
+        await see(
+            `document.querySelector('${WORDS}').value === '' && document.querySelector('.pip-panel .pip-send')?.getAttribute('aria-label') === 'Stop PiP'`,
+            "PiP works",
+        );
+        await unanswered();
+        await type(WORDS, "never mind, PiP");
+        await page.press("Enter");
+        await see(`document.querySelector('${CANCEL}') !== null`, "the spinner");
+        assert.deepEqual(await buttons(), ["Cancel sending", "Stop PiP"]);
+        await cancelled("on its way, PiP at work");
+    } finally {
+        await page.evaluate(`window.unlose?.()`);
+        answer();
+        thinking = Promise.resolve();
+    }
+
+    await type(WORDS, "");
+    await see(
+        `document.querySelector('.pip-panel')?.textContent.includes('PiP heard: work on this')`,
+        "PiP's run ended",
+    );
+});
+
 test("PiP sends a message again under its first request id after a lost answer", real, async () => {
     await fresh("floating");
     await page.evaluate(`${PIP}.openPip()`);
