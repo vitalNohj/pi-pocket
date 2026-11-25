@@ -15,6 +15,8 @@ await build({
         "src/piper-worker.js",
         "src/mms-worker.js",
         "src/speecht5-worker.js",
+        // Phonon-2 Web (Rust/WASM, not ONNX); its .wasm file is copied below.
+        "src/phonon2-worker.js",
     ],
     outdir: out,
     bundle: true,
@@ -115,3 +117,4 @@ for (const [name, entry, { alias }, define = {}] of ttsWorkers) {
     });
 }
 copyFileSync("src/capture-worklet.js", `${out}/capture-worklet.js`);
+copyFileSync("src/vendor/phonon-2-web/phonon_wasm_bg.wasm", `${out}/phonon_wasm_bg.wasm`);

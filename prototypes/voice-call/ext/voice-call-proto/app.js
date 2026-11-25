@@ -442,14 +442,203 @@ var STT = {
     model: "Xenova/wav2vec2-bert-CV16-en",
     size: "611 MB on CPU \xB7 2.42 GB on GPU"
   },
+  "phonon-2": {
+    label: "Phonon-2 (Parakeet TDT 0.6B v3, five-value quantization, English)",
+    short: "Phonon-2",
+    model: "FermionResearch/Phonon-2",
+    worker: "phonon2",
+    size: "164 MB"
+  },
+  // Fine-tunes and other languages (Transformers.js). `language`: the Whisper language token, where the model's
+  // generation_config.json does not name it, as a Whisper language code.
+  "whisper-tiny": {
+    label: "Whisper tiny (multilingual)",
+    short: "Whisper tiny (multi)",
+    model: "onnx-community/whisper-tiny",
+    size: "41 MB on CPU \xB7 151 MB on GPU"
+  },
+  "whisper-base": {
+    label: "Whisper base (multilingual)",
+    short: "Whisper base (multi)",
+    model: "onnx-community/whisper-base",
+    size: "77 MB on CPU \xB7 291 MB on GPU"
+  },
+  "whisper-large-v1": {
+    label: "Whisper large (v1, GPU only)",
+    short: "Whisper large v1",
+    model: "Xenova/whisper-large",
+    // Only fp32 and q8 exist; the q8 encoder fails on WASM (as Xenova/whisper-medium.en does).
+    dtype: { webgpu: "fp32", wasm: "q8" },
+    size: "6.18 GB"
+  },
+  "unispeech-sat-base-100h": {
+    label: "UniSpeech-SAT base 100h LibriSpeech (English, no punctuation)",
+    short: "UniSpeech-SAT",
+    model: "Xenova/unispeech-sat-base-100h-libri-ft",
+    size: "95 MB on CPU \xB7 378 MB on GPU"
+  },
+  "mms-1b-all": {
+    label: "MMS 1B all (English adapter, no punctuation)",
+    short: "MMS 1B",
+    model: "onnx-community/mms-1b-all-ONNX",
+    size: "970 MB on CPU \xB7 3.86 GB on GPU"
+  },
+  "moonshine-tiny-ar": {
+    label: "Moonshine tiny Arabic",
+    short: "Moonshine tiny ar",
+    model: "onnx-community/moonshine-tiny-ar-ONNX",
+    worker: "stt4",
+    size: "28 MB on CPU \xB7 109 MB on GPU"
+  },
+  "moonshine-tiny-fr": {
+    label: "Moonshine tiny French",
+    short: "Moonshine tiny fr",
+    model: "onnx-community/moonshine-tiny-fr-ONNX",
+    size: "28 MB on CPU \xB7 109 MB on GPU"
+  },
+  "moonshine-tiny-ko": {
+    label: "Moonshine tiny Korean",
+    short: "Moonshine tiny ko",
+    model: "onnx-community/moonshine-tiny-ko-ONNX",
+    worker: "stt4",
+    size: "28 MB on CPU \xB7 109 MB on GPU"
+  },
+  "moonshine-base-ja": {
+    label: "Moonshine base Japanese",
+    short: "Moonshine base ja",
+    model: "onnx-community/moonshine-base-ja-ONNX",
+    worker: "stt4",
+    size: "63 MB on CPU \xB7 247 MB on GPU"
+  },
+  "moonshine-base-ko": {
+    label: "Moonshine base Korean",
+    short: "Moonshine base ko",
+    model: "onnx-community/moonshine-base-ko-ONNX",
+    worker: "stt4",
+    size: "63 MB on CPU \xB7 247 MB on GPU"
+  },
+  "moonshine-base-zh": {
+    label: "Moonshine base Mandarin Chinese",
+    short: "Moonshine base zh",
+    model: "onnx-community/moonshine-base-zh-ONNX",
+    worker: "stt4",
+    size: "63 MB on CPU \xB7 247 MB on GPU"
+  },
+  "nb-whisper-base": {
+    label: "NB-Whisper base (Norwegian)",
+    short: "NB-Whisper base",
+    model: "onnx-community/nb-whisper-base-ONNX",
+    dtype: { webgpu: "fp32", wasm: "q4" },
+    size: "142 MB on CPU \xB7 291 MB on GPU"
+  },
+  "nb-whisper-small": {
+    label: "NB-Whisper small (Norwegian)",
+    short: "NB-Whisper small",
+    model: "onnx-community/nb-whisper-small-ONNX",
+    dtype: { webgpu: { encoder_model: "fp32", decoder_model_merged: "q4" }, wasm: "q4" },
+    size: "299 MB on CPU \xB7 586 MB on GPU"
+  },
+  "whisper-small-cv11-german": {
+    label: "Whisper small CV11 German",
+    short: "Whisper small de",
+    model: "onnx-community/whisper-small-cv11-german-ONNX",
+    dtype: { webgpu: { encoder_model: "fp32", decoder_model_merged: "q4" }, wasm: "q4" },
+    language: "de",
+    size: "324 MB on CPU \xB7 610 MB on GPU"
+  },
+  "whisper-tiny-fa": {
+    label: "Whisper tiny Persian",
+    short: "Whisper tiny fa",
+    model: "onnx-community/whisper-tiny-fa-ONNX",
+    dtype: { webgpu: "fp32", wasm: "q4" },
+    size: "108 MB on CPU \xB7 231 MB on GPU"
+  },
+  "whisper-small-fa": {
+    label: "Whisper small Persian",
+    short: "Whisper small fa",
+    model: "onnx-community/whisper-small-fa-ONNX",
+    dtype: { webgpu: { encoder_model: "fp32", decoder_model_merged: "q4" }, wasm: "q4" },
+    size: "324 MB on CPU \xB7 610 MB on GPU"
+  },
+  "whisper-large-fa-v1": {
+    label: "Whisper large Persian v1",
+    short: "Whisper large fa",
+    model: "onnx-community/whisper-large-fa-v1-ONNX",
+    dtype: { webgpu: q4, wasm: q4 },
+    size: "800 MB"
+  },
+  "whisper-tiny-sundanese": {
+    label: "Whisper tiny Sundanese",
+    short: "Whisper tiny su",
+    model: "onnx-community/whisper-tiny-sundanese-ONNX",
+    dtype: { webgpu: "fp32", wasm: "q4" },
+    size: "108 MB on CPU \xB7 231 MB on GPU"
+  },
+  "whisper-kannada-base": {
+    label: "Whisper base Kannada",
+    short: "Whisper base kn",
+    model: "onnx-community/whisper-kannada-base-ONNX",
+    dtype: { webgpu: "fp32", wasm: "q4" },
+    language: "kn",
+    size: "159 MB on CPU \xB7 397 MB on GPU"
+  },
+  "whisper-large-v3-turbo-russian": {
+    label: "Whisper large-v3-turbo Russian",
+    short: "Whisper turbo ru",
+    model: "onnx-community/whisper-large-v3-turbo-russian-ONNX",
+    dtype: { webgpu: q4, wasm: q4 },
+    language: "ru",
+    size: "800 MB"
+  },
+  "whisper-hindi2hinglish-apex": {
+    label: "Whisper Hindi2Hinglish Apex (Hindi to Hinglish)",
+    short: "Hindi2Hinglish",
+    model: "onnx-community/Whisper-Hindi2Hinglish-Apex-ONNX",
+    dtype: { webgpu: q4, wasm: q4 },
+    language: "hi",
+    size: "800 MB"
+  },
+  "wav2vec2-large-xlsr-53-russian": {
+    label: "wav2vec 2.0 large XLSR-53 Russian (no punctuation)",
+    short: "wav2vec2 ru",
+    model: "onnx-community/wav2vec2-large-xlsr-53-russian-ONNX",
+    size: "317 MB on CPU \xB7 1.26 GB on GPU"
+  },
+  "wav2vec2-base-10k-voxpopuli-pl": {
+    label: "wav2vec 2.0 base 10k VoxPopuli Polish (no punctuation)",
+    short: "wav2vec2 pl",
+    model: "onnx-community/wav2vec2-base-10k-voxpopuli-ft-pl-ONNX",
+    size: "95 MB on CPU \xB7 378 MB on GPU"
+  },
+  "granite-speech-5.0-2b": {
+    label: "Granite Speech 5.0 2B (GPU only)",
+    short: "Granite 5.0",
+    model: "ibm-granite/granite-speech-5.0-2b-ONNX",
+    worker: "stt4",
+    dtype: { webgpu: { audio_encoder: "q4", embed_tokens: "q4f16", decoder_model_merged: "q4f16" }, wasm: { audio_encoder: "q4", embed_tokens: "q4f16", decoder_model_merged: "q4f16" } },
+    size: "1.73 GB"
+  },
+  "vibevoice-asr-bitnet": {
+    label: "VibeVoice-ASR 7B, BitNet port (GPU only)",
+    short: "VibeVoice-ASR",
+    model: "multimodalart/VibeVoice-ASR-BitNet-ONNX",
+    worker: "stt4",
+    dtype: {
+      webgpu: { audio_encoder: "q4f16", embed_tokens: "q4f16", decoder_model_merged: "q4f16" },
+      // On WASM it loads, but a turn runs out of WASM memory (std::bad_alloc).
+      wasm: { audio_encoder: "q4", embed_tokens: "q4", decoder_model_merged: "q4" }
+    },
+    size: "1.90 GB"
+  },
   // asrjs (@asrjs/speech-recognition): `model` is the asrjs model id; `dtype` gives the encoder and decoder files.
   "parakeet-realtime-eou-120m": {
     label: "Parakeet Realtime EOU 120M v1 (English, end-of-utterance)",
     short: "Parakeet EOU",
     model: "parakeet-realtime-eou-120m-v1",
     worker: "asrjs",
-    dtype: { webgpu: { encoder: "fp16", decoder: "int8" }, wasm: { encoder: "int8", decoder: "int8" } },
-    size: "136 MB on CPU \xB7 235 MB on GPU"
+    // The int8 encoder repeats words ("can you can you"); fp16 does not.
+    dtype: { webgpu: { encoder: "fp16", decoder: "int8" }, wasm: { encoder: "fp16", decoder: "int8" } },
+    size: "235 MB"
   },
   "canary-180m-flash": {
     label: "Canary 180M Flash (English, German, French, Spanish)",
@@ -474,11 +663,12 @@ var STT = {
     size: "2.27 GB"
   },
   "nemotron-3.5-asr-streaming": {
-    label: "Nemotron 3.5 ASR Streaming 0.6B (48 languages, GPU only)",
+    label: "Nemotron 3.5 ASR Streaming 0.6B INT4 (48 languages)",
     short: "Nemotron 3.5",
-    model: "nemotron-3.5-asr-streaming-0.6b",
+    // The onnx-community INT4 build: asrjs's own repo has no tokenizer.json.
+    model: "nemotron-3.5-asr-streaming-0.6b@onnx-community/nemotron-3.5-asr-streaming-0.6b-onnx-int4",
     worker: "asrjs",
-    size: "1.28 GB"
+    size: "790 MB"
   },
   "granite-4.0-1b-speech": {
     label: "Granite Speech 4.0 1B (GPU only)",
@@ -1978,6 +2168,30 @@ function createSettingsSheet(pocket, prefs) {
   const preview = createSamplePlayer();
   const icon = (name) => html`<svg aria-hidden="true" viewBox="0 0 24 24"><path d=${ICONS[name]} /></svg>`;
   const heading = (label) => html`<h3 class="vcp-label">${label}</h3>`;
+  const STT_GROUPS = [
+    "Built in",
+    "Parakeet and Canary",
+    "Moonshine",
+    "Whisper",
+    "Large models, GPU",
+    "No punctuation",
+    "Other languages"
+  ];
+  const ONE_LANGUAGE = /\b(Arabic|French|Korean|Japanese|Mandarin|Chinese|Norwegian|German|Persian|Sundanese|Kannada|Russian|Hindi|Polish)\b/;
+  function sttGroup(id, stt) {
+    if (stt.dictation) return "Built in";
+    if (/^(Parakeet|Phonon-2|Canary|Nemotron)/.test(stt.label)) return "Parakeet and Canary";
+    if (ONE_LANGUAGE.test(stt.label) || stt.language) return "Other languages";
+    if (/no punctuation/.test(stt.label)) return "No punctuation";
+    if (/^Moonshine/.test(stt.label)) return "Moonshine";
+    if (/Whisper/.test(stt.label)) return "Whisper";
+    return "Large models, GPU";
+  }
+  function ttsGroup(id, tts) {
+    if (tts.system) return "Built in";
+    if (/GB/.test(tts.size) || /WebGPU only/.test(tts.label)) return "Large models, best on a GPU";
+    return "Small and fast";
+  }
   const section = (label, ...content) => html`<section class="vcp-section">${heading(label)}${content}</section>`;
   const hint = (text) => html`<div class="vcp-hint">${text}</div>`;
   const badge = (label, tone = "") => html`<span class=${`vcp-badge ${tone}`}>${label}</span>`;
@@ -2003,11 +2217,22 @@ function createSettingsSheet(pocket, prefs) {
         <span class="vcp-switch-target">
             <${Switch} on=${on} label=${label} onChange=${onChange} disabled=${disabled} />
         </span>`;
+  const option = ([id, name]) => html`<option key=${id} value=${id}>${name}</option>`;
+  const options = (choices) => {
+    if (!choices.some((choice) => choice[2])) return choices.map(option);
+    const groups = /* @__PURE__ */ new Map();
+    for (const choice of choices) {
+      const group = choice[2] ?? "";
+      if (!groups.has(group)) groups.set(group, []);
+      groups.get(group).push(choice);
+    }
+    return [...groups].map(([group, list]) => group ? html`<optgroup key=${group} label=${group}>${list.map(option)}</optgroup>` : list.map(option));
+  };
   const pick = (label, value, choices, change, disabled = false) => html`
         <select class="vcp-pick" aria-label=${label} value=${value} disabled=${disabled}
             title=${choices.find(([id]) => String(id) === String(value))?.[1]}
             onChange=${(event) => change?.(event.currentTarget.value)}>
-            ${choices.map(([id, name]) => html`<option key=${id} value=${id}>${name}</option>`)}
+            ${options(choices)}
         </select>`;
   const range = (label, value, [min, max, step], change, show, disabled = false) => html`
         <div class="vcp-range">
@@ -2193,8 +2418,13 @@ function createSettingsSheet(pocket, prefs) {
       system: [["", "The default voice"], ...sysVoices]
     }[s.ttsEngine] ?? TTS_ENGINES[s.ttsEngine].voices;
     const voice = select(VOICE_KEY[s.ttsEngine], "Voice", voiceChoices);
-    const engine = select("ttsEngine", "Voice engine", Object.entries(TTS).map(([id, t]) => [id, `${t.label} \xB7 ${t.size}`]));
-    const sttChoices = Object.entries(STT).filter(([id, stt]) => !stt.dictation || dictationAvailable() || s.sttModel === id).map(([id, stt]) => [id, `${stt.label} \xB7 ${stt.size}`]);
+    const TTS_GROUPS = ["Built in", "Small and fast", "Large models, best on a GPU"];
+    const engine = select(
+      "ttsEngine",
+      "Voice engine",
+      Object.entries(TTS).map(([id, t]) => [id, `${t.label} \xB7 ${t.size}`, ttsGroup(id, t)]).sort((a, b) => TTS_GROUPS.indexOf(a[2]) - TTS_GROUPS.indexOf(b[2]))
+    );
+    const sttChoices = Object.entries(STT).filter(([id, stt]) => !stt.dictation || dictationAvailable() || s.sttModel === id).map(([id, stt]) => [id, `${stt.label} \xB7 ${stt.size}`, sttGroup(id, stt)]).sort((a, b) => STT_GROUPS.indexOf(a[2]) - STT_GROUPS.indexOf(b[2]));
     const sttPick = select("sttModel", "Speech to text", sttChoices);
     const onPage = (part) => part === "stt" ? !STT[s.sttModel].dictation : !TTS[s.ttsEngine].system;
     const model = pick(

@@ -1,15 +1,19 @@
 // PROTOTYPE. Speech-to-text models that need Transformers.js 4 (see build.mjs): Cohere Transcribe, Granite Speech,
-// and Voxtral. Same messages as stt-worker.js. Only the newest request runs.
+// Voxtral, and the VibeVoice-ASR BitNet port. Same messages as stt-worker.js. Only the newest request runs.
 import {
     AutoConfig,
     AutoProcessor,
+    AutoTokenizer,
     GraniteSpeechForConditionalGeneration,
+    Tensor,
+    UltravoxModel,
     VoxtralForConditionalGeneration,
     VoxtralRealtimeForConditionalGeneration,
     env,
     pipeline,
 } from "@huggingface/transformers";
 import { markModelUsed, transformersProgress, useTransformersCache } from "./model-store.js";
+import { STT } from "./prefs.js";
 
 const wasmBase = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.0-dev.20260914-8d85527a0/dist/ort-wasm-simd-threaded.asyncify";
 env.backends.onnx.wasm.wasmPaths = { mjs: wasmBase + ".mjs", wasm: wasmBase + ".wasm" };
@@ -24,6 +28,38 @@ let running = false;
 // Decode only the new tokens, not the prompt.
 const decode = (processor, ids, promptIds) =>
     processor.batch_decode(ids.slice(null, [promptIds.dims.at(-1), null]), { skip_special_tokens: true })[0].trim();
+
+/** A 16 kHz turn as VibeVoice wants it: 24 kHz (linear), RMS at -25 dBFS, padded to whole 3200-sample frames. */
+function vibeVoiceAudio(turn) {
+    const length = Math.floor((turn.length * 3) / 2);
+    const out = new Float32Array(Math.ceil(length / 3200) * 3200);
+    let sum = 0;
+    for (let i = 0; i < length; i++) {
+        const x = (i * 2) / 3;
+        const j = Math.floor(x);
+        out[i] = turn[j] * (1 - (x - j)) + (turn[j + 1] ?? 0) * (x - j);
+        sum += out[i] * out[i];
+    }
+    const rms = Math.sqrt(sum / Math.max(length, 1));
+    if (rms >= 1e-6) {
+        const scale = 10 ** (-25 / 20) / (rms + 1e-6);
+        for (let i = 0; i < length; i++) out[i] *= scale;
+    }
+    return out;
+}
+
+/** VibeVoice writes "assistant" and then a JSON list of segments with "Content"; join the contents. */
+function vibeVoiceText(reply) {
+    const body = reply.replace(/^\s*assistant\s*/, "").trim();
+    try {
+        const segments = JSON.parse(body);
+        if (Array.isArray(segments)) return segments.map((s) => s.Content ?? s.content ?? s.text ?? "").join(" ").trim();
+    } catch {
+        // Not JSON (for example cut by the token limit): take the "Content" values that are complete.
+    }
+    const parts = [...body.matchAll(/"Content"\s*:\s*"((?:[^"\\]|\\.)*)"/g)].map((m) => JSON.parse(`"${m[1]}"`));
+    return parts.length ? parts.join(" ").trim() : body;
+}
 
 // One loader for each kind of model, by `model_type` in the model's config.json.
 const loaders = {
@@ -78,10 +114,40 @@ const loaders = {
             return decode(processor, ids, first.input_ids);
         };
     },
+    // VibeVoice-ASR (7B, BitNet port) in the Ultravox layout. The prompt and the audio handling follow the port's own
+    // worker (huggingface.co/spaces/multimodalart/vibevoice-asr-bitnet-web): 24 kHz audio, RMS-normalized, padded to
+    // whole 3200-sample frames, one speech token for each frame. It writes a JSON list of segments.
+    async vibevoice(model, options) {
+        const tokenizer = await AutoTokenizer.from_pretrained(model, options);
+        const llm = await UltravoxModel.from_pretrained(model, options);
+        const [IM_START, IM_END, SPEECH_START, SPEECH_END, SPEECH_PAD] = [151644n, 151645n, 151646n, 151647n, 151648n];
+        const text = (t) => tokenizer.encode(t, { add_special_tokens: false }).map(BigInt);
+        const system = "You are a helpful assistant that transcribes audio input into text output in JSON format.";
+        return async (turn, maxTokens) => {
+            const audio = vibeVoiceAudio(turn);
+            const frames = audio.length / 3200;
+            const seconds = (turn.length / 16000).toFixed(2);
+            const ids = BigInt64Array.from([
+                IM_START, ...text(`system\n${system}`), IM_END, ...text("\n"),
+                IM_START, ...text("user\n"), SPEECH_START, ...Array(frames).fill(SPEECH_PAD), SPEECH_END,
+                ...text(`\nThis is a ${seconds} seconds audio, please transcribe it.`), IM_END, ...text("\n"),
+            ]);
+            const input_ids = new Tensor("int64", ids, [1, ids.length]);
+            const attention_mask = new Tensor("int64", ids.slice().fill(1n), [1, ids.length]);
+            const out = await llm.generate({
+                input_ids, attention_mask, audio_values: new Tensor("float32", audio, [1, audio.length]),
+                max_new_tokens: maxTokens * 2, do_sample: false,
+            });
+            const reply = tokenizer.decode(out.slice(null, [ids.length, null]).tolist()[0], { skip_special_tokens: true });
+            return vibeVoiceText(reply);
+        };
+    },
     // Cohere Transcribe, Parakeet CTC, and the other models of the speech-recognition pipeline.
     async pipeline(model, options) {
         const asr = await pipeline("automatic-speech-recognition", model, options);
-        return async (audio, maxTokens) => (await asr(audio, { max_new_tokens: maxTokens })).text.trim();
+        // A Whisper fine-tune can name its language in its STT entry (see prefs.js).
+        const language = Object.values(STT).find((entry) => entry.model === model)?.language;
+        return async (audio, maxTokens) => (await asr(audio, { max_new_tokens: maxTokens, ...(language && { language }) })).text.trim();
     },
 };
 
@@ -93,7 +159,9 @@ async function load({ model, device, dtype: dtypes }) {
     const dtype = dtypes?.[device] ?? (device === "webgpu" ? "fp32" : "q8");
     const progress_callback = await transformersProgress((p) => postMessage({ ...p, type: "progress" }));
     const { model_type } = await AutoConfig.from_pretrained(model, { progress_callback });
-    transcribe = await (loaders[model_type] ?? loaders.pipeline)(model, { device, dtype, progress_callback });
+    // VibeVoice's config says only "ultravox", so it is picked by name.
+    const kind = /vibevoice/i.test(model) ? "vibevoice" : model_type;
+    transcribe = await (loaders[kind] ?? loaders.pipeline)(model, { device, dtype, progress_callback });
     // Warm up, so the first real turn does not pay for shader or kernel setup. A few tokens are enough.
     await transcribe(new Float32Array(16000), 4);
     postMessage({ type: "ready", ms: Math.round(now() - t0), model, device, dtype: typeof dtype === "string" ? dtype : Object.values(dtype).join("/") });

@@ -31,6 +31,26 @@ export function createSettingsSheet(pocket, prefs) {
     const preview = createSamplePlayer();
     const icon = (name) => html`<svg aria-hidden="true" viewBox="0 0 24 24"><path d=${ICONS[name]} /></svg>`;
     const heading = (label) => html`<h3 class="vcp-label">${label}</h3>`;
+
+    // Groups for the long model lists, in the order they show. A model trained for one language other than English
+    // goes under "Other languages", whatever its family.
+    const STT_GROUPS = ["Built in", "Parakeet and Canary", "Moonshine", "Whisper", "Large models, GPU",
+        "No punctuation", "Other languages"];
+    const ONE_LANGUAGE = /\b(Arabic|French|Korean|Japanese|Mandarin|Chinese|Norwegian|German|Persian|Sundanese|Kannada|Russian|Hindi|Polish)\b/;
+    function sttGroup(id, stt) {
+        if (stt.dictation) return "Built in";
+        if (/^(Parakeet|Phonon-2|Canary|Nemotron)/.test(stt.label)) return "Parakeet and Canary";
+        if (ONE_LANGUAGE.test(stt.label) || stt.language) return "Other languages";
+        if (/no punctuation/.test(stt.label)) return "No punctuation";
+        if (/^Moonshine/.test(stt.label)) return "Moonshine";
+        if (/Whisper/.test(stt.label)) return "Whisper";
+        return "Large models, GPU";
+    }
+    function ttsGroup(id, tts) {
+        if (tts.system) return "Built in";
+        if (/GB/.test(tts.size) || /WebGPU only/.test(tts.label)) return "Large models, best on a GPU";
+        return "Small and fast";
+    }
     /** A titled group. On a wide sheet, groups sit in two columns; anything else spans both. */
     const section = (label, ...content) => html`<section class="vcp-section">${heading(label)}${content}</section>`;
     const hint = (text) => html`<div class="vcp-hint">${text}</div>`;
@@ -57,11 +77,25 @@ export function createSettingsSheet(pocket, prefs) {
         <span class="vcp-switch-target">
             <${Switch} on=${on} label=${label} onChange=${onChange} disabled=${disabled} />
         </span>`;
+    // A choice is [id, name] or [id, name, group]; choices with a group show under it, in the order the groups come.
+    const option = ([id, name]) => html`<option key=${id} value=${id}>${name}</option>`;
+    const options = (choices) => {
+        if (!choices.some((choice) => choice[2])) return choices.map(option);
+        const groups = new Map();
+        for (const choice of choices) {
+            const group = choice[2] ?? "";
+            if (!groups.has(group)) groups.set(group, []);
+            groups.get(group).push(choice);
+        }
+        return [...groups].map(([group, list]) => group
+            ? html`<optgroup key=${group} label=${group}>${list.map(option)}</optgroup>`
+            : list.map(option));
+    };
     const pick = (label, value, choices, change, disabled = false) => html`
         <select class="vcp-pick" aria-label=${label} value=${value} disabled=${disabled}
             title=${choices.find(([id]) => String(id) === String(value))?.[1]}
             onChange=${(event) => change?.(event.currentTarget.value)}>
-            ${choices.map(([id, name]) => html`<option key=${id} value=${id}>${name}</option>`)}
+            ${options(choices)}
         </select>`;
     const range = (label, value, [min, max, step], change, show, disabled = false) => html`
         <div class="vcp-range">
@@ -246,10 +280,14 @@ export function createSettingsSheet(pocket, prefs) {
             system: [["", "The default voice"], ...sysVoices],
         }[s.ttsEngine] ?? TTS_ENGINES[s.ttsEngine].voices;
         const voice = select(VOICE_KEY[s.ttsEngine], "Voice", voiceChoices);
-        const engine = select("ttsEngine", "Voice engine", Object.entries(TTS).map(([id, t]) => [id, `${t.label} · ${t.size}`]));
+        const TTS_GROUPS = ["Built in", "Small and fast", "Large models, best on a GPU"];
+        const engine = select("ttsEngine", "Voice engine",
+            Object.entries(TTS).map(([id, t]) => [id, `${t.label} · ${t.size}`, ttsGroup(id, t)])
+                .sort((a, b) => TTS_GROUPS.indexOf(a[2]) - TTS_GROUPS.indexOf(b[2])));
         const sttChoices = Object.entries(STT)
             .filter(([id, stt]) => !stt.dictation || dictationAvailable() || s.sttModel === id)
-            .map(([id, stt]) => [id, `${stt.label} · ${stt.size}`]);
+            .map(([id, stt]) => [id, `${stt.label} · ${stt.size}`, sttGroup(id, stt)])
+            .sort((a, b) => STT_GROUPS.indexOf(a[2]) - STT_GROUPS.indexOf(b[2]));
         const sttPick = select("sttModel", "Speech to text", sttChoices);
         const onPage = (part) => part === "stt" ? !STT[s.sttModel].dictation : !TTS[s.ttsEngine].system;
         const model = pick("Talker model", talker, (talkers.length ? talkers : [talker]).map((id) => [id, talkerLabel(id)]),

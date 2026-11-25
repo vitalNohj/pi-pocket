@@ -45147,13 +45147,13 @@ async function loadBuiltInSpeechModel(options) {
       model: loadedModel,
       session: guardedSession,
       supportsStreaming: typeof loadedModel.createStreamingTranscriber === "function",
-      async transcribe(input, transcribeOptions) {
+      async transcribe(input, transcribeOptions2) {
         const releaseOperation = operationLease.enter();
         if (!releaseOperation) {
           throw new Error("Speech model handle is disposed.");
         }
         try {
-          const resolvedOptions = withResolvedTranscriptDetail(transcribeOptions);
+          const resolvedOptions = withResolvedTranscriptDetail(transcribeOptions2);
           if (resolvedOptions?.responseFlavor === "native") {
             return await guardedSession.transcribe(input, resolvedOptions);
           }
@@ -45483,10 +45483,12 @@ async function markModelUsed(id2, firstSeen = false) {
 var networkFetch = globalThis.fetch.bind(globalThis);
 
 // src/asrjs-worker.js
+var fetchNetwork = globalThis.fetch.bind(globalThis);
 var now = () => performance.timeOrigin + performance.now();
 var modelId;
 var handle = null;
 var pending = null;
+var transcribeOptions = {};
 var running = false;
 async function hasWebGpu() {
   try {
@@ -45501,8 +45503,9 @@ async function load({ model, device, dtype: dtypes }) {
   modelId = model;
   if (device === "webgpu" && !await hasWebGpu()) device = "wasm";
   const quant = dtypes?.[device] ?? {};
+  const [asrjsId, repo] = model.split("@");
   const request = buildSpeechModelLoadOptions({
-    modelId: model,
+    modelId: asrjsId,
     backend: device === "webgpu" ? "webgpu-hybrid" : "wasm",
     encoderBackend: device === "webgpu" ? "webgpu" : "wasm",
     ...quant.encoder && { encoderQuant: quant.encoder },
@@ -45510,6 +45513,12 @@ async function load({ model, device, dtype: dtypes }) {
     cpuThreads: 1
   });
   const source = request.options?.source ?? {};
+  if (repo) Object.assign(source, { repoId: repo, revision: "main" });
+  if (asrjsId.startsWith("nemotron") && source.repoId) {
+    const asked = `https://huggingface.co/${source.repoId}/resolve/${source.revision ?? "main"}/tokenizer.json`;
+    globalThis.fetch = (url, init) => fetchNetwork(String(url) === asked ? asked.replace(/tokenizer\.json$/, "vocab.txt") : url, init);
+  }
+  if (device === "wasm" && source.kind) Object.assign(source, { encoderBackend: "wasm", decoderBackend: "wasm" });
   handle = await loadSpeechModel({
     ...request,
     // The page shows one "Loading models" figure: send what Transformers.js sends.
@@ -45517,9 +45526,15 @@ async function load({ model, device, dtype: dtypes }) {
       if (file && total) postMessage({ type: "progress", status: "progress", file, loaded, total });
     }
   });
-  await handle.transcribeMonoPcm(new Float32Array(16e3), 16e3);
+  transcribeOptions = asrjsId.startsWith("nemotron") ? { promptId: 0 } : {};
+  await handle.transcribeMonoPcm(new Float32Array(16e3), 16e3, transcribeOptions);
   const dtype = `${source.encoderQuant ?? "default"}/${source.decoderQuant ?? "default"}`;
   postMessage({ type: "ready", ms: Math.round(now() - t0), model, device, dtype });
+}
+function withTail(audio) {
+  const padded = new Float32Array(audio.length + 8e3);
+  padded.set(audio);
+  return padded;
 }
 async function next() {
   if (running || !pending) return;
@@ -45529,7 +45544,7 @@ async function next() {
   const t0 = now();
   try {
     void markModelUsed(modelId);
-    const out = await handle.transcribeMonoPcm(audio, 16e3);
+    const out = await handle.transcribeMonoPcm(withTail(audio), 16e3, transcribeOptions);
     postMessage({ type: "text", id: id2, text: (out.text ?? "").trim(), ms: Math.round(now() - t0), at: now() });
   } catch (error) {
     postMessage({ type: "error", id: id2, message: String(error?.stack ?? error) });

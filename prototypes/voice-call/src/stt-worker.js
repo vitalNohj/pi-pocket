@@ -2,6 +2,7 @@
 // wav2vec2, HuBERT, and Parakeet CTC. Only the newest request runs.
 import { pipeline, env } from "@huggingface/transformers";
 import { markModelUsed, transformersProgress, useTransformersCache } from "./model-store.js";
+import { STT } from "./prefs.js";
 
 env.backends.onnx.wasm.wasmPaths = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/";
 let modelId;
@@ -21,24 +22,30 @@ function wholeFrames(audio) {
     return padded;
 }
 
-// The Lite-Whisper repos ship a short generation_config.json, without the language, task, and no-timestamps tokens.
-// Without them the prompt is only <|startoftranscript|>, and the model writes dots. Take the tokens from the tokenizer.
-function completeWhisperPrompt(asr) {
+// Some Whisper repos (Lite-Whisper, some fine-tunes) ship a short generation_config.json, without the language, task,
+// and no-timestamps tokens. Without them the prompt is only <|startoftranscript|>: Lite-Whisper writes dots, and the
+// pipeline refuses a language. Take the tokens from the tokenizer.
+function completeWhisperPrompt(asr, code) {
     const gen = asr.model.generation_config;
-    if (asr.model.config.model_type !== "lite-whisper" || !gen || gen.lang_to_id) return;
-    const [en, transcribe, translate, noTimestamps] = asr.tokenizer.model.convert_tokens_to_ids(
-        ["<|en|>", "<|transcribe|>", "<|translate|>", "<|notimestamps|>"],
+    if (!/whisper/.test(asr.model.config.model_type) || !gen || gen.lang_to_id) return;
+    const [lang, transcribe, translate, noTimestamps] = asr.tokenizer.model.convert_tokens_to_ids(
+        [`<|${code}|>`, "<|transcribe|>", "<|translate|>", "<|notimestamps|>"],
     );
     Object.assign(gen, {
         is_multilingual: true,
-        lang_to_id: { "<|en|>": en },
+        lang_to_id: { [`<|${code}|>`]: lang },
         task_to_id: { transcribe, translate },
         no_timestamps_token_id: noTimestamps,
     });
 }
 
+// The language of a Whisper fine-tune whose generation_config.json does not name it: `language` in its STT entry, a
+// Whisper language code ("de"). Without it, Transformers.js 3 takes English.
+let language;
+
 async function load({ model, device, dtype: dtypes }) {
     const t0 = now();
+    language = Object.values(STT).find((entry) => entry.model === model)?.language;
     await markModelUsed(model);
     modelId = model;
     useTransformersCache(env, model);
@@ -49,9 +56,9 @@ async function load({ model, device, dtype: dtypes }) {
         dtype,
         progress_callback: await transformersProgress((p) => postMessage({ ...p, type: "progress" })),
     });
-    completeWhisperPrompt(asr);
+    completeWhisperPrompt(asr, language ?? "en");
     // Warm up, so the first real turn does not pay for shader or kernel setup.
-    await asr(new Float32Array(16000));
+    await asr(new Float32Array(16000), language ? { language } : {});
     postMessage({ type: "ready", ms: Math.round(now() - t0), model, device, dtype: typeof dtype === "string" ? dtype : Object.values(dtype).join("/") });
 }
 
@@ -63,7 +70,7 @@ async function next() {
     const t0 = now();
     try {
         void markModelUsed(modelId);
-        const out = await asr(wholeFrames(audio), { max_new_tokens: 128 });
+        const out = await asr(wholeFrames(audio), { max_new_tokens: 128, ...(language && { language }) });
         postMessage({ type: "text", id, text: out.text.trim(), ms: Math.round(now() - t0), at: now() });
     } catch (error) {
         postMessage({ type: "error", id, message: String(error?.stack ?? error) });
