@@ -46,7 +46,7 @@ var require_promises = __commonJS({
   }
 });
 
-// node_modules/onnxruntime-common/dist/esm/index.js
+// node_modules/@huggingface/transformers/node_modules/onnxruntime-common/dist/esm/index.js
 var esm_exports = {};
 __export(esm_exports, {
   InferenceSession: () => InferenceSession2,
@@ -58,7 +58,7 @@ __export(esm_exports, {
   registerBackend: () => registerBackend
 });
 
-// node_modules/onnxruntime-common/dist/esm/backend-impl.js
+// node_modules/@huggingface/transformers/node_modules/onnxruntime-common/dist/esm/backend-impl.js
 var backends = /* @__PURE__ */ new Map();
 var backendsSortedByPriority = [];
 var registerBackend = (name, backend, priority) => {
@@ -161,10 +161,10 @@ var resolveBackendAndExecutionProviders = async (options) => {
   ];
 };
 
-// node_modules/onnxruntime-common/dist/esm/version.js
+// node_modules/@huggingface/transformers/node_modules/onnxruntime-common/dist/esm/version.js
 var version = "1.21.0";
 
-// node_modules/onnxruntime-common/dist/esm/env-impl.js
+// node_modules/@huggingface/transformers/node_modules/onnxruntime-common/dist/esm/env-impl.js
 var logLevelValue = "warning";
 var env = {
   wasm: {},
@@ -186,10 +186,10 @@ var env = {
 };
 Object.defineProperty(env, "logLevel", { enumerable: true });
 
-// node_modules/onnxruntime-common/dist/esm/env.js
+// node_modules/@huggingface/transformers/node_modules/onnxruntime-common/dist/esm/env.js
 var env2 = env;
 
-// node_modules/onnxruntime-common/dist/esm/tensor-conversion-impl.js
+// node_modules/@huggingface/transformers/node_modules/onnxruntime-common/dist/esm/tensor-conversion-impl.js
 var tensorToDataURL = (tensor, options) => {
   const canvas = typeof document !== "undefined" ? document.createElement("canvas") : new OffscreenCanvas(1, 1);
   canvas.width = tensor.dims[3];
@@ -348,7 +348,7 @@ var tensorToImageData = (tensor, options) => {
   return image;
 };
 
-// node_modules/onnxruntime-common/dist/esm/tensor-factory-impl.js
+// node_modules/@huggingface/transformers/node_modules/onnxruntime-common/dist/esm/tensor-factory-impl.js
 var bufferToTensor = (buffer, options) => {
   if (buffer === void 0) {
     throw new Error("Image buffer must be defined");
@@ -557,7 +557,7 @@ var tensorFromMLTensor = (mlTensor, options) => {
 };
 var tensorFromPinnedBuffer = (type, buffer, dims) => new Tensor({ location: "cpu-pinned", type, data: buffer, dims: dims ?? [buffer.length] });
 
-// node_modules/onnxruntime-common/dist/esm/tensor-impl-type-mapping.js
+// node_modules/@huggingface/transformers/node_modules/onnxruntime-common/dist/esm/tensor-impl-type-mapping.js
 var NUMERIC_TENSOR_TYPE_TO_TYPEDARRAY_MAP = /* @__PURE__ */ new Map([
   ["float32", Float32Array],
   ["uint8", Uint8Array],
@@ -606,7 +606,7 @@ var checkTypedArray = () => {
   }
 };
 
-// node_modules/onnxruntime-common/dist/esm/tensor-utils-impl.js
+// node_modules/@huggingface/transformers/node_modules/onnxruntime-common/dist/esm/tensor-utils-impl.js
 var calculateSize = (dims) => {
   let size = 1;
   for (let i3 = 0; i3 < dims.length; i3++) {
@@ -658,7 +658,7 @@ var tensorReshape = (tensor, dims) => {
   }
 };
 
-// node_modules/onnxruntime-common/dist/esm/tensor-impl.js
+// node_modules/@huggingface/transformers/node_modules/onnxruntime-common/dist/esm/tensor-impl.js
 var Tensor = class {
   /**
    * implementation.
@@ -925,10 +925,10 @@ var Tensor = class {
   }
 };
 
-// node_modules/onnxruntime-common/dist/esm/tensor.js
+// node_modules/@huggingface/transformers/node_modules/onnxruntime-common/dist/esm/tensor.js
 var Tensor2 = Tensor;
 
-// node_modules/onnxruntime-common/dist/esm/trace.js
+// node_modules/@huggingface/transformers/node_modules/onnxruntime-common/dist/esm/trace.js
 var TRACE = (deviceType, label) => {
   if (typeof env.trace === "undefined" ? !env.wasm.trace : !env.trace) {
     return;
@@ -965,7 +965,7 @@ var TRACE_FUNC_END = (extraMsg) => {
   TRACE_FUNC("END", extraMsg);
 };
 
-// node_modules/onnxruntime-common/dist/esm/inference-session-impl.js
+// node_modules/@huggingface/transformers/node_modules/onnxruntime-common/dist/esm/inference-session-impl.js
 var InferenceSession = class _InferenceSession {
   constructor(handler) {
     this.handler = handler;
@@ -1133,7 +1133,7 @@ var InferenceSession = class _InferenceSession {
   }
 };
 
-// node_modules/onnxruntime-common/dist/esm/inference-session.js
+// node_modules/@huggingface/transformers/node_modules/onnxruntime-common/dist/esm/inference-session.js
 var InferenceSession2 = InferenceSession;
 
 // node_modules/onnxruntime-web/dist/ort.min.mjs
@@ -65258,6 +65258,8 @@ var TTS_REPOS = {
   supertonic: "onnx-community/Supertonic-TTS-2-ONNX",
   "kitten-nano": "KittenML/kitten-tts-nano-0.8",
   "kitten-mini": "KittenML/kitten-tts-mini-0.8",
+  "kitten-micro": "KittenML/kitten-tts-micro-0.8",
+  "supertonic-1": "onnx-community/Supertonic-TTS-ONNX",
   mms: "Xenova/mms-tts-eng",
   speecht5: "Xenova/speecht5_tts"
 };

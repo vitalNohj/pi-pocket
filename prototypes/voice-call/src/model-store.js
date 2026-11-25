@@ -10,6 +10,8 @@ export const TTS_REPOS = {
     supertonic: "onnx-community/Supertonic-TTS-2-ONNX",
     "kitten-nano": "KittenML/kitten-tts-nano-0.8",
     "kitten-mini": "KittenML/kitten-tts-mini-0.8",
+    "kitten-micro": "KittenML/kitten-tts-micro-0.8",
+    "supertonic-1": "onnx-community/Supertonic-TTS-ONNX",
     mms: "Xenova/mms-tts-eng",
     speecht5: "Xenova/speecht5_tts",
 };

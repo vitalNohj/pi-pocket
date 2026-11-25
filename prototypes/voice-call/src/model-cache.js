@@ -13,9 +13,19 @@ const labels = new Map([
     ["silero", "Silero VAD"], ["smart-turn", "Smart Turn"],
 ]);
 const transformersRepos = new Map([
-    ...Object.values(STT).filter((entry) => entry.model && !entry.worker).map(({ model }) => [model, model]),
+    ...Object.values(STT).filter((entry) => entry.model && entry.worker !== "parakeet").map(({ model }) => [model, model]),
     ...Object.entries(TTS_REPOS).filter(([id]) => !id.startsWith("kitten-")).map(([id, repo]) => [repo, id]),
     [SPEECHT5_VOCODER, "speecht5"],
+    // The larger voices: each repo belongs to one engine. Kokoro's fp32 and fp16 builds share the Kokoro repo, so
+    // their files show as Kokoro; Chatterbox Turbo's voice sample comes from the Chatterbox repo, so it shows there.
+    ["open-world-group/Supertonic-3-ONNX", "supertonic-3"],
+    ["onnx-community/chatterbox-ONNX", "chatterbox"],
+    ["ResembleAI/chatterbox-turbo-ONNX", "chatterbox-turbo"],
+    ["spacekaren/chatterbox-turbo-webgpu", "chatterbox-turbo"],
+    ["onnx-community/OuteTTS-0.2-500M", "outetts"],
+    ["onnx-community/WavTokenizer-large-speech-75token_decode", "outetts"],
+    ["onnx-community/orpheus-3b-0.1-ft-ONNX", "orpheus"],
+    ["onnx-community/snac_24khz-ONNX", "orpheus"],
 ]);
 
 function cacheModel(cacheName, url) {
@@ -28,7 +38,7 @@ function cacheModel(cacheName, url) {
     if (cacheName === "kokoro-voices" && repo === TTS_REPOS.kokoro) return "kokoro";
     if (cacheName === "phonon-tts-v1" && ["gradium/phonon-31m-en", "gradium/phonon-voices"].includes(repo)) return "phonon";
     if (cacheName === "kitten-tts") {
-        return ["kitten-nano", "kitten-mini"].find((id) => pathname.startsWith(`/${TTS_REPOS[id].replace("/", "__")}__`));
+        return ["kitten-nano", "kitten-mini", "kitten-micro"].find((id) => pathname.startsWith(`/${TTS_REPOS[id].replace("/", "__")}__`));
     }
 }
 

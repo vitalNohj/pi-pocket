@@ -148,7 +148,7 @@ export function createSamplePlayer({ base = new URL(".", import.meta.url), idleM
             const key = `${engine}:${device}`;
             if (speaker?.key !== key) {
                 dropSpeaker();
-                const from = { key, system: spec.system, streaming: engine === "phonon" };
+                const from = { key, system: spec.system, streaming: Boolean(spec.streams) };
                 if (spec.system) {
                     from.port = createSystemSpeaker((msg) => receive(from, msg));
                 } else {

@@ -2160,10 +2160,10 @@ var Ls = dt;
 }
 Object.defineProperty(v.versions, "web", { value: rr, enumerable: true });
 
-// node_modules/transformers4/node_modules/onnxruntime-common/dist/esm/version.js
+// node_modules/onnxruntime-common/dist/esm/version.js
 var version = "1.30.0";
 
-// node_modules/transformers4/node_modules/onnxruntime-common/dist/esm/env-impl.js
+// node_modules/onnxruntime-common/dist/esm/env-impl.js
 var logLevelValue = "warning";
 var env = {
   wasm: {},
@@ -2185,7 +2185,7 @@ var env = {
 };
 Object.defineProperty(env, "logLevel", { enumerable: true });
 
-// node_modules/transformers4/node_modules/onnxruntime-common/dist/esm/tensor-conversion-impl.js
+// node_modules/onnxruntime-common/dist/esm/tensor-conversion-impl.js
 var tensorToDataURL = (tensor, options) => {
   const canvas = typeof document !== "undefined" ? document.createElement("canvas") : new OffscreenCanvas(1, 1);
   canvas.width = tensor.dims[3];
@@ -2344,7 +2344,7 @@ var tensorToImageData = (tensor, options) => {
   return image;
 };
 
-// node_modules/transformers4/node_modules/onnxruntime-common/dist/esm/tensor-factory-impl.js
+// node_modules/onnxruntime-common/dist/esm/tensor-factory-impl.js
 var bufferToTensor = (buffer, options) => {
   if (buffer === void 0) {
     throw new Error("Image buffer must be defined");
@@ -2553,7 +2553,7 @@ var tensorFromMLTensor = (mlTensor, options) => {
 };
 var tensorFromPinnedBuffer = (type, buffer, dims) => new Tensor({ location: "cpu-pinned", type, data: buffer, dims: dims ?? [buffer.length] });
 
-// node_modules/transformers4/node_modules/onnxruntime-common/dist/esm/tensor-impl-type-mapping.js
+// node_modules/onnxruntime-common/dist/esm/tensor-impl-type-mapping.js
 var NUMERIC_TENSOR_TYPE_TO_TYPEDARRAY_MAP = /* @__PURE__ */ new Map([
   ["float32", Float32Array],
   ["uint8", Uint8Array],
@@ -2602,7 +2602,7 @@ var checkTypedArray = () => {
   }
 };
 
-// node_modules/transformers4/node_modules/onnxruntime-common/dist/esm/tensor-utils-impl.js
+// node_modules/onnxruntime-common/dist/esm/tensor-utils-impl.js
 var calculateSize = (dims) => {
   let size = 1;
   for (let i = 0; i < dims.length; i++) {
@@ -2654,7 +2654,7 @@ var tensorReshape = (tensor, dims) => {
   }
 };
 
-// node_modules/transformers4/node_modules/onnxruntime-common/dist/esm/tensor-impl.js
+// node_modules/onnxruntime-common/dist/esm/tensor-impl.js
 var Tensor = class {
   /**
    * implementation.
@@ -2921,7 +2921,7 @@ var Tensor = class {
   }
 };
 
-// node_modules/transformers4/node_modules/onnxruntime-common/dist/esm/tensor.js
+// node_modules/onnxruntime-common/dist/esm/tensor.js
 var Tensor2 = Tensor;
 
 // node_modules/transformers4/dist/transformers.web.js
@@ -32768,6 +32768,8 @@ var TTS_REPOS = {
   supertonic: "onnx-community/Supertonic-TTS-2-ONNX",
   "kitten-nano": "KittenML/kitten-tts-nano-0.8",
   "kitten-mini": "KittenML/kitten-tts-mini-0.8",
+  "kitten-micro": "KittenML/kitten-tts-micro-0.8",
+  "supertonic-1": "onnx-community/Supertonic-TTS-ONNX",
   mms: "Xenova/mms-tts-eng",
   speecht5: "Xenova/speecht5_tts"
 };
@@ -32942,7 +32944,8 @@ serveTts(id, async ({ device }, report) => {
         if (!file.ok) throw new Error(`Supertonic voice: HTTP ${file.status}`);
         embeddings.set(voice, new Float32Array(await file.arrayBuffer()));
       }
-      return rawSpeech(await tts(`<en>${text}</en>`, { speaker_embeddings: embeddings.get(voice), num_inference_steps: 5, speed }));
+      const input = id === "supertonic" ? `<en>${text}</en>` : text;
+      return rawSpeech(await tts(input, { speaker_embeddings: embeddings.get(voice), num_inference_steps: 5, speed }));
     }
   };
 });

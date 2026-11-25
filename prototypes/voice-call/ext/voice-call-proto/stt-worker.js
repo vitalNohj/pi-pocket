@@ -10,7 +10,7 @@ var __export = (target, all) => {
     __defProp(target, name, { get: all[name], enumerable: true });
 };
 
-// node_modules/onnxruntime-common/dist/esm/index.js
+// node_modules/@huggingface/transformers/node_modules/onnxruntime-common/dist/esm/index.js
 var esm_exports = {};
 __export(esm_exports, {
   InferenceSession: () => InferenceSession2,
@@ -22,7 +22,7 @@ __export(esm_exports, {
   registerBackend: () => registerBackend
 });
 
-// node_modules/onnxruntime-common/dist/esm/backend-impl.js
+// node_modules/@huggingface/transformers/node_modules/onnxruntime-common/dist/esm/backend-impl.js
 var backends = /* @__PURE__ */ new Map();
 var backendsSortedByPriority = [];
 var registerBackend = (name, backend, priority) => {
@@ -125,10 +125,10 @@ var resolveBackendAndExecutionProviders = async (options) => {
   ];
 };
 
-// node_modules/onnxruntime-common/dist/esm/version.js
+// node_modules/@huggingface/transformers/node_modules/onnxruntime-common/dist/esm/version.js
 var version = "1.21.0";
 
-// node_modules/onnxruntime-common/dist/esm/env-impl.js
+// node_modules/@huggingface/transformers/node_modules/onnxruntime-common/dist/esm/env-impl.js
 var logLevelValue = "warning";
 var env = {
   wasm: {},
@@ -150,10 +150,10 @@ var env = {
 };
 Object.defineProperty(env, "logLevel", { enumerable: true });
 
-// node_modules/onnxruntime-common/dist/esm/env.js
+// node_modules/@huggingface/transformers/node_modules/onnxruntime-common/dist/esm/env.js
 var env2 = env;
 
-// node_modules/onnxruntime-common/dist/esm/tensor-conversion-impl.js
+// node_modules/@huggingface/transformers/node_modules/onnxruntime-common/dist/esm/tensor-conversion-impl.js
 var tensorToDataURL = (tensor, options) => {
   const canvas = typeof document !== "undefined" ? document.createElement("canvas") : new OffscreenCanvas(1, 1);
   canvas.width = tensor.dims[3];
@@ -312,7 +312,7 @@ var tensorToImageData = (tensor, options) => {
   return image;
 };
 
-// node_modules/onnxruntime-common/dist/esm/tensor-factory-impl.js
+// node_modules/@huggingface/transformers/node_modules/onnxruntime-common/dist/esm/tensor-factory-impl.js
 var bufferToTensor = (buffer, options) => {
   if (buffer === void 0) {
     throw new Error("Image buffer must be defined");
@@ -521,7 +521,7 @@ var tensorFromMLTensor = (mlTensor, options) => {
 };
 var tensorFromPinnedBuffer = (type, buffer, dims) => new Tensor({ location: "cpu-pinned", type, data: buffer, dims: dims ?? [buffer.length] });
 
-// node_modules/onnxruntime-common/dist/esm/tensor-impl-type-mapping.js
+// node_modules/@huggingface/transformers/node_modules/onnxruntime-common/dist/esm/tensor-impl-type-mapping.js
 var NUMERIC_TENSOR_TYPE_TO_TYPEDARRAY_MAP = /* @__PURE__ */ new Map([
   ["float32", Float32Array],
   ["uint8", Uint8Array],
@@ -570,7 +570,7 @@ var checkTypedArray = () => {
   }
 };
 
-// node_modules/onnxruntime-common/dist/esm/tensor-utils-impl.js
+// node_modules/@huggingface/transformers/node_modules/onnxruntime-common/dist/esm/tensor-utils-impl.js
 var calculateSize = (dims) => {
   let size = 1;
   for (let i = 0; i < dims.length; i++) {
@@ -622,7 +622,7 @@ var tensorReshape = (tensor, dims) => {
   }
 };
 
-// node_modules/onnxruntime-common/dist/esm/tensor-impl.js
+// node_modules/@huggingface/transformers/node_modules/onnxruntime-common/dist/esm/tensor-impl.js
 var Tensor = class {
   /**
    * implementation.
@@ -889,10 +889,10 @@ var Tensor = class {
   }
 };
 
-// node_modules/onnxruntime-common/dist/esm/tensor.js
+// node_modules/@huggingface/transformers/node_modules/onnxruntime-common/dist/esm/tensor.js
 var Tensor2 = Tensor;
 
-// node_modules/onnxruntime-common/dist/esm/trace.js
+// node_modules/@huggingface/transformers/node_modules/onnxruntime-common/dist/esm/trace.js
 var TRACE = (deviceType, label) => {
   if (typeof env.trace === "undefined" ? !env.wasm.trace : !env.trace) {
     return;
@@ -929,7 +929,7 @@ var TRACE_FUNC_END = (extraMsg) => {
   TRACE_FUNC("END", extraMsg);
 };
 
-// node_modules/onnxruntime-common/dist/esm/inference-session-impl.js
+// node_modules/@huggingface/transformers/node_modules/onnxruntime-common/dist/esm/inference-session-impl.js
 var InferenceSession = class _InferenceSession {
   constructor(handler) {
     this.handler = handler;
@@ -1097,7 +1097,7 @@ var InferenceSession = class _InferenceSession {
   }
 };
 
-// node_modules/onnxruntime-common/dist/esm/inference-session.js
+// node_modules/@huggingface/transformers/node_modules/onnxruntime-common/dist/esm/inference-session.js
 var InferenceSession2 = InferenceSession;
 
 // node_modules/onnxruntime-web/dist/ort.min.mjs
@@ -46828,6 +46828,26 @@ var now = () => performance.timeOrigin + performance.now();
 var asr = null;
 var pending = null;
 var running = false;
+function wholeFrames(audio) {
+  const extra = audio.length % 80;
+  if (!extra) return audio;
+  const padded = new Float32Array(audio.length + 80 - extra);
+  padded.set(audio);
+  return padded;
+}
+function completeWhisperPrompt(asr2) {
+  const gen = asr2.model.generation_config;
+  if (asr2.model.config.model_type !== "lite-whisper" || !gen || gen.lang_to_id) return;
+  const [en2, transcribe, translate, noTimestamps] = asr2.tokenizer.model.convert_tokens_to_ids(
+    ["<|en|>", "<|transcribe|>", "<|translate|>", "<|notimestamps|>"]
+  );
+  Object.assign(gen, {
+    is_multilingual: true,
+    lang_to_id: { "<|en|>": en2 },
+    task_to_id: { transcribe, translate },
+    no_timestamps_token_id: noTimestamps
+  });
+}
 async function load({ model, device, dtype: dtypes }) {
   const t0 = now();
   await markModelUsed(model);
@@ -46839,6 +46859,7 @@ async function load({ model, device, dtype: dtypes }) {
     dtype,
     progress_callback: await transformersProgress((p) => postMessage({ ...p, type: "progress" }))
   });
+  completeWhisperPrompt(asr);
   await asr(new Float32Array(16e3));
   postMessage({ type: "ready", ms: Math.round(now() - t0), model, device, dtype: typeof dtype === "string" ? dtype : Object.values(dtype).join("/") });
 }
@@ -46850,7 +46871,7 @@ async function next() {
   const t0 = now();
   try {
     void markModelUsed(modelId);
-    const out = await asr(audio, { max_new_tokens: 128 });
+    const out = await asr(wholeFrames(audio), { max_new_tokens: 128 });
     postMessage({ type: "text", id: id2, text: out.text.trim(), ms: Math.round(now() - t0), at: now() });
   } catch (error) {
     postMessage({ type: "error", id: id2, message: String(error?.stack ?? error) });
