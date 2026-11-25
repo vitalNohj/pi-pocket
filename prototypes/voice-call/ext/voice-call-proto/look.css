@@ -5,11 +5,13 @@
     --vcp-control: color-mix(in srgb, var(--card) 45%, var(--line));
     --vcp-border-strong: color-mix(in srgb, var(--muted) 55%, var(--line));
     min-width: 0;
-    background: var(--card);
     color: var(--text);
     font-size: 14px;
     line-height: 1.4;
 }
+/* The call panel has no ground of its own: the panel's (`--bg`) shows through, so it is see-through in the desktop app
+   as the conversation is. The settings sheet keeps the sheet's solid ground, as every sheet does. */
+.vcp-settings { background: var(--card); }
 
 :is(.vcp-call, .vcp-settings) *, :is(.vcp-call, .vcp-settings) { box-sizing: border-box; }
 :is(.vcp-call, .vcp-settings) [hidden] { display: none !important; }
