@@ -11,6 +11,18 @@ const PHONE =
     "M5 4h4l2 5-2.5 1.5a11 11 0 005 5L15 13l5 2v4a2 2 0 01-2 2A16 16 0 013 6a2 2 0 012-2";
 
 const base = new URL(".", import.meta.url).href;
+
+// The pill's words for what the call does now, and its clock (m:ss, or h:mm:ss).
+const PHASE_WORDS = {
+    loading: "Connecting", listening: "Listening", user: "You're talking", thinking: "Thinking",
+    speaking: "Speaking", muted: "Muted",
+};
+const clock = (ms) => {
+    const s = Math.max(0, Math.floor(ms / 1000));
+    const h = Math.floor(s / 3600);
+    const mm = String(Math.floor((s % 3600) / 60)).padStart(h ? 2 : 1, "0");
+    return `${h ? `${h}:` : ""}${mm}:${String(s % 60).padStart(2, "0")}`;
+};
 const WIDTH_KEY = "x.voice-call-proto.width";
 const BUBBLE_KEY = "x.voice-call-proto.bubble";
 
@@ -182,12 +194,34 @@ export default function setup(pocket) {
         pocket.openPanel("call");
     }
 
+    /** The title of a session, from the session list; null when it cannot be read. */
+    async function sessionTitle(id) {
+        try {
+            const res = await fetch("/api/sessions", { headers: { "X-Pocket": "1" } });
+            if (!res.ok) return null;
+            const list = await res.json();
+            return (list.sessions ?? list).find?.((each) => each.id === id)?.title ?? null;
+        } catch {
+            return null;
+        }
+    }
+
+    // The pill: the call goes on while the panel is closed or another session is open. It says which session the
+    // call is with, what happens now, and for how long; a tap goes back to that session's call.
     function createBubble() {
         const el = document.createElement("div");
         el.className = "vcp-bubble";
         el.hidden = true;
+        el.setAttribute("role", "region");
+        el.setAttribute("aria-label", "Voice call");
         el.innerHTML = `
-            <button type="button" class="vcp-bubble-orb" aria-label="Back to the call"><span class="vcp-bubble-canvas"></span></button>
+            <button type="button" class="vcp-bubble-orb" aria-label="Back to the call" title="Back to the call">
+                <span class="vcp-bubble-canvas"></span>
+                <span class="vcp-bubble-text">
+                    <span class="vcp-bubble-title">Voice call</span>
+                    <span class="vcp-bubble-status"><span class="vcp-bubble-phase"></span> · <span class="vcp-bubble-time">0:00</span></span>
+                </span>
+            </button>
             <div class="vcp-bubble-actions">
                 <button type="button" class="vcp-bubble-btn" data-act="mute" aria-label="Mute" aria-pressed="false" title="Mute">
                     <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0014 0M12 18v3"/><path class="vcp-mic-slash" d="M3 3l18 18"/></svg>
@@ -198,8 +232,25 @@ export default function setup(pocket) {
             </div>`;
         document.body.append(el);
         const orbBox = el.querySelector(".vcp-bubble-canvas");
+        const titleEl = el.querySelector(".vcp-bubble-title");
+        const phaseEl = el.querySelector(".vcp-bubble-phase");
+        const timeEl = el.querySelector(".vcp-bubble-time");
         let orb = null;
         let place = readPlace();
+        let startedAt = 0;
+        let ticker = 0;
+
+        const tick = () => { timeEl.textContent = clock(Date.now() - startedAt); };
+        async function showTitle() {
+            const id = callConversation;
+            if (id === null) return;
+            const title = await sessionTitle(id);
+            if (id !== callConversation) return;
+            titleEl.textContent = title || "Voice call";
+            el.querySelector(".vcp-bubble-orb").setAttribute("aria-label", `Back to the call with ${title || "the session"}`);
+            el.querySelector(".vcp-bubble-orb").title = `Back to the call with ${title || "the session"}`;
+            placeIt(false);
+        }
 
         function readPlace() {
             try {
@@ -270,11 +321,23 @@ export default function setup(pocket) {
         return {
             update() {
                 const show = latest.active && !panelShown;
-                el.querySelector('[data-act="mute"]').setAttribute("aria-pressed", String(latest.muted));
-                el.dataset.phase = latest.muted ? "muted" : latest.phase;
+                if (latest.active && !startedAt) startedAt = Date.now();
+                if (!latest.active) startedAt = 0;
+                const muteButton = el.querySelector('[data-act="mute"]');
+                muteButton.setAttribute("aria-pressed", String(latest.muted));
+                muteButton.setAttribute("aria-label", latest.muted ? "Unmute" : "Mute");
+                muteButton.title = latest.muted ? "Unmute" : "Mute";
+                const phase = latest.muted ? "muted" : latest.phase;
+                el.dataset.phase = phase;
+                phaseEl.textContent = PHASE_WORDS[phase] ?? "In a call";
                 if (show && el.hidden) {
                     el.hidden = false;
                     orb ??= createOrb(orbBox);
+                    tick();
+                    clearInterval(ticker);
+                    ticker = setInterval(tick, 1000);
+                    // The session may have been renamed since: read its title each time the pill shows.
+                    void showTitle();
                     placeIt(false);
                     el.classList.remove("leaving");
                     el.classList.add("entering");
@@ -285,6 +348,7 @@ export default function setup(pocket) {
                         if (el.classList.contains("leaving")) {
                             el.hidden = true;
                             el.classList.remove("leaving");
+                            clearInterval(ticker);
                             orb?.destroy();
                             orb = null;
                         }
@@ -296,6 +360,7 @@ export default function setup(pocket) {
             },
             destroy() {
                 removeEventListener("resize", onResize);
+                clearInterval(ticker);
                 orb?.destroy();
                 el.remove();
             },
