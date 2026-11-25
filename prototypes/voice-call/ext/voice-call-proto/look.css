@@ -85,7 +85,6 @@
 .vcp-call .vcp-tools .vcp-icon { width: 40px; height: 40px; }
 .vcp-call .vcp-tools [aria-pressed="true"] { color: var(--accent); }
 /* Widen only means something beside the conversation. */
-@media (max-width: 1099px) { .vcp-call #widen { display: none; } }
 .vcp-call .vcp-hero {
     flex: 1 0 auto;
     display: grid;

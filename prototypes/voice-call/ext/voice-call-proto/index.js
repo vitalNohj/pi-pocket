@@ -379,7 +379,7 @@ export default function setup(pocket) {
             bubble.update();
             call.shown();
 
-            // Wider or narrower: drag the panel's left edge, or the widen button. Kept for the tab's device.
+            // Wider or narrower: drag the panel's left edge. Kept for the tab's device.
             const panel = host.closest(".ext-panel");
             const saved = Number(localStorage.getItem(WIDTH_KEY));
             if (panel && saved > 0) panel.style.setProperty("--ext-panel-w", `${saved}px`);
@@ -397,7 +397,6 @@ export default function setup(pocket) {
                     panel.style.setProperty("--ext-panel-w", `${px}px`);
                     localStorage.setItem(WIDTH_KEY, String(px));
                 }
-                callRoot.querySelector("#widen")?.setAttribute("aria-pressed", String(px !== null && px > innerWidth * 0.5));
             };
             edge.onpointerdown = (event) => {
                 if (event.button !== 0) return;
@@ -417,15 +416,6 @@ export default function setup(pocket) {
                 edge.addEventListener("pointercancel", up, { once: true });
             };
             edge.ondblclick = () => setWidth(null);
-            const widen = callRoot.querySelector("#widen");
-            widen.onclick = () => {
-                const wide = panel.getBoundingClientRect().width > innerWidth * 0.5;
-                // Wider: the panel takes the room the conversation can give and keep 440 px, as the app's own panels do.
-                const pane = panel.parentElement.querySelector(":scope > .pane");
-                const room = Math.round(panel.getBoundingClientRect().width + (pane?.getBoundingClientRect().width ?? 0) - 440);
-                setWidth(wide ? null : Math.max(340, room));
-            };
-            widen.setAttribute("aria-pressed", String(saved > innerWidth * 0.5));
 
             return () => {
                 edge.remove();
