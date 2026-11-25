@@ -398,6 +398,8 @@ var DICTATION_ERRORS = {
   "language-not-supported": "This browser cannot recognise your language."
 };
 var FATAL = /* @__PURE__ */ new Set(["not-allowed", "service-not-allowed", "audio-capture", "language-not-supported"]);
+var TRANSIENT_AFTER_START = /* @__PURE__ */ new Set(["audio-capture"]);
+var MAX_QUIET_RETRIES = 6;
 function createDictationStt({ onLog, onError }) {
   let recognition = null;
   let stopped = false;
@@ -408,6 +410,9 @@ function createDictationStt({ onLog, onError }) {
   let restarts = 0;
   let failed = false;
   let saidNetwork = false;
+  let worked = false;
+  let quietRetries = 0;
+  let paused = false;
   function start() {
     const Rec = Recognizer();
     if (!Rec) throw new Error("This browser has no speech recognition.");
@@ -415,9 +420,15 @@ function createDictationStt({ onLog, onError }) {
     rec.continuous = true;
     rec.interimResults = true;
     rec.lang = navigator.language || "en-US";
+    rec.onaudiostart = () => {
+      worked = true;
+      quietRetries = 0;
+    };
     rec.onresult = (event) => {
       lastResultAt = now();
       saidNetwork = false;
+      worked = true;
+      quietRetries = 0;
       interim = "";
       for (let i = event.resultIndex; i < event.results.length; i++) {
         const result = event.results[i];
@@ -430,6 +441,11 @@ function createDictationStt({ onLog, onError }) {
     };
     rec.onerror = (event) => {
       if (event.error === "no-speech" || event.error === "aborted") return;
+      if (TRANSIENT_AFTER_START.has(event.error) && worked && quietRetries < MAX_QUIET_RETRIES) {
+        quietRetries++;
+        onLog?.(`Dictation: ${event.error} after it worked; starting it again (${quietRetries})`, event.error);
+        return;
+      }
       const fatal = FATAL.has(event.error);
       if (fatal) failed = true;
       if (event.error === "network" && saidNetwork) return;
@@ -437,17 +453,18 @@ function createDictationStt({ onLog, onError }) {
       onError?.(DICTATION_ERRORS[event.error] ?? `Dictation stopped: ${event.error}.`, fatal);
     };
     rec.onend = () => {
-      if (stopped || failed || recognition !== rec) return;
+      if (stopped || failed || paused || recognition !== rec) return;
       restarts++;
+      const wait = quietRetries ? 300 * quietRetries : restarts > 20 ? 1e3 : 50;
       setTimeout(() => {
-        if (!stopped && recognition === rec) {
+        if (!stopped && !paused && recognition === rec) {
           try {
             rec.start();
           } catch (error) {
             onError?.(`Dictation could not restart: ${error.message}`);
           }
         }
-      }, restarts > 20 ? 1e3 : 50);
+      }, wait);
     };
     recognition = rec;
     try {
@@ -479,6 +496,35 @@ function createDictationStt({ onLog, onError }) {
     finals = [];
     interim = "";
   }
+  function pause() {
+    if (paused || stopped || failed) return;
+    paused = true;
+    try {
+      recognition?.stop();
+    } catch {
+    }
+  }
+  function resume() {
+    if (!paused || stopped || failed) return;
+    paused = false;
+    const rec = recognition;
+    try {
+      rec?.start();
+    } catch {
+      if (rec) {
+        const again = rec.onend;
+        rec.onend = () => {
+          rec.onend = again;
+          if (!paused && !stopped && recognition === rec) {
+            try {
+              rec.start();
+            } catch {
+            }
+          }
+        };
+      }
+    }
+  }
   function stop() {
     stopped = true;
     settle();
@@ -488,7 +534,7 @@ function createDictationStt({ onLog, onError }) {
     }
     recognition = null;
   }
-  return { start, takeTurn, drop, stop };
+  return { start, takeTurn, drop, stop, pause, resume };
 }
 
 // src/system-tts.js
@@ -508,12 +554,14 @@ function systemVoices(timeout = 1500) {
     synth.addEventListener("voiceschanged", done);
   });
 }
+var phraseLimit = (text, rate) => 4e3 + text.length / (12 * (rate || 1)) * 1e3;
 function createSystemSpeaker(onMessage) {
   const synth = globalThis.speechSynthesis;
   let generation = 0;
   const queue = [];
   let current = null;
   let voices = [];
+  let watchdog = 0;
   function next() {
     if (current || !queue.length) return;
     const job = queue.shift();
@@ -526,25 +574,44 @@ function createSystemSpeaker(onMessage) {
     }
     utterance.rate = job.speed ?? 1;
     const t0 = now2();
+    let started = false;
+    let quietPolls = 0;
     const mine = () => current === utterance && job.gen >= generation;
     utterance.onstart = () => {
+      started = true;
       if (mine()) onMessage({ type: "system-start", id: job.id, gen: job.gen, text: job.text, ms: Math.round(now2() - t0), at: now2() });
     };
     utterance.onboundary = (event) => {
       if (mine()) onMessage({ type: "system-boundary", id: job.id, gen: job.gen, charIndex: event.charIndex });
     };
-    const end = (event) => {
+    const end = (event, why) => {
       if (current !== utterance) return;
       current = null;
+      clearInterval(watchdog);
+      if (why) onMessage({ type: "system-stuck", id: job.id, gen: job.gen, why, ms: Math.round(now2() - t0) });
       if (job.gen >= generation) {
-        onMessage({ type: "system-end", id: job.id, gen: job.gen, idle: queue.length === 0, error: event?.error });
+        onMessage({ type: "system-end", id: job.id, gen: job.gen, idle: queue.length === 0, error: event?.error ?? why });
       }
       next();
     };
-    utterance.onend = end;
-    utterance.onerror = end;
+    utterance.onend = (event) => end(event);
+    utterance.onerror = (event) => end(event);
     current = utterance;
     synth.speak(utterance);
+    const limit = phraseLimit(job.text, job.speed);
+    clearInterval(watchdog);
+    watchdog = setInterval(() => {
+      if (current !== utterance) return clearInterval(watchdog);
+      const elapsed = now2() - t0;
+      if (started || elapsed > 1500) {
+        quietPolls = synth.speaking || synth.pending ? 0 : quietPolls + 1;
+        if (quietPolls >= 2) return end(void 0, started ? "no end event" : "never started");
+      }
+      if (elapsed > limit) {
+        synth.cancel();
+        end(void 0, "too long");
+      }
+    }, 250);
   }
   return {
     async postMessage(msg) {
@@ -568,6 +635,7 @@ function createSystemSpeaker(onMessage) {
         queue.length = 0;
         if (current) {
           current = null;
+          clearInterval(watchdog);
           synth.cancel();
         }
       }
@@ -575,6 +643,7 @@ function createSystemSpeaker(onMessage) {
     terminate() {
       generation = Infinity;
       queue.length = 0;
+      clearInterval(watchdog);
       if (current) {
         current = null;
         synth?.cancel();
@@ -1971,6 +2040,7 @@ function createSettingsSheet(pocket, prefs) {
 
 // src/app.js
 var now3 = () => performance.timeOrigin + performance.now();
+var sharesAudioSession = /iPhone|iPad|iPod/.test(navigator.userAgent) || /Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1;
 var PHASE_LABELS = {
   off: "Ready to call",
   loading: "Loading models\u2026",
@@ -2369,9 +2439,14 @@ function mount(root, io) {
     else if (state.phase === "speaking") setPhase("listening");
   }
   function onSystemSpeech(msg) {
+    if (msg.type === "system-stuck") {
+      log(`System voice: a phrase ended by the watchdog (${msg.why}, ${msg.ms} ms)`, "warn");
+      stage("system-voice stuck", { why: msg.why, ms: msg.ms });
+    }
     if (msg.gen !== state.gen) return;
     if (typeof msg.id === "string") return;
     if (msg.type === "system-start") {
+      if (sharesAudioSession) dictation?.pause();
       state.systemPhrase = msg.text;
       state.systemSpeaking = true;
       const t = state.replyTimings;
@@ -2389,6 +2464,7 @@ function mount(root, io) {
       state.systemPhrase = state.systemHeard = "";
       if (msg.idle) {
         state.systemSpeaking = false;
+        dictation?.resume();
         if (state.replyDone) finishReply();
       }
     }
@@ -2396,6 +2472,7 @@ function mount(root, io) {
   function finishReply() {
     if (state.replyFinished) return;
     state.replyFinished = true;
+    dictation?.resume();
     state.history.push({ role: "assistant", content: state.replyText || "(no words)" });
     state.lastSpokeAt = now3();
     if (state.phase !== "user") setPhase("listening");
@@ -2743,6 +2820,8 @@ ${lines.join("\n")}`, { relay: true, afterTools: true });
     state.abort?.abort();
     const gen = ++state.gen;
     ttsWorker.postMessage({ type: "cancel", gen });
+    state.systemSpeaking = false;
+    dictation?.resume();
     if (!heard && state.relaying) {
       state.replyBubble?.remove();
       state.replyFinished = true;
@@ -3086,7 +3165,10 @@ ${lines.join("\n")}`, { relay: true, afterTools: true });
       if (sttSpec.dictation) {
         if (!dictationAvailable()) throw new Error("This browser has no dictation. Pick a speech-to-text model.");
         dictation = createDictationStt({
-          onLog: (m) => log(m, "dim"),
+          onLog: (m, error) => {
+            log(m, "dim");
+            if (error) stage("dictation recovered", { error });
+          },
           // In Pi Pocket's own words. Fatal (the mic is blocked, no microphone): the call cannot hear, so it
           // says so on screen, not only in the log.
           onError: (m, fatal) => {

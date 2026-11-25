@@ -27,6 +27,14 @@ export const DICTATION_ERRORS = {
 const FATAL = new Set(["not-allowed", "service-not-allowed", "audio-capture", "language-not-supported"]);
 
 /**
+ * Errors that are fatal only before dictation ever worked in this call. Safari on iOS reports "audio-capture" ("No
+ * microphone found") for a moment when its own voice takes the audio session: that is not a missing microphone, so the
+ * call starts dictation again, quietly, and says so only if it keeps failing.
+ */
+const TRANSIENT_AFTER_START = new Set(["audio-capture"]);
+const MAX_QUIET_RETRIES = 6;
+
+/**
  * `onError(message, fatal)`: a problem to tell the person, in Pi Pocket's words. Fatal: dictation stopped for the call.
  * The language is the browser's, as Pi Pocket's mic uses.
  */
@@ -40,6 +48,9 @@ export function createDictationStt({ onLog, onError }) {
     let restarts = 0;
     let failed = false;
     let saidNetwork = false;
+    let worked = false; // dictation started and heard audio once in this call
+    let quietRetries = 0;
+    let paused = false;
 
     function start() {
         const Rec = Recognizer();
@@ -48,9 +59,15 @@ export function createDictationStt({ onLog, onError }) {
         rec.continuous = true;
         rec.interimResults = true;
         rec.lang = navigator.language || "en-US";
+        rec.onaudiostart = () => {
+            worked = true;
+            quietRetries = 0;
+        };
         rec.onresult = (event) => {
             lastResultAt = now();
             saidNetwork = false;
+            worked = true;
+            quietRetries = 0;
             interim = "";
             for (let i = event.resultIndex; i < event.results.length; i++) {
                 const result = event.results[i];
@@ -64,6 +81,11 @@ export function createDictationStt({ onLog, onError }) {
         rec.onerror = (event) => {
             // Silence and a stop are normal in a call: the call waits for the person, as on a phone call.
             if (event.error === "no-speech" || event.error === "aborted") return;
+            if (TRANSIENT_AFTER_START.has(event.error) && worked && quietRetries < MAX_QUIET_RETRIES) {
+                quietRetries++;
+                onLog?.(`Dictation: ${event.error} after it worked; starting it again (${quietRetries})`, event.error);
+                return;
+            }
             const fatal = FATAL.has(event.error);
             if (fatal) failed = true;
             // A network error comes back while it lasts: said once, until words come again.
@@ -74,17 +96,18 @@ export function createDictationStt({ onLog, onError }) {
         // Chrome ends a continuous recognition after a while, or after silence: start it again for the rest of the call.
         // Not after an error a restart cannot fix: that would loop.
         rec.onend = () => {
-            if (stopped || failed || recognition !== rec) return;
+            if (stopped || failed || paused || recognition !== rec) return;
             restarts++;
+            const wait = quietRetries ? 300 * quietRetries : restarts > 20 ? 1000 : 50;
             setTimeout(() => {
-                if (!stopped && recognition === rec) {
+                if (!stopped && !paused && recognition === rec) {
                     try {
                         rec.start();
                     } catch (error) {
                         onError?.(`Dictation could not restart: ${error.message}`);
                     }
                 }
-            }, restarts > 20 ? 1000 : 50);
+            }, wait);
         };
         recognition = rec;
         try {
@@ -125,6 +148,38 @@ export function createDictationStt({ onLog, onError }) {
         interim = "";
     }
 
+    /**
+     * Stops listening for a while, keeping the words so far: Safari on iOS cannot recognise and speak at once, so the
+     * call pauses dictation while Pi's system voice talks, and resumes it when Pi stops or is talked over.
+     */
+    function pause() {
+        if (paused || stopped || failed) return;
+        paused = true;
+        try {
+            recognition?.stop();
+        } catch {}
+    }
+
+    function resume() {
+        if (!paused || stopped || failed) return;
+        paused = false;
+        const rec = recognition;
+        try {
+            rec?.start();
+        } catch {
+            // Still ending: start once it has ended.
+            if (rec) {
+                const again = rec.onend;
+                rec.onend = () => {
+                    rec.onend = again;
+                    if (!paused && !stopped && recognition === rec) {
+                        try { rec.start(); } catch {}
+                    }
+                };
+            }
+        }
+    }
+
     function stop() {
         stopped = true;
         settle();
@@ -134,5 +189,5 @@ export function createDictationStt({ onLog, onError }) {
         recognition = null;
     }
 
-    return { start, takeTurn, drop, stop };
+    return { start, takeTurn, drop, stop, pause, resume };
 }

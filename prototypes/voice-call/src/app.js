@@ -17,6 +17,9 @@ export { createOrb } from "./orb.js";
 export { startFork } from "./forks.js";
 
 const now = () => performance.timeOrigin + performance.now();
+/** iPhone and iPad (also iPad as "Macintosh" with touch): one audio session, so recognition and the system voice clash. */
+const sharesAudioSession = /iPhone|iPad|iPod/.test(navigator.userAgent)
+    || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
 const PHASE_LABELS = {
     off: "Ready to call", loading: "Loading models…", listening: "Listening", user: "You're talking",
     thinking: "Thinking", speaking: "Speaking", muted: "Muted",
@@ -426,9 +429,16 @@ export function mount(root, io) {
 
     // The browser's or the system's voice: no audio comes back, only when each phrase starts and ends.
     function onSystemSpeech(msg) {
+        if (msg.type === "system-stuck") {
+            log(`System voice: a phrase ended by the watchdog (${msg.why}, ${msg.ms} ms)`, "warn");
+            stage("system-voice stuck", { why: msg.why, ms: msg.ms });
+        }
         if (msg.gen !== state.gen) return;
         if (typeof msg.id === "string") return; // a sample
         if (msg.type === "system-start") {
+            // Safari on iOS cannot recognise speech while its own voice talks: it drops the voice's end event and says
+            // "No microphone found". Dictation rests while Pi speaks; talking over Pi still works (the call's own mic).
+            if (sharesAudioSession) dictation?.pause();
             state.systemPhrase = msg.text;
             state.systemSpeaking = true;
             const t = state.replyTimings;
@@ -446,6 +456,7 @@ export function mount(root, io) {
             state.systemPhrase = state.systemHeard = "";
             if (msg.idle) {
                 state.systemSpeaking = false;
+                dictation?.resume();
                 if (state.replyDone) finishReply();
             }
         }
@@ -454,6 +465,7 @@ export function mount(root, io) {
     function finishReply() {
         if (state.replyFinished) return;
         state.replyFinished = true;
+        dictation?.resume();
         state.history.push({ role: "assistant", content: state.replyText || "(no words)" });
         state.lastSpokeAt = now();
         if (state.phase !== "user") setPhase("listening");
@@ -862,6 +874,8 @@ export function mount(root, io) {
         state.abort?.abort();
         const gen = ++state.gen;
         ttsWorker.postMessage({ type: "cancel", gen });
+        state.systemSpeaking = false;
+        dictation?.resume();
         if (!heard && state.relaying) {
             // An update the user talked over before Pi said it: the talker read it; it can come up again.
             state.replyBubble?.remove();
@@ -1233,7 +1247,10 @@ export function mount(root, io) {
             if (sttSpec.dictation) {
                 if (!dictationAvailable()) throw new Error("This browser has no dictation. Pick a speech-to-text model.");
                 dictation = createDictationStt({
-                    onLog: (m) => log(m, "dim"),
+                    onLog: (m, error) => {
+                        log(m, "dim");
+                        if (error) stage("dictation recovered", { error });
+                    },
                     // In Pi Pocket's own words. Fatal (the mic is blocked, no microphone): the call cannot hear, so it
                     // says so on screen, not only in the log.
                     onError: (m, fatal) => {
