@@ -337,7 +337,7 @@ export class AccessPolicy {
     /**
      * Does `person` hold `right`: the one check for every right given one person at a time (`rights.ts`). The methods
      * that name a right (`mayLink`, `managesPeople`, `invites`, `keepsWarm`, `chats`, `overridesTurns`, `allowsOwn`,
-     * `reshares`) ask here.
+     * `reshares`, `trusts`) ask here.
      *
      * A person's right, held everywhere: the owner has them all; a user has one they were given, or one that comes
      * with another they hold, while they can hold it at all; a viewer's right is a user's by role, and a full viewer's
@@ -428,6 +428,11 @@ export class AccessPolicy {
      */
     allowsOwn(person: Pick<Person, "id">, id: string): boolean {
         return this.has(person, "allows", id);
+    }
+
+    /** Does `person` hold Trust projects on computer `id`: who is in charge of it, and the users they let. */
+    trusts(person: Pick<Person, "id">, id: string): boolean {
+        return this.has(person, "trusts", id);
     }
 
     /** May `person` change computer `id`'s settings, choose its people, and give them folders: who is in charge of it. */
@@ -899,6 +904,31 @@ export class AccessPolicy {
             (this.reshares(current, id) &&
                 !this.blocked(id) &&
                 (this.givenFolders(current, id) ?? []).includes(folder))
+        );
+    }
+
+    /**
+     * May `person` decide whether Pi trusts `folder` on computer `id`: who is in charge, anywhere; and who holds Trust
+     * projects, in the folders given to them while the computer works.
+     */
+    mayTrustFolder(person: Pick<Person, "id">, id: string, folder: string): boolean {
+        return (
+            this.inCharge(person, id) ||
+            (this.trusts(person, id) &&
+                !this.blocked(id) &&
+                (this.givenFolders(person, id) ?? []).some((each) => inFolder(folder, each)))
+        );
+    }
+
+    /** May `person` decide the project's trust for `session`: its access folder counts, as it does for sharing. */
+    mayTrustSession(person: Pick<Person, "id">, session: string): boolean {
+        const facts = this.#facts.session(session);
+
+        return (
+            facts !== undefined &&
+            (this.inCharge(person, facts.computer) ||
+                (facts.folder !== undefined &&
+                    this.mayTrustFolder(person, facts.computer, facts.folder)))
         );
     }
 

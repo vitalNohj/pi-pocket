@@ -1,6 +1,5 @@
-// Project trust for more than one person, in a real browser (`web/trust.js`, `web/folder-requests.js`): who is in charge
-// of a session's computer is asked whether to trust its project. Anyone else who prompts there sees that it waits, and
-// for whom; who is in charge then sees a card wherever they are, reviews it in that session, or puts it away.
+// Project trust in a real browser (`web/trust.js`, `web/folder-requests.js`): the server asks who may decide. Anyone
+// else who prompts there sees that it waits, and for whom; who is in charge sees a card and can review it or put it away.
 import {
     addPerson,
     type App,
@@ -18,6 +17,7 @@ import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
+import { THIS_SERVER } from "../src/server/access.ts";
 import { Browsers } from "../src/server/browser.ts";
 import { findBrowser } from "../src/server/browser/discovery.ts";
 import type { BrowserPage } from "../src/server/browser/page.ts";
@@ -242,6 +242,80 @@ test(
         );
         assert.deepEqual(app.trustRequests.list(owner(app)), []);
         assert.equal(await textOf(ownerPage, '[data-part="trust-request"]'), null);
+    },
+);
+
+test(
+    "giving Trust projects changes the open tab from waiting to asking, and the user can answer",
+    real,
+    async () => {
+        const remy = await addPerson(app, "Remy", "guest");
+        const folder = project("trust-ui-given-");
+        const session = await newSession(app, folder);
+        const remys = browser("trust-ui-remy-");
+
+        try {
+            const page = await remys.open(1);
+
+            await page.navigate(`${base}/login?token=${encodeURIComponent(remy.token)}`);
+            await go(page, `/s/${session}`);
+            await until(
+                async () =>
+                    (await textOf(page, '[data-part="trust-wait"]'))?.startsWith(
+                        "Waiting for Owner",
+                    ) === true,
+                "the line that says it waits",
+            );
+            await until(
+                () =>
+                    inPage<boolean>(
+                        page,
+                        `
+                    const { trustWait } = await import("/trust.js");
+                    return JSON.stringify(trustWait()?.asked === true);
+                `,
+                    ),
+                "the owner to have been asked",
+            );
+            await inPage(page, `window.stillOpen = true; return JSON.stringify(true);`);
+
+            const given = await fetch(`${base}/api/runners/${THIS_SERVER}/rights`, {
+                method: "POST",
+                headers: {
+                    authorization: `Bearer ${app.config.ownerToken}`,
+                    "X-Pocket": "1",
+                    "content-type": "application/json",
+                },
+                body: JSON.stringify({ person: remy.user.id, right: "trusts", on: true }),
+            });
+
+            assert.equal(given.status, 200);
+            await until(
+                async () => (await textOf(page, ".trust-bar strong")) === "Trust this project?",
+                "the open session to ask Remy",
+            );
+            assert.equal(
+                await inPage(page, `return JSON.stringify(window.stillOpen ?? false);`),
+                true,
+            );
+            assert.equal(await textOf(page, '[data-part="trust-wait"]'), null);
+
+            await tap(page, ".trust-bar", "Review");
+            await until(
+                async () =>
+                    (await textOf(page, ".sheet .trust-choice"))?.includes("Trust this folder") ===
+                    true,
+                "the choices in the trust sheet",
+            );
+            await tap(page, ".sheet", "Trust this folder");
+            await until(
+                () => app.projectTrust(session, owner(app)).trusted,
+                "Remy's decision to save",
+            );
+            await until(async () => (await textOf(page, ".trust-bar")) === null, "the bar to go");
+        } finally {
+            await remys.closeAll({ final: true });
+        }
     },
 );
 

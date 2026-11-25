@@ -399,7 +399,7 @@ test("who is in charge answers through the API, anyone else learns only that it 
         assert.equal(refused.status, 403);
         assert.match(
             ((await refused.json()) as { error: string }).error,
-            /^Only Owner, who is in charge of this server, decides which projects Pi trusts there\.$/,
+            /^Owner, who is in charge of this server, decides which projects Pi trusts there, with the people they let trust projects in their folders\.$/,
         );
         assert.equal((await call(app.config.ownerToken, { choice: "maybe" })).status, 400);
         assert.equal(new ProjectTrustStore(process.env.PI_CODING_AGENT_DIR!).get(project), null);

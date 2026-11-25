@@ -1,25 +1,32 @@
-// Project trust gates .agents/skills and model defaults from .pi/settings.json. The bar asks who is in charge of the
-// session's computer when its project has either and nobody decided yet; /trust shows and changes the decision, which
-// on this server is the one Pi's CLI goes by. Anyone else who prompts there sees that it waits, and for whom; who is in
-// charge hears of it once (`src/server/trust-requests.ts`).
+// Project trust gates .agents/skills and model defaults from .pi/settings.json. The bar asks whoever can decide
+// when the project has either and nobody decided yet. /trust shows and changes the decision, which on this server
+// is the one Pi's CLI goes by. Anyone else who prompts there sees that it waits, and for whom; who is in charge
+// hears of it once (`src/server/trust-requests.ts`).
 // Trusting model defaults affects only later new sessions, never the open session.
 import { useEffect, useRef } from "preact/hooks";
-import { actions, attempt, canSteer, closeSheet, notify, openSheet, store } from "./store.js";
+import {
+    actions,
+    attempt,
+    canSteer,
+    closeSheet,
+    hasRight,
+    notify,
+    openSheet,
+    store,
+} from "./store.js";
 import { html, Icon, Loader, Sheet, shortPath } from "./ui.js";
 
 /**
- * Whether I decide which projects Pi trusts on the open session's computer: who is in charge of it (`access.ts`
- * `inCharge`), as the server says (`me.inCharge`, the computers I am in charge of): on this server the owner, on a
- * runner its linker, and on both who manages runners. On this server the answer goes into Pi's own settings. With no
- * session open, this server's.
+ * Do I hold Trust projects on this session's computer, or this server with no session open? The trust answer says
+ * whether I may decide for this session's folder.
  */
 export function trustAvailable() {
-    const { me, view } = store.state;
+    const { view } = store.state;
 
-    return me?.inCharge?.includes(view.conversation?.runner ?? "this-server") === true;
+    return hasRight("trusts", view.conversation?.runner ?? "this-server") === true;
 }
 
-/** The folders whose question the owner put off in this tab ("Not now"): the sheet and `/trust` still answer it. */
+/** The folders whose question was put off in this tab ("Not now"): the sheet and `/trust` still answer it. */
 const LATER_KEY = "pocket.trustLater";
 
 function later() {
@@ -101,7 +108,7 @@ function skillNames(skills, most = 3) {
     return `${names.slice(0, most).join(", ")}, and ${names.length - most} more`;
 }
 
-/** Save the owner's answer, and show it: the bar goes, and the skills join the slash commands. */
+/** Save the answer, and show it: the bar goes, and the skills join the slash commands. */
 async function decide(choice) {
     const { conversationId, view, server } = store.state;
     const cwd = view.agent?.cwd;
@@ -141,23 +148,24 @@ async function decide(choice) {
 const toldOf = new Set();
 
 /**
- * Above the message box: this project's skills or settings wait for a trust decision. Who is in charge of the session's
- * computer is asked; anyone else who prompts here sees that it waits for them.
+ * Above the message box: this project's skills or settings wait for a trust decision. The server's answer says
+ * whether I can decide or must wait for who is in charge.
  */
 export function TrustBar() {
     const { conversationId, trustRequests } = store.state;
     const cwd = store.state.view.agent?.cwd;
-    const mine = trustAvailable();
-    const reads = mine || canSteer();
+    const holds = trustAvailable();
+    const reads = holds || canSteer();
+    const lastHolds = useRef();
     const first = useRef(true);
 
     useEffect(() => {
         if (reads) {
-            // The server says one thing to who is in charge and another to anyone else: an answer from before I was
-            // put in charge here, or was no longer, is asked for again.
-            loadTrust({ force: mine ? trustWait() !== null : currentTrust() !== null });
+            loadTrust({ force: lastHolds.current !== holds });
         }
-    }, [conversationId, cwd, reads, mine]);
+
+        lastHolds.current = holds;
+    }, [conversationId, cwd, reads, holds]);
     // A project was asked about, decided, or put away: what this session's project waits for may be different now.
     useEffect(() => {
         if (first.current) {
@@ -167,8 +175,8 @@ export function TrustBar() {
         }
     }, [trustRequests]);
     const info = currentTrust();
-    const wait = mine ? null : trustWait();
-    const tell = !mine && canSteer() && wait?.waiting === true && !wait.asked;
+    const wait = trustWait();
+    const tell = wait !== null && canSteer() && wait.waiting && !wait.asked;
 
     useEffect(() => {
         const key = `${conversationId}\n${cwd}`;
@@ -180,7 +188,7 @@ export function TrustBar() {
         }
     }, [tell, conversationId, cwd]);
 
-    if (!mine) {
+    if (info === null) {
         if (!canSteer() || !wait?.waiting || later().has(cwd)) {
             return null;
         }
@@ -203,7 +211,7 @@ export function TrustBar() {
         </div>`;
     }
 
-    if (!info?.ask || later().has(info.folder)) {
+    if (!info.ask || later().has(info.folder)) {
         return null;
     }
 
@@ -321,8 +329,8 @@ export function TrustSheet() {
     if (wait) {
         return html`<${Sheet} title="Project trust" onClose=${closeSheet}>
             <p>
-                ${wait.by} is in charge of this computer, and decides which projects Pi trusts on it.
-                ${wait.waiting ? ` This project waits for that: until then, its own skills and model defaults stay off.` : ""}
+                ${wait.by} is in charge of this computer and decides which projects Pi trusts, with the people they let trust projects in their folders.
+                ${wait.waiting ? ` This project waits for a decision: until then, its own skills and model defaults stay off.` : ""}
             </p>
         <//>`;
     }
@@ -354,32 +362,28 @@ export function TrustSheet() {
             Pi's CLI goes by the same decision, saved in ~/.pi/agent/trust.json. There, trusting a project also loads its .pi settings, extensions, and packages, which run code on this machine. Trust only folders whose contents you trust.
         </p>
         ${
-            !trustAvailable()
-                ? html`<p class="muted small">
-                      Only whoever is in charge of this computer can change this.
-                  </p>`
-                : !info.unreadable &&
-                  html`<div class="group">
-                      <${Choice}
-                          label="Trust this folder"
-                          current=${saved(info.folder, true)}
-                          onClick=${() => choose("trust")}
-                      />
-                      ${
-                          info.parent &&
-                          html`<${Choice}
-                              label="Trust the folder above it"
-                              detail=${short(info.parent)}
-                              current=${saved(info.parent, true)}
-                              onClick=${() => choose("trust-parent")}
-                          />`
-                      }
-                      <${Choice}
-                          label="Don't trust"
-                          current=${saved(info.folder, false)}
-                          onClick=${() => choose("distrust")}
-                      />
-                  </div>`
+            !info.unreadable &&
+            html`<div class="group">
+                <${Choice}
+                    label="Trust this folder"
+                    current=${saved(info.folder, true)}
+                    onClick=${() => choose("trust")}
+                />
+                ${
+                    info.parent &&
+                    html`<${Choice}
+                        label="Trust the folder above it"
+                        detail=${short(info.parent)}
+                        current=${saved(info.parent, true)}
+                        onClick=${() => choose("trust-parent")}
+                    />`
+                }
+                <${Choice}
+                    label="Don't trust"
+                    current=${saved(info.folder, false)}
+                    onClick=${() => choose("distrust")}
+                />
+            </div>`
         }
     <//>`;
 }

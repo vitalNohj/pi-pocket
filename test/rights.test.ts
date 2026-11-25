@@ -132,7 +132,7 @@ test("every right is declared once, and the app is told its words and none of it
         "keepsWarm",
         "chats",
     ]);
-    assert.deepEqual(COMPUTER_RIGHTS, ["wheel", "allows", "reshares"]);
+    assert.deepEqual(COMPUTER_RIGHTS, ["wheel", "allows", "reshares", "trusts"]);
     assert.deepEqual([...PERSON_RIGHTS, ...COMPUTER_RIGHTS], Object.keys(RIGHTS));
 
     const said = (await app.hello(owner(app))).server.rights;
@@ -141,6 +141,19 @@ test("every right is declared once, and the app is told its words and none of it
     assert.deepEqual(
         said.map((each) => [each.key, each.scope]),
         Object.entries(RIGHTS).map(([key, each]) => [key, each.scope]),
+    );
+
+    assert.deepEqual(
+        said.filter((each) => each.management).map((each) => each.key),
+        [
+            "invites",
+            "managesUsers",
+            "managesRunners",
+            "managesServer",
+            "runsGlobalCommands",
+            "reshares",
+            "trusts",
+        ],
     );
 
     for (const each of said) {
@@ -216,6 +229,7 @@ test("one check answers for every right: the owner has them all, a user what the
         wheel: [THIS_SERVER],
         allows: [THIS_SERVER],
         reshares: [THIS_SERVER],
+        trusts: [THIS_SERVER],
     });
     assert.deepEqual((await app.hello(kept(gil))).user.rights, {
         linksRunners: true,
@@ -229,6 +243,7 @@ test("one check answers for every right: the owner has them all, a user what the
         wheel: [],
         allows: [],
         reshares: [],
+        trusts: [],
     });
 
     // What is kept is one list: only declared rights, each once, in their order. The owner keeps none.
@@ -275,7 +290,7 @@ test("one check answers for every right: the owner has them all, a user what the
                 right: "keepsWarm",
                 on: true,
             }),
-        /Send person, right \(wheel, allows, reshares\), and on\./,
+        /Send person, right \(wheel, allows, reshares, trusts\), and on\./,
     );
 
     for (const right of COMPUTER_RIGHTS) {
@@ -603,7 +618,12 @@ test("a file that kept each right in a field of its own has them gathered into o
     assert.deepEqual(next.server.rights, { wheel: [ann.id], allows: [ann.id] });
     assert.deepEqual(next.runnerById(laptop.id)?.rights, { allows: [ann.id] });
     assert.deepEqual(next.rightHolders(THIS_SERVER, "wheel"), [ann.id]);
-    assert.deepEqual(next.rightsOn(laptop.id), { wheel: [], allows: [ann.id], reshares: [] });
+    assert.deepEqual(next.rightsOn(laptop.id), {
+        wheel: [],
+        allows: [ann.id],
+        reshares: [],
+        trusts: [],
+    });
 
     // Saved so, in that load: no field of the old shape is left.
     const saved = read();

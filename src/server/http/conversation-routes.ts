@@ -463,8 +463,8 @@ export async function conversationRoutes(
         return json(response, 200, { ok: true });
     }
 
-    // Whether Pi trusts the session's project, which its own skills wait for. Who is in charge of its computer reads all
-    // of it and answers; anyone else who sees the session learns only whether it waits, and for whom.
+    // Whether Pi trusts the session's project, which its own skills wait for. Who is in charge of its computer and the
+    // users they let trust it can answer. Anyone else learns only whether it waits, and for whom.
     if (third === "trust" && method === "GET") {
         return json(response, 200, app.trustFor(id, user));
     }

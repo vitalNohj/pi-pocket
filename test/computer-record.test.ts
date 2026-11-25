@@ -131,6 +131,7 @@ describe("a right on a computer", () => {
 
             config.setUsers(id, [ana]);
             assert.equal(config.setComputerRight(id, ana, "allows", true), true);
+            assert.equal(config.setComputerRight(id, ana, "trusts", true), true);
 
             const before = readFileSync(config.file);
 
@@ -141,11 +142,24 @@ describe("a right on a computer", () => {
             );
             assert.deepEqual(readFileSync(config.file), before, "and nothing changed");
             assert.deepEqual(config.rightHolders(id, "allows"), [ana]);
-            assert.deepEqual(config.rightsOn(id), { wheel: [], allows: [ana], reshares: [] });
+            assert.deepEqual(config.rightHolders(id, "trusts"), [ana]);
+            assert.deepEqual(config.rightsOn(id), {
+                wheel: [],
+                allows: [ana],
+                reshares: [],
+                trusts: [ana],
+            });
 
             assert.equal(config.setComputerRight(id, ana, "allows", false), true);
+            assert.equal(config.setComputerRight(id, ana, "trusts", false), true);
             assert.deepEqual(config.rightHolders(id, "allows"), []);
-            assert.deepEqual(config.rightsOn(id), { wheel: [], allows: [], reshares: [] });
+            assert.deepEqual(config.rightHolders(id, "trusts"), []);
+            assert.deepEqual(config.rightsOn(id), {
+                wheel: [],
+                allows: [],
+                reshares: [],
+                trusts: [],
+            });
         });
     }
 });
@@ -193,7 +207,7 @@ describe("a computer that does not exist", () => {
         assert.deepEqual(config.leaving(id), []);
         assert.deepEqual(config.handOvers(id), []);
         assert.deepEqual(config.rightHolders(id, "wheel"), []);
-        assert.deepEqual(config.rightsOn(id), { wheel: [], allows: [], reshares: [] });
+        assert.deepEqual(config.rightsOn(id), { wheel: [], allows: [], reshares: [], trusts: [] });
         assert.deepEqual(config.givenFolders(id, ana), []);
         assert.deepEqual(config.givenBy(id, ana), {});
         assert.deepEqual(config.seenFolders(id, ana), []);

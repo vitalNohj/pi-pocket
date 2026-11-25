@@ -7317,7 +7317,7 @@ export class PocketApp {
      * What a hello tells `user` of computers: may they start sessions on this server, may they invite someone new to
      * their sessions (`access.ts` `mayInvite`: they start sessions on some computer, and the owner lets them invite),
      * and the computers where they may take the wheel from a driver (`overridesTurns`), allow their own calls
-     * (`allowsOwn`), or pass on what they were given (`reshares`).
+     * (`allowsOwn`), pass on what they were given (`reshares`), or trust projects in their folders (`trusts`).
      */
     #rightsOf(user: User): Rights {
         const computers = [THIS_SERVER, ...this.config.runners.map((each) => each.id)];
@@ -7572,22 +7572,27 @@ export class PocketApp {
     }
 
     /**
-     * Whether Pi trusts the project a conversation works in, and the project skills that wait for it. For who is in
-     * charge of the conversation's computer alone (`access.ts` `inCharge`: the owner here, a runner's linker there): they
-     * decide which projects Pi trusts there, and the skills may be in folders above the session's, which someone given
-     * only that folder cannot see. Everyone else gets `trustFor`.
+     * Whether Pi trusts the project a conversation works in, and the project skills that wait for it. Only who can
+     * decide gets this answer (`access.ts` `mayTrustSession`), and only where they may trust the folder above it do
+     * they get the option to trust that too. Everyone else gets `trustFor`.
      */
     projectTrust(id: ConversationId, user: User): ProjectTrust {
-        const computer = this.runnerOf(id) ?? THIS_SERVER;
+        if (!this.policy.mayTrustSession(user, String(this.rootOf(id)))) {
+            const computer = this.runnerOf(id) ?? THIS_SERVER;
+            const name = this.#inChargeName(id);
 
-        if (!this.policy.inCharge(user, computer)) {
             throw new HttpError(
                 403,
-                `Only ${this.#inChargeName(id)}, who is in charge of ${this.#computerName(computer)}, decides which projects Pi trusts there.`,
+                `${name}, who is in charge of ${this.#computerName(computer)}, decides which projects Pi trusts there, with the people they let trust projects in their folders.`,
             );
         }
 
-        return this.#trustOf(id).trust;
+        const { computer, trust } = this.#trustOf(id);
+        const { parent, ...withoutParent } = trust;
+
+        return parent !== undefined && !this.policy.mayTrustFolder(user, computer, parent)
+            ? withoutParent
+            : trust;
     }
 
     /** The name of who is in charge of a conversation's computer, for people. */
@@ -7627,20 +7632,21 @@ export class PocketApp {
     }
 
     /**
-     * What `user` learns of a conversation's project trust: all of it for who is in charge of its computer, who
-     * decides. For anyone else who sees the session, only whether it waits and for whom (`TrustWait`): no folder and no
-     * skill, which may be above the folder they were given.
+     * What `user` learns of a conversation's project trust: `projectTrust` for who decides. For anyone else who sees
+     * the session, only whether it waits and for whom (`TrustWait`): no folder and no skill.
      */
     trustFor(id: ConversationId, user: User): ProjectTrust | TrustWait {
+        if (this.policy.mayTrustSession(user, String(this.rootOf(id)))) {
+            return this.projectTrust(id, user);
+        }
+
         const { computer, trust } = this.#trustOf(id);
 
-        return this.policy.inCharge(user, computer)
-            ? trust
-            : {
-                  waiting: trust.ask,
-                  by: this.#inChargeName(id),
-                  asked: this.trustRequests.asked(computer, trust.folder),
-              };
+        return {
+            waiting: trust.ask,
+            by: this.#inChargeName(id),
+            asked: this.trustRequests.asked(computer, trust.folder),
+        };
     }
 
     /**
@@ -7650,11 +7656,15 @@ export class PocketApp {
     askProjectTrust(id: ConversationId, user: User): ProjectTrust | TrustWait {
         this.requireSteer(user, id);
 
+        const root = this.rootOf(id);
+
+        if (this.policy.mayTrustSession(user, String(root))) {
+            return this.trustFor(id, user);
+        }
+
         const { computer, trust } = this.#trustOf(id);
 
         if (trust.ask) {
-            const root = this.rootOf(id);
-
             this.trustRequests.ask(user, {
                 computer,
                 computerName: this.#computerName(computer),
@@ -7702,29 +7712,26 @@ export class PocketApp {
     }
 
     /**
-     * The answer to "trust this project?" of who is in charge of the computer. On this server it is saved where Pi's CLI
-     * keeps its own, as its `/trust` does; for a runner, here. Reading it again ends the project's request, and everyone
-     * waiting on it hears.
+     * The answer to a session's "trust this project?" question. Access follows the session, so a git worktree counts as
+     * the folder it came from. Trust is saved for where the session works now, not where the worktree came from.
      */
     setProjectTrust(id: ConversationId, user: User, choice: TrustChoice): ProjectTrust {
-        // Before anything is saved: only who is in charge may read it, or answer.
         const now = this.projectTrust(id, user);
+
+        if (choice === "trust-parent" && now.parent === undefined) {
+            throw new HttpError(403, "The folder above it is not yours to trust.");
+        }
+
         const runner = this.runnerOf(id);
         // On a runner, the folder as its scan names it; here, as the trust store does.
         const folder = runner === undefined ? now.folder : this.#knownFolder(id).folder;
 
-        this.setFolderTrust(user, runner ?? THIS_SERVER, [folder], choice);
+        this.#saveFolderTrust(runner ?? THIS_SERVER, [folder], choice);
 
         return this.projectTrust(id, user);
     }
 
-    /**
-     * The answer to "trust this project?" of who is in charge of `computer`, for `folders` there in one save
-     * (`skills.ts` `trustDecisions`): the one way a decision is saved, from a session's question and from the Access
-     * sheet. On this server it is saved where Pi's CLI keeps its own, as its `/trust` does; for a runner, here, by
-     * computer and path there. Each project in those folders was decided: its request ends, and everyone waiting on it
-     * hears. 404 for anyone else, as the computer's projects are.
-     */
+    /** An answer for folders in the Access sheet: only who is in charge of the computer has that grid. */
     setFolderTrust(
         user: User,
         computer: string,
@@ -7735,6 +7742,14 @@ export class PocketApp {
             throw new HttpError(404, "Not found");
         }
 
+        this.#saveFolderTrust(computer, folders, choice);
+    }
+
+    /**
+     * Save one trust choice, from a session or the Access sheet. On this server Pi's CLI goes by the same decision;
+     * for a runner, it is saved here by computer and path there. The requests it covers end, and those waiting hear.
+     */
+    #saveFolderTrust(computer: string, folders: readonly string[], choice: TrustChoice): void {
         if (folders.length === 0) {
             throw new HttpError(400, "Name a folder.");
         }

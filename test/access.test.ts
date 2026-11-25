@@ -97,6 +97,53 @@ function world(
     return { policy: new AccessPolicy(facts), people: byId, approved };
 }
 
+describe("project trust", () => {
+    it("Trust projects covers only the user's given folders on that computer", () => {
+        const { policy } = world([
+            computer(THIS_SERVER, held("trusts", [guest.id])),
+            computer("runner"),
+        ]);
+
+        assert.equal(policy.mayTrustFolder(owner, THIS_SERVER, "/elsewhere"), true);
+        assert.equal(policy.mayTrustFolder(guest, THIS_SERVER, "/given"), true);
+        assert.equal(policy.mayTrustFolder(guest, THIS_SERVER, "/given/inside"), true);
+        assert.equal(policy.mayTrustFolder(guest, THIS_SERVER, "/given-beside"), false);
+        assert.equal(policy.mayTrustFolder(guest, "runner", "/given"), false);
+    });
+
+    it("a blocked runner lets nobody change project trust, even a holder in their given folder", () => {
+        const { policy, people } = world(
+            [computer("runner", held("trusts", [guest.id]))],
+            [{ id: "20", computer: "runner", folder: "/given" }],
+        );
+
+        assert.equal(policy.mayTrustFolder(guest, "runner", "/given"), true);
+        assert.equal(policy.mayTrustSession(guest, "20"), true);
+        people.set(linker.id, { ...linker, role: "viewer" });
+        assert.equal(policy.blocked("runner"), true);
+        assert.equal(policy.trusts(guest, "runner"), true, "the right is still held");
+        assert.equal(policy.mayTrustFolder(guest, "runner", "/given"), false);
+        assert.equal(policy.mayTrustSession(guest, "20"), false);
+    });
+
+    it("trust for a session follows its access folder; without one only who is in charge decides", () => {
+        const { policy } = world(
+            [computer(THIS_SERVER, held("trusts", [guest.id]))],
+            [
+                { id: "10", computer: THIS_SERVER, folder: "/given/inside" },
+                { id: "11", computer: THIS_SERVER, folder: "/outside" },
+                { id: "12", computer: THIS_SERVER },
+            ],
+        );
+
+        assert.equal(policy.mayTrustSession(guest, "10"), true);
+        assert.equal(policy.mayTrustSession(guest, "11"), false);
+        assert.equal(policy.mayTrustSession(guest, "12"), false);
+        assert.equal(policy.mayTrustSession(owner, "12"), true);
+        assert.equal(policy.mayTrustSession(owner, "absent"), false);
+    });
+});
+
 describe("extension web access", () => {
     it("opens only the built-in cleanup module's owner parts to people who manage runners", () => {
         const { policy, people } = world();

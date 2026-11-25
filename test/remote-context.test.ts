@@ -560,7 +560,7 @@ describe("a session on another computer", () => {
             });
             assert.throws(
                 () => app.setProjectTrust(id as never, fellow, "trust"),
-                /Only Owner, who is in charge of Laptop, decides which projects Pi trusts there\./,
+                /Owner, who is in charge of Laptop, decides which projects Pi trusts there, with the people they let trust projects in their folders\./,
             );
             assert.deepEqual(app.askProjectTrust(id as never, fellow), {
                 waiting: true,

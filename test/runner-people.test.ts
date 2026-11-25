@@ -929,11 +929,10 @@ describe("review drill fixes for people on a computer", () => {
         assert.equal(app.canSee(other, inside), false, "the switch is one person's");
         assert.equal(app.canSee(owner(app), inside), false, "and never the owner's by it");
 
-        // Which projects Pi trusts on that computer is its linker's to decide (`inCharge`), not the owner's and not a
-        // chosen person's: both are refused, by the linker's name. The linker is not refused: this computer never
-        // connected, so its folder is still unread (409).
+        // Neither the owner nor this chosen person can decide: they do not hold Trust projects there. For the
+        // linker the folder is still unread (409), since this computer never connected.
         const whose =
-            /^Only Folder host, who is in charge of Folder laptop, decides which projects Pi trusts there\.$/;
+            /^Folder host, who is in charge of Folder laptop, decides which projects Pi trusts there, with the people they let trust projects in their folders\.$/;
 
         for (const user of [owner(app), fellow]) {
             assert.throws(

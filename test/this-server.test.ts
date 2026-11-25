@@ -104,7 +104,7 @@ test("the owner sees this server as a computer they linked, with nobody chosen a
         given: {},
         sees: {},
         seesUntil: {},
-        rights: { wheel: [], allows: [], reshares: [] },
+        rights: { wheel: [], allows: [], reshares: [], trusts: [] },
         inCharge: true,
         managers: [],
     });
