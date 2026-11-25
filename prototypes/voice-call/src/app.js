@@ -1232,7 +1232,15 @@ export function mount(root, io) {
             const sttSpec = STT[settings.sttModel];
             if (sttSpec.dictation) {
                 if (!dictationAvailable()) throw new Error("This browser has no dictation. Pick a speech-to-text model.");
-                dictation = createDictationStt({ onLog: (m) => log(m, "dim"), onError: (m) => log(m, "warn") });
+                dictation = createDictationStt({
+                    onLog: (m) => log(m, "dim"),
+                    // In Pi Pocket's own words. Fatal (the mic is blocked, no microphone): the call cannot hear, so it
+                    // says so on screen, not only in the log.
+                    onError: (m, fatal) => {
+                        log(m, fatal ? "err" : "warn");
+                        if (fatal) showCallError(m);
+                    },
+                });
                 dictation.start();
                 ready.stt = { ms: 0, model: "dictation", device: "browser", dtype: "-" };
             } else {
@@ -1291,6 +1299,12 @@ export function mount(root, io) {
             const check = () => (done() ? resolve() : setTimeout(check, 100));
             check();
         });
+    }
+
+    /** A problem during the call the person must see: the call goes on, but cannot hear them until they fix it. */
+    function showCallError(message) {
+        $("callError").textContent = message;
+        $("callError").hidden = false;
     }
 
     function failStart(message) {

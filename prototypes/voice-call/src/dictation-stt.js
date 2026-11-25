@@ -10,6 +10,26 @@ export const dictationAvailable = () => typeof Recognizer() === "function";
 /** How long a turn's end waits for the recognizer to settle the last words, at most. */
 const SETTLE_MS = 700;
 
+/**
+ * The recognizer's errors in Pi Pocket's own words, as its mic says them (web/voice.js ERRORS): the same messages for
+ * the same problem. An extension cannot import that module, so they are copied here; keep them the same.
+ */
+export const DICTATION_ERRORS = {
+    "not-allowed": "The microphone is blocked. Allow it for this site in the browser's settings.",
+    "service-not-allowed": "This browser does not allow dictation here.",
+    "no-speech": "No speech heard. Tap the mic and try again.",
+    "audio-capture": "No microphone found.",
+    network: "Dictation needs the network: the browser recognises speech on its own servers.",
+    "language-not-supported": "This browser cannot recognise your language.",
+};
+
+/** Errors that a restart cannot fix: the call stops listening and says why, once. */
+const FATAL = new Set(["not-allowed", "service-not-allowed", "audio-capture", "language-not-supported"]);
+
+/**
+ * `onError(message, fatal)`: a problem to tell the person, in Pi Pocket's words. Fatal: dictation stopped for the call.
+ * The language is the browser's, as Pi Pocket's mic uses.
+ */
 export function createDictationStt({ onLog, onError }) {
     let recognition = null;
     let stopped = false;
@@ -18,6 +38,8 @@ export function createDictationStt({ onLog, onError }) {
     let lastResultAt = 0;
     let waiters = [];
     let restarts = 0;
+    let failed = false;
+    let saidNetwork = false;
 
     function start() {
         const Rec = Recognizer();
@@ -28,6 +50,7 @@ export function createDictationStt({ onLog, onError }) {
         rec.lang = navigator.language || "en-US";
         rec.onresult = (event) => {
             lastResultAt = now();
+            saidNetwork = false;
             interim = "";
             for (let i = event.resultIndex; i < event.results.length; i++) {
                 const result = event.results[i];
@@ -39,13 +62,19 @@ export function createDictationStt({ onLog, onError }) {
             if (!interim) settle();
         };
         rec.onerror = (event) => {
-            // Silence and a stop are normal in a call; anything else is said once.
+            // Silence and a stop are normal in a call: the call waits for the person, as on a phone call.
             if (event.error === "no-speech" || event.error === "aborted") return;
-            onError?.(`Dictation: ${event.error}`);
+            const fatal = FATAL.has(event.error);
+            if (fatal) failed = true;
+            // A network error comes back while it lasts: said once, until words come again.
+            if (event.error === "network" && saidNetwork) return;
+            if (event.error === "network") saidNetwork = true;
+            onError?.(DICTATION_ERRORS[event.error] ?? `Dictation stopped: ${event.error}.`, fatal);
         };
         // Chrome ends a continuous recognition after a while, or after silence: start it again for the rest of the call.
+        // Not after an error a restart cannot fix: that would loop.
         rec.onend = () => {
-            if (stopped || recognition !== rec) return;
+            if (stopped || failed || recognition !== rec) return;
             restarts++;
             setTimeout(() => {
                 if (!stopped && recognition === rec) {
@@ -58,7 +87,11 @@ export function createDictationStt({ onLog, onError }) {
             }, restarts > 20 ? 1000 : 50);
         };
         recognition = rec;
-        rec.start();
+        try {
+            rec.start();
+        } catch (error) {
+            throw new Error(`Dictation did not start: ${error.message ?? error}`);
+        }
         onLog?.(`Dictation listening (${rec.lang})`);
     }
 

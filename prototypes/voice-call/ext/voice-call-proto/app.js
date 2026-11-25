@@ -389,6 +389,15 @@ var now = () => performance.timeOrigin + performance.now();
 var Recognizer = () => globalThis.SpeechRecognition ?? globalThis.webkitSpeechRecognition;
 var dictationAvailable = () => typeof Recognizer() === "function";
 var SETTLE_MS = 700;
+var DICTATION_ERRORS = {
+  "not-allowed": "The microphone is blocked. Allow it for this site in the browser's settings.",
+  "service-not-allowed": "This browser does not allow dictation here.",
+  "no-speech": "No speech heard. Tap the mic and try again.",
+  "audio-capture": "No microphone found.",
+  network: "Dictation needs the network: the browser recognises speech on its own servers.",
+  "language-not-supported": "This browser cannot recognise your language."
+};
+var FATAL = /* @__PURE__ */ new Set(["not-allowed", "service-not-allowed", "audio-capture", "language-not-supported"]);
 function createDictationStt({ onLog, onError }) {
   let recognition = null;
   let stopped = false;
@@ -397,6 +406,8 @@ function createDictationStt({ onLog, onError }) {
   let lastResultAt = 0;
   let waiters = [];
   let restarts = 0;
+  let failed = false;
+  let saidNetwork = false;
   function start() {
     const Rec = Recognizer();
     if (!Rec) throw new Error("This browser has no speech recognition.");
@@ -406,6 +417,7 @@ function createDictationStt({ onLog, onError }) {
     rec.lang = navigator.language || "en-US";
     rec.onresult = (event) => {
       lastResultAt = now();
+      saidNetwork = false;
       interim = "";
       for (let i = event.resultIndex; i < event.results.length; i++) {
         const result = event.results[i];
@@ -418,10 +430,14 @@ function createDictationStt({ onLog, onError }) {
     };
     rec.onerror = (event) => {
       if (event.error === "no-speech" || event.error === "aborted") return;
-      onError?.(`Dictation: ${event.error}`);
+      const fatal = FATAL.has(event.error);
+      if (fatal) failed = true;
+      if (event.error === "network" && saidNetwork) return;
+      if (event.error === "network") saidNetwork = true;
+      onError?.(DICTATION_ERRORS[event.error] ?? `Dictation stopped: ${event.error}.`, fatal);
     };
     rec.onend = () => {
-      if (stopped || recognition !== rec) return;
+      if (stopped || failed || recognition !== rec) return;
       restarts++;
       setTimeout(() => {
         if (!stopped && recognition === rec) {
@@ -434,7 +450,11 @@ function createDictationStt({ onLog, onError }) {
       }, restarts > 20 ? 1e3 : 50);
     };
     recognition = rec;
-    rec.start();
+    try {
+      rec.start();
+    } catch (error) {
+      throw new Error(`Dictation did not start: ${error.message ?? error}`);
+    }
     onLog?.(`Dictation listening (${rec.lang})`);
   }
   function settle() {
@@ -3065,7 +3085,15 @@ ${lines.join("\n")}`, { relay: true, afterTools: true });
       const sttSpec = STT[settings.sttModel];
       if (sttSpec.dictation) {
         if (!dictationAvailable()) throw new Error("This browser has no dictation. Pick a speech-to-text model.");
-        dictation = createDictationStt({ onLog: (m) => log(m, "dim"), onError: (m) => log(m, "warn") });
+        dictation = createDictationStt({
+          onLog: (m) => log(m, "dim"),
+          // In Pi Pocket's own words. Fatal (the mic is blocked, no microphone): the call cannot hear, so it
+          // says so on screen, not only in the log.
+          onError: (m, fatal) => {
+            log(m, fatal ? "err" : "warn");
+            if (fatal) showCallError(m);
+          }
+        });
         dictation.start();
         ready.stt = { ms: 0, model: "dictation", device: "browser", dtype: "-" };
       } else {
@@ -3121,6 +3149,10 @@ ${lines.join("\n")}`, { relay: true, afterTools: true });
       const check = () => done() ? resolve() : setTimeout(check, 100);
       check();
     });
+  }
+  function showCallError(message) {
+    $("callError").textContent = message;
+    $("callError").hidden = false;
   }
   function failStart(message) {
     stage("failed", { message });
