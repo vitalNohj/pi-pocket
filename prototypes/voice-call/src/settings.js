@@ -391,8 +391,9 @@ export function createSettingsSheet(pocket, prefs) {
                             (id) => setForks({ forkModel: id }))),
                         field("Where a task goes", select("routing", "Where a task goes", Object.entries(ROUTING))),
                         hint(s.routing === "model"
-                            ? "The talker sees the main session and the open side tasks, and picks one. The code only keeps the limit of 3 side tasks. Read at the start of a call."
-                            : "The code decides: the main session when it is idle or the task is part of its work, else a new side task, 3 at most. Read at the start of a call."),
+                            ? "The talker sees the main session and the side tasks, and picks where each task belongs. Read at the start of a call."
+                            : "The code decides: the main session when it is idle or the task is part of its work, else a side task. Read at the start of a call."),
+                        hint("Up to 3 side-task sessions share the work: each can take several tasks. Past 3, a new task goes to the least busy one, never refused."),
                         hint("Side tasks work in a fork beside the main session, in their own worktree. Questions run in a fork too, so the work is never interrupted."),
                     ),
                 )),

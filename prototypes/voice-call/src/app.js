@@ -79,7 +79,7 @@ Where work goes (you pick it):
 - Each user turn ends with a [work] list: the main session and the open side tasks, with what each is doing.
 - do_task's where: main_now when the task changes or adds to the main session's current work; side:<id> when it
   belongs with that side task's work; main_next when it should follow the main session's current work; new_side_task
-  for separate work that should not wait. Pick as you would with no limit; new_side_task only when [work] allows it.`;
+  for separate work that should not wait. Pick by what the work is; where it then runs, the result says.`;
 
 /** An update from the session's agent, as one line for the talker. */
 function agentLine(update) {
