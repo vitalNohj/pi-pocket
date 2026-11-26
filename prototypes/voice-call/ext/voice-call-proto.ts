@@ -102,7 +102,7 @@ export const TALKER_TOOLS = [
             path: desc("A sub-folder or file to search in, relative to the session's folder. The whole folder when not given."),
         }, ["pattern"]),
     // Do: the code picks where the work runs (the main session, or a fork beside it). The talker only says what.
-    fn("do_task", "Get work done. The default for any request. Where it runs is decided for you: the main session when it is free or the task is part of its current work; else a fork that works beside it, so nothing waits.",
+    fn("do_task", "Get work done. The default for any request. The main session takes its current work or starts work when idle. Other work can run beside it or wait in a queue.",
         {
             task: desc("The task, complete and clear, in the user's words where possible. Join a request said over several turns."),
             part_of_current_work: { type: "boolean", description: "True when it changes, corrects, or adds to the work going on now (\"use Kokoro instead\", \"also add a test for it\"). False for a separate task." },
@@ -126,8 +126,7 @@ export const TALKER_TOOLS = [
 ];
 
 // The same tools when the talker picks where work goes (the routing setting "model"): do_task names a place. The list
-// of places comes in the user's turn, as [work]. The talker never sees a limit: the side tasks are a pool of at most
-// FORK_CAP sessions, and a new one asked for when the pool is full goes to the least busy of them.
+// of places comes in the user's turn, as [work]. The tool result says if a new side task must wait.
 export const TALKER_TOOLS_PICK = TALKER_TOOLS.map((tool) => tool.function.name !== "do_task" ? tool : fn("do_task",
     "Get work done. The default for any request. You pick where it goes, from the [work] list in the user's turn.",
     {
@@ -187,6 +186,34 @@ function callLine(name: string, args: unknown): string {
 }
 
 const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0, max)}…` : text);
+
+function limit(name: string, fallback: number): number {
+    const raw = process.env[name]?.trim();
+    return raw && /^\d+$/.test(raw) && Number.isSafeInteger(Number(raw)) ? Number(raw) : fallback;
+}
+
+const FORK_CAP = limit("VCP_FORK_CAP", 3);
+const VCP_MAX_SIDE_SESSIONS = limit("VCP_MAX_SIDE_SESSIONS", FORK_CAP);
+const SHARED_QUEUE = process.env.VCP_QUEUE === "1";
+
+type WorkerKey = number | string; // A new fork uses its task ID until the tab makes the session.
+type TaskAction =
+    | { fork: { task: string; kind: "task" } }
+    | { sendTo: number; send: { text: string; mode: "followUp" | "steer" } };
+type TaskDecision = { result?: string; fork?: { task: string; kind: string }; sendTo?: number; send?: { text: string; mode: "followUp" | "steer" } };
+type VoiceTask = {
+    id: string;
+    order: number;
+    main: number;
+    by: string;
+    text: string;
+    askedAt: number;
+    startedAt: number | null;
+    target?: WorkerKey;
+    action?: TaskAction;
+    claimed?: boolean;
+    deadline?: ReturnType<typeof setTimeout>;
+};
 
 export default function createVoiceCallProto(host: Host, web: Web) {
     web.client("voice-call-proto");
@@ -283,20 +310,33 @@ export default function createVoiceCallProto(host: Host, web: Web) {
     web.onDispose(
         host.on("run.started", ({ conversationId, session }) => {
             if (conversationId !== session) return;
-            runsSince.set(session, Date.now());
-            if (calls.has(session)) recentOf(session).busySince = Date.now();
+            const at = Date.now();
+            runsSince.set(session, at);
+            if (calls.has(session)) recentOf(session).busySince = at;
+            for (const task of tasks.values()) {
+                if (task.target === session && task.claimed) startTask(task, at);
+            }
             tell(session, { kind: "started" });
         }),
     );
     web.onDispose(
         host.on("run.ended", ({ conversationId, session, outcome, failure }) => {
             if (conversationId !== session) return;
+            const at = Date.now();
+            const since = runsSince.get(session);
             runsSince.delete(session);
-            // A side task that is idle again has no tasks waiting.
-            const fork = forks.get(session);
-            if (fork) fork.given = 0;
             if (calls.has(session)) recentOf(session).busySince = null;
             tell(session, { kind: "ended", outcome, text: failure ?? "" });
+            // Fresh startup can submit before it returns the new session ID.
+            if (since !== undefined && freshStarting > 0) freshEnds.set(session, { since, at, outcome });
+            for (const task of tasks.values()) {
+                if (task.target === session && task.startedAt !== null) finishTask(task, outcome, at);
+            }
+            const fork = forks.get(session);
+            const retiringMain = retiringForks.get(session);
+            retiringForks.delete(session);
+            if (fork) fork.given = countGiven(session);
+            pump(fork?.session ?? retiringMain ?? session, session);
         }),
     );
 
@@ -617,25 +657,30 @@ export default function createVoiceCallProto(host: Host, web: Web) {
     /** The side-task sessions of a main session: the pool that new separate work is spread over. */
     const sideTasks = (session: number) => [...forks.entries()].filter(([, f]) => f.session === session && f.kind === "task");
 
-    /**
-     * Separate work when the pool is full: the least busy side task takes it, the one with the fewest tasks given since
-     * it was last idle (a task given counts at once, before its run starts); between equals, one that is not working.
-     * It starts at once when idle, else after its current work. Never refused.
-     */
-    function toLeastBusy(session: number, task: string): Record<string, unknown> {
-        const load = ([id, fork]: [number, { given: number }]) => fork.given * 2 + (runsSince.has(id) ? 1 : 0);
-        const [id, fork] = sideTasks(session).reduce((best, each) => (load(each) < load(best) ? each : best));
-        // Working, or a task given that has not started yet: this one waits its turn.
-        const waits = runsSince.has(id) || fork.given > 0;
-        fork.given += 1;
-        fork.task = clip(task, 200);
-        return {
-            result: waits
-                ? `Given to side task ${id}, the least busy one. It starts on it after its current work; the result comes back to you.`
-                : `Side task ${id} was free: it starts on it now. The result comes back to you.`,
-            sendTo: id,
-            send: { text: `🎙️ ${task}`, mode: "followUp" },
-        };
+    /** The control chooses a worker now. The other arm leaves overflow in the common FIFO. */
+    function toLeastBusy(task: VoiceTask): string {
+        const open = sideTasks(task.main);
+        const candidates: { key: WorkerKey; load: number; order: number }[] = open.map(([id, fork]) => ({
+            key: id,
+            load: 2 * fork.given + Number(isBusy(id)),
+            order: forkOrder.get(id) ?? id,
+        }));
+        for (const [key, held] of reservations) {
+            if (typeof key === "string" && held.main === task.main) {
+                candidates.push({ key, load: 2 * countGiven(key) + 1, order: held.order });
+            }
+        }
+        if (!SHARED_QUEUE && candidates.length) {
+            candidates.sort((a, b) => a.load - b.load || a.order - b.order);
+            task.target = candidates[0].key;
+            const fork = typeof task.target === "number" ? forks.get(task.target) : undefined;
+            if (fork) fork.given += 1;
+        }
+        enqueue(task);
+        if (task.action) return `Side task ${task.target} was free: it starts on the task now.`;
+        return typeof task.target === "number"
+            ? `Queued for side task ${task.target}, the least busy one.`
+            : "Queued for a side task. Its result comes back to you.";
     }
 
     /** The places work can go now, for the talker that picks (routing "model"): the main session and the open side tasks. */
@@ -650,8 +695,8 @@ export default function createVoiceCallProto(host: Host, web: Web) {
     }
 
     /** Where do_task sends the work when the talker picks it (routing "model"). The talker never meets a limit. */
-    function picked(session: number, task: string, where: string): Record<string, unknown> {
-        const busy = recentOf(session).busySince !== null;
+    function picked(session: number, task: string, where: string): TaskDecision {
+        const busy = isBusy(session);
         const open = sideTasks(session);
         if (where === "main_now") {
             return busy
@@ -666,17 +711,14 @@ export default function createVoiceCallProto(host: Host, web: Web) {
             const fork = open.find(([each]) => each === id);
             if (!fork) return { result: `There is no open side task ${where.slice(5)}: it may have finished. Not sent; ask the user where it should go.` };
             const running = runsSince.has(id);
-            fork[1].given += 1;
-            fork[1].task = clip(task, 200);
             return {
                 result: running ? `Sent into side task ${id}'s current work.` : `Side task ${id} starts on it now.`,
                 sendTo: id,
                 send: { text: `🎙️ ${task}`, mode: running ? "steer" : "followUp" },
             };
         }
-        // new_side_task, and anything else: a new session while the pool has room, else the least busy one.
-        if (open.length >= FORK_CAP) return toLeastBusy(session, task);
-        return { result: "A new side task starts beside the main session. Its result comes back to you when it is done.", fork: { task, kind: "task" } };
+        // new_side_task, and anything else: admission is the same in both routing modes.
+        return { fork: { task, kind: "task" } };
     }
 
     web.route("POST", "tool", async (request) => {
@@ -742,13 +784,16 @@ export default function createVoiceCallProto(host: Host, web: Web) {
             case "do_task": {
                 const task = str("task");
                 if (!task) return { result: "No task given." };
-                if (typeof args.where === "string") return picked(session, task, args.where.trim());
-                const part = args.part_of_current_work === true;
-                // Free main session: it does the task. Part of its work: a steer. Else a fork beside it, up to the cap.
-                if (r.busySince === null) return { result: "The main session starts on it now.", send: { text: `🎙️ ${task}`, mode: "followUp" } };
-                if (part) return { result: "Sent to the main session's current work.", send: { text: `🎙️ ${task}`, mode: "steer" } };
-                if (sideTasks(session).length >= FORK_CAP) return toLeastBusy(session, task);
-                return { result: "The main session is busy, so a side task starts beside it. Its result comes back to you when it is done.", fork: { task, kind: "task" } };
+                const plan = FORK_CAP === 0 || VCP_MAX_SIDE_SESSIONS === 0
+                    ? picked(session, task, "main_next")
+                    : typeof args.where === "string"
+                      ? picked(session, task, args.where.trim())
+                      : !isBusy(session)
+                        ? picked(session, task, "main_next")
+                        : args.part_of_current_work === true
+                          ? picked(session, task, "main_now")
+                          : { fork: { task, kind: "task" } };
+                return admitTask(session, request.user.id, task, plan);
             }
             case "ask": {
                 const question = str("question");
@@ -764,10 +809,18 @@ export default function createVoiceCallProto(host: Host, web: Web) {
                 }
                 const which = str("which") || "main";
                 const mine = [...forks.entries()].filter(([, f]) => f.session === session).map(([id]) => id);
-                const stopMain = which !== "forks" && r.busySince !== null;
+                const stopMain = which !== "forks" && isRunning(session);
                 const stopForks = which !== "main" ? mine : [];
-                for (const id of stopForks) forks.delete(id);
-                const parts = [stopMain ? "the main session" : "", stopForks.length ? `${stopForks.length} side tasks` : ""].filter(Boolean);
+                let cancelled = 0;
+                for (const task of tasks.values()) {
+                    if (task.main !== session || task.startedAt !== null) continue;
+                    if (task.target === session ? which !== "forks" : which !== "main") {
+                        finishTask(task, "cancelled");
+                        cancelled++;
+                    }
+                }
+                for (const id of stopForks) forgetFork(id, false);
+                const parts = [stopMain ? "the main session" : "", stopForks.length ? `${stopForks.length} side tasks` : "", cancelled ? `${cancelled} waiting tasks` : ""].filter(Boolean);
                 return { result: parts.length ? `Stopped ${parts.join(" and ")}.` : "Nothing was working.", abort: stopMain, abortForks: stopForks };
             }
             case "show": {
@@ -803,11 +856,241 @@ export default function createVoiceCallProto(host: Host, web: Web) {
      * question's fork leaves when it answers.
      */
     const forks = new Map<number, { session: number; kind: string; task: string; given: number }>();
-    // The most side-task sessions one main session gets: past it, new separate work is spread over them.
-    const FORK_CAP = 3;
-    // A fork archived or removed leaves the pool.
-    web.onDispose(host.on("session.archived", ({ conversationId, archived }) => { if (archived) forks.delete(Number(conversationId)); }));
-    web.onDispose(host.on("session.removed", ({ conversationId }) => { forks.delete(Number(conversationId)); }));
+
+    // ---------- task admission (separate from the proxy that relays answers) ----------
+    const tasks = new Map<string, VoiceTask>();
+    const waiting = new Map<number, VoiceTask[]>();
+    const reservations = new Map<WorkerKey, VoiceTask>();
+    const forkOrder = new Map<number, number>();
+    // An archived or stopped fork holds capacity until its run actually stops.
+    const retiringForks = new Map<number, number>();
+    let nextOrder = 0;
+    let logWrites = Promise.resolve();
+    let freshStarting = 0;
+    const freshEnds = new Map<number, { since: number; at: number; outcome: string }>();
+
+    function logTask(task: VoiceTask, event: string, endedAt: number | null = null, outcome: string | null = null) {
+        const row = JSON.stringify({
+            event, id: task.id, main: task.main, session: typeof task.target === "number" ? task.target : null,
+            cap: FORK_CAP, arm: SHARED_QUEUE ? "fifo" : "least",
+            askedAt: task.askedAt, startedAt: task.startedAt, endedAt, outcome,
+        });
+        // Keep complete lines in order. Do not log the task text.
+        logWrites = logWrites.then(() => appendFile(join(host.dataDir, "vcp-tasks.jsonl"), row + "\n", { mode: 0o600 }))
+            .catch((error) => console.error("voice-call-proto: task log write failed", error));
+    }
+
+    function startTask(task: VoiceTask, at: number) {
+        if (task.startedAt !== null) return;
+        clearTimeout(task.deadline);
+        task.startedAt = at;
+        logTask(task, "started");
+    }
+
+    function finishTask(task: VoiceTask, outcome: string, at = Date.now()) {
+        clearTimeout(task.deadline);
+        tasks.delete(task.id);
+        if (task.target !== undefined && reservations.get(task.target) === task) reservations.delete(task.target);
+        const queue = waiting.get(task.main);
+        if (queue?.includes(task)) {
+            queue.splice(queue.indexOf(task), 1);
+            if (!queue.length) waiting.delete(task.main);
+        }
+        logTask(task, "ended", at, outcome);
+    }
+
+    const countGiven = (key: WorkerKey) => [...tasks.values()].filter((task) => task.target === key).length;
+    const isRunning = (id: number) => runsSince.has(id) || recent.get(id)?.busySince != null;
+    const isBusy = (id: number) => isRunning(id) || reservations.has(id);
+    const startingForks = (main: number) => [...reservations].filter(([key, task]) => typeof key === "string" && task.main === main).length;
+
+    function pool(main: number) {
+        const open = sideTasks(main);
+        const starting = startingForks(main);
+        const retiring = [...retiringForks.values()].filter((session) => session === main).length;
+        return { open, saved: open.length + starting, active: open.filter(([id]) => isBusy(id)).length + starting + retiring };
+    }
+
+    function reserve(task: VoiceTask, action: TaskAction) {
+        task.target = "fork" in action ? task.id : action.sendTo;
+        task.action = action;
+        if ("fork" in action || action.send.mode === "followUp") reservations.set(task.target, task);
+        if (typeof task.target === "number") {
+            const fork = forks.get(task.target);
+            if (fork) {
+                fork.given = countGiven(task.target);
+                fork.task = clip(task.text, 200);
+            }
+        }
+        // The tab sends with the original person's sign-in. Do not send as the worker's last requester.
+        web.send("task-ready", { id: task.id }, { to: task.by });
+    }
+
+    function pump(main: number, freed?: number) {
+        const queue = waiting.get(main);
+        if (!queue) return;
+        for (const task of [...queue]) {
+            const target = task.target;
+            if (typeof target === "string" || (target !== undefined && isBusy(target))) continue;
+            let id = target;
+            if (target !== main) {
+                const { open, saved, active } = pool(main);
+                if (active >= FORK_CAP) continue;
+                if (id === undefined) {
+                    const idle = open.filter(([side]) => !isBusy(side));
+                    if (SHARED_QUEUE || saved >= VCP_MAX_SIDE_SESSIONS) {
+                        id = idle.find(([side]) => side === freed)?.[0] ?? idle[0]?.[0];
+                    }
+                    if (id === undefined && saved >= VCP_MAX_SIDE_SESSIONS) continue;
+                }
+            }
+            queue.splice(queue.indexOf(task), 1);
+            reserve(task, id === undefined
+                ? { fork: { task: task.text, kind: "task" } }
+                : { sendTo: id, send: { text: `🎙️ ${task.text}`, mode: "followUp" } });
+        }
+        if (!queue.length) waiting.delete(main);
+    }
+
+    function enqueue(task: VoiceTask) {
+        let queue = waiting.get(task.main);
+        if (!queue) waiting.set(task.main, (queue = []));
+        queue.push(task);
+        pump(task.main);
+    }
+
+    function admitTask(main: number, by: string, text: string, plan: TaskDecision) {
+        if (!plan.send && !plan.fork) return plan;
+        const task: VoiceTask = {
+            id: `vcp-${randomUUID()}`, order: ++nextOrder, main, by, text,
+            askedAt: Date.now(), startedAt: null,
+        };
+        tasks.set(task.id, task);
+        logTask(task, "asked");
+        let result: string;
+        if (plan.send) {
+            task.target = plan.sendTo ?? main;
+            const fork = forks.get(task.target);
+            if (fork) fork.given += 1;
+            if (plan.send.mode === "steer") {
+                reserve(task, { sendTo: task.target, send: plan.send });
+            } else {
+                enqueue(task);
+            }
+            result = task.action ? plan.result ?? "The task starts now." : `Queued for ${task.target === main ? "the main session" : `side task ${task.target}`}.`;
+        } else {
+            const { active, saved } = pool(main);
+            if (active >= FORK_CAP || saved >= VCP_MAX_SIDE_SESSIONS) {
+                result = toLeastBusy(task);
+            } else {
+                enqueue(task);
+                result = task.action ? "A side task starts beside the main session." : "Queued for a side task.";
+            }
+        }
+        return { result, taskId: task.id };
+    }
+
+    function failedDispatch(task: VoiceTask) {
+        const target = task.target;
+        finishTask(task, "dispatch_failed");
+        // A fork that never opened has no session to which the control can send its assigned jobs.
+        if (typeof target === "string") {
+            for (const next of waiting.get(task.main) ?? []) {
+                if (next.target === target) next.target = undefined;
+            }
+        } else if (target !== undefined) {
+            const fork = forks.get(target);
+            if (fork) fork.given = countGiven(target);
+        }
+        tell(task.main, { kind: "error", text: "A voice task could not start." });
+        pump(task.main);
+    }
+
+    web.route("GET", "task-ready", (request) => ({ ids: [...tasks.values()]
+        .filter((task) => task.by === request.user.id && task.action && !task.claimed).map((task) => task.id) }));
+
+    web.route("POST", "task-claim", (request) => {
+        const task = tasks.get(String(request.body.id));
+        if (!task?.action || task.claimed || task.by !== request.user.id) return {};
+        const visible = request.sessions();
+        if ([task.main, task.target].some((id) => typeof id === "number" && !visible.some((row) => row.id === id && !row.archived))) {
+            failedDispatch(task);
+            return {};
+        }
+        task.claimed = true;
+        task.deadline = setTimeout(() => failedDispatch(task), 180_000);
+        // A steer joins an existing run; it does not get a separate run.started event.
+        if ("send" in task.action && task.action.send.mode === "steer" && runsSince.has(task.action.sendTo)) {
+            startTask(task, Date.now());
+        }
+        return { session: task.main, action: task.action };
+    });
+
+    web.route("POST", "task-failed", (request) => {
+        const task = tasks.get(String(request.body.id));
+        if (task?.claimed && task.by === request.user.id) failedDispatch(task);
+        return {};
+    });
+
+    function pendingFork(id: unknown, session: number, by: string): VoiceTask | undefined {
+        if (id === undefined) return undefined;
+        const task = tasks.get(String(id));
+        if (!task?.claimed || task.main !== session || task.by !== by || reservations.get(task.id) !== task) {
+            throw web.error(409, "This voice task has no pending fork.");
+        }
+        return task;
+    }
+
+    function bindFork(task: VoiceTask, fork: number) {
+        reservations.delete(task.id);
+        task.target = fork;
+        reservations.set(fork, task);
+        forkOrder.set(fork, task.order);
+        for (const next of waiting.get(task.main) ?? []) {
+            if (next.target === task.id) next.target = fork;
+        }
+        forks.get(fork)!.given = countGiven(fork);
+        const since = runsSince.get(fork);
+        const ended = freshEnds.get(fork);
+        freshEnds.delete(fork);
+        if (since !== undefined) startTask(task, since);
+        else if (ended) {
+            startTask(task, ended.since);
+            finishTask(task, ended.outcome, ended.at);
+            forks.get(fork)!.given = countGiven(fork);
+            pump(task.main, fork);
+        }
+    }
+
+    function forgetFork(id: number, refill: boolean, removed = false) {
+        const fork = forks.get(id);
+        const main = fork?.session ?? retiringForks.get(id);
+        const keepSlot = !removed && main !== undefined && runsSince.has(id) && (fork?.kind === "task" || retiringForks.has(id));
+        if (keepSlot) retiringForks.set(id, main);
+        else retiringForks.delete(id);
+        forks.delete(id);
+        forkOrder.delete(id);
+        for (const task of tasks.values()) {
+            if (task.target === id && (!keepSlot || task.startedAt === null)) finishTask(task, "cancelled");
+        }
+        if (main !== undefined && refill) pump(main);
+    }
+
+    function retireSession(session: number, removed: boolean) {
+        for (const task of tasks.values()) {
+            if (task.main === session) finishTask(task, "cancelled");
+        }
+        forgetFork(session, true, removed);
+    }
+
+    web.onDispose(() => {
+        for (const task of tasks.values()) finishTask(task, "cancelled");
+        return logWrites;
+    });
+    web.onDispose(host.on("session.archived", ({ conversationId, archived }) => {
+        if (archived) retireSession(conversationId, false);
+    }));
+    web.onDispose(host.on("session.removed", ({ conversationId }) => retireSession(conversationId, true)));
 
     web.route("POST", "fork-track", async (request) => {
         const session = Number(request.body.session);
@@ -816,7 +1099,14 @@ export default function createVoiceCallProto(host: Host, web: Web) {
         if (!visible.some((each) => each.id === session) || !visible.some((each) => each.id === fork)) {
             throw web.error(404, "No such session");
         }
-        forks.set(fork, { session, kind: String(request.body.kind ?? "task"), task: clip(String(request.body.task ?? ""), 200), given: 1 });
+        const task = pendingFork(request.body.dispatchId, session, request.user.id);
+        const kind = String(request.body.kind ?? "task");
+        if (task && (kind !== "task" || forks.has(fork) || fork === session)) throw web.error(409, "Invalid voice task fork.");
+        if (!task && kind === "task" && !forks.has(fork) && pool(session).saved >= VCP_MAX_SIDE_SESSIONS) {
+            throw web.error(409, "The side-session pool is full.");
+        }
+        forks.set(fork, { session, kind, task: clip(String(request.body.task ?? ""), 200), given: 1 });
+        if (task) bindFork(task, fork);
         return {};
     });
 
@@ -825,6 +1115,12 @@ export default function createVoiceCallProto(host: Host, web: Web) {
         const session = Number(request.conversation.id);
         const message = String(request.body.message ?? "").trim();
         if (!message) throw web.error(400, "No message");
+        const task = pendingFork(request.body.dispatchId, session, request.user.id);
+        const kind = String(request.body.kind ?? "task");
+        if (task && kind !== "task") throw web.error(409, "Invalid voice task fork.");
+        if (!task && kind === "task" && pool(session).saved >= VCP_MAX_SIDE_SESSIONS) {
+            throw web.error(409, "The side-session pool is full.");
+        }
         // The settings list the talker's models, which are codex-lb's: a session names them with their provider.
         const asked = typeof request.body.model === "string" ? request.body.model.trim() : "";
         const model = asked ? (asked.includes("/") ? asked : `${PROVIDER}/${asked}`) : undefined;
@@ -851,18 +1147,28 @@ export default function createVoiceCallProto(host: Host, web: Web) {
         // the page turns plan mode on as soon as this answers. Plan mode checks each tool call, and the model takes
         // longer than that to make its first one; the brief says read-only too.
         const plan = request.body.plan === true;
-        const started = await request.linkedSessions.start(
-            {
-                title: String(request.body.title ?? "Voice task").slice(0, 80),
-                message: plan ? `${brief}\n\nRead only: change no file, run nothing that changes anything.` : brief,
-                model,
-                report: "none",
-                ...(cwd ? { cwd } : {}),
-            },
-            `voice-fresh-${randomUUID()}`,
-        );
-        forks.set(Number(started.session), { session, kind: String(request.body.kind ?? "task"), task: clip(message, 200), given: 1 });
-        return { session: started.session, how };
+        if (task) {
+            pendingFork(request.body.dispatchId, session, request.user.id);
+            freshStarting++;
+        }
+        try {
+            const started = await request.linkedSessions.start(
+                {
+                    title: String(request.body.title ?? "Voice task").slice(0, 80),
+                    message: plan ? `${brief}\n\nRead only: change no file, run nothing that changes anything.` : brief,
+                    model,
+                    report: "none",
+                    ...(cwd ? { cwd } : {}),
+                },
+                task?.id ?? `voice-fresh-${randomUUID()}`,
+            );
+            const id = Number(started.session);
+            forks.set(id, { session, kind, task: clip(message, 200), given: 1 });
+            if (task && tasks.has(task.id)) bindFork(task, id);
+            return { session: started.session, how };
+        } finally {
+            if (task && --freshStarting === 0) freshEnds.clear();
+        }
     }, { conversation: "id" });
 
     web.route("GET", "forks", async (request) => {
