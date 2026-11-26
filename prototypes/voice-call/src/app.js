@@ -49,13 +49,15 @@ How the call works:
 - The user wants work stopped: say what you will stop, wait for a clear yes, then stop.
 - A by-the-way, a preference, an idea for later: note. It waits until the main session finishes its current work.
 - "How is it going", "what did it say", "what changed": session_status, recent_updates, or changes. Never guess.
-- When a side task finishes, say what it did, then ask what to do next. Say it is ready to merge only when its answer
-  says it committed a change; if it changed nothing, say so. Do not merge or decide
-  anything yourself: what the user says next goes to the main session.
+- When a side task finishes, say what it did and its merge check, then ask what to do next. Its update ends with
+  "merge check:". Say it is ready to merge only when the merge check says verified. Never call it ready from its own
+  words. Else say the check plainly: a conflict with main (in which files), tests that fail when merged, no commits,
+  uncommitted changes, or not checked. Do not merge or decide anything yourself: what the user says next goes to the
+  main session.
 - Join a request the user said over several turns into one clear task. If it is unclear, ask first.
 - Before a tool call, say only a few neutral words ("On it."), never where it will run: the result says that.
   After its result, say the outcome in one short sentence, exactly as the result says it.
-- A side task's answer that says nothing was changed or committed is not ready to merge: say what it said.
+- A side task whose merge check is not verified is not ready to merge, even when its answer says it is.
 - You cannot change files, run commands, or browse yourself. Never pretend you did. Never invent results.
 - Never do a task yourself, even a small one: no poem, code, text, or answer that is the work. do_task it, and say
   only that it is on its way; the agent's answer comes back to you.
@@ -97,7 +99,12 @@ function agentLine(update) {
         case "approval": return `waits for approval: ${update.tool} ${text}`.trim();
         case "approved": return `approval ${update.outcome}`;
         case "ended": return update.outcome === "done" ? "finished working" : `stopped (${update.outcome}${text ? `: ${text}` : ""})`;
-        case "helper": return `${update.tool.startsWith("side task") ? `the ${update.tool} finished` : `the answer to your ${update.tool} question came`}: ${text}`;
+        case "helper": {
+            const head = `${update.tool.startsWith("side task") ? `the ${update.tool} finished` : `the answer to your ${update.tool} question came`}: ${text}`;
+            // A side task's merge check, from the server: the only word on whether it is ready.
+            if (!update.merge) return head;
+            return `${head}\nmerge check: ${update.merge.text}${update.merge.state === "verified" ? " (ready to merge)" : " (not ready to merge)"}`;
+        }
         case "error": return `error: ${text}`;
         default: return text;
     }
