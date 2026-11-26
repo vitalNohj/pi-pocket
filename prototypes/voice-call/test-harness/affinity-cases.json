@@ -1,0 +1,177 @@
+{
+  "about": "Labelled spoken requests for test 1 (keep one branch per related work item). Each case is one call. Each step is one do_task request; `item` is the work item it belongs to: the first step with a letter starts that work item (it must not join an open one), a later step with the same letter is a follow-up (it must go to the session where that item went). `state` sets, before the step, whether the main session or the session of a work item is busy (a long run) or idle. A new side task starts busy (it works on its task). The labels are what a person means, written before the router was tuned.",
+  "cases": [
+    { "id": "d01", "type": "direct", "steps": [
+      { "say": "Add a dark mode toggle to the settings page", "item": "A", "state": { "main": "busy" } },
+      { "say": "Make the dark mode toggle follow the system theme by default", "item": "A" } ] },
+    { "id": "d02", "type": "direct", "steps": [
+      { "say": "Write unit tests for the date parser in utils/date.ts", "item": "A", "state": { "main": "busy" } },
+      { "say": "The date parser tests should also cover leap years", "item": "A" } ] },
+    { "id": "d03", "type": "direct", "steps": [
+      { "say": "Rename the fetchUser function to loadUser everywhere", "item": "A", "state": { "main": "busy" } },
+      { "say": "Also change the fetchUser calls in the tests to loadUser", "item": "A" } ] },
+    { "id": "d04", "type": "direct", "steps": [
+      { "say": "Fix the login form so the error message shows under the password field", "item": "A", "state": { "main": "busy" } },
+      { "say": "The login error message should be red", "item": "A" },
+      { "say": "And put the login error message in an aria live region", "item": "A" } ] },
+    { "id": "d05", "type": "direct", "steps": [
+      { "say": "Add pagination to the orders list endpoint", "item": "A", "state": { "main": "busy" } },
+      { "say": "Use a page size of 50 for the orders pagination", "item": "A" } ] },
+    { "id": "d06", "type": "direct", "steps": [
+      { "say": "Make the export button download a CSV file", "item": "A", "state": { "main": "busy" } },
+      { "say": "Put a header row in the CSV export", "item": "A" } ] },
+    { "id": "d07", "type": "direct", "steps": [
+      { "say": "Speed up the search index build in scripts/build-index.mjs", "item": "A", "state": { "main": "busy" } },
+      { "say": "In build-index.mjs, cache the parsed files between runs", "item": "A" } ] },
+    { "id": "d08", "type": "direct", "steps": [
+      { "say": "Add retry with backoff to the webhook sender", "item": "A", "state": { "main": "busy" } },
+      { "say": "Cap the webhook retries at five attempts", "item": "A" },
+      { "say": "Log each webhook retry attempt with its delay", "item": "A" } ] },
+
+    { "id": "p01", "type": "pronoun-between", "steps": [
+      { "say": "Add a dark mode toggle to the settings page", "item": "A", "state": { "main": "busy" } },
+      { "say": "Update the README with the new install steps", "item": "B" },
+      { "say": "The dark mode one, also add a test for it", "item": "A" } ] },
+    { "id": "p02", "type": "pronoun-between", "steps": [
+      { "say": "Write a migration that adds an email_verified column to users", "item": "A", "state": { "main": "busy" } },
+      { "say": "Bump the eslint version", "item": "B" },
+      { "say": "For the email_verified migration, make it backfill the old rows", "item": "A" } ] },
+    { "id": "p03", "type": "pronoun-between", "steps": [
+      { "say": "Fix the typo in the footer", "item": "A", "state": { "main": "busy" } },
+      { "say": "Add rate limiting to the login endpoint", "item": "B" },
+      { "say": "Also add a test for that", "item": "B" } ] },
+    { "id": "p04", "type": "pronoun-between", "steps": [
+      { "say": "Add a cache to the weather API client", "item": "A", "state": { "main": "busy" } },
+      { "say": "Make the logo bigger on mobile", "item": "B" },
+      { "say": "Make it blue too", "item": "B" } ] },
+    { "id": "p05", "type": "pronoun-between", "steps": [
+      { "say": "Add a search box to the docs site", "item": "A", "state": { "main": "busy" } },
+      { "say": "Move the config loading into its own module", "item": "B" },
+      { "say": "Update the changelog for the next release", "item": "C" },
+      { "say": "The search box, make it open with the slash key", "item": "A" } ] },
+    { "id": "p06", "type": "pronoun-between", "steps": [
+      { "say": "Make the avatar upload resize images to 256 pixels", "item": "A", "state": { "main": "busy" } },
+      { "say": "Clean up the unused CSS in the dashboard", "item": "B" },
+      { "say": "For the avatar upload, do the same for the cover photo", "item": "A" } ] },
+    { "id": "p07", "type": "pronoun-between", "steps": [
+      { "say": "Add an undo button to the editor toolbar", "item": "A", "state": { "main": "busy" } },
+      { "say": "Find out why the CI build is so slow", "item": "B" },
+      { "say": "For the undo button, use control Z as a shortcut too", "item": "A" } ] },
+    { "id": "p08", "type": "pronoun-between", "steps": [
+      { "say": "Translate the welcome email into Spanish", "item": "A", "state": { "main": "idle" } },
+      { "say": "Add a health check endpoint", "item": "B", "state": { "main": "busy" } },
+      { "say": "The welcome email, do it in French too", "item": "A" } ] },
+
+    { "id": "r01", "type": "while-running", "steps": [
+      { "say": "Add a cancel button to the upload dialog", "item": "A", "state": { "main": "busy" } },
+      { "say": "Show a progress bar in the upload dialog", "item": "B" },
+      { "say": "The cancel button should ask before it stops the upload", "item": "A", "state": { "A": "busy" } } ] },
+    { "id": "r02", "type": "while-running", "steps": [
+      { "say": "Convert the payment service to TypeScript", "item": "A", "state": { "main": "busy" } },
+      { "say": "In the payment service, keep the old JavaScript exports working", "item": "A", "state": { "A": "busy" } },
+      { "say": "Type the payment service refund function strictly", "item": "A", "state": { "A": "busy" } } ] },
+    { "id": "r03", "type": "while-running", "steps": [
+      { "say": "Add a sitemap generator to the blog", "item": "A", "state": { "main": "busy" } },
+      { "say": "Write an RSS feed for the blog posts", "item": "B" },
+      { "say": "The sitemap should skip draft posts", "item": "A", "state": { "A": "busy" } },
+      { "say": "Put the RSS feed link in the page head", "item": "B", "state": { "B": "busy" } } ] },
+    { "id": "r04", "type": "while-running", "steps": [
+      { "say": "Make the image gallery lazy load its thumbnails", "item": "A", "state": { "main": "busy" } },
+      { "say": "Use a blurred placeholder while the gallery thumbnails load", "item": "A", "state": { "A": "busy" } } ] },
+    { "id": "r05", "type": "while-running", "steps": [
+      { "say": "Add keyboard navigation to the dropdown menu component", "item": "A", "state": { "main": "busy" } },
+      { "say": "Set up Dependabot for the repository", "item": "B" },
+      { "say": "Bump the node version in the Dockerfile", "item": "C" },
+      { "say": "In the dropdown menu, the escape key should close it", "item": "A", "state": { "A": "busy" } } ] },
+    { "id": "r06", "type": "while-running", "steps": [
+      { "say": "Refactor the notification service to send emails through a queue", "item": "A", "state": { "main": "busy" } },
+      { "say": "The notification queue needs a dead letter queue for failed emails", "item": "A", "state": { "A": "busy" } },
+      { "say": "Add a dashboard counter for failed notification emails", "item": "A", "state": { "A": "busy" } } ] },
+
+    { "id": "f01", "type": "after-finished", "steps": [
+      { "say": "Add input validation to the signup form", "item": "A", "state": { "main": "busy" } },
+      { "say": "The signup form validation should also check the email format", "item": "A", "state": { "A": "idle" } } ] },
+    { "id": "f02", "type": "after-finished", "steps": [
+      { "say": "Write a script that backs up the database every night", "item": "A", "state": { "main": "busy" } },
+      { "say": "Add a footer with the copyright year", "item": "B" },
+      { "say": "The nightly database backup script should keep only seven backups", "item": "A", "state": { "A": "idle", "B": "idle" } } ] },
+    { "id": "f03", "type": "after-finished", "steps": [
+      { "say": "Add a print stylesheet for the invoice page", "item": "A", "state": { "main": "busy" } },
+      { "say": "Hide the navigation bar in the invoice print stylesheet", "item": "A", "state": { "A": "idle" } },
+      { "say": "And make the invoice print in black and white", "item": "A", "state": { "A": "idle" } } ] },
+    { "id": "f04", "type": "after-finished", "steps": [
+      { "say": "Implement the forgot password flow", "item": "A", "state": { "main": "busy" } },
+      { "say": "Add a Prometheus metrics endpoint", "item": "B" },
+      { "say": "Add tests for that", "item": "B", "state": { "B": "idle" } } ] },
+    { "id": "f05", "type": "after-finished", "steps": [
+      { "say": "Make the chart component in src/components/Chart.tsx responsive", "item": "A", "state": { "main": "busy" } },
+      { "say": "Chart.tsx should also redraw when the window rotates", "item": "A", "state": { "A": "idle" } } ] },
+    { "id": "f06", "type": "after-finished", "steps": [
+      { "say": "Add a command line flag to skip the cache", "item": "A", "state": { "main": "busy" } },
+      { "say": "Clean up the old log files in the temp folder", "item": "B" },
+      { "say": "Document the skip cache flag in the help text", "item": "A", "state": { "A": "idle", "B": "busy" } } ] },
+
+    { "id": "m01", "type": "main-idle", "steps": [
+      { "say": "Add a favicon to the landing page", "item": "A", "state": { "main": "idle" } },
+      { "say": "Make the landing page favicon an SVG", "item": "A", "state": { "main": "idle" } } ] },
+    { "id": "m02", "type": "main-idle", "steps": [
+      { "say": "Fix the crash when the playlist is empty", "item": "A", "state": { "main": "idle" } },
+      { "say": "Also add a test for the empty playlist crash", "item": "A", "state": { "main": "busy" } } ] },
+    { "id": "m03", "type": "main-idle", "steps": [
+      { "say": "Set up Prettier for the frontend code", "item": "A", "state": { "main": "idle" } },
+      { "say": "Add a pre-commit hook that runs Prettier", "item": "A", "state": { "main": "idle" } },
+      { "say": "Write a short guide to the release process", "item": "B", "state": { "main": "busy" } },
+      { "say": "The Prettier hook should only check staged files", "item": "A", "state": { "main": "busy", "B": "busy" } } ] },
+    { "id": "m04", "type": "main-idle", "steps": [
+      { "say": "Make the timeline scroll to today on load", "item": "A", "state": { "main": "idle" } },
+      { "say": "Do the same when the user taps the title", "item": "A", "state": { "main": "idle" } } ] },
+    { "id": "m05", "type": "main-idle", "steps": [
+      { "say": "Add a contact form to the about page", "item": "A", "state": { "main": "idle" } },
+      { "say": "Send the contact form messages to the support inbox", "item": "A", "state": { "main": "busy" } },
+      { "say": "Add a captcha to the contact form", "item": "A", "state": { "main": "idle" } } ] },
+    { "id": "m06", "type": "main-idle", "steps": [
+      { "say": "Show the unread count on the inbox tab", "item": "A", "state": { "main": "idle" } },
+      { "say": "Add a weekly summary email", "item": "B", "state": { "main": "busy" } },
+      { "say": "Cap the unread count on the inbox tab at 99", "item": "A", "state": { "main": "idle", "B": "busy" } } ] },
+
+    { "id": "u01", "type": "similar-unrelated", "steps": [
+      { "say": "Add a dark mode toggle to the settings page", "item": "A", "state": { "main": "busy" } },
+      { "say": "Add a language picker to the settings page", "item": "B" } ] },
+    { "id": "u02", "type": "similar-unrelated", "steps": [
+      { "say": "In src/app.js, add a retry to the session fetch", "item": "A", "state": { "main": "busy" } },
+      { "say": "In src/app.js, remove the unused theme code", "item": "B" } ] },
+    { "id": "u03", "type": "similar-unrelated", "steps": [
+      { "say": "Fix the date format in the orders table", "item": "A", "state": { "main": "busy" } },
+      { "say": "Add sorting by customer name to the orders table", "item": "B" },
+      { "say": "The orders table date should use the user's locale", "item": "A" } ] },
+    { "id": "u04", "type": "similar-unrelated", "steps": [
+      { "say": "Write tests for the login API", "item": "A", "state": { "main": "busy" } },
+      { "say": "Write tests for the billing API", "item": "B" } ] },
+    { "id": "u05", "type": "similar-unrelated", "steps": [
+      { "say": "Add a loading spinner to the profile page", "item": "A", "state": { "main": "busy" } },
+      { "say": "Add a delete account button to the profile page", "item": "B" },
+      { "say": "The delete account button needs a confirm dialog", "item": "B" } ] },
+    { "id": "u06", "type": "similar-unrelated", "steps": [
+      { "say": "Update the README with the new install steps", "item": "A", "state": { "main": "busy" } },
+      { "say": "Add a contributing section to the README", "item": "B" },
+      { "say": "In the install steps, mention the Node version we need", "item": "A" } ] },
+
+    { "id": "g01", "type": "garbled", "steps": [
+      { "say": "add a dark mold toggle to the setting page", "item": "A", "state": { "main": "busy" } },
+      { "say": "the dark mode toggle should remember the setting", "item": "A" } ] },
+    { "id": "g02", "type": "garbled", "steps": [
+      { "say": "Write unit tests for the date parser", "item": "A", "state": { "main": "busy" } },
+      { "say": "uh the date parcer tests um should cover leap years too", "item": "A" } ] },
+    { "id": "g03", "type": "garbled", "steps": [
+      { "say": "Add retry with back off to the web hook sender", "item": "A", "state": { "main": "busy" } },
+      { "say": "Fix the typo in the footer", "item": "B" },
+      { "say": "the web hook retries cap them at five", "item": "A" } ] },
+    { "id": "g04", "type": "garbled", "steps": [
+      { "say": "Make the export button download a CSV file", "item": "A", "state": { "main": "busy" } },
+      { "say": "put a header row in the see ess vee export", "item": "A" } ] },
+    { "id": "g05", "type": "garbled", "steps": [
+      { "say": "Add pagination to the orders list endpoint", "item": "A", "state": { "main": "busy" } },
+      { "say": "Clean up the unused CSS in the dashboard", "item": "B" },
+      { "say": "and the orders and point should use fifty per page", "item": "A", "state": { "A": "idle" } } ] }
+  ]
+}

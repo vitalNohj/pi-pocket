@@ -1,0 +1,47 @@
+{
+  "about": "Held-out cases for test 1, in the format of affinity-cases.json. Written after the router was tuned on affinity-cases.json, and never tuned on: they show how far the tuning carries to new wording.",
+  "cases": [
+    { "id": "h01", "type": "direct", "steps": [
+      { "say": "Add a share button to each recipe card", "item": "A", "state": { "main": "busy" } },
+      { "say": "The share button should copy the recipe link", "item": "A" } ] },
+    { "id": "h02", "type": "pronoun-between", "steps": [
+      { "say": "Make the map markers cluster when zoomed out", "item": "A", "state": { "main": "busy" } },
+      { "say": "Add a privacy policy page", "item": "B" },
+      { "say": "Can you also add a test for it", "item": "B" } ] },
+    { "id": "h03", "type": "pronoun-between", "steps": [
+      { "say": "Show a toast when the file upload fails", "item": "A", "state": { "main": "busy" } },
+      { "say": "Bump the React version", "item": "B" },
+      { "say": "For the upload toast, let it close after five seconds", "item": "A" } ] },
+    { "id": "h04", "type": "while-running", "steps": [
+      { "say": "Add a streak counter to the habit tracker", "item": "A", "state": { "main": "busy" } },
+      { "say": "Reset the habit streak when a day is missed", "item": "A", "state": { "A": "busy" } } ] },
+    { "id": "h05", "type": "after-finished", "steps": [
+      { "say": "Generate thumbnails for uploaded videos", "item": "A", "state": { "main": "busy" } },
+      { "say": "Add an about dialog with the version number", "item": "B" },
+      { "say": "The video thumbnails should be taken at the two second mark", "item": "A", "state": { "A": "idle" } } ] },
+    { "id": "h06", "type": "main-idle", "steps": [
+      { "say": "Add a word count to the editor status bar", "item": "A", "state": { "main": "idle" } },
+      { "say": "Show the reading time next to the word count", "item": "A", "state": { "main": "idle" } } ] },
+    { "id": "h07", "type": "similar-unrelated", "steps": [
+      { "say": "Add a filter by date to the transactions page", "item": "A", "state": { "main": "busy" } },
+      { "say": "Add an export to Excel button to the transactions page", "item": "B" } ] },
+    { "id": "h08", "type": "similar-unrelated", "steps": [
+      { "say": "In server/routes.ts, add an endpoint for deleting comments", "item": "A", "state": { "main": "busy" } },
+      { "say": "In server/routes.ts, fix the wrong status code on login failure", "item": "B" } ] },
+    { "id": "h09", "type": "garbled", "steps": [
+      { "say": "Add a stream counter to the habit tracker", "item": "A", "state": { "main": "busy" } },
+      { "say": "um the habit streak should reset at midnight", "item": "A" } ] },
+    { "id": "h10", "type": "garbled", "steps": [
+      { "say": "Make the notifications page load faster", "item": "A", "state": { "main": "busy" } },
+      { "say": "Add a dark theme to the charts", "item": "B" },
+      { "say": "the notification page uh paginate it twenty at a time", "item": "A" } ] },
+    { "id": "h11", "type": "direct", "steps": [
+      { "say": "Move the API keys out of the code into environment variables", "item": "A", "state": { "main": "busy" } },
+      { "say": "Add the new environment variables to the example env file", "item": "A" } ] },
+    { "id": "h12", "type": "pronoun-between", "steps": [
+      { "say": "Add two factor authentication to the admin login", "item": "A", "state": { "main": "busy" } },
+      { "say": "Make the sidebar collapsible", "item": "B" },
+      { "say": "Fix the broken image on the pricing page", "item": "C" },
+      { "say": "Back to two factor, support backup codes too", "item": "A" } ] }
+  ]
+}

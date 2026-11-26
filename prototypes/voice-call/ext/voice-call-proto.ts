@@ -106,6 +106,7 @@ export const TALKER_TOOLS = [
         {
             task: desc("The task, complete and clear, in the user's words where possible. Join a request said over several turns."),
             part_of_current_work: { type: "boolean", description: "True when it changes, corrects, or adds to the work going on now (\"use Kokoro instead\", \"also add a test for it\"). False for a separate task." },
+            work_item: desc("Only when you know it: the id of the open work item this task continues (w1, w2, ...), from an earlier do_task result. Leave it out for new work or when unsure: the code then finds the work item itself."),
         }, ["task", "part_of_current_work"]),
     fn("ask", "A question about the work, the code, or the world. It is answered beside the main session, which is not interrupted; the answer comes back to you.",
         {
@@ -136,6 +137,7 @@ export const TALKER_TOOLS_PICK = TALKER_TOOLS.map((tool) => tool.function.name !
             "main_next: the main session, after its current work (at once when it is idle). " +
             "new_side_task: separate work, in a side task beside the main session. " +
             "side:<id>: an open side task from [work], for work that belongs with it."),
+        work_item: desc("Only when you know it: the id of the open work item from [work] this task continues (w1, w2, ...). It then goes where that work item is, whatever where says."),
     }, ["task", "where"]));
 const TOOL_NAMES = new Set(TALKER_TOOLS.map((each) => each.function.name));
 
@@ -187,6 +189,246 @@ function callLine(name: string, args: unknown): string {
 }
 
 const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0, max)}…` : text);
+
+// ---------- work items: related requests stay on one branch ----------
+// A work item is one piece of work the user asked for, with its follow-ups: one goal, one session, one branch. A side
+// task (fork) holds one or more work items; so does the main session. A new request that belongs to an open work item
+// goes to that item's session, not to whichever session is free. The code decides this (routeTask), from the words.
+
+/**
+ * One work item. `keywords`: the significant tokens of its goal and its follow-ups (see affinityTokens); `at`: when the
+ * user last spoke about it (its first request, or a follow-up that went to it).
+ */
+export interface WorkItem {
+    id: string;
+    goal: string;
+    keywords: string[];
+    at: number;
+}
+
+/**
+ * At this weighted Jaccard score or more (and with a shared anchor, see jaccard), a new request goes to the work item.
+ * Tuned on test-harness/affinity-cases.json (node affinity-test.mjs --sweep): it started at 0.35, which kept only 28 of
+ * 50 follow-ups, because a spoken follow-up repeats 1 or 2 words of a goal of 4 to 6. With the anchor rule, 0.10 and
+ * 0.15 place all 50 follow-ups and all 26 new items; 0.20 loses 1 follow-up, 0.25 loses 2. Final value: 0.15.
+ */
+export const AFFINITY_THRESHOLD = 0.15;
+
+// Words that say nothing about which work a request belongs to: grammar, request verbs, fillers of speech, numbers.
+const STOP = new Set(("a an the this that these those it its it's them they their there here i me my we our us you your " +
+    "he she his her and or but so if then than also too just only again now later please ok okay yes no not uh um " +
+    "er erm hmm well like really very maybe actually basically right sure thanks thank " +
+    "is are was were be been being am do does did done doing have has had can could would should will shall may might " +
+    "must let let's lets want wants need needs go going get got make made add added change changed update fix fixed use " +
+    "put set try see look check move keep give take show tell say said know think write written wrote " +
+    "to of in on at for from with without by about into onto over under as up down out off all any some more most " +
+    "less much many one two other another same new thing things stuff way bit little part what which who how why " +
+    "when where while each every both either instead don't doesn't isn't can't won't per " +
+    "three four five six seven eight nine ten twenty thirty fifty hundred").split(" "));
+// Words of a coding request that name a kind of thing, not which one: they count half.
+const GENERIC = new Set(("test unit api pag fil button form function cod component modul script endpoint tabl list field " +
+    "bug error featur app screen view class method valu data text link sett").split(" "));
+// Words that point back at work already talked about.
+const REFERS = new Set("it that them those same".split(" "));
+// Letter names, as a transcript writes a spelled word: "see ess vee" is csv.
+const LETTERS: Record<string, string> = { ay: "a", bee: "b", see: "c", cee: "c", dee: "d", ee: "e", eff: "f", gee: "g", aitch: "h",
+    jay: "j", kay: "k", el: "l", ell: "l", em: "m", en: "n", pee: "p", cue: "q", ar: "r", ess: "s", tee: "t", vee: "v", ex: "x", zee: "z", zed: "z" };
+
+/** A word's simple stem: strip -ing, -ed, -ies (to -y), -es (after s, x, z, ch, sh), -s, then a last -e. tests, testing: test. */
+export function stem(word: string): string {
+    let w = word;
+    for (const [end, rule, add] of [["ing", /..ing$/, ""], ["ed", /..[^e]ed$/, ""], ["ies", /..ies$/, "y"], ["es", /(s|x|z|ch|sh)es$/, ""], ["s", /[^su]s$/, ""]] as const) {
+        if (w.length - end.length >= 3 && rule.test(w)) {
+            w = w.slice(0, -end.length) + add;
+            break;
+        }
+    }
+    return w.length > 3 && w.endsWith("e") ? w.slice(0, -1) : w;
+}
+
+/** A file path or identifier: "/" or "." inside, camelCase, or snake_case. It counts double. */
+const isIdent = (token: string) => /[A-Za-z0-9][./][A-Za-z0-9]/.test(token) || /[a-z][A-Z]/.test(token) || /[A-Za-z0-9]_[A-Za-z0-9]/.test(token);
+/** An identifier's key: lowercase, and a path by its file name, so "Chart.tsx" meets "src/components/Chart.tsx". */
+const identKey = (token: string) => token.toLowerCase().split("/").filter(Boolean).pop() ?? token.toLowerCase();
+// A place phrase starts with one of these and a determiner or an identifier: "to the settings page", "in src/app.js".
+const PLACE = new Set("to in on into inside within at from under onto".split(" "));
+const DETERMINER = new Set("the a an my our your its this that these those each every all".split(" "));
+// A place phrase ends at a comma or full stop, or before one of these words.
+const CLAUSE = new Set("so and that which when while but then because if".split(" "));
+
+/** Where a token is said: in the request's own words, in a place phrase after them, or in a place phrase before them. */
+export type Role = "said" | "place" | "front";
+
+/**
+ * Token marks, as kept in a work item's keywords: "#key" an identifier (weight 2); "^key" a name, a word with a
+ * capital first letter inside a sentence, as "Prettier" (weight 2); else a word (weight 1; 0.5 for a generic word).
+ * The end mark gives its role: "~" said only in place phrases ("to the settings page"), "@" only in a place phrase
+ * that starts the sentence, before a comma ("In the dropdown menu, ..."); none: said in the request's own words.
+ */
+export function parseToken(token: string): { key: string; weight: number; role: Role } {
+    const role: Role = token.endsWith("~") ? "place" : token.endsWith("@") ? "front" : "said";
+    const bare = role === "said" ? token : token.slice(0, -1);
+    const name = bare.startsWith("^");
+    const key = name ? bare.slice(1) : bare;
+    return { key, weight: key.startsWith("#") || name ? 2 : GENERIC.has(key) ? 0.5 : 1, role };
+}
+
+/**
+ * The significant tokens of a request, in the order said, as kept in a work item's keywords: each identifier (its key,
+ * with "#": it counts double), and each word lowercase and stemmed, without stop words. An identifier also gives the
+ * words of its name (a path: of its file name, without the extension), so "the fetch user function" still meets
+ * fetchUser. Letter names spelled out ("see ess vee") make one word. A token said only in a place phrase ("to the
+ * settings page", "In src/app.js, ...") has the place mark: two requests that share only their place are about
+ * different things there.
+ */
+export function affinityTokens(text: string): string[] {
+    const roles = new Map<string, { role: Role; name: boolean }>();
+    // A token said in more than one role keeps the strongest: said, then front, then place.
+    const rank = { said: 0, front: 1, place: 2 } as const;
+    const add = (key: string, role: Role, name = false) => {
+        const was = roles.get(key);
+        roles.set(key, { role: was === undefined || rank[role] < rank[was.role] ? role : was.role, name: (was?.name ?? false) || name });
+    };
+    const addWord = (raw: string, place: Role, name = false) => {
+        const word = raw.toLowerCase().replace(/'s$/, "").replace(/'/g, "");
+        if (word.length < 2 || STOP.has(word) || /^\d+$/.test(word)) return;
+        add(stem(word), place, name);
+    };
+    for (const sentence of text.split(/(?<=[.!?])\s+/)) {
+        const tokens: string[] = sentence.match(/[A-Za-z0-9_$][\w$./'-]*[\w$]|[A-Za-z0-9]|,/g) ?? [];
+        let place: Role = "said";
+        for (let i = 0; i < tokens.length; i++) {
+            const token = tokens[i];
+            const lower = token.toLowerCase();
+            if (token === "," || CLAUSE.has(lower)) {
+                place = "said";
+                continue;
+            }
+            if (PLACE.has(lower)) {
+                const next = tokens[i + 1] ?? "";
+                if (DETERMINER.has(next.toLowerCase()) || isIdent(next)) {
+                    // Before the request's own words, up to a comma: "In the payment service, keep ...".
+                    const front = tokens.slice(0, i).every((each) => STOP.has(each.toLowerCase())) && tokens.includes(",", i);
+                    place = front ? "front" : "place";
+                }
+                continue;
+            }
+            // Two or more letter names in a row: the word they spell.
+            let end = i;
+            while (end < tokens.length && LETTERS[tokens[end].toLowerCase()] !== undefined) end++;
+            if (end - i >= 2) {
+                addWord(tokens.slice(i, end).map((each) => LETTERS[each.toLowerCase()]).join(""), place);
+                i = end - 1;
+                continue;
+            }
+            if (isIdent(token)) {
+                add(`#${identKey(token).replace(/[.,]+$/, "")}`, place);
+                const name = token.includes("/") || /\.[A-Za-z]{1,4}$/.test(token) ? identKey(token).replace(/\.[A-Za-z0-9]{1,4}$/, "") : token;
+                for (const part of name.replace(/([a-z])([A-Z])/g, "$1 $2").split(/[^A-Za-z0-9']+/)) addWord(part, place);
+                continue;
+            }
+            // A capital first letter, not first in the sentence, and not all capitals: a name.
+            const isName = i > 0 && /^[A-Z][a-z]+$/.test(token);
+            for (const part of token.split(/[^A-Za-z0-9']+/)) addWord(part, place, isName);
+        }
+    }
+    return [...roles].map(([key, { role, name }]) => `${name ? "^" : ""}${key}${role === "place" ? "~" : role === "front" ? "@" : ""}`);
+}
+
+/** Tokens with their weights and roles, by key. A work item's keywords can have one key in two roles: said wins. */
+export function weigh(tokens: Iterable<string>): Map<string, { weight: number; role: Role }> {
+    const out = new Map<string, { weight: number; role: Role }>();
+    for (const token of tokens) {
+        const { key, weight, role } = parseToken(token);
+        const was = out.get(key);
+        out.set(key, was === undefined ? { weight, role } : { weight: Math.max(was.weight, weight), role: was.role === "said" || role === "said" ? "said" : was.role === "front" || role === "front" ? "front" : "place" });
+    }
+    return out;
+}
+
+/**
+ * Weighted Jaccard: the shared weight over the weight of all tokens of both. 0 when they share no anchor, one of:
+ * - a specific token (an identifier, a name, or a word that is not generic) said in both requests' own words;
+ * - shared tokens of weight 1.5 or more, said in one and a place in the other: the new request works at the thing the
+ *   item is about ("Add a contact form", then "Add a captcha to the contact form");
+ * - shared tokens of weight 1.5 or more, a place that starts one ("In the dropdown menu, ...") and a place in the other.
+ * So two requests about different things at the same place ("to the settings page" twice, "In src/app.js, ..." twice,
+ * "in the upload dialog" twice), or of the same kind ("tests for the login API", "tests for the billing API"), do not
+ * match.
+ */
+export function jaccard(a: Map<string, { weight: number; role: Role }>, b: Map<string, { weight: number; role: Role }>): number {
+    let shared = 0;
+    let all = 0;
+    let anchor = false;
+    let crossed = 0;
+    for (const [key, one] of a) {
+        const other = b.get(key);
+        if (other === undefined) {
+            all += one.weight;
+            continue;
+        }
+        shared += Math.min(one.weight, other.weight);
+        all += Math.max(one.weight, other.weight);
+        const weight = parseToken(key).weight;
+        if (one.role === "said" && other.role === "said") anchor ||= weight >= 1;
+        else if (one.role !== other.role) crossed += weight;
+    }
+    for (const [key, one] of b) if (!a.has(key)) all += one.weight;
+    return all === 0 || !(anchor || crossed >= 1.5) ? 0 : shared / all;
+}
+
+/** True when the two words differ by at most one letter (added, dropped, or changed). */
+function oneOff(a: string, b: string): boolean {
+    if (Math.abs(a.length - b.length) > 1) return false;
+    let i = 0;
+    while (i < a.length && a[i] === b[i]) i++;
+    if (a.length === b.length) return a.slice(i + 1) === b.slice(i + 1);
+    return a.length > b.length ? a.slice(i + 1) === b.slice(i) : a.slice(i) === b.slice(i + 1);
+}
+
+/**
+ * A transcript's words, put in the item's spelling where speech recognition got them a little wrong: a word of 5
+ * letters or more that differs from one of the item's by one letter ("parcer": parser), and two words said apart that
+ * make one of the item's ("web hook", "and point": webhook, endpoint). Marks stay as they were.
+ */
+function align(text: string, task: string[], item: string[]): string[] {
+    const keys = new Set(item.map((token) => parseToken(token).key).filter((key) => !key.startsWith("#")));
+    const out = new Map(task.map((token) => [parseToken(token).key, token]));
+    const words = text.toLowerCase().match(/[a-z0-9']+/g) ?? [];
+    for (let i = 0; i + 1 < words.length; i++) {
+        const joined = stem(words[i] + words[i + 1]);
+        const match = keys.has(joined) ? joined : joined.length >= 7 ? [...keys].find((each) => oneOff(each, joined)) : undefined;
+        if (match === undefined || out.has(match)) continue;
+        const parts = [stem(words[i]), stem(words[i + 1])].map((key) => out.get(key)).filter((each) => each !== undefined);
+        if (parts.length === 0) continue;
+        out.set(match, parts[0]!.replace(parseToken(parts[0]!).key, match));
+        for (const key of [stem(words[i]), stem(words[i + 1])]) out.delete(key);
+    }
+    return [...out].map(([key, token]) => {
+        if (keys.has(key) || key.startsWith("#") || key.length < 5) return token;
+        const match = [...keys].find((each) => each.length >= 5 && oneOff(each, key));
+        return match === undefined ? token : token.replace(key, match);
+    });
+}
+
+/**
+ * How well a new request matches a work item: the best of its score against the item's first goal and against all its
+ * keywords (goal and follow-ups), so an item with many follow-ups is not harder to match than a new one.
+ */
+export function affinityScore(text: string, item: WorkItem): number {
+    const task = affinityTokens(text);
+    return Math.max(...[affinityTokens(item.goal), item.keywords].map((side) => jaccard(weigh(align(text, task, side)), weigh(side))));
+}
+
+/**
+ * A follow-up that only points back ("also add a test for that", "do the same for it", "make it blue"): a word that
+ * refers back, at most 3 other significant words, and no file or identifier. It goes to the work item spoken about last.
+ */
+export function refersBack(text: string): boolean {
+    const words = text.toLowerCase().match(/[a-z']+/g) ?? [];
+    const tokens = affinityTokens(text);
+    return words.some((word) => REFERS.has(word)) && tokens.length <= 3 && !tokens.some((token) => parseToken(token).weight >= 2);
+}
 
 export default function createVoiceCallProto(host: Host, web: Web) {
     web.client("voice-call-proto");
@@ -617,10 +859,134 @@ export default function createVoiceCallProto(host: Host, web: Web) {
     /** The side-task sessions of a main session: the pool that new separate work is spread over. */
     const sideTasks = (session: number) => [...forks.entries()].filter(([, f]) => f.session === session && f.kind === "task");
 
+    // ---------- work items: where a task goes ----------
+
+    /** Main session id -> its work items (the main session's own work, as told in this call), oldest first. */
+    const mainItems = new Map<number, WorkItem[]>();
+    /** Main session id -> the work items of new side tasks the page is making now, until fork-track or fresh records them. */
+    const pendingItems = new Map<number, WorkItem[]>();
+    /** Main session id -> the number of the last work item id given (w1, w2, ...), so an id is never used twice in it. */
+    const itemCount = new Map<number, number>();
+    // `at` grows strictly, so "the most recent" has one answer even for two tasks in the same millisecond.
+    let lastAt = 0;
+    const nextAt = () => (lastAt = Math.max(Date.now(), lastAt + 1));
+
+    /** A new work item of a main session, for a task. Not yet in any list. */
+    function newItem(session: number, task: string): WorkItem {
+        const n = (itemCount.get(session) ?? 0) + 1;
+        itemCount.set(session, n);
+        return { id: `w${n}`, goal: clip(task, 300), keywords: affinityTokens(task), at: nextAt() };
+    }
+
+    /** A follow-up joins a work item: its words join the item's keywords, and the item is the one spoken about last. */
+    function touch(item: WorkItem, task: string) {
+        item.keywords = [...new Set([...item.keywords, ...affinityTokens(task)])].slice(-80);
+        item.at = nextAt();
+    }
+
+    function addMainItem(session: number, item: WorkItem) {
+        const list = mainItems.get(session) ?? [];
+        list.push(item);
+        mainItems.set(session, list.slice(-20));
+    }
+
+    /** The work item a session works on now (or last): the one given to it last. */
+    const currentOf = (items: WorkItem[]) => items.reduce<WorkItem | null>((best, each) => (best === null || each.at > best.at ? each : best), null);
+
+    /** Where a work item is: "main" or a side task's session id, and that place's items. */
+    type Place = { where: "main" | number; items: WorkItem[] };
+
+    /** Every open work item of a main session, with its place: the main session's and its side tasks'. */
+    function openItems(session: number): { item: WorkItem; place: Place }[] {
+        const out: { item: WorkItem; place: Place }[] = [];
+        const own = mainItems.get(session) ?? [];
+        for (const item of own) out.push({ item, place: { where: "main", items: own } });
+        for (const [id, fork] of sideTasks(session)) for (const item of fork.items) out.push({ item, place: { where: id, items: fork.items } });
+        return out;
+    }
+
+    /**
+     * The open work item a new task belongs to, decided in code from the words, before picked() and toLeastBusy():
+     * 1. `hints.workItem`, when the talker names an open work item;
+     * 2. the best affinity score, at AFFINITY_THRESHOLD or more (shared significant words and identifiers);
+     * 3. a follow-up that only points back ("also add a test for that"): the work item the user spoke about last.
+     * Null: no open work item takes it, so the usual rules place it as new work.
+     */
+    function routeTask(session: number, task: string, hints: { workItem?: string; part?: boolean }): { item: WorkItem; place: Place; why: string } | null {
+        const open = openItems(session);
+        if (open.length === 0) return null;
+        if (hints.workItem) {
+            const named = open.find((each) => each.item.id === hints.workItem);
+            if (named) return { ...named, why: "named" };
+        }
+        let best: { item: WorkItem; place: Place; score: number } | null = null;
+        for (const each of open) {
+            const score = affinityScore(task, each.item);
+            if (best === null || score > best.score || (score === best.score && each.item.at > best.item.at)) best = { ...each, score };
+        }
+        if (best !== null && best.score >= AFFINITY_THRESHOLD) return { item: best.item, place: best.place, why: `score ${best.score.toFixed(2)}` };
+        if (refersBack(task)) {
+            const last = open.reduce((a, b) => (b.item.at > a.item.at ? b : a));
+            return { ...last, why: "refers back" };
+        }
+        return null;
+    }
+
+    /**
+     * Sends a task to the work item it belongs to: into its session's current work at the next step (steer) when that
+     * session works on this item now; else after its current work, or at once when it is idle (followUp).
+     */
+    function toItem(session: number, task: string, item: WorkItem, place: Place): Record<string, unknown> {
+        const current = currentOf(place.items) === item;
+        touch(item, task);
+        const send = (mode: "steer" | "followUp") => ({ text: `🎙️ ${task}`, mode });
+        if (place.where === "main") {
+            const busy = recentOf(session).busySince !== null;
+            const mode = busy && current ? "steer" : "followUp";
+            return {
+                result: `Added to work item ${item.id} in the main session: ${mode === "steer" ? "it goes into its current work at its next step." : busy ? "queued, after its current work." : "it starts on it now."}`,
+                send: send(mode), workItem: item.id, target: "main", action: mode,
+            };
+        }
+        const id = place.where;
+        const fork = forks.get(id)!;
+        const running = runsSince.has(id);
+        const mode = running && current ? "steer" : "followUp";
+        const waits = running || fork.given > 0;
+        fork.given += 1;
+        return {
+            result: `Added to work item ${item.id}, side task ${id}: ${mode === "steer" ? "it goes into its current work at its next step." : waits ? "queued, after its current work." : "it starts on it now."} The result comes back to you.`,
+            sendTo: id, send: send(mode), workItem: item.id, target: id, action: mode,
+        };
+    }
+
+    /** New work in the main session: a new work item there. */
+    function toMain(session: number, task: string, mode: "steer" | "followUp", result: string): Record<string, unknown> {
+        const item = newItem(session, task);
+        addMainItem(session, item);
+        return { result: `New work item ${item.id}. ${result}`, send: { text: `🎙️ ${task}`, mode }, workItem: item.id, target: "main", action: mode };
+    }
+
+    /** New work in a new side task: its work item waits until the page records the fork (fork-track or fresh). */
+    function toNewFork(session: number, task: string, result: string): Record<string, unknown> {
+        const item = newItem(session, task);
+        pendingItems.set(session, [...(pendingItems.get(session) ?? []), item].slice(-10));
+        return { result: `New work item ${item.id}. ${result}`, fork: { task, kind: "task" }, workItem: item.id, target: "new", action: "fork" };
+    }
+
+    /** The work item a fork was made for: the pending one with its task, else a new one. */
+    function claimItem(session: number, task: string, message: string): WorkItem {
+        const list = pendingItems.get(session) ?? [];
+        const at = list.findIndex((each) => each.goal === clip(task, 300) || (message !== "" && message.includes(each.goal.replace(/…$/, ""))));
+        if (at < 0) return newItem(session, task || message);
+        const [item] = list.splice(at, 1);
+        return item;
+    }
+
     /**
      * Separate work when the pool is full: the least busy side task takes it, the one with the fewest tasks given since
      * it was last idle (a task given counts at once, before its run starts); between equals, one that is not working.
-     * It starts at once when idle, else after its current work. Never refused.
+     * It starts at once when idle, else after its current work. Never refused. It is a new work item there.
      */
     function toLeastBusy(session: number, task: string): Record<string, unknown> {
         const load = ([id, fork]: [number, { given: number }]) => fork.given * 2 + (runsSince.has(id) ? 1 : 0);
@@ -628,55 +994,66 @@ export default function createVoiceCallProto(host: Host, web: Web) {
         // Working, or a task given that has not started yet: this one waits its turn.
         const waits = runsSince.has(id) || fork.given > 0;
         fork.given += 1;
-        fork.task = clip(task, 200);
+        const item = newItem(session, task);
+        fork.items.push(item);
         return {
             result: waits
-                ? `Given to side task ${id}, the least busy one. It starts on it after its current work; the result comes back to you.`
-                : `Side task ${id} was free: it starts on it now. The result comes back to you.`,
+                ? `New work item ${item.id}, given to side task ${id}, the least busy one. It starts on it after its current work; the result comes back to you.`
+                : `New work item ${item.id}: side task ${id} was free, it starts on it now. The result comes back to you.`,
             sendTo: id,
             send: { text: `🎙️ ${task}`, mode: "followUp" },
+            workItem: item.id, target: id, action: "followUp",
         };
     }
 
-    /** The places work can go now, for the talker that picks (routing "model"): the main session and the open side tasks. */
+    /** The places work can go now, each with its work items (id and goal), so the talker can name one. */
     function workList(session: number): string {
         const r = recentOf(session);
         const minutes = (since: number) => Math.max(0, Math.round((Date.now() - since) / 60_000));
+        const items = (list: WorkItem[]) => {
+            const current = currentOf(list);
+            return [...list].sort((a, b) => b.at - a.at).slice(0, 6)
+                .map((each) => `  ${each.id}: ${clip(each.goal, 100)}${each === current ? " (current)" : ""}`);
+        };
         const lines = [
             `main: ${r.busySince === null ? "idle" : `working for ${minutes(r.busySince)} min${r.steps.length ? `, last step: ${clip(r.steps[r.steps.length - 1], 120)}` : ""}`}`,
-            ...sideTasks(session).map(([id, f]) => `side:${id}: ${runsSince.has(id) ? "working" : "idle"}, last task: ${clip(f.task, 120)}${f.given > 1 ? ` (${f.given - 1} more queued)` : ""}`),
+            ...items(mainItems.get(session) ?? []),
+            ...sideTasks(session).flatMap(([id, f]) => [
+                `side:${id}: ${runsSince.has(id) ? "working" : "idle"}${f.given > 1 ? ` (${f.given - 1} more queued)` : ""}`,
+                ...items(f.items),
+            ]),
         ];
         return `[work]\n${lines.join("\n")}\n[/work]`;
     }
 
-    /** Where do_task sends the work when the talker picks it (routing "model"). The talker never meets a limit. */
+    /** Where do_task sends the work when the talker picks it (routing "model") and no open work item took it. */
     function picked(session: number, task: string, where: string): Record<string, unknown> {
         const busy = recentOf(session).busySince !== null;
         const open = sideTasks(session);
         if (where === "main_now") {
+            const current = currentOf(mainItems.get(session) ?? []);
+            if (busy && current) return toItem(session, task, current, { where: "main", items: mainItems.get(session)! });
             return busy
-                ? { result: "Sent into the main session's current work.", send: { text: `🎙️ ${task}`, mode: "steer" } }
-                : { result: "The main session is idle: it starts on it now.", send: { text: `🎙️ ${task}`, mode: "followUp" } };
+                ? toMain(session, task, "steer", "Sent into the main session's current work.")
+                : toMain(session, task, "followUp", "The main session is idle: it starts on it now.");
         }
         if (where === "main_next") {
-            return { result: busy ? "Queued for the main session, after its current work." : "The main session starts on it now.", send: { text: `🎙️ ${task}`, mode: "followUp" } };
+            return toMain(session, task, "followUp", busy ? "Queued for the main session, after its current work." : "The main session starts on it now.");
         }
         if (where.startsWith("side:")) {
             const id = Number(where.slice(5));
             const fork = open.find(([each]) => each === id);
             if (!fork) return { result: `There is no open side task ${where.slice(5)}: it may have finished. Not sent; ask the user where it should go.` };
-            const running = runsSince.has(id);
-            fork[1].given += 1;
-            fork[1].task = clip(task, 200);
-            return {
-                result: running ? `Sent into side task ${id}'s current work.` : `Side task ${id} starts on it now.`,
-                sendTo: id,
-                send: { text: `🎙️ ${task}`, mode: running ? "steer" : "followUp" },
-            };
+            // The talker picked this side task: the task continues its current work item.
+            const current = currentOf(fork[1].items);
+            if (current) return toItem(session, task, current, { where: id, items: fork[1].items });
+            const item = newItem(session, task);
+            fork[1].items.push(item);
+            return toItem(session, task, item, { where: id, items: fork[1].items });
         }
         // new_side_task, and anything else: a new session while the pool has room, else the least busy one.
         if (open.length >= FORK_CAP) return toLeastBusy(session, task);
-        return { result: "A new side task starts beside the main session. Its result comes back to you when it is done.", fork: { task, kind: "task" } };
+        return toNewFork(session, task, "A new side task starts beside the main session. Its result comes back to you when it is done.");
     }
 
     web.route("POST", "tool", async (request) => {
@@ -742,13 +1119,22 @@ export default function createVoiceCallProto(host: Host, web: Web) {
             case "do_task": {
                 const task = str("task");
                 if (!task) return { result: "No task given." };
-                if (typeof args.where === "string") return picked(session, task, args.where.trim());
                 const part = args.part_of_current_work === true;
-                // Free main session: it does the task. Part of its work: a steer. Else a fork beside it, up to the cap.
-                if (r.busySince === null) return { result: "The main session starts on it now.", send: { text: `🎙️ ${task}`, mode: "followUp" } };
-                if (part) return { result: "Sent to the main session's current work.", send: { text: `🎙️ ${task}`, mode: "steer" } };
+                // First: an open work item this task continues (named by the talker, or found from the words) gets it,
+                // in that item's session, whatever is free. part_of_current_work is only a hint (see below).
+                const related = routeTask(session, task, { workItem: str("work_item") || undefined, part });
+                if (related) return toItem(session, task, related.item, related.place);
+                if (typeof args.where === "string") return picked(session, task, args.where.trim());
+                // New work. Free main session: it does the task. Part of its work: a steer. Else a fork beside it, up to the cap.
+                if (r.busySince === null) return toMain(session, task, "followUp", "The main session starts on it now.");
+                if (part) {
+                    const own = mainItems.get(session) ?? [];
+                    const current = currentOf(own);
+                    if (current) return toItem(session, task, current, { where: "main", items: own });
+                    return toMain(session, task, "steer", "Sent to the main session's current work.");
+                }
                 if (sideTasks(session).length >= FORK_CAP) return toLeastBusy(session, task);
-                return { result: "The main session is busy, so a side task starts beside it. Its result comes back to you when it is done.", fork: { task, kind: "task" } };
+                return toNewFork(session, task, "The main session is busy, so a side task starts beside it. Its result comes back to you when it is done.");
             }
             case "ask": {
                 const question = str("question");
@@ -798,11 +1184,12 @@ export default function createVoiceCallProto(host: Host, web: Web) {
     // answer goes to the call, not to the main session. How it starts (full history, a summary, or fresh) is a setting.
 
     /**
-     * Fork session id -> the main session it works beside, its kind, its last task, and how many tasks it was given since
-     * it was last idle (for spreading work). A task's fork stays in the pool after its answer and takes more tasks; a
-     * question's fork leaves when it answers.
+     * Fork session id -> the main session it works beside, its kind, how many tasks it was given since it was last idle
+     * (for spreading work), and its work items (the work it holds, with their follow-ups; the current one is the one
+     * given last). A task's fork stays in the pool after its answer and takes more tasks; a question's fork leaves when
+     * it answers.
      */
-    const forks = new Map<number, { session: number; kind: string; task: string; given: number }>();
+    const forks = new Map<number, { session: number; kind: string; given: number; items: WorkItem[] }>();
     // The most side-task sessions one main session gets: past it, new separate work is spread over them.
     const FORK_CAP = 3;
     // A fork archived or removed leaves the pool.
@@ -816,7 +1203,8 @@ export default function createVoiceCallProto(host: Host, web: Web) {
         if (!visible.some((each) => each.id === session) || !visible.some((each) => each.id === fork)) {
             throw web.error(404, "No such session");
         }
-        forks.set(fork, { session, kind: String(request.body.kind ?? "task"), task: clip(String(request.body.task ?? ""), 200), given: 1 });
+        const task = String(request.body.task ?? "");
+        forks.set(fork, { session, kind: String(request.body.kind ?? "task"), given: 1, items: [claimItem(session, task, "")] });
         return {};
     });
 
@@ -861,13 +1249,13 @@ export default function createVoiceCallProto(host: Host, web: Web) {
             },
             `voice-fresh-${randomUUID()}`,
         );
-        forks.set(Number(started.session), { session, kind: String(request.body.kind ?? "task"), task: clip(message, 200), given: 1 });
+        forks.set(Number(started.session), { session, kind: String(request.body.kind ?? "task"), given: 1, items: [claimItem(session, "", message)] });
         return { session: started.session, how };
     }, { conversation: "id" });
 
     web.route("GET", "forks", async (request) => {
         const session = Number(request.query.get("session"));
-        return [...forks.entries()].filter(([, f]) => f.session === session).map(([id, f]) => ({ id, ...f }));
+        return [...forks.entries()].filter(([, f]) => f.session === session).map(([id, f]) => ({ id, ...f, task: currentOf(f.items)?.goal ?? "" }));
     });
 
     web.route("POST", "notes", async (request) => {
@@ -894,7 +1282,8 @@ export default function createVoiceCallProto(host: Host, web: Web) {
         if (fork.kind !== "task") forks.delete(Number(conversationId));
         tell(fork.session, {
             kind: "helper",
-            tool: fork.kind === "task" ? `side task "${clip(fork.task, 60)}"` : fork.kind,
+            // The work item the answer is about: the one the side task was given last.
+            tool: fork.kind === "task" ? `side task ${conversationId}, work item ${currentOf(fork.items)?.id ?? "?"} "${clip(currentOf(fork.items)?.goal ?? "", 60)}"` : fork.kind,
             text: clip(text, 3000),
             fork: Number(conversationId),
             archive: fork.kind !== "task",
