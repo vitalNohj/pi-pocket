@@ -390,9 +390,17 @@ export function openPip(text) {
         return Promise.resolve();
     }
 
-    // PiP's box takes it as it shows, in either place.
+    // PiP's box takes it as it shows, in either place, after the words it has then. A text the box did not take yet
+    // (its words are on their way) is not lost to the next one: both wait, in their order.
     if (text) {
-        store.set({ pipDraft: { text, n: (store.state.pipDraft?.n ?? 0) + 1 } });
+        const waiting = store.state.pipDraft;
+
+        store.set({
+            pipDraft: {
+                text: waiting ? `${waiting.text}\n\n${text}` : text,
+                n: (waiting?.n ?? 0) + 1,
+            },
+        });
     }
 
     if (pipPlace() === "board") {
@@ -449,13 +457,6 @@ export function closePip() {
 
 export const togglePip = () => (pipShown() ? closePip() : openPip());
 
-/** Put `text` in PiP's box, after what is there, and open PiP. */
-function draftPip(text) {
-    const draft = personStorage.get(DRAFT_KEY)?.trim();
-
-    openPip(draft ? `${draft}\n\n${text}` : text);
-}
-
 /** Send PiP a message from anywhere (`/pip …`), and open the panel to show what it says; true when it went. */
 export async function askPip(text) {
     if (!pipAvailable()) {
@@ -483,7 +484,7 @@ export async function askPip(text) {
     }
 
     if (account === store.state.me?.id && (!pip || store.state.pip?.id === pip.id)) {
-        draftPip(text);
+        openPip(text);
     }
 
     return false;
@@ -505,7 +506,7 @@ export async function askPipFrom(source, text, send) {
     const words = followUpText(text.trim(), undefined, source);
 
     if (!send) {
-        draftPip(words);
+        openPip(words);
 
         return { ok: true, sent: false };
     }
@@ -919,8 +920,6 @@ function Composer({ id, busy, board = false }) {
     const { text, files, pending } = saved;
     const ref = useRef(null);
     const picker = useRef(null);
-    /** Whether the box's words were on their way at the last look: a text that waited for them goes after them. */
-    const sentBefore = useRef(false);
     const draft = store.state.pipDraft;
     // A passage to ask about (Ask PiP by a selection): it goes quoted before the next message.
     const quote = store.state.pipQuote;
@@ -965,18 +964,19 @@ function Composer({ id, busy, board = false }) {
     }, []);
     useEffect(() => {
         // Words on their way are the box's until that send ended: what comes meanwhile waits, so the message that goes
-        // again by itself is the one that went, and a send that failed loses neither (its words stay, and these
-        // go after them).
+        // again by itself is the one that went. Then it goes after what the box has by then, read here and not
+        // where the text was asked for: nothing when the words went (they never come back to be sent again), and
+        // the words when they did not.
         if (draft && !pending) {
-            const kept = sentBefore.current ? composerDraft.state.text.replace(/\s+$/, "") : "";
+            // The draft as it is kept, which another tab may have written since.
+            composerDraft.syncText();
+            const kept = composerDraft.state.text.replace(/\s+$/, "");
 
             change(kept === "" ? draft.text : `${kept}\n\n${draft.text}`);
             ref.current?.focus();
             // Used: opened again later, the box keeps what was typed since.
             store.set({ pipDraft: null });
         }
-
-        sentBefore.current = Boolean(pending);
     }, [draft?.n, Boolean(pending)]);
 
     const insert = board ? store.state.composerInsert : null;
