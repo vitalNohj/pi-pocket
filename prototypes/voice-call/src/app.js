@@ -14,7 +14,8 @@ import { cleanupModelCache } from "./model-cache.js";
 export { createPrefs, menuHint } from "./prefs.js";
 export { createSettingsSheet } from "./settings.js";
 export { createOrb } from "./orb.js";
-export { startFork } from "./forks.js";
+export { startFork, takeOldForkSettings } from "./forks.js";
+export { callConfig } from "./prefs.js";
 
 const now = () => performance.timeOrigin + performance.now();
 /** iPhone and iPad (also iPad as "Macintosh" with touch): one audio session, so recognition and the system voice clash. */
@@ -58,7 +59,9 @@ How the call works:
 - Join a request the user said over several turns into one clear task. If it is unclear, ask first.
 - Before a tool call, say only a few neutral words ("On it."), never where it will run: the result says that.
   After its result, say the outcome in one short sentence, exactly as the result says it.
-- A side task whose merge check is not verified is not ready to merge, even when its answer says it is.
+- A side task whose merge check is not verified is not ready to merge, even when its answer says it is. With no
+  merge check, trust its answer.
+- When a do_task result says "Unsure", ask the user its one short question, then call do_task again with confirmed.
 - You cannot change files, run commands, or browse yourself. Never pretend you did. Never invent results.
 - Never do a task yourself, even a small one: no poem, code, text, or answer that is the work. do_task it, and say
   only that it is on its way; the agent's answer comes back to you.
@@ -111,6 +114,8 @@ function agentLine(update) {
         case "merge":
             return `merge check of the ${update.tool}: ${text}${update.merge?.state === "verified" ? " (ready to merge)" : " (not ready to merge)"}`;
         case "error": return `error: ${text}`;
+        // A side task's milestone (the "Updates from side tasks" setting), or a split joining its parts.
+        case "side": return text;
         default: return text;
     }
 }
@@ -522,7 +527,7 @@ export function mount(root, io) {
         state.agentQueue.push(line);
         const div = say(`agent ${update.kind}`, line.length > 240 ? `${line.slice(0, 240)}…` : line);
         div.title = line;
-        const urgent = URGENT.has(update.kind) || (update.kind === "ended" && update.outcome !== "done");
+        const urgent = URGENT.has(update.kind) || update.urgent === true || (update.kind === "ended" && update.outcome !== "done");
         if (urgent) {
             // A short wait, so the updates that come with it go in the same reply.
             clearTimeout(relayTimer);
@@ -534,7 +539,7 @@ export function mount(root, io) {
     function maybeRelay(urgent) {
         if (urgent) log(`Relay asked: ${state.agentQueue.length} updates, phase ${state.phase}, tts ${Boolean(ttsWorker)}`, "dim");
         if (!state.agentQueue.length || state.phase !== "listening" || !ttsWorker) return;
-        const hasUrgent = state.agentQueue.some((line) => /^(final answer|waits for approval|error|stopped|the answer to your|the side task)/.test(line));
+        const hasUrgent = state.agentQueue.some((line) => /^(final answer|waits for approval|error|stopped|the answer to your|the side task|side task \d+ (waits|stopped)|all \d+ parts)/.test(line));
         const quietFor = now() - (state.lastSpokeAt ?? 0);
         if (!urgent && !hasUrgent && quietFor < 20_000) return;
         const lines = state.agentQueue.splice(0);
@@ -658,7 +663,7 @@ export function mount(root, io) {
             if (done.abort) await io.link.abort(session);
             for (const fork of done.abortForks ?? []) await io.link.abort(fork).catch(() => {});
             if (done.fork) {
-                const made = await io.link.fork(session, done.fork.kind, done.fork.task);
+                const made = await io.link.fork(session, done.fork);
                 log(`Fork ${made.id} (${made.how}) for: ${done.fork.task}`, "dim");
             }
             if (done.show) io.link.show(session, done.show);
@@ -689,7 +694,7 @@ export function mount(root, io) {
         state.history.push({ role: "user", content: `[tool results]\n${lines.join("\n")}` });
         // Words up front ("I'll start that.") are said before the code decides where the work goes: when the result says
         // something else (queued, not started; a panel to tap), the talker says it.
-        const SAY = /queued|Not started|Not stopped|tap |cannot|instead/i;
+        const SAY = /queued|Not started|Not stopped|Not sent|Unsure|Split into|tap |cannot|instead/i;
         const needsWords = !spoken.trim() || results.some((r) => !r.ok || LOOK.has(r.name) || SAY.test(r.text));
         if (needsWords && state.phase !== "off") {
             state.history.pop();

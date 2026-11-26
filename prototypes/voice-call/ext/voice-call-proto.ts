@@ -141,6 +141,52 @@ export const TALKER_TOOLS_PICK = TALKER_TOOLS.map((tool) => tool.function.name !
     }, ["task", "where"]));
 const TOOL_NAMES = new Set(TALKER_TOOLS.map((each) => each.function.name));
 
+/**
+ * The talker's tools for a call's Task handling settings: only do_task changes. The list is the same for the whole call,
+ * so the provider's cache keeps the start of each request.
+ */
+function doTaskTool(c: CallConfig) {
+    const props: Record<string, unknown> = {
+        task: desc("The task, complete and clear, in the user's words where possible. Join a request said over several turns."),
+    };
+    const required = ["task"];
+    if (c.routing === "model") {
+        props.where = desc("main_now: into the main session's current work, at its next step (it changes or adds to that work). " +
+            "main_next: the main session, after its current work (at once when it is idle). " +
+            "new_side_task: separate work, in a side task beside the main session. " +
+            "side:<id>: an open side task from [work], for work that belongs with it.");
+        required.push("where");
+    } else {
+        props.part_of_current_work = { type: "boolean", description: "True when it changes, corrects, or adds to the work going on now (\"use Kokoro instead\", \"also add a test for it\"). False for a separate task." };
+        required.push("part_of_current_work");
+    }
+    if (c.together) {
+        props.work_item = desc(c.routing === "model"
+            ? "Only when you know it: the id of the open work item from [work] this task continues (w1, w2, ...). It then goes where that work item is, whatever where says."
+            : "Only when you know it: the id of the open work item this task continues (w1, w2, ...), from an earlier do_task result. Leave it out for new work or when unsure: the code then finds the work item itself.");
+    }
+    if (c.routing === "ask") {
+        props.confirmed = desc("Only after a do_task result said it is unsure and you asked the user: their answer, as that result names it (item:<id> to add it to that work, or new for separate work).");
+    }
+    if (c.split) {
+        props.parts = {
+            type: "array", items: { type: "string" }, maxItems: 4,
+            description: "Only when the request has 2 to 4 clearly independent parts (different files; no part needs another's result): each part, complete. They run side by side, then the main session joins them. Leave it out otherwise.",
+        };
+    }
+    return fn("do_task", c.routing === "model"
+        ? "Get work done. The default for any request. You pick where it goes, from the [work] list in the user's turn."
+        : "Get work done. The default for any request. The main session takes its current work or starts work when idle. Other work can run beside it or wait in a queue.",
+    props, required);
+}
+const toolCache = new Map<string, typeof TALKER_TOOLS>();
+function toolsFor(c: CallConfig) {
+    const key = `${c.routing}|${c.together}|${c.split}`;
+    let tools = toolCache.get(key);
+    if (!tools) toolCache.set(key, (tools = TALKER_TOOLS.map((tool) => (tool.function.name === "do_task" ? doTaskTool(c) : tool))));
+    return tools;
+}
+
 /** The longest a read or search answer may be: the talker reads it every turn after. */
 const LOOK_LIMIT = 6000;
 
@@ -204,6 +250,8 @@ export interface WorkItem {
     goal: string;
     keywords: string[];
     at: number;
+    /** The follow-ups that joined it, newest last (for a side task's handoff). */
+    asks?: string[];
 }
 
 /**
@@ -213,6 +261,8 @@ export interface WorkItem {
  * 0.15 place all 50 follow-ups and all 26 new items; 0.20 loses 1 follow-up, 0.25 loses 2. Final value: 0.15.
  */
 export const AFFINITY_THRESHOLD = 0.15;
+/** "Ask when unsure": from this score up to the threshold, the code asks the user instead of guessing. */
+export const ASK_LOW = 0.05;
 
 // Words that say nothing about which work a request belongs to: grammar, request verbs, fillers of speech, numbers.
 const STOP = new Set(("a an the this that these those it its it's them they their there here i me my we our us you your " +
@@ -439,9 +489,63 @@ const FORK_CAP = limit("VCP_FORK_CAP", 3);
 const VCP_MAX_SIDE_SESSIONS = limit("VCP_MAX_SIDE_SESSIONS", FORK_CAP);
 const SHARED_QUEUE = process.env.VCP_QUEUE === "1";
 
+// ---------- task handling: the settings of one call ----------
+// The page sends the person's Task handling settings when a call starts (POST call); they hold for that call, and the
+// call's end forgets them with the rest of its state. Without a call (the tests), the environment's values hold.
+
+export type CallConfig = {
+    /** code: the code decides; model: the talker picks; ask: the code decides, and asks the user when it is unsure. */
+    routing: "code" | "model" | "ask";
+    /** A follow-up goes to the work item it continues (affinity), not to whichever session is free. */
+    together: boolean;
+    /** All side tasks busy: false gives a task to the least busy one now; true keeps one queue for the first free one. */
+    queue: boolean;
+    /** Side tasks working at once (0: all work goes to the main session), and side sessions kept. */
+    cap: number;
+    maxSide: number;
+    /** A request with independent parts: one side task for each part, then the main session joins their branches. */
+    split: boolean;
+    /** A side task is ready only when its branch merges with main and the tests pass. */
+    mergeCheck: boolean;
+    /** final: a side task's final answer only; milestones: also when it starts, waits for approval, or stops. */
+    updates: "final" | "milestones";
+    /** How a side task starts, and the model of a fresh or handoff one ("": the main session's). */
+    start: "full" | "summary" | "fresh" | "handoff";
+    model: string;
+};
+export const SIDE_CAPS = [0, 1, 2, 3, 4, 6];
+const ENV_CONFIG: CallConfig = {
+    routing: "code", together: true, queue: SHARED_QUEUE, cap: FORK_CAP, maxSide: VCP_MAX_SIDE_SESSIONS,
+    split: false, mergeCheck: true, updates: "final", start: "full", model: "",
+};
+
+/** The settings a page sent, checked one by one; anything unknown keeps the environment's value. */
+export function parseConfig(raw: unknown): CallConfig {
+    const r = (raw ?? {}) as Record<string, unknown>;
+    const one = <T extends string>(value: unknown, choices: readonly T[], fallback: T): T =>
+        choices.includes(value as T) ? (value as T) : fallback;
+    const flag = (value: unknown, fallback: boolean) => (typeof value === "boolean" ? value : fallback);
+    const given = typeof r.cap === "number" && SIDE_CAPS.includes(r.cap);
+    const cap = given ? (r.cap as number) : ENV_CONFIG.cap;
+    return {
+        routing: one(r.routing, ["code", "model", "ask"], ENV_CONFIG.routing),
+        together: flag(r.together, ENV_CONFIG.together),
+        queue: flag(r.queue, ENV_CONFIG.queue),
+        cap,
+        maxSide: given ? cap : ENV_CONFIG.maxSide,
+        split: flag(r.split, ENV_CONFIG.split),
+        mergeCheck: flag(r.mergeCheck, ENV_CONFIG.mergeCheck),
+        updates: one(r.updates, ["final", "milestones"], ENV_CONFIG.updates),
+        start: one(r.start, ["full", "summary", "fresh", "handoff"], ENV_CONFIG.start),
+        model: typeof r.model === "string" ? r.model.trim().slice(0, 200) : ENV_CONFIG.model,
+    };
+}
+
 type WorkerKey = number | string; // A new fork uses its task ID until the tab makes the session.
+/** How the tab starts a fork: from the call's settings (start, model), and a short handoff for a "handoff" start. */
+type ForkSpec = { task: string; kind: string; start: CallConfig["start"]; model: string; handoff?: string };
 type TaskAction =
-    | { fork: { task: string; kind: "task" } }
+    | { fork: ForkSpec }
     | { sendTo: number; send: { text: string; mode: "followUp" | "steer" } };
 /**
  * Where a task goes, before admission (admitTask) decides when it starts. `item`: the work item it starts or continues;
@@ -449,7 +553,7 @@ type TaskAction =
  */
 type TaskDecision = {
     result?: string;
-    fork?: { task: string; kind: string };
+    fork?: ForkSpec;
     sendTo?: WorkerKey;
     send?: { text: string; mode: "followUp" | "steer" };
     item?: WorkItem;
@@ -478,6 +582,9 @@ export default function createVoiceCallProto(host: Host, web: Web) {
 
     /** Session id -> the people in a call with it, and how to stop their approval watch. */
     const calls = new Map<number, Map<string, () => void>>();
+    /** Main session id -> the Task handling settings of its call, sent by the page when the call starts. */
+    const configs = new Map<number, CallConfig>();
+    const cfg = (main: number): CallConfig => configs.get(main) ?? ENV_CONFIG;
     /** Every session's run start, from when the extension loads, so a call knows a run that began before it. */
     const runsSince = new Map<number, number>();
     /** Notes kept for each session during a call; they go to it when its run ends, or when the call ends. */
@@ -497,6 +604,7 @@ export default function createVoiceCallProto(host: Host, web: Web) {
         if (people?.size === 0) {
             calls.delete(session);
             recent.delete(session);
+            resetCall(session);
         }
     }
 
@@ -530,7 +638,9 @@ export default function createVoiceCallProto(host: Host, web: Web) {
             throw web.error(404, "No such session");
         }
 
-        stopCall(session, userId);
+        // The same person linking again (a reconnect) keeps the call: only their old approval watch stops. A reset
+        // comes only when the last person leaves.
+        calls.get(session)?.get(userId)?.();
         let stopApprovals = () => {};
         try {
             const source = session as unknown as Parameters<typeof host.pendingApprovals.list>[0];
@@ -550,6 +660,8 @@ export default function createVoiceCallProto(host: Host, web: Web) {
 
         let people = calls.get(session);
         if (people === undefined) calls.set(session, (people = new Map()));
+        // The first person's settings hold for the whole call; a second person joins that call as it is.
+        if (people.size === 0) configs.set(session, parseConfig(request.body.config));
         people.set(userId, stopApprovals);
         // A run that began before the call: the page reads the session list's `busy` and sends it.
         recentOf(session).busySince = runsSince.get(session) ?? (request.body.busy === true ? Date.now() : null);
@@ -714,7 +826,10 @@ export default function createVoiceCallProto(host: Host, web: Web) {
         // The talker picks where work goes: the places go at the end of the user's turn, never in the system prompt, so
         // the cached start stays the same. The page keeps the turn as sent, so the next request starts the same way.
         let work: string | null = null;
-        if (withTools === true && routing === "model" && typeof callSession === "number") {
+        const callCfg = typeof callSession === "number" && configs.has(callSession)
+            ? configs.get(callSession)!
+            : { ...ENV_CONFIG, routing: routing === "model" ? "model" as const : "code" as const };
+        if (withTools === true && callCfg.routing === "model" && typeof callSession === "number") {
             const last = history[history.length - 1];
             if (last?.role === "user" && !last.content.includes("\n[work]\n")) {
                 work = workList(callSession);
@@ -723,7 +838,7 @@ export default function createVoiceCallProto(host: Host, web: Web) {
         }
         // The tool list is the same for a whole call (the routing setting is read when the call starts), so the cached
         // start of the request (system prompt, tools) stays the same from turn to turn.
-        const tools = withTools === true ? (routing === "model" ? TALKER_TOOLS_PICK : TALKER_TOOLS) : undefined;
+        const tools = withTools === true ? toolsFor(callCfg) : undefined;
         const upstreamBody = {
             model,
             messages: system ? [system, ...history] : history,
@@ -936,6 +1051,7 @@ export default function createVoiceCallProto(host: Host, web: Web) {
     /** A follow-up joins a work item: its words join the item's keywords, and the item is the one spoken about last. */
     function touch(item: WorkItem, task: string) {
         item.keywords = [...new Set([...item.keywords, ...affinityTokens(task)])].slice(-80);
+        item.asks = [...(item.asks ?? []), clip(task, 200)].slice(-6);
         item.at = nextAt();
     }
 
@@ -1008,6 +1124,19 @@ export default function createVoiceCallProto(host: Host, web: Web) {
     }
 
     /**
+     * For "ask when unsure": the open work item a task is close to but not clearly part of (a score just under the
+     * threshold). Null: the code is sure either way.
+     */
+    function nearMiss(session: number, task: string): { item: WorkItem; place: Place } | null {
+        let best: { item: WorkItem; place: Place; score: number } | null = null;
+        for (const each of openItems(session)) {
+            const score = affinityScore(task, each.item);
+            if (best === null || score > best.score) best = { ...each, score };
+        }
+        return best !== null && best.score >= ASK_LOW && best.score < AFFINITY_THRESHOLD ? best : null;
+    }
+
+    /**
      * Sends a task to the work item it belongs to: into its session's current work at the next step (steer) when that
      * session works on this item now; else after its current work, or at once when it is idle (followUp). A task still
      * waiting in the queue takes the follow-up into its own words, so one session does both.
@@ -1040,7 +1169,7 @@ export default function createVoiceCallProto(host: Host, web: Web) {
     /** New work for a side task: admission makes a new session while the pool has room, else gives it to one. */
     function toNewFork(session: number, task: string): TaskDecision {
         const item = newItem(session, task);
-        return { fork: { task, kind: "task" }, item, note: `New work item ${item.id}.` };
+        return { fork: forkSpec(session, task, "task"), item, note: `New work item ${item.id}.` };
     }
 
     /** The control chooses a worker now. The other arm leaves overflow in the common FIFO. */
@@ -1056,7 +1185,7 @@ export default function createVoiceCallProto(host: Host, web: Web) {
                 candidates.push({ key, load: 2 * countGiven(key) + 1, order: held.order });
             }
         }
-        if (!SHARED_QUEUE && candidates.length) {
+        if (!cfg(task.main).queue && candidates.length) {
             candidates.sort((a, b) => a.load - b.load || a.order - b.order);
             task.target = candidates[0].key;
             const fork = typeof task.target === "number" ? forks.get(task.target) : undefined;
@@ -1117,6 +1246,145 @@ export default function createVoiceCallProto(host: Host, web: Web) {
         }
         // new_side_task, and anything else: admission is the same in both routing modes.
         return toNewFork(session, task);
+    }
+
+    // ---------- how a side task starts: a short handoff ----------
+
+    /**
+     * A short handoff for a fresh side task (the "handoff" start): the goal, what was decided, the files, and how to check
+     * it, from what this call saw of the main session. Much shorter than its history; it may miss a decision.
+     */
+    function handoffFor(main: number, task: string, item?: WorkItem): string {
+        const r = recentOf(main);
+        const files = [...new Set(r.steps.flatMap((step) => step.match(/[\w./-]+\.[a-z]{1,5}\b/gi) ?? []))].slice(-12);
+        const asks = (item?.asks ?? []).filter((ask) => ask !== task);
+        const lines = [
+            "Handoff from the main session (a short summary, not its whole history):",
+            `- Goal: ${clip(item?.goal ?? task, 300)}`,
+            ...(asks.length ? [`- Follow-ups said in the call: ${asks.map((ask) => clip(ask, 120)).join(" | ")}`] : []),
+            ...(r.answer ? [`- The main session's last answer (decisions and state): ${clip(r.answer.replace(/\s+/g, " "), 900)}`] : []),
+            ...(files.length ? [`- Files it worked with: ${files.join(", ")}`] : []),
+            "- Checks: run the project's tests for what you change, and say what you ran.",
+            "If something you need is missing here, read the code or ask in your answer; do not guess.",
+        ];
+        return lines.join("\n");
+    }
+
+    /** The fork the tab makes for a task or a question, as the call's settings say. */
+    function forkSpec(main: number, task: string, kind: string, item?: WorkItem): ForkSpec {
+        const c = cfg(main);
+        return { task, kind, start: c.start, model: c.model, ...(c.start === "handoff" ? { handoff: handoffFor(main, task, item) } : {}) };
+    }
+
+    // ---------- split: independent parts side by side, then one session joins them ----------
+
+    /** A split request: its parts' work items, which have answered, and the main session that joins them. */
+    type Split = { id: string; main: number; by: string; task: string; parts: { item: WorkItem; fork?: number; answer?: string }[] };
+    const splits = new Map<string, Split>();
+    let splitCount = 0;
+
+    function splitTask(main: number, by: string, task: string, parts: string[]) {
+        const split: Split = { id: `s${++splitCount}`, main, by, task, parts: [] };
+        const results: string[] = [];
+        for (const part of parts) {
+            const item = newItem(main, part);
+            split.parts.push({ item });
+            const done = admitTask(main, by, part, { fork: forkSpec(main, part, "task", item), item, note: `Part ${item.id}.` });
+            results.push(done.result ?? "");
+        }
+        splits.set(split.id, split);
+        return {
+            result: `Split into ${parts.length} parts that run side by side (${split.parts.map((p) => p.item.id).join(", ")}); ` +
+                `the main session joins their branches when all are done. ${results.filter(Boolean).join(" ")}`,
+            workItem: split.parts.map((p) => p.item.id).join(","),
+        };
+    }
+
+    /** A side task answered: when it was a part of a split and all parts have answered, the main session joins them. */
+    async function splitPartDone(fork: number, item: WorkItem | null, text: string) {
+        if (!item) return;
+        for (const split of splits.values()) {
+            const part = split.parts.find((each) => each.item === item);
+            if (!part || part.answer !== undefined) continue;
+            part.fork = fork;
+            part.answer = clip(text, 600);
+            if (split.parts.some((each) => each.answer === undefined)) return;
+            splits.delete(split.id);
+            const branches = await Promise.all(split.parts.map(async (each) => {
+                const cwd = each.fork === undefined ? "" : cwdOf(each.fork);
+                const branch = cwd ? (await run("git", ["-C", cwd, "rev-parse", "--abbrev-ref", "HEAD"], { timeout: 5000 }).catch(() => ({ stdout: "" }))).stdout.trim() : "";
+                return `- ${each.item.id} "${clip(each.item.goal, 100)}": ${branch ? `branch ${branch}` : "no branch (same folder)"}${cwd ? ` in ${cwd}` : ""}. Its answer: ${each.answer}`;
+            }));
+            const join = `🎙️ The voice call split this request into parts that ran side by side, each on its own branch: "${clip(split.task, 300)}"\n` +
+                `${branches.join("\n")}\nMerge these branches into this branch, fix any conflict, run the tests, and say in short what the whole change does and whether it works.`;
+            tell(split.main, { kind: "side", text: `all ${split.parts.length} parts are done; the main session joins them now` });
+            admitTask(split.main, split.by, join, { send: { text: join, mode: "followUp" }, note: "Joining the parts." });
+            return;
+        }
+    }
+
+    // ---------- updates from side tasks: milestones ----------
+
+    /** Fork id -> how to stop its approval watch (milestones only). */
+    const forkWatch = new Map<number, () => void>();
+
+    /** Milestones: a side task's start, its waits for approval, and a stop that is not done, to its call. */
+    function watchFork(fork: number) {
+        const f = forks.get(fork);
+        if (!f || f.kind !== "task" || cfg(f.session).updates !== "milestones" || forkWatch.has(fork)) return;
+        try {
+            const source = fork as unknown as Parameters<typeof host.pendingApprovals.list>[0];
+            const off = host.pendingApprovals.on(source, "created", (approval) => {
+                const now = forks.get(fork);
+                if (now) tell(now.session, { kind: "side", urgent: true, text: `side task ${fork} waits for approval: ${approval.tool} ${clip(approval.summary, 120)}. Approve it on screen.` });
+            });
+            forkWatch.set(fork, off);
+        } catch {
+            forkWatch.set(fork, () => {});
+        }
+    }
+    function unwatchFork(fork: number) {
+        forkWatch.get(fork)?.();
+        forkWatch.delete(fork);
+    }
+    web.onDispose(() => {
+        for (const fork of [...forkWatch.keys()]) unwatchFork(fork);
+    });
+    web.onDispose(host.on("run.started", ({ conversationId, session }) => {
+        const f = forks.get(session);
+        if (conversationId !== session || !f || f.kind !== "task" || cfg(f.session).updates !== "milestones") return;
+        tell(f.session, { kind: "side", text: `side task ${session} started: ${clip(currentOf(f.items)?.goal ?? f.task, 80)}` });
+    }));
+    web.onDispose(host.on("run.ended", ({ conversationId, session, outcome, failure }) => {
+        const f = forks.get(session);
+        if (conversationId !== session || !f || f.kind !== "task" || cfg(f.session).updates !== "milestones" || outcome === "done") return;
+        tell(f.session, { kind: "side", urgent: true, text: `side task ${session} stopped (${outcome}${failure ? `: ${clip(failure, 120)}` : ""})` });
+    }));
+
+    // ---------- the end of a call: everything resets ----------
+
+    /**
+     * The call of a main session ended (its last person left): its settings, side-task pool, task ids, queue, work items,
+     * splits, and merge checks are forgotten, so the next call starts clean. The side-task sessions stay in the session
+     * list with their branches: no work is lost; they only leave the pool. A task already running goes on, unseen.
+     */
+    function resetCall(main: number) {
+        configs.delete(main);
+        for (const task of [...tasks.values()]) if (task.main === main) finishTask(task, "call_ended");
+        waiting.delete(main);
+        for (const [key, task] of [...reservations]) if (task.main === main) reservations.delete(key);
+        for (const [id, f] of [...forks]) {
+            if (f.session !== main) continue;
+            forks.delete(id);
+            forkOrder.delete(id);
+            gates.delete(id);
+            unwatchFork(id);
+        }
+        for (const [id, owner] of [...retiringForks]) if (owner === main) retiringForks.delete(id);
+        for (const [id, split] of [...splits]) if (split.main === main) splits.delete(id);
+        mainItems.delete(main);
+        itemCount.delete(main);
+        gateQueue.delete(main);
     }
 
     web.route("POST", "tool", async (request) => {
@@ -1182,16 +1450,37 @@ export default function createVoiceCallProto(host: Host, web: Web) {
             case "do_task": {
                 const task = str("task");
                 if (!task) return { result: "No task given." };
-                // First: an open work item this task continues (named by the talker, or found from the words) gets it,
-                // in that item's session, whatever is free. Else the routing rules place it as new work. Then admission
-                // (admitTask) decides when it starts: at once, or in the queue.
-                const related = routeTask(session, task, { workItem: str("work_item") || undefined });
+                const c = cfg(session);
+                // Split: independent parts run side by side; the main session joins them when all are done.
+                const parts = c.split && c.cap > 0 && Array.isArray(args.parts)
+                    ? args.parts.filter((part): part is string => typeof part === "string" && part.trim() !== "").map((part) => part.trim()).slice(0, 4)
+                    : [];
+                if (parts.length >= 2) return splitTask(session, request.user.id, task, parts);
+                // First: an open work item this task continues (named by the talker or the user, or found from the
+                // words) gets it, in that item's session, whatever is free. Else the routing rules place it as new
+                // work. Then admission (admitTask) decides when it starts: at once, or in the queue.
+                const confirmed = c.routing === "ask" ? str("confirmed") : "";
+                let related: { item: WorkItem; place: Place } | null = null;
+                if (c.together && confirmed.startsWith("item:")) {
+                    related = openItems(session).find((each) => each.item.id === confirmed.slice(5)) ?? null;
+                } else if (c.together && confirmed !== "new") {
+                    related = routeTask(session, task, { workItem: str("work_item") || undefined });
+                    if (!related && c.routing === "ask") {
+                        const near = nearMiss(session, task);
+                        if (near) {
+                            return {
+                                result: `Unsure: this may continue work item ${near.item.id} (\"${clip(near.item.goal, 80)}\"), or be separate work. Not sent yet. ` +
+                                    `Ask the user one short question: is it part of that work, or separate? Then call do_task again with confirmed \"item:${near.item.id}\" or \"new\".`,
+                            };
+                        }
+                    }
+                }
                 let plan: TaskDecision;
                 if (related) plan = toItem(session, task, related.item, related.place);
-                else if (FORK_CAP === 0 || VCP_MAX_SIDE_SESSIONS === 0) plan = picked(session, task, "main_next");
+                else if (c.cap === 0) plan = picked(session, task, "main_next");
                 else if (typeof args.where === "string") plan = picked(session, task, args.where.trim());
                 else if (!isRunning(session)) plan = picked(session, task, "main_next");
-                else if (args.part_of_current_work === true) plan = picked(session, task, "main_now");
+                else if (args.part_of_current_work === true && confirmed !== "new") plan = picked(session, task, "main_now");
                 else plan = toNewFork(session, task);
                 return admitTask(session, request.user.id, task, plan);
             }
@@ -1199,7 +1488,7 @@ export default function createVoiceCallProto(host: Host, web: Web) {
                 const question = str("question");
                 if (!question) return { result: "No question given." };
                 const about = str("about") || "work";
-                return { result: "Asked. The answer comes back to you when it is ready.", fork: { task: question, kind: about === "web" ? "research" : about === "code" ? "scout" : "ask" } };
+                return { result: "Asked. The answer comes back to you when it is ready.", fork: forkSpec(session, question, about === "web" ? "research" : about === "code" ? "scout" : "ask") };
             }
             case "stop": {
                 // A stop needs the user's clear yes, which the page checks: it only lets this run in a turn that answers
@@ -1273,7 +1562,7 @@ export default function createVoiceCallProto(host: Host, web: Web) {
     function logTask(task: VoiceTask, event: string, endedAt: number | null = null, outcome: string | null = null) {
         const row = JSON.stringify({
             event, id: task.id, main: task.main, session: typeof task.target === "number" ? task.target : null,
-            cap: FORK_CAP, arm: SHARED_QUEUE ? "fifo" : "least",
+            cap: cfg(task.main).cap, arm: cfg(task.main).queue ? "fifo" : "least",
             askedAt: task.askedAt, startedAt: task.startedAt, endedAt, outcome,
         });
         // Keep complete lines in order. Do not log the task text.
@@ -1337,18 +1626,19 @@ export default function createVoiceCallProto(host: Host, web: Web) {
             let id = target;
             if (target !== main) {
                 const { open, saved, active } = pool(main);
-                if (active >= FORK_CAP) continue;
+                const { cap, maxSide, queue: shared } = cfg(main);
+                if (active >= cap) continue;
                 if (id === undefined) {
                     const idle = open.filter(([side]) => !isBusy(side));
-                    if (SHARED_QUEUE || saved >= VCP_MAX_SIDE_SESSIONS) {
+                    if (shared || saved >= maxSide) {
                         id = idle.find(([side]) => side === freed)?.[0] ?? idle[0]?.[0];
                     }
-                    if (id === undefined && saved >= VCP_MAX_SIDE_SESSIONS) continue;
+                    if (id === undefined && saved >= maxSide) continue;
                 }
             }
             queue.splice(queue.indexOf(task), 1);
             reserve(task, id === undefined
-                ? { fork: { task: task.text, kind: "task" } }
+                ? { fork: forkSpec(main, task.text, "task", task.item) }
                 : { sendTo: id, send: { text: `🎙️ ${task.text}`, mode: "followUp" } });
         }
         if (!queue.length) waiting.delete(main);
@@ -1386,7 +1676,7 @@ export default function createVoiceCallProto(host: Host, web: Web) {
             result = task.action ? plan.result ?? "The task starts now." : `Queued for ${task.target === main ? "the main session" : `side task ${task.target}`}.`;
         } else {
             const { active, saved } = pool(main);
-            if (active >= FORK_CAP || saved >= VCP_MAX_SIDE_SESSIONS) {
+            if (active >= cfg(main).cap || saved >= cfg(main).maxSide) {
                 result = toLeastBusy(task);
             } else {
                 enqueue(task);
@@ -1481,6 +1771,7 @@ export default function createVoiceCallProto(host: Host, web: Web) {
         else retiringForks.delete(id);
         forks.delete(id);
         forkOrder.delete(id);
+        unwatchFork(id);
         for (const task of tasks.values()) {
             if (task.target === id && (!keepSlot || task.startedAt === null)) finishTask(task, "cancelled");
         }
@@ -1513,11 +1804,12 @@ export default function createVoiceCallProto(host: Host, web: Web) {
         const task = pendingFork(request.body.dispatchId, session, request.user.id);
         const kind = String(request.body.kind ?? "task");
         if (task && (kind !== "task" || forks.has(fork) || fork === session)) throw web.error(409, "Invalid voice task fork.");
-        if (!task && kind === "task" && !forks.has(fork) && pool(session).saved >= VCP_MAX_SIDE_SESSIONS) {
+        if (!task && kind === "task" && !forks.has(fork) && pool(session).saved >= cfg(session).maxSide) {
             throw web.error(409, "The side-session pool is full.");
         }
         forks.set(fork, { session, kind, task: clip(String(request.body.task ?? ""), 200), given: 1, items: [] });
         if (task) bindFork(task, fork);
+        watchFork(fork);
         return {};
     });
 
@@ -1529,7 +1821,7 @@ export default function createVoiceCallProto(host: Host, web: Web) {
         const task = pendingFork(request.body.dispatchId, session, request.user.id);
         const kind = String(request.body.kind ?? "task");
         if (task && kind !== "task") throw web.error(409, "Invalid voice task fork.");
-        if (!task && kind === "task" && pool(session).saved >= VCP_MAX_SIDE_SESSIONS) {
+        if (!task && kind === "task" && pool(session).saved >= cfg(session).maxSide) {
             throw web.error(409, "The side-session pool is full.");
         }
         // The settings list the talker's models, which are codex-lb's: a session names them with their provider.
@@ -1576,6 +1868,7 @@ export default function createVoiceCallProto(host: Host, web: Web) {
             const id = Number(started.session);
             forks.set(id, { session, kind, task: clip(message, 200), given: 1, items: [] });
             if (task && tasks.has(task.id)) bindFork(task, id);
+            watchFork(id);
             return { session: started.session, how };
         } finally {
             if (task && --freshStarting === 0) freshEnds.clear();
@@ -1641,6 +1934,9 @@ export default function createVoiceCallProto(host: Host, web: Web) {
             archive: fork.kind !== "task",
         };
         if (fork.kind !== "task") return tell(fork.session, update);
+        void splitPartDone(Number(conversationId), currentOf(fork.items), text);
+        // Merge check off: the side task's own word is the answer, as before.
+        if (!cfg(fork.session).mergeCheck) return tell(fork.session, update);
         // A task's answer goes to the call at once, with the merge check pending; the check's result follows when it is
         // done (a real test suite can take minutes). The talker may call the work ready only when the check says verified.
         tell(fork.session, { ...update, merge: { state: "checking", text: "checking the merge with main and running the tests" } });

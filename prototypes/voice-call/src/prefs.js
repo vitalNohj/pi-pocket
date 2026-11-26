@@ -41,9 +41,17 @@ export const DEFAULTS = Object.freeze({
     talkerModel: "claude-haiku-5-5",
     // "none" measured 0.8 s to the first word on Haiku 5.5 through codex-lb, against 1.8 s at its default.
     talkerThinking: "none",
-    // Who decides where a task goes: "code" (the talker says only whether it is part of the current work) or "model"
-    // (the talker sees the main session and the open side tasks, and picks). Two ways, to compare on real calls.
+    // Task handling: how the call's work is shared out. Sent to the server when a call starts; it holds for that call.
+    // See TASK_SETTINGS for each one, and TASK_PRESETS.
     routing: "code",
+    together: true,
+    queue: false,
+    sideCap: 3,
+    split: false,
+    mergeCheck: true,
+    sideUpdates: "final",
+    sideStart: "full",
+    sideModel: "",
     maxTokens: 300,
     historyTurns: 20,
     bargeIn: true,
@@ -571,7 +579,102 @@ export const THINKING = { none: "Off (fastest)", minimal: "Minimal", low: "Low",
 export const ROUTING = {
     code: "The code decides",
     model: "The talker picks",
+    ask: "The code decides, and asks you when unsure",
 };
+
+/** Each Task handling choice, with a short note on what it does and where the idea comes from. */
+export const TASK_SETTINGS = {
+    routing: {
+        label: "Where a task goes",
+        choices: ROUTING,
+        notes: {
+            code: "Rules: the main session when it is idle or the task is part of its work, else a side task.",
+            model: "The talker sees the main session and each side task's work, and picks. Like a dispatcher.",
+            ask: "Rules, but when a request is close to open work and not clearly part of it, Pi asks you one short question first.",
+        },
+    },
+    together: {
+        label: "Keep related work together",
+        note: "A follow-up goes to the session already doing that work, on the same branch (Conductor's one workspace per change). Test 1: 50 of 50 follow-ups placed right.",
+    },
+    queue: {
+        label: "When all side tasks are busy",
+        choices: { false: "The least busy one takes it now", true: "One shared queue: the first free one takes it" },
+        notes: {
+            false: "The task waits behind the side task with the least work.",
+            true: "Like a work queue: no task waits behind a long one. Test 3: 41% shorter waits at the 95th percentile.",
+        },
+    },
+    sideCap: {
+        label: "Side tasks at once",
+        choices: { 0: "None: everything in the main session", 1: "1", 2: "2", 3: "3", 4: "4", 6: "6" },
+        note: "More is not always faster: parallel agents use more tokens and can be slower on coupled work. Test 3 found 4 best with the shared queue.",
+    },
+    split: {
+        label: "Split big requests",
+        note: "A request with clearly independent parts runs as parallel side tasks; then the main session joins their branches (CAID, Co-Coder). Off by default: splitting coupled work makes it slower.",
+    },
+    mergeCheck: {
+        label: "Merge and test before “ready”",
+        note: "A side task counts as ready only when its branch merges with main and the tests pass (a merge queue). Test 2: 13 of 13.",
+    },
+    sideUpdates: {
+        label: "Updates from side tasks",
+        choices: { final: "The final answer only", milestones: "Started, needs approval, stopped, and done" },
+        notes: {
+            final: "Quiet: you hear a side task only when it finishes.",
+            milestones: "Like LiveKit's async tool updates: you also hear when one starts, waits for approval, or fails.",
+        },
+    },
+    sideStart: {
+        label: "A side task starts with",
+        choices: {
+            full: "Full history (knows everything)",
+            summary: "A summary (cheaper, knows less detail)",
+            fresh: "Only the task (cheapest; its own model)",
+            handoff: "A short handoff: goal, decisions, files, checks",
+        },
+        notes: {
+            full: "A fork of the main session. Its prompt cache is shared, so it is cheap to start.",
+            summary: "A fork, compacted to a summary before the task goes in.",
+            fresh: "A new session with only the task. It may miss a decision made earlier.",
+            handoff: "A new session with a short brief from this call (Claude Code subagents, Agentless). Cheaper than full history.",
+        },
+    },
+};
+
+/** One tap sets every Task handling choice; each can still be changed after. */
+export const TASK_PRESETS = {
+    current: {
+        label: "Default",
+        note: "Rules decide, related work stays together, up to 3 side tasks, merge check on.",
+        values: { routing: "code", together: true, queue: false, sideCap: 3, split: false, mergeCheck: true, sideUpdates: "final", sideStart: "full" },
+    },
+    research: {
+        label: "Research best",
+        note: "What the tests and the research point to.",
+        values: { routing: "code", together: true, queue: true, sideCap: 4, split: false, mergeCheck: true, sideUpdates: "milestones", sideStart: "full" },
+    },
+    fastest: {
+        label: "Fastest",
+        note: "Starts work soonest; checks less.",
+        values: { routing: "code", together: true, queue: true, sideCap: 4, split: true, mergeCheck: false, sideUpdates: "final", sideStart: "fresh" },
+    },
+    careful: {
+        label: "One at a time",
+        note: "Everything in the main session, in order. Nothing runs side by side.",
+        values: { routing: "code", together: true, queue: false, sideCap: 0, split: false, mergeCheck: true, sideUpdates: "final", sideStart: "full" },
+    },
+};
+export const TASK_KEYS = Object.keys(TASK_PRESETS.current.values);
+/** The preset the settings match now, or null (custom). */
+export const taskPreset = (s) => Object.keys(TASK_PRESETS).find((id) => TASK_KEYS.every((key) => s[key] === TASK_PRESETS[id].values[key])) ?? null;
+
+/** What the server gets when a call starts. */
+export const callConfig = (s) => ({
+    routing: s.routing, together: s.together, queue: s.queue, cap: s.sideCap, split: s.split,
+    mergeCheck: s.mergeCheck, updates: s.sideUpdates, start: s.sideStart, model: s.sideModel,
+});
 export const HISTORY_LIMITS = [20, 40];
 
 // Kokoro 1.2.1's tts.voices list. A person can pick a voice without loading the model first.
@@ -619,6 +722,9 @@ const CHOICES = {
     historyTurns: HISTORY_LIMITS,
     talkerThinking: Object.keys(THINKING),
     routing: Object.keys(ROUTING),
+    sideCap: Object.keys(TASK_SETTINGS.sideCap.choices).map(Number),
+    sideUpdates: Object.keys(TASK_SETTINGS.sideUpdates.choices),
+    sideStart: Object.keys(TASK_SETTINGS.sideStart.choices),
 };
 
 export function mergePrefs(saved) {

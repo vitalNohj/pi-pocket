@@ -1,33 +1,28 @@
 // PROTOTYPE. How the call starts a fork beside the main session: a side task when the main one is busy, or a
-// question (about the work, the code, or the web). Three ways to start one, a setting to test them:
+// question (about the work, the code, or the web). Four ways to start one (the Task handling setting "A side task
+// starts with"; the server sends it with each fork, as the call's settings say):
 // - full: a fork of the main session, with all its history (its prompt cache is shared, so it is cheap to start).
 // - summary: a fork whose context is then compacted to a summary, before the task goes in.
 // - fresh: a new session linked to the main one, with only the task, on the model the settings name.
+// - handoff: as fresh, with a short handoff in front of the task: goal, decisions, files, checks.
 // A fork that may change files works in its own git worktree, so it never clashes with the main session.
 
-export const FORK_STARTS = {
-    full: "Full history (knows everything)",
-    summary: "A summary (cheaper, knows less detail)",
-    fresh: "Fresh, only the task (cheapest; its own model)",
-};
-export const FORK_DEFAULTS = { forkStart: "full", forkModel: "" };
+const STARTS = new Set(["full", "summary", "fresh", "handoff"]);
 
-const KEY = "x.voice-call-proto.forks";
+// The old place of this setting, in this browser only. It moves to the person's voice call settings once (see
+// takeOldForkSettings), then goes.
+const OLD_KEY = "x.voice-call-proto.forks";
 
-export function forkSettings() {
+/** The fork settings this browser kept before they joined the voice call settings, once; null when there are none. */
+export function takeOldForkSettings() {
     try {
-        const saved = JSON.parse(localStorage.getItem(KEY) ?? "{}");
-        return {
-            forkStart: Object.hasOwn(FORK_STARTS, saved.forkStart) ? saved.forkStart : FORK_DEFAULTS.forkStart,
-            forkModel: typeof saved.forkModel === "string" ? saved.forkModel : FORK_DEFAULTS.forkModel,
-        };
+        const saved = JSON.parse(localStorage.getItem(OLD_KEY) ?? "null");
+        localStorage.removeItem(OLD_KEY);
+        if (!saved || !STARTS.has(saved.forkStart)) return null;
+        return { sideStart: saved.forkStart, sideModel: typeof saved.forkModel === "string" ? saved.forkModel : "" };
     } catch {
-        return { ...FORK_DEFAULTS };
+        return null;
     }
-}
-
-export function setForkSettings(patch) {
-    localStorage.setItem(KEY, JSON.stringify({ ...forkSettings(), ...patch }));
 }
 
 // What each kind of fork is told, in front of the task. A voice reads its answer, so: short, plain, main point first.
@@ -49,20 +44,23 @@ const BRIEF = {
  * Starts one fork beside `session` and records it with the extension, so its answer comes back to the call.
  * `core(path, body)` posts to the app with the person's sign-in; `api(path, body)` posts to the extension.
  */
-export async function startFork({ core, api, session, kind, task }) {
-    const { forkStart, forkModel } = forkSettings();
-    const message = (BRIEF[kind] ?? BRIEF.task)(task);
+export async function startFork({ core, api, session, kind, task, start = "full", model = "", handoff = "" }) {
+    const forkStart = STARTS.has(start) ? start : "full";
+    const forkModel = model;
+    const brief = (BRIEF[kind] ?? BRIEF.task)(task);
+    // A handoff goes in front of the task: the new session knows nothing else of the main one.
+    const message = forkStart === "handoff" && handoff ? `${handoff}\n\n${brief}` : brief;
     // A fresh one gets this title; a fork keeps the app's own fork title (no rename route for extensions).
     const title = `🎙️ ${kind === "task" ? "" : `${kind}: `}${task.slice(0, 60)}`;
     // Only a task changes files: it gets a worktree. A question reads, in plan mode, so it cannot change anything.
     const worktree = kind === "task";
 
-    if (forkStart === "fresh") {
+    if (forkStart === "fresh" || forkStart === "handoff") {
         // A fresh task works in a worktree too: the extension makes one from the main session's folder.
         // A question is read-only here too: the extension starts it in plan mode, before its first word.
         const { session: id, how } = await api(`fresh/${session}`, { message, model: forkModel, title, kind, worktree, plan: !worktree });
         if (!worktree) await core(`/api/c/${id}/plan`, { on: true });
-        return { id, how: `fresh, ${worktree ? how : "plan mode"}` };
+        return { id, how: `${forkStart}, ${worktree ? how : "plan mode"}` };
     }
 
     // No git repository, no worktree: then the fork works in the same folder, and its brief says so.

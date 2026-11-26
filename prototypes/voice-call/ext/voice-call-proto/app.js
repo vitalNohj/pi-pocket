@@ -228,9 +228,17 @@ var DEFAULTS = Object.freeze({
   talkerModel: "claude-haiku-5-5",
   // "none" measured 0.8 s to the first word on Haiku 5.5 through codex-lb, against 1.8 s at its default.
   talkerThinking: "none",
-  // Who decides where a task goes: "code" (the talker says only whether it is part of the current work) or "model"
-  // (the talker sees the main session and the open side tasks, and picks). Two ways, to compare on real calls.
+  // Task handling: how the call's work is shared out. Sent to the server when a call starts; it holds for that call.
+  // See TASK_SETTINGS for each one, and TASK_PRESETS.
   routing: "code",
+  together: true,
+  queue: false,
+  sideCap: 3,
+  split: false,
+  mergeCheck: true,
+  sideUpdates: "final",
+  sideStart: "full",
+  sideModel: "",
   maxTokens: 300,
   historyTurns: 20,
   bargeIn: true,
@@ -745,8 +753,103 @@ var TOKEN_LIMITS = [150, 300, 600];
 var THINKING = { none: "Off (fastest)", minimal: "Minimal", low: "Low", medium: "Medium", default: "Model's default" };
 var ROUTING = {
   code: "The code decides",
-  model: "The talker picks"
+  model: "The talker picks",
+  ask: "The code decides, and asks you when unsure"
 };
+var TASK_SETTINGS = {
+  routing: {
+    label: "Where a task goes",
+    choices: ROUTING,
+    notes: {
+      code: "Rules: the main session when it is idle or the task is part of its work, else a side task.",
+      model: "The talker sees the main session and each side task's work, and picks. Like a dispatcher.",
+      ask: "Rules, but when a request is close to open work and not clearly part of it, Pi asks you one short question first."
+    }
+  },
+  together: {
+    label: "Keep related work together",
+    note: "A follow-up goes to the session already doing that work, on the same branch (Conductor's one workspace per change). Test 1: 50 of 50 follow-ups placed right."
+  },
+  queue: {
+    label: "When all side tasks are busy",
+    choices: { false: "The least busy one takes it now", true: "One shared queue: the first free one takes it" },
+    notes: {
+      false: "The task waits behind the side task with the least work.",
+      true: "Like a work queue: no task waits behind a long one. Test 3: 41% shorter waits at the 95th percentile."
+    }
+  },
+  sideCap: {
+    label: "Side tasks at once",
+    choices: { 0: "None: everything in the main session", 1: "1", 2: "2", 3: "3", 4: "4", 6: "6" },
+    note: "More is not always faster: parallel agents use more tokens and can be slower on coupled work. Test 3 found 4 best with the shared queue."
+  },
+  split: {
+    label: "Split big requests",
+    note: "A request with clearly independent parts runs as parallel side tasks; then the main session joins their branches (CAID, Co-Coder). Off by default: splitting coupled work makes it slower."
+  },
+  mergeCheck: {
+    label: "Merge and test before \u201Cready\u201D",
+    note: "A side task counts as ready only when its branch merges with main and the tests pass (a merge queue). Test 2: 13 of 13."
+  },
+  sideUpdates: {
+    label: "Updates from side tasks",
+    choices: { final: "The final answer only", milestones: "Started, needs approval, stopped, and done" },
+    notes: {
+      final: "Quiet: you hear a side task only when it finishes.",
+      milestones: "Like LiveKit's async tool updates: you also hear when one starts, waits for approval, or fails."
+    }
+  },
+  sideStart: {
+    label: "A side task starts with",
+    choices: {
+      full: "Full history (knows everything)",
+      summary: "A summary (cheaper, knows less detail)",
+      fresh: "Only the task (cheapest; its own model)",
+      handoff: "A short handoff: goal, decisions, files, checks"
+    },
+    notes: {
+      full: "A fork of the main session. Its prompt cache is shared, so it is cheap to start.",
+      summary: "A fork, compacted to a summary before the task goes in.",
+      fresh: "A new session with only the task. It may miss a decision made earlier.",
+      handoff: "A new session with a short brief from this call (Claude Code subagents, Agentless). Cheaper than full history."
+    }
+  }
+};
+var TASK_PRESETS = {
+  current: {
+    label: "Default",
+    note: "Rules decide, related work stays together, up to 3 side tasks, merge check on.",
+    values: { routing: "code", together: true, queue: false, sideCap: 3, split: false, mergeCheck: true, sideUpdates: "final", sideStart: "full" }
+  },
+  research: {
+    label: "Research best",
+    note: "What the tests and the research point to.",
+    values: { routing: "code", together: true, queue: true, sideCap: 4, split: false, mergeCheck: true, sideUpdates: "milestones", sideStart: "full" }
+  },
+  fastest: {
+    label: "Fastest",
+    note: "Starts work soonest; checks less.",
+    values: { routing: "code", together: true, queue: true, sideCap: 4, split: true, mergeCheck: false, sideUpdates: "final", sideStart: "fresh" }
+  },
+  careful: {
+    label: "One at a time",
+    note: "Everything in the main session, in order. Nothing runs side by side.",
+    values: { routing: "code", together: true, queue: false, sideCap: 0, split: false, mergeCheck: true, sideUpdates: "final", sideStart: "full" }
+  }
+};
+var TASK_KEYS = Object.keys(TASK_PRESETS.current.values);
+var taskPreset = (s) => Object.keys(TASK_PRESETS).find((id) => TASK_KEYS.every((key) => s[key] === TASK_PRESETS[id].values[key])) ?? null;
+var callConfig = (s) => ({
+  routing: s.routing,
+  together: s.together,
+  queue: s.queue,
+  cap: s.sideCap,
+  split: s.split,
+  mergeCheck: s.mergeCheck,
+  updates: s.sideUpdates,
+  start: s.sideStart,
+  model: s.sideModel
+});
 var HISTORY_LIMITS = [20, 40];
 var VOICES = [
   "af_heart",
@@ -826,7 +929,10 @@ var CHOICES = {
   maxTokens: TOKEN_LIMITS,
   historyTurns: HISTORY_LIMITS,
   talkerThinking: Object.keys(THINKING),
-  routing: Object.keys(ROUTING)
+  routing: Object.keys(ROUTING),
+  sideCap: Object.keys(TASK_SETTINGS.sideCap.choices).map(Number),
+  sideUpdates: Object.keys(TASK_SETTINGS.sideUpdates.choices),
+  sideStart: Object.keys(TASK_SETTINGS.sideStart.choices)
 };
 function mergePrefs(saved) {
   const settings = { ...DEFAULTS };
@@ -2061,85 +2167,6 @@ function createSamplePlayer({ base = new URL(".", import.meta.url), idleMs = 6e4
   } };
 }
 
-// src/forks.js
-var FORK_STARTS = {
-  full: "Full history (knows everything)",
-  summary: "A summary (cheaper, knows less detail)",
-  fresh: "Fresh, only the task (cheapest; its own model)"
-};
-var FORK_DEFAULTS = { forkStart: "full", forkModel: "" };
-var KEY = "x.voice-call-proto.forks";
-function forkSettings() {
-  try {
-    const saved = JSON.parse(localStorage.getItem(KEY) ?? "{}");
-    return {
-      forkStart: Object.hasOwn(FORK_STARTS, saved.forkStart) ? saved.forkStart : FORK_DEFAULTS.forkStart,
-      forkModel: typeof saved.forkModel === "string" ? saved.forkModel : FORK_DEFAULTS.forkModel
-    };
-  } catch {
-    return { ...FORK_DEFAULTS };
-  }
-}
-function setForkSettings(patch) {
-  localStorage.setItem(KEY, JSON.stringify({ ...forkSettings(), ...patch }));
-}
-var VOICE = "Your final answer goes to a person on a voice call: at most 150 words of plain prose, main point first, no tables, no code blocks; name a file only when it matters.";
-var BRIEF = {
-  task: (t) => `\u{1F399}\uFE0F A side task from the voice call, done beside the main session. You work in your own git worktree. Do the task, check it, and commit it on your branch. Do not merge it. ${VOICE} Say what you did and whether it worked. Say the branch is ready to merge only when you committed a change.
-
-Task: ${t}`,
-  ask: (t) => `\u{1F399}\uFE0F A question from the voice call about the work in this session. Answer from what you know. Do not change any file. ${VOICE}
-
-Question: ${t}`,
-  scout: (t) => `\u{1F399}\uFE0F A question from the voice call about the code. Read the code to answer it. Do not change any file, and run only commands that read. ${VOICE}
-
-Question: ${t}`,
-  research: (t) => `\u{1F399}\uFE0F A question from the voice call to look up. Use web search and official documentation. Do not change any file. ${VOICE}
-
-Question: ${t}`
-};
-async function startFork({ core, api, session, kind, task }) {
-  const { forkStart, forkModel } = forkSettings();
-  const message = (BRIEF[kind] ?? BRIEF.task)(task);
-  const title = `\u{1F399}\uFE0F ${kind === "task" ? "" : `${kind}: `}${task.slice(0, 60)}`;
-  const worktree = kind === "task";
-  if (forkStart === "fresh") {
-    const { session: id2, how } = await api(`fresh/${session}`, { message, model: forkModel, title, kind, worktree, plan: !worktree });
-    if (!worktree) await core(`/api/c/${id2}/plan`, { on: true });
-    return { id: id2, how: `fresh, ${worktree ? how : "plan mode"}` };
-  }
-  let id;
-  let shared = !worktree;
-  try {
-    ({ id } = await core(`/api/c/${session}/fork`, worktree ? { place: { worktree: true } } : {}));
-  } catch (error) {
-    if (!worktree || !/not in a git repository/.test(error.message)) throw error;
-    ({ id } = await core(`/api/c/${session}/fork`, {}));
-    shared = true;
-  }
-  const finalMessage = worktree && shared ? sharedFolder(message) : message;
-  await api("fork-track", { session, fork: id, kind, task });
-  if (!worktree) await core(`/api/c/${id}/plan`, { on: true });
-  if (forkStart === "summary") await compactThenWait(core, id);
-  await core(`/api/c/${id}/submit`, { text: finalMessage, requestId: `voice-fork-${crypto.randomUUID()}` });
-  return { id, how: `${forkStart}${worktree ? shared ? ", same folder" : ", worktree" : ", plan mode"}` };
-}
-function sharedFolder(message) {
-  return message.replace("You work in your own git worktree. ", "You share the folder with the main session (no git here): touch only the files your task needs. ").replace("commit it on your branch. Do not merge it.", "leave it there.").replace(" Say the branch is ready to merge only when you committed a change.", "");
-}
-async function compactThenWait(core, id) {
-  await core(`/api/c/${id}/compact`, {
-    instructions: "Keep what the next task needs: the goal, the decisions, the files and their state, open work."
-  });
-  for (let waited = 0; waited < 12e4; waited += 500) {
-    await new Promise((resolve) => setTimeout(resolve, 500));
-    const res = await fetch("/api/sessions", { headers: { "X-Pocket": "1" } });
-    const list = res.ok ? await res.json() : [];
-    const row = (list.sessions ?? list).find?.((each) => each.id === id);
-    if (row && row.busy !== true) return;
-  }
-}
-
 // src/settings.js
 var TABS = [
   ["parts", "Parts"],
@@ -2338,11 +2365,6 @@ function createSettingsSheet(pocket, prefs) {
     const { settings: s, models: talkers, sample, prefsError, modelsError } = data;
     const set = (key, value) => prefs.set({ [key]: value });
     const talker = resolveTalker(s.talkerModel, talkers);
-    const [forks, setForksState] = useState(forkSettings);
-    const setForks = (patch) => {
-      setForkSettings(patch);
-      setForksState(forkSettings());
-    };
     useEffect(() => {
       const unsubscribe = prefs.subscribe(setData);
       setData(prefs.get());
@@ -2472,6 +2494,53 @@ function createSettingsSheet(pocket, prefs) {
         ))
       ];
     }
+    function taskHandling() {
+      const T = TASK_SETTINGS;
+      const preset = taskPreset(s);
+      const choice = (key, toValue = (v) => v) => {
+        const { label, choices, notes } = T[key];
+        return stack(
+          field(label, pick(label, String(s[key]), Object.entries(choices), (v) => set(key, toValue(v)))),
+          hint(notes[String(s[key])])
+        );
+      };
+      const flag = (key) => row(T[key].label, T[key].note, toggle(key, T[key].label));
+      const noSide = s.sideCap === 0;
+      return section("Task handling", card(
+        stack(
+          html`<div class="vcp-title">Preset</div>`,
+          segments(
+            "Preset",
+            "vcp-task-preset",
+            Object.entries(TASK_PRESETS).map(([id, p]) => [id, p.label]),
+            preset,
+            (id) => prefs.set({ ...TASK_PRESETS[id].values })
+          ),
+          hint(preset ? TASK_PRESETS[preset].note : "Custom: your own mix. A preset sets every choice below.")
+        ),
+        choice("routing"),
+        flag("together"),
+        stack(
+          field(T.sideCap.label, pick(T.sideCap.label, String(s.sideCap), Object.entries(T.sideCap.choices), (v) => set("sideCap", Number(v)))),
+          hint(T.sideCap.note)
+        ),
+        !noSide && choice("queue", (v) => v === "true"),
+        !noSide && flag("split"),
+        !noSide && flag("mergeCheck"),
+        !noSide && choice("sideUpdates"),
+        !noSide && choice("sideStart"),
+        !noSide && (s.sideStart === "fresh" || s.sideStart === "handoff") && field(
+          "Model of a new side session",
+          pick(
+            "Model of a new side session",
+            s.sideModel,
+            [["", "The main session's model"], ...talkers.map((id) => [id, talkerLabel(id)])],
+            (id) => set("sideModel", id)
+          )
+        ),
+        hint("A call reads these when it starts. Ending the call resets its side tasks, queue, and work items; the side sessions stay in your list with their branches.")
+      ));
+    }
     function main() {
       return [
         html`<p class="vcp-intro">Talk with Pi in a session: your words go to the session, and a fast model
@@ -2518,26 +2587,7 @@ function createSettingsSheet(pocket, prefs) {
             hint("A short fixed line, no model: \u201CI'm here whenever you're ready.\u201D")
           )
         )),
-        section("Side tasks", card(
-          stack(
-            field("A fork starts with", pick(
-              "A fork starts with",
-              forks.forkStart,
-              Object.entries(FORK_STARTS),
-              (id) => setForks({ forkStart: id })
-            )),
-            forks.forkStart === "fresh" && field("Model of a fresh one", pick(
-              "Model of a fresh one",
-              forks.forkModel,
-              [["", "The main session's model"], ...talkers.map((id) => [id, talkerLabel(id)])],
-              (id) => setForks({ forkModel: id })
-            )),
-            field("Where a task goes", select("routing", "Where a task goes", Object.entries(ROUTING))),
-            hint(s.routing === "model" ? "The talker sees the main session and the side tasks, and picks where each task belongs. Read at the start of a call." : "The code decides: the main session when it is idle or the task is part of its work, else a side task. Read at the start of a call."),
-            hint("Up to 3 side-task sessions share the work: each can take several tasks. Past 3, a new task goes to the least busy one, never refused."),
-            hint("Side tasks work in a fork beside the main session, in their own worktree. Questions run in a fork too, so the work is never interrupted.")
-          )
-        )),
+        taskHandling(),
         section("Where speech runs", card(
           where(runners),
           html`<div class="vcp-hint vcp-where-hint">Only this browser works now. The server and runners need the speech host: coming.</div>`,
@@ -2654,6 +2704,80 @@ function createSettingsSheet(pocket, prefs) {
   };
 }
 
+// src/forks.js
+var STARTS = /* @__PURE__ */ new Set(["full", "summary", "fresh", "handoff"]);
+var OLD_KEY = "x.voice-call-proto.forks";
+function takeOldForkSettings() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(OLD_KEY) ?? "null");
+    localStorage.removeItem(OLD_KEY);
+    if (!saved || !STARTS.has(saved.forkStart)) return null;
+    return { sideStart: saved.forkStart, sideModel: typeof saved.forkModel === "string" ? saved.forkModel : "" };
+  } catch {
+    return null;
+  }
+}
+var VOICE = "Your final answer goes to a person on a voice call: at most 150 words of plain prose, main point first, no tables, no code blocks; name a file only when it matters.";
+var BRIEF = {
+  task: (t) => `\u{1F399}\uFE0F A side task from the voice call, done beside the main session. You work in your own git worktree. Do the task, check it, and commit it on your branch. Do not merge it. ${VOICE} Say what you did and whether it worked. Say the branch is ready to merge only when you committed a change.
+
+Task: ${t}`,
+  ask: (t) => `\u{1F399}\uFE0F A question from the voice call about the work in this session. Answer from what you know. Do not change any file. ${VOICE}
+
+Question: ${t}`,
+  scout: (t) => `\u{1F399}\uFE0F A question from the voice call about the code. Read the code to answer it. Do not change any file, and run only commands that read. ${VOICE}
+
+Question: ${t}`,
+  research: (t) => `\u{1F399}\uFE0F A question from the voice call to look up. Use web search and official documentation. Do not change any file. ${VOICE}
+
+Question: ${t}`
+};
+async function startFork({ core, api, session, kind, task, start = "full", model = "", handoff = "" }) {
+  const forkStart = STARTS.has(start) ? start : "full";
+  const forkModel = model;
+  const brief = (BRIEF[kind] ?? BRIEF.task)(task);
+  const message = forkStart === "handoff" && handoff ? `${handoff}
+
+${brief}` : brief;
+  const title = `\u{1F399}\uFE0F ${kind === "task" ? "" : `${kind}: `}${task.slice(0, 60)}`;
+  const worktree = kind === "task";
+  if (forkStart === "fresh" || forkStart === "handoff") {
+    const { session: id2, how } = await api(`fresh/${session}`, { message, model: forkModel, title, kind, worktree, plan: !worktree });
+    if (!worktree) await core(`/api/c/${id2}/plan`, { on: true });
+    return { id: id2, how: `${forkStart}, ${worktree ? how : "plan mode"}` };
+  }
+  let id;
+  let shared = !worktree;
+  try {
+    ({ id } = await core(`/api/c/${session}/fork`, worktree ? { place: { worktree: true } } : {}));
+  } catch (error) {
+    if (!worktree || !/not in a git repository/.test(error.message)) throw error;
+    ({ id } = await core(`/api/c/${session}/fork`, {}));
+    shared = true;
+  }
+  const finalMessage = worktree && shared ? sharedFolder(message) : message;
+  await api("fork-track", { session, fork: id, kind, task });
+  if (!worktree) await core(`/api/c/${id}/plan`, { on: true });
+  if (forkStart === "summary") await compactThenWait(core, id);
+  await core(`/api/c/${id}/submit`, { text: finalMessage, requestId: `voice-fork-${crypto.randomUUID()}` });
+  return { id, how: `${forkStart}${worktree ? shared ? ", same folder" : ", worktree" : ", plan mode"}` };
+}
+function sharedFolder(message) {
+  return message.replace("You work in your own git worktree. ", "You share the folder with the main session (no git here): touch only the files your task needs. ").replace("commit it on your branch. Do not merge it.", "leave it there.").replace(" Say the branch is ready to merge only when you committed a change.", "");
+}
+async function compactThenWait(core, id) {
+  await core(`/api/c/${id}/compact`, {
+    instructions: "Keep what the next task needs: the goal, the decisions, the files and their state, open work."
+  });
+  for (let waited = 0; waited < 12e4; waited += 500) {
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    const res = await fetch("/api/sessions", { headers: { "X-Pocket": "1" } });
+    const list = res.ok ? await res.json() : [];
+    const row = (list.sessions ?? list).find?.((each) => each.id === id);
+    if (row && row.busy !== true) return;
+  }
+}
+
 // src/app.js
 var now3 = () => performance.timeOrigin + performance.now();
 var sharesAudioSession = /iPhone|iPad|iPod/.test(navigator.userAgent) || /Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1;
@@ -2696,7 +2820,9 @@ How the call works:
 - Join a request the user said over several turns into one clear task. If it is unclear, ask first.
 - Before a tool call, say only a few neutral words ("On it."), never where it will run: the result says that.
   After its result, say the outcome in one short sentence, exactly as the result says it.
-- A side task whose merge check is not verified is not ready to merge, even when its answer says it is.
+- A side task whose merge check is not verified is not ready to merge, even when its answer says it is. With no
+  merge check, trust its answer.
+- When a do_task result says "Unsure", ask the user its one short question, then call do_task again with confirmed.
 - You cannot change files, run commands, or browse yourself. Never pretend you did. Never invent results.
 - Never do a task yourself, even a small one: no poem, code, text, or answer that is the work. do_task it, and say
   only that it is on its way; the agent's answer comes back to you.
@@ -2754,6 +2880,9 @@ merge check: ${update.merge.text}${update.merge.state === "verified" ? " (ready 
       return `merge check of the ${update.tool}: ${text}${update.merge?.state === "verified" ? " (ready to merge)" : " (not ready to merge)"}`;
     case "error":
       return `error: ${text}`;
+    // A side task's milestone (the "Updates from side tasks" setting), or a split joining its parts.
+    case "side":
+      return text;
     default:
       return text;
   }
@@ -3134,7 +3263,7 @@ function mount(root, io) {
     state.agentQueue.push(line);
     const div = say(`agent ${update.kind}`, line.length > 240 ? `${line.slice(0, 240)}\u2026` : line);
     div.title = line;
-    const urgent = URGENT.has(update.kind) || update.kind === "ended" && update.outcome !== "done";
+    const urgent = URGENT.has(update.kind) || update.urgent === true || update.kind === "ended" && update.outcome !== "done";
     if (urgent) {
       clearTimeout(relayTimer);
       relayTimer = setTimeout(() => maybeRelay(true), 600);
@@ -3143,7 +3272,7 @@ function mount(root, io) {
   function maybeRelay(urgent) {
     if (urgent) log(`Relay asked: ${state.agentQueue.length} updates, phase ${state.phase}, tts ${Boolean(ttsWorker)}`, "dim");
     if (!state.agentQueue.length || state.phase !== "listening" || !ttsWorker) return;
-    const hasUrgent = state.agentQueue.some((line) => /^(final answer|waits for approval|error|stopped|the answer to your|the side task)/.test(line));
+    const hasUrgent = state.agentQueue.some((line) => /^(final answer|waits for approval|error|stopped|the answer to your|the side task|side task \d+ (waits|stopped)|all \d+ parts)/.test(line));
     const quietFor = now3() - (state.lastSpokeAt ?? 0);
     if (!urgent && !hasUrgent && quietFor < 2e4) return;
     const lines = state.agentQueue.splice(0);
@@ -3246,7 +3375,7 @@ ${work}` };
       for (const fork of done.abortForks ?? []) await io.link.abort(fork).catch(() => {
       });
       if (done.fork) {
-        const made = await io.link.fork(session, done.fork.kind, done.fork.task);
+        const made = await io.link.fork(session, done.fork);
         log(`Fork ${made.id} (${made.how}) for: ${done.fork.task}`, "dim");
       }
       if (done.show) io.link.show(session, done.show);
@@ -3270,7 +3399,7 @@ ${work}` };
     log(`Tools: ${lines.join(" | ")}`, "dim");
     state.history.push({ role: "user", content: `[tool results]
 ${lines.join("\n")}` });
-    const SAY = /queued|Not started|Not stopped|tap |cannot|instead/i;
+    const SAY = /queued|Not started|Not stopped|Not sent|Unsure|Split into|tap |cannot|instead/i;
     const needsWords = !spoken.trim() || results.some((r) => !r.ok || LOOK.has(r.name) || SAY.test(r.text));
     if (needsWords && state.phase !== "off") {
       state.history.pop();
@@ -3980,10 +4109,12 @@ ${lines.join("\n")}`, { relay: true, afterTools: true });
   };
 }
 export {
+  callConfig,
   createOrb,
   createPrefs,
   createSettingsSheet,
   menuHint,
   mount,
-  startFork
+  startFork,
+  takeOldForkSettings
 };

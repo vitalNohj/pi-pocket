@@ -2,7 +2,7 @@
 // the session's top bar (and a tile in the places on a phone), as the design puts the call button on each session.
 // The call belongs to the tab, not to the panel: closing or minimizing the panel, or opening another session, keeps it
 // running, and a floating bubble shows it. The bubble can be dragged to any edge; a tap goes back to the call's session.
-import { createOrb, createPrefs, createSettingsSheet, menuHint, mount, startFork } from "./app.js";
+import { callConfig, createOrb, createPrefs, createSettingsSheet, menuHint, mount, startFork, takeOldForkSettings } from "./app.js";
 
 export const pocketApi = 1;
 
@@ -39,7 +39,11 @@ export default function setup(pocket) {
     pocket.sheet({ id: "settings", title: "Voice calls", component: createSettingsSheet(pocket, prefs), wide: true });
     const menu = pocket.menu({ id: "settings", label: "Voice calls", hint: menuHint(prefs.get()), sheet: "settings" });
     const stopMenu = prefs.subscribe((data) => menu.update({ hint: menuHint(data) }));
-    prefs.refresh();
+    prefs.refresh().then(() => {
+        // The fork setting this browser kept before it joined the voice call settings: moved there once.
+        const old = takeOldForkSettings();
+        if (old) prefs.set(old);
+    }).catch(() => {});
 
     let n = 0;
 
@@ -111,8 +115,7 @@ export default function setup(pocket) {
                     core: (path, body) => core(path, path.endsWith("/submit") ? { ...body, requestId: id } : body),
                     api: (path, body) => pocket.api(path, { ...body, dispatchId: id }),
                     session,
-                    kind: action.fork.kind,
-                    task: action.fork.task,
+                    ...action.fork,
                 });
             } else if (action?.send) {
                 await core(`/api/c/${action.sendTo}/submit`, { ...action.send, requestId: id });
@@ -142,7 +145,7 @@ export default function setup(pocket) {
             return result;
         },
         /** A fork beside the main session: a side task or a question. Its answer comes back to the call. */
-        fork: (session, kind, task) => startFork({ core, api: (path, body) => pocket.api(path, body), session, kind, task }),
+        fork: (session, spec) => startFork({ core, api: (path, body) => pocket.api(path, body), session, ...spec }),
         // The app's own Changes and Files panels are not open to extensions: the talker tells the user to tap them.
         show(session) {
             if (session !== pocket.conversationId()) pocket.openConversation(session);
@@ -176,7 +179,8 @@ export default function setup(pocket) {
                 const list = res.ok ? await res.json() : [];
                 busy = (list.sessions ?? list).find?.((each) => each.id === session)?.busy === true;
             }
-            await pocket.api("call", { session, active, busy });
+            // The Task handling settings hold for the whole call: the server keeps them until the call ends.
+            await pocket.api("call", { session, active, busy, ...(active ? { config: callConfig(prefs.get().settings) } : {}) });
         } catch (error) {
             pocket.notify("error", `Voice call: ${error.message}`);
         }

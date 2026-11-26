@@ -1,13 +1,12 @@
 // PROTOTYPE: content of Pi Pocket's Voice calls sheet. The app supplies the dialog and the switches.
 import {
-    CUTS, DEVICES, FRAME_MS, HISTORY_LIMITS, NUDGES, RANGES, ROUTING, SAMPLE_TEXT, STT, THINKING, TOKEN_LIMITS, TTS, VOICES,
-    VOICE_KEY, resolveTalker, talkerLabel, voiceLabel,
+    CUTS, DEVICES, FRAME_MS, HISTORY_LIMITS, NUDGES, RANGES, SAMPLE_TEXT, STT, TASK_PRESETS, TASK_SETTINGS, THINKING,
+    TOKEN_LIMITS, TTS, VOICES, VOICE_KEY, resolveTalker, talkerLabel, taskPreset, voiceLabel,
 } from "./prefs.js";
 import { TTS_ENGINES } from "./tts-engines.js";
 import { systemVoices } from "./system-tts.js";
 import { createSamplePlayer } from "./sample.js";
 import { cleanupModelCache, listCachedModels, removeCachedModel } from "./model-cache.js";
-import { FORK_STARTS, forkSettings, setForkSettings } from "./forks.js";
 import { dictationAvailable } from "./dictation-stt.js";
 
 const TABS = [
@@ -204,11 +203,6 @@ export function createSettingsSheet(pocket, prefs) {
         const { settings: s, models: talkers, sample, prefsError, modelsError } = data;
         const set = (key, value) => prefs.set({ [key]: value });
         const talker = resolveTalker(s.talkerModel, talkers);
-        const [forks, setForksState] = useState(forkSettings);
-        const setForks = (patch) => {
-            setForkSettings(patch);
-            setForksState(forkSettings());
-        };
 
         useEffect(() => {
             const unsubscribe = prefs.subscribe(setData);
@@ -339,6 +333,44 @@ export function createSettingsSheet(pocket, prefs) {
             ];
         }
 
+        /** Task handling: how a call shares out its work. Each choice with its note; presets set them all at once. */
+        function taskHandling() {
+            const T = TASK_SETTINGS;
+            const preset = taskPreset(s);
+            const choice = (key, toValue = (v) => v) => {
+                const { label, choices, notes } = T[key];
+                return stack(
+                    field(label, pick(label, String(s[key]), Object.entries(choices), (v) => set(key, toValue(v)))),
+                    hint(notes[String(s[key])]),
+                );
+            };
+            const flag = (key) => row(T[key].label, T[key].note, toggle(key, T[key].label));
+            const noSide = s.sideCap === 0;
+            return section("Task handling", card(
+                stack(
+                    html`<div class="vcp-title">Preset</div>`,
+                    segments("Preset", "vcp-task-preset", Object.entries(TASK_PRESETS).map(([id, p]) => [id, p.label]), preset,
+                        (id) => prefs.set({ ...TASK_PRESETS[id].values })),
+                    hint(preset ? TASK_PRESETS[preset].note : "Custom: your own mix. A preset sets every choice below."),
+                ),
+                choice("routing"),
+                flag("together"),
+                stack(
+                    field(T.sideCap.label, pick(T.sideCap.label, String(s.sideCap), Object.entries(T.sideCap.choices), (v) => set("sideCap", Number(v)))),
+                    hint(T.sideCap.note),
+                ),
+                !noSide && choice("queue", (v) => v === "true"),
+                !noSide && flag("split"),
+                !noSide && flag("mergeCheck"),
+                !noSide && choice("sideUpdates"),
+                !noSide && choice("sideStart"),
+                !noSide && (s.sideStart === "fresh" || s.sideStart === "handoff") && field("Model of a new side session",
+                    pick("Model of a new side session", s.sideModel, [["", "The main session's model"], ...talkers.map((id) => [id, talkerLabel(id)])],
+                        (id) => set("sideModel", id))),
+                hint("A call reads these when it starts. Ending the call resets its side tasks, queue, and work items; the side sessions stay in your list with their branches."),
+            ));
+        }
+
         function main() {
             return [
                 html`<p class="vcp-intro">Talk with Pi in a session: your words go to the session, and a fast model
@@ -382,21 +414,7 @@ export function createSettingsSheet(pocket, prefs) {
                         hint("A short fixed line, no model: “I'm here whenever you're ready.”"),
                     ),
                 )),
-                section("Side tasks", card(
-                    stack(
-                        field("A fork starts with", pick("A fork starts with", forks.forkStart, Object.entries(FORK_STARTS),
-                            (id) => setForks({ forkStart: id }))),
-                        forks.forkStart === "fresh" && field("Model of a fresh one", pick("Model of a fresh one", forks.forkModel,
-                            [["", "The main session's model"], ...talkers.map((id) => [id, talkerLabel(id)])],
-                            (id) => setForks({ forkModel: id }))),
-                        field("Where a task goes", select("routing", "Where a task goes", Object.entries(ROUTING))),
-                        hint(s.routing === "model"
-                            ? "The talker sees the main session and the side tasks, and picks where each task belongs. Read at the start of a call."
-                            : "The code decides: the main session when it is idle or the task is part of its work, else a side task. Read at the start of a call."),
-                        hint("Up to 3 side-task sessions share the work: each can take several tasks. Past 3, a new task goes to the least busy one, never refused."),
-                        hint("Side tasks work in a fork beside the main session, in their own worktree. Questions run in a fork too, so the work is never interrupted."),
-                    ),
-                )),
+                taskHandling(),
                 section("Where speech runs", card(
                     where(runners),
                     html`<div class="vcp-hint vcp-where-hint">Only this browser works now. The server and runners need the speech host: coming.</div>`,
