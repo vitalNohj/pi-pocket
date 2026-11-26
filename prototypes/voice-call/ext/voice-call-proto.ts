@@ -13,6 +13,7 @@ import { join, relative } from "node:path";
 import { promisify } from "node:util";
 import { defineExtension, GenerationTask, hook, ToolTask } from "@earendil-works/pi-durable";
 import type { Host, Web } from "./_pocket.d.ts";
+import { checkFork, mergeSentence, type MergeCheck } from "./merge-gate.ts";
 
 const PROVIDER = "codex-lb";
 
@@ -878,6 +879,29 @@ export default function createVoiceCallProto(host: Host, web: Web) {
     // Each answer and tool result of a session in a call goes to the talker. Only the session itself, not its subagents.
     const inCall = (id: unknown) => calls.has(Number(id));
 
+    // ---------- the merge gate: a side task is "ready" only when its branch merges with main and the tests pass ----------
+
+    /** Each side task's last merge check, by fork id: the verified ones join the combined check of the next ones. */
+    const gates = new Map<number, { at: number; check: MergeCheck }>();
+    /** One check at a time for each main session, so each one sees the side tasks verified before it, in order. */
+    const gateQueue = new Map<number, Promise<unknown>>();
+    const cwdOf = (id: number) => host.cwdOf(id as unknown as Parameters<typeof host.cwdOf>[0]);
+
+    function gateFork(session: number, fork: number): Promise<{ check: MergeCheck; ms: number }> {
+        const turn = (gateQueue.get(session) ?? Promise.resolve()).then(async () => {
+            const others = [...gates.entries()]
+                .filter(([id, g]) => id !== fork && g.check.state === "verified" && forks.get(id)?.session === session)
+                .sort(([, a], [, b]) => a.at - b.at)
+                .map(([, g]) => g.check.head);
+            const started = Date.now();
+            const check = await checkFork(cwdOf(session), cwdOf(fork), { others });
+            gates.set(fork, { at: Date.now(), check });
+            return { check, ms: Date.now() - started };
+        });
+        gateQueue.set(session, turn.catch(() => {}));
+        return turn;
+    }
+
     /** A fork's final answer: to the call it works for. A question's fork is done then; a task's fork stays for more. */
     function forkAnswer(conversationId: unknown, message: { content: { type: string }[] }) {
         const fork = forks.get(Number(conversationId));
@@ -892,14 +916,38 @@ export default function createVoiceCallProto(host: Host, web: Web) {
         // A question's fork is done: the page archives it, so it leaves the session list. A task's fork stays, with its
         // branch, in the pool: it can take more tasks, and its next answers come to the call too.
         if (fork.kind !== "task") forks.delete(Number(conversationId));
-        tell(fork.session, {
+        const update = {
             kind: "helper",
             tool: fork.kind === "task" ? `side task "${clip(fork.task, 60)}"` : fork.kind,
             text: clip(text, 3000),
             fork: Number(conversationId),
             archive: fork.kind !== "task",
-        });
+        };
+        if (fork.kind !== "task") return tell(fork.session, update);
+        // A task's answer goes with its merge check: the talker may call it ready only when the check says verified.
+        void gateFork(fork.session, Number(conversationId)).then(
+            ({ check, ms }) => tell(fork.session, {
+                ...update,
+                merge: {
+                    state: check.state,
+                    text: mergeSentence(check),
+                    base: check.base,
+                    head: check.head,
+                    files: check.files.slice(0, 20),
+                    detail: clip(check.detail, 1500),
+                    ms,
+                },
+            }),
+        );
     }
+
+    web.route("GET", "merge-check", async (request) => {
+        const fork = Number(request.query.get("fork"));
+        const tracked = forks.get(fork);
+        if (tracked === undefined || !request.sessions().some((each) => each.id === tracked.session)) throw web.error(404, "No such side task");
+        const gate = gates.get(fork);
+        return gate ? { at: gate.at, ...gate.check, text: mergeSentence(gate.check) } : null;
+    });
 
     return defineExtension({
         name: "voice-call-proto",
