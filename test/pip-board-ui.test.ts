@@ -502,6 +502,54 @@ test("PiP's one box: its words, file, quote, and send on its way move with it", 
     await page.evaluate(`${PIP}.closePip()`);
 });
 
+test(
+    "Text for PiP's box during a send goes after it: sent words never come back",
+    real,
+    async () => {
+        const PANEL_BOX = ".pip-panel .pip-composer textarea";
+        const ask = (words: string) =>
+            page.evaluate(`await ${PIP}.askPipFrom('a test', '${words}', false)`);
+        const box = () => inPage<string>(`document.querySelector('${PANEL_BOX}').value`);
+
+        await fresh("floating");
+        await page.evaluate(`${PIP}.openPip()`);
+        await floating("in the corner");
+        // The message goes: two texts asked for meanwhile wait, and are all the box has after it.
+        await holdingSends(async () => {
+            await type(PANEL_BOX, "words that went");
+            await page.click({ selector: ".pip-panel .pip-send" });
+            await see(`window.sends === 1`, "the send on its way");
+            await ask("one more thing");
+            await ask("and another");
+            assert.equal(await box(), "words that went", "the box is the send's while it goes");
+            await page.evaluate(`window.release()`);
+            await until(async () => lastAsked.includes("words that went"), "PiP asked");
+            await see(
+                `document.querySelector('${PANEL_BOX}').value ===
+                'From a test:\\none more thing\\n\\nFrom a test:\\nand another'`,
+                "only the texts that waited, in their order",
+            );
+        });
+        assert.equal(await inPage(`window.sends`), 1, "once");
+        // The message is refused: its words are back once, and the text that waited is after them.
+        await type(PANEL_BOX, "");
+        await holdingSends(async () => {
+            await type(PANEL_BOX, "words that stay");
+            await page.click({ selector: ".pip-panel .pip-send" });
+            await see(`window.sends === 1`, "the send on its way");
+            await ask("after them");
+            await page.evaluate(`window.release()`);
+            await see(
+                `document.querySelector('${PANEL_BOX}').value ===
+                'words that stay\\n\\nFrom a test:\\nafter them'`,
+                "the words once, then the text",
+            );
+        }, true);
+        await type(PANEL_BOX, "");
+        await page.evaluate(`${PIP}.closePip()`);
+    },
+);
+
 test("Sending… shows in the status line from Send until the message shows", real, async () => {
     await fresh("board");
     await holdingSends(async () => {
