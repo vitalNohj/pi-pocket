@@ -101,12 +101,46 @@ export default function setup(pocket) {
         if (!res.ok) throw new Error(`${res.status} ${(await res.text()).slice(0, 200)}`);
         return res.json();
     };
+
+    // The server reserves a worker. Only one tab of the person who asked can claim the send.
+    async function dispatchTask({ id }) {
+        try {
+            const { session, action } = await pocket.api("task-claim", { id });
+            if (action?.fork) {
+                await startFork({
+                    core: (path, body) => core(path, path.endsWith("/submit") ? { ...body, requestId: id } : body),
+                    api: (path, body) => pocket.api(path, { ...body, dispatchId: id }),
+                    session,
+                    kind: action.fork.kind,
+                    task: action.fork.task,
+                });
+            } else if (action?.send) {
+                await core(`/api/c/${action.sendTo}/submit`, { ...action.send, requestId: id });
+            }
+        } catch (error) {
+            await pocket.api("task-failed", { id }).catch(() => {});
+            pocket.notify("error", `Voice task: ${error.message}`);
+        }
+    }
+    const stopTaskReady = pocket.on("task-ready", dispatchTask);
+    const recoverTasks = () => pocket.api("task-ready").then(({ ids }) => {
+        for (const id of ids) void dispatchTask({ id });
+    }).catch(() => {});
+    window.addEventListener("online", recoverTasks);
+    document.addEventListener("visibilitychange", recoverTasks);
+    void recoverTasks();
+
     const link = {
         /** A message in the session: `followUp` waits for its current work, `steer` goes in at its next step. */
         send: (session, text, mode = "followUp") =>
             core(`/api/c/${session}/submit`, { text, mode, requestId: `voice-${crypto.randomUUID()}` }),
         abort: (session) => core(`/api/c/${session}/abort`, {}),
-        tool: (session, name, args) => pocket.api("tool", { session, name, args }),
+        tool: async (session, name, args) => {
+            const result = await pocket.api("tool", { session, name, args });
+            // Also try the claim directly in case the event arrived before this tab was ready.
+            if (result.taskId) void dispatchTask({ id: result.taskId });
+            return result;
+        },
         /** A fork beside the main session: a side task or a question. Its answer comes back to the call. */
         fork: (session, kind, task) => startFork({ core, api: (path, body) => pocket.api(path, body), session, kind, task }),
         // The app's own Changes and Files panels are not open to extensions: the talker tells the user to tap them.
@@ -446,6 +480,9 @@ export default function setup(pocket) {
 
     return () => {
         stopThinker();
+        stopTaskReady();
+        window.removeEventListener("online", recoverTasks);
+        document.removeEventListener("visibilitychange", recoverTasks);
         stopMenu();
         call.destroy();
         bubble.destroy();
