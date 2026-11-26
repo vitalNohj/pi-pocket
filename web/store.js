@@ -927,7 +927,10 @@ accountChannel?.addEventListener("message", (event) => {
     accountChanged(event.data.person, event.data.signedOut);
 });
 
-/** Authenticate storage before any component can read a draft. A changed identity needs a fresh document. */
+/**
+ * Authenticate storage before any component can read a draft: the one that reads earlier, the box of a view the device
+ * kept, has the storage of the person the page names (`start`). A changed identity needs a fresh document.
+ */
 function acceptPerson(user, generation) {
     if (generation !== accountGeneration) {
         reloadAccount();
@@ -2818,6 +2821,12 @@ export async function start() {
 
         if (early !== undefined) {
             shownEarly = { id, cached };
+            // The view is this person's, as the page says: so is what its message box kept (the draft, its files).
+            // Their storage opens with the view, before the box first reads it: a box that read nothing shows empty,
+            // reads no more, and replaces what was kept at the next key. `/api/me` names the person again
+            // (`acceptPerson`); another one gets their own storage, and the recheck below takes the view and its box
+            // away.
+            personStorage.identify(known.user.id);
         }
 
         store.set(early ?? {});

@@ -247,6 +247,60 @@ test(
 );
 
 test(
+    "a cached reload has the box's draft and file before /api/me, and keeps them after",
+    real,
+    async () => {
+        const id = await newSession(app);
+        const draft = "a draft kept across the reload";
+        const inBox = () =>
+            inPage<{ words: string | null; files: string[]; kept: number }>(`
+            return JSON.stringify({
+                words: document.querySelector('.composer textarea')?.value ?? null,
+                files: [...document.querySelectorAll('.composer .chip-name')].map((chip) => chip.textContent),
+                kept: Object.keys(localStorage).filter((key) => key.endsWith(':attached.${Number(id)}')).length,
+            });
+        `);
+        const full = { words: draft, files: ["notes.txt"], kept: 1 };
+
+        await say(app, id, "rows over the box");
+        await openOn(id, "rows over the box");
+        await inPage(`
+            const box = document.querySelector('.composer textarea');
+            const data = new DataTransfer();
+
+            box.value = ${JSON.stringify(draft)};
+            box.dispatchEvent(new Event('input', { bubbles: true }));
+            data.items.add(new File(['attached notes'], 'notes.txt', { type: 'text/plain' }));
+            const picker = document.querySelector('.composer input[type=file]');
+
+            picker.files = data.files;
+            picker.dispatchEvent(new Event('change', { bubbles: true }));
+
+            return 'null';
+        `);
+        await until(async () => (await inBox()).kept === 1, "the file kept with the draft");
+        await saved(id);
+        const me = hold("/api/me");
+
+        try {
+            await page.reload();
+            await until(async () => (await inBox()).words !== null, "the box", 15_000);
+            assert.equal((await shown("rows over the box")).me, false, "/api/me is still held");
+            // The box is the person's from its first paint: it never shows empty, to write over what was kept.
+            assert.deepEqual(await inBox(), full, "before /api/me");
+        } finally {
+            me.release();
+        }
+
+        await ready();
+        // Past the box's first effects, which save what it holds.
+        await inPage(`await new Promise((resolve) => setTimeout(resolve, 200)); return 'null';`);
+        assert.deepEqual(await inBox(), full, "after /api/me");
+        await leave();
+    },
+);
+
+test(
     "a reload with no device copy keeps the boot screen until /api/me, then shows rows",
     real,
     async () => {
@@ -519,10 +573,21 @@ test(
 
         await say(app, id, "the previous person's rows");
         await openOn(id, "the previous person's rows");
+        await inPage(`
+            const box = document.querySelector('.composer textarea');
+
+            box.value = "the previous person's draft";
+            box.dispatchEvent(new Event('input', { bubbles: true }));
+
+            return 'null';
+        `);
         await saved(id);
         const me = hold("/api/me");
         const events = hold("/api/events");
         const poll = hold("/api/poll");
+        const draftShown = () =>
+            inPage<boolean>(`return JSON.stringify(
+                document.querySelector('.composer textarea')?.value === "the previous person's draft");`);
 
         try {
             await page.reload();
@@ -530,6 +595,7 @@ test(
                 async () => (await shown("the previous person's rows")).rows,
                 "the early view",
             );
+            await until(draftShown, "the early view's box, with its draft");
             meUser = { ...app.config.users[0]!, id: "another-person" };
             me.release();
             await until(
@@ -540,6 +606,13 @@ test(
                 "the changed identity",
             );
             assert.equal((await shown("the previous person's rows")).rows, false);
+            assert.equal(await draftShown(), false, "the draft left with the view");
+            assert.equal(
+                await inPage<boolean>(`return JSON.stringify(Object.keys(localStorage).some((key) =>
+                    key.startsWith('pocket.person.another-person:') && /:(draft|attached)\\./.test(key)));`),
+                false,
+                "nothing of the box was kept as the new person's",
+            );
             assert.equal(
                 await inPage<boolean>(`
             return JSON.stringify(!(await (await import('/session-cache.js')).list()).some((each) => each.id === ${Number(id)}));

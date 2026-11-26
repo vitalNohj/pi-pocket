@@ -192,7 +192,9 @@ addEventListener("pocket:signedOut", () => {
  * an update, and the files must still be there. A file still uploading is not kept: its upload ends with the page.
  */
 function loadAttached(id) {
-    if (attachmentsStopped || !store.state.me?.id) {
+    // Whose they are is the storage's to say (`personStorage`), as for the draft: it gives and keeps nothing while it
+    // has no person.
+    if (attachmentsStopped) {
         return [];
     }
 
@@ -216,7 +218,7 @@ const chipOf = (attachment) => ({
 });
 
 function saveAttached(id, files) {
-    if (attachmentsStopped || !store.state.me?.id) {
+    if (attachmentsStopped) {
         return;
     }
 
