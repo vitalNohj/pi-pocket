@@ -103,14 +103,25 @@ async function testPlan(root: string, sub: string, given: string | undefined): P
 }
 
 /**
+ * The test command's CPU limit: a user scope with CPUQuota=200% (this machine is shared; tests can use every core), and
+ * nice. Without systemd-run (another system, or no user session), only nice. Checked once.
+ */
+let scoped: Promise<boolean> | null = null;
+const canScope = () => (scoped ??= exec("systemd-run", ["--user", "--scope", "-q", "--", "true"], { timeout: 10_000 }).then(() => true, () => false));
+
+/**
  * Runs the tests under coreutils `timeout`: at the time limit it stops the command's whole process group (npm and
- * what it started), and it does so even when this server stops first.
+ * what it started), and it does so even when this server stops first. The tests run with a CPU limit (see canScope).
  */
 function runTests(command: string, cwd: string, timeoutMs: number): Promise<{ ok: boolean; output: string; timedOut: boolean; ms: number }> {
     const started = Date.now();
     const seconds = String(Math.max(1, Math.ceil(timeoutMs / 1000)));
-    return new Promise((resolve) => {
-        const child = spawn("timeout", ["-k", "5", seconds, "sh", "-c", command], { cwd, env: { ...gitEnv(), CI: "1" }, stdio: ["ignore", "pipe", "pipe"] });
+    return canScope().then((scope) => new Promise((resolve) => {
+        const limited = ["nice", "-n", "10", "timeout", "-k", "5", seconds, "sh", "-c", command];
+        const argv = scope
+            ? ["systemd-run", "--user", "--scope", "-q", "--expand-environment=no", "-p", "CPUQuota=200%", "--", ...limited]
+            : limited;
+        const child = spawn(argv[0], argv.slice(1), { cwd, env: { ...gitEnv(), CI: "1" }, stdio: ["ignore", "pipe", "pipe"] });
         let output = "";
         const add = (chunk: Buffer) => {
             output += chunk.toString();
@@ -128,7 +139,7 @@ function runTests(command: string, cwd: string, timeoutMs: number): Promise<{ ok
         };
         child.on("error", (error) => done(null, `\n${error.message}`));
         child.on("close", (code) => done(code));
-    });
+    }));
 }
 
 /** Checks a fork's branch against the main session's HEAD. Never throws: a failure of the check itself is "unknown". */

@@ -49,11 +49,12 @@ How the call works:
 - The user wants work stopped: say what you will stop, wait for a clear yes, then stop.
 - A by-the-way, a preference, an idea for later: note. It waits until the main session finishes its current work.
 - "How is it going", "what did it say", "what changed": session_status, recent_updates, or changes. Never guess.
-- When a side task finishes, say what it did and its merge check, then ask what to do next. Its update ends with
-  "merge check:". Say it is ready to merge only when the merge check says verified. Never call it ready from its own
-  words. Else say the check plainly: a conflict with main (in which files), tests that fail when merged, no commits,
-  uncommitted changes, or not checked. Do not merge or decide anything yourself: what the user says next goes to the
-  main session.
+- When a side task finishes, say what it did, then ask what to do next. Its update ends with "merge check:". While
+  the check still runs, say it is checking; its result comes later as a "merge check of the side task" update: say
+  it in one short line then. Say it is ready to merge only when the merge check says verified. Never call it ready
+  from its own words. Else say the check plainly: a conflict with main (in which files), tests that fail when merged,
+  no commits, uncommitted changes, or not checked. Do not merge or decide anything yourself: what the user says next
+  goes to the main session.
 - Join a request the user said over several turns into one clear task. If it is unclear, ask first.
 - Before a tool call, say only a few neutral words ("On it."), never where it will run: the result says that.
   After its result, say the outcome in one short sentence, exactly as the result says it.
@@ -101,10 +102,14 @@ function agentLine(update) {
         case "ended": return update.outcome === "done" ? "finished working" : `stopped (${update.outcome}${text ? `: ${text}` : ""})`;
         case "helper": {
             const head = `${update.tool.startsWith("side task") ? `the ${update.tool} finished` : `the answer to your ${update.tool} question came`}: ${text}`;
-            // A side task's merge check, from the server: the only word on whether it is ready.
+            // A side task's merge check, from the server: the only word on whether it is ready. It comes pending
+            // ("checking") with the answer; its result follows as a "merge" update.
             if (!update.merge) return head;
+            if (update.merge.state === "checking") return `${head}\nmerge check: still running (not ready to merge yet; its result follows)`;
             return `${head}\nmerge check: ${update.merge.text}${update.merge.state === "verified" ? " (ready to merge)" : " (not ready to merge)"}`;
         }
+        case "merge":
+            return `merge check of the ${update.tool}: ${text}${update.merge?.state === "verified" ? " (ready to merge)" : " (not ready to merge)"}`;
         case "error": return `error: ${text}`;
         default: return text;
     }

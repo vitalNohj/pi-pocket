@@ -18,6 +18,7 @@ let app;
 try {
     await mkdir(join(ext, "voice-call-proto"), { recursive: true });
     await cp(new URL("../ext/voice-call-proto.ts", import.meta.url), join(ext, "voice-call-proto.ts"));
+    await cp(new URL("../ext/merge-gate.ts", import.meta.url), join(ext, "merge-gate.ts"));
     await writeFile(join(ext, "voice-call-proto", "index.js"), "export default function () {}\n");
     app = await openApp(scriptedModel(async (ctx) => {
         const delay = Number(/\[(\d+)\]/.exec(lastText(ctx).text)?.[1] ?? 0);

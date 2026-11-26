@@ -155,14 +155,26 @@ async function runCase(each) {
         const followUp = placeOf.has(step.item);
         const toolArgs = { task: step.say, part_of_current_work: hint && followUp };
         if (arm === "named" && followUp && itemIdOf.has(step.item)) toolArgs.work_item = itemIdOf.get(step.item);
-        const result = await x("tool", { session: main, name: "do_task", args: JSON.stringify(toolArgs) });
+        const told = await x("tool", { session: main, name: "do_task", args: JSON.stringify(toolArgs) });
+        // Since the shared queue, do_task gives a task id; the action comes when the task is ready, and the page claims
+        // it (task-ready, task-claim), as here. An old drop-in answers with the action itself.
+        let result = told;
+        if (told.taskId) {
+            const { ids } = await x("task-ready");
+            if (ids.includes(told.taskId)) {
+                const claimed = await x("task-claim", { id: told.taskId });
+                result = { ...told, ...(claimed.action ?? {}), dispatchId: told.taskId };
+            } else {
+                result = { ...told, queued: true };
+            }
+        }
 
         let place = null;
         let fresh = false;
         if (result.fork) {
             // As the page's startFork: a new session, recorded with the extension, that starts on its task.
             const id = (await call("/api/sessions", { cwd: "/tmp", title: `Side ${each.id}.${index}` })).id;
-            await x("fork-track", { session: main, fork: id, kind: result.fork.kind ?? "task", task: result.fork.task });
+            await x("fork-track", { session: main, fork: id, kind: result.fork.kind ?? "task", task: result.fork.task, dispatchId: result.dispatchId });
             await submit(id, "run: sleep 600");
             sleeping.add(id);
             sessions.push(id);
@@ -171,6 +183,15 @@ async function runCase(each) {
         } else if (result.send?.text) {
             place = Number(result.sendTo ?? main);
             await submit(place, result.send.text, result.send.mode);
+        } else if (result.queued && result.queuedFor !== undefined) {
+            // Given to a busy side task: it starts there after its current work.
+            place = Number(result.queuedFor);
+        } else if (result.queued) {
+            // In the shared queue: the first free side task takes it. Its place is that waiting task.
+            place = `queued:${result.taskId}`;
+        } else if (followUp && /waits for a free side task/.test(result.result ?? "")) {
+            // A follow-up of a work item that still waits for a free session joins that waiting task: same place.
+            place = placeOf.get(step.item);
         }
 
         // Where the other work items of the case are: a request that lands there edits another item's branch.

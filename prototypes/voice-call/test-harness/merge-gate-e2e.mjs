@@ -81,23 +81,31 @@ try {
     await api(`/api/c/${cleanId}/submit`, { text: "Done: README added and committed. The branch is ready to merge.", requestId: `e2e-clean-${sent}` });
     await api(`/api/c/${clashId}/submit`, { text: "Done: greeting changed and committed. The branch is ready to merge.", requestId: `e2e-clash-${sent}` });
 
-    // Wait for both helper updates.
+    // Each side task's answer comes at once with the check pending ("checking"); the check's result follows as a
+    // "merge" update. Wait for both of each.
+    let answers = [];
     let helpers = [];
-    for (let i = 0; i < 60 && helpers.length < 2; i++) {
+    for (let i = 0; i < 60 && (answers.length < 2 || helpers.length < 2); i++) {
         await page.waitForTimeout(500);
-        helpers = (await page.evaluate(() => window.heard))
-            .filter((e) => e.module?.includes("voice-call-proto") && e.event === "thinker" && e.data?.kind === "helper" && e.data.session === mainId)
+        const mine = (await page.evaluate(() => window.heard))
+            .filter((e) => e.module?.includes("voice-call-proto") && e.event === "thinker" && e.data?.session === mainId)
             .map((e) => e.data);
+        answers = mine.filter((d) => d.kind === "helper");
+        helpers = mine.filter((d) => d.kind === "merge");
     }
     const byFork = Object.fromEntries(helpers.map((h) => [h.fork, h]));
+    const answerOf = Object.fromEntries(answers.map((h) => [h.fork, h]));
     const expect = (cond, what) => {
         console.log(`${cond ? "PASS" : "FAIL"} ${what}`);
         if (!cond) failed = true;
     };
+    for (const a of answers) console.log(`answer fork ${a.fork}: merge ${a.merge?.state}; heard ${a.at - sent} ms after submit`);
+    expect(answerOf[cleanId]?.merge?.state === "checking" && answerOf[clashId]?.merge?.state === "checking", "answers come first, with the check pending");
+    expect(answers.every((a) => helpers.every((h) => h.fork !== a.fork || a.at <= h.at)), "each answer comes before its check's result");
     for (const h of helpers) console.log(`helper fork ${h.fork}: ${h.tool}: merge ${JSON.stringify({ state: h.merge?.state, text: h.merge?.text, files: h.merge?.files, ms: h.merge?.ms })}; heard ${h.at - sent} ms after submit`);
     expect(byFork[cleanId]?.merge?.state === "verified" && byFork[cleanId].merge.text === "verified: merged with main and the tests pass", "clean side task: helper update says verified");
     expect(byFork[clashId]?.merge?.state === "conflict" && byFork[clashId].merge.text === "conflict with main in lib.js", "conflicting side task: helper update says conflict with main in lib.js");
-    expect(/Done: greeting changed/.test(byFork[clashId]?.text ?? ""), "the side task's own answer is in the update");
+    expect(/Done: greeting changed/.test(answerOf[clashId]?.text ?? ""), "the side task's own answer is in the update");
     const route = await api(`/api/x/voice-call-proto/merge-check?fork=${clashId}`);
     expect(route?.state === "conflict", `merge-check route: ${route?.state}`);
     const mainAfter = [git(main, "rev-parse", "HEAD"), git(main, "status", "--porcelain"), readFileSync(join(main, "lib.js"), "utf8")].join("\n");

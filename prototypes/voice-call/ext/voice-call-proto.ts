@@ -1362,7 +1362,8 @@ export default function createVoiceCallProto(host: Host, web: Web) {
     }
 
     function admitTask(main: number, by: string, text: string, plan: TaskDecision) {
-        if (!plan.send && !plan.fork) return { result: plan.result };
+        // No send and no fork: the follow-up joined a task that still waits (see toItem), or there is nothing to do.
+        if (!plan.send && !plan.fork) return { result: plan.result, workItem: plan.item?.id };
         const task: VoiceTask = {
             id: `vcp-${randomUUID()}`, order: ++nextOrder, main, by, text,
             askedAt: Date.now(), startedAt: null, item: plan.item,
@@ -1392,7 +1393,11 @@ export default function createVoiceCallProto(host: Host, web: Web) {
                 result = task.action ? "A side task starts beside the main session." : "Queued for a side task.";
             }
         }
-        return { result: [plan.note, result].filter(Boolean).join(" "), taskId: task.id, workItem: plan.item?.id };
+        // `queuedFor`: the side task a waiting task is given to (least busy), so the page and the tests know its place.
+        return {
+            result: [plan.note, result].filter(Boolean).join(" "), taskId: task.id, workItem: plan.item?.id,
+            ...(!task.action && typeof task.target === "number" ? { queuedFor: task.target } : {}),
+        };
     }
 
     function failedDispatch(task: VoiceTask) {
@@ -1636,10 +1641,15 @@ export default function createVoiceCallProto(host: Host, web: Web) {
             archive: fork.kind !== "task",
         };
         if (fork.kind !== "task") return tell(fork.session, update);
-        // A task's answer goes with its merge check: the talker may call it ready only when the check says verified.
+        // A task's answer goes to the call at once, with the merge check pending; the check's result follows when it is
+        // done (a real test suite can take minutes). The talker may call the work ready only when the check says verified.
+        tell(fork.session, { ...update, merge: { state: "checking", text: "checking the merge with main and running the tests" } });
         void gateFork(fork.session, Number(conversationId)).then(
             ({ check, ms }) => tell(fork.session, {
-                ...update,
+                kind: "merge",
+                tool: update.tool,
+                fork: update.fork,
+                text: mergeSentence(check),
                 merge: {
                     state: check.state,
                     text: mergeSentence(check),
