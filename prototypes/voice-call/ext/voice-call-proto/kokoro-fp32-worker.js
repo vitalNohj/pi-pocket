@@ -65399,6 +65399,11 @@ function serveTts(modelId, load) {
   };
 }
 
+// src/gpu.js
+function noteFallback(report, engine, error) {
+  report({ status: "note", message: `${engine} on the GPU failed (${String(error?.message ?? error).slice(0, 200)}); using the CPU.` });
+}
+
 // src/kokoro-dtype-worker.js
 __webpack_exports__env.backends.onnx.wasm.wasmPaths = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/";
 __webpack_exports__env.backends.onnx.wasm.numThreads = 1;
@@ -65407,12 +65412,17 @@ var repo = "onnx-community/Kokoro-82M-v1.0-ONNX";
 useTransformersCache(__webpack_exports__env, id2, [repo]);
 serveTts(id2, async ({ device }, report) => {
   const progress_callback = await transformersProgress(report);
+  if (false) {
+    noteFallback(report, "Kokoro fp16", "this GPU has no 16-bit float support (shader-f16)");
+    device = "wasm";
+  }
   const open = () => M2.from_pretrained(repo, { dtype: "fp32", device, progress_callback });
   let tts;
   try {
     tts = await open();
   } catch (error) {
     if (device !== "webgpu") throw error;
+    noteFallback(report, "Kokoro", error);
     device = "wasm";
     tts = await open();
   }

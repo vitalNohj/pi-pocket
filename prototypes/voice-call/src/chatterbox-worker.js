@@ -3,21 +3,25 @@
 import { AutoProcessor, ChatterboxModel, env, Tensor } from "@huggingface/transformers";
 import { fetchModelFile, transformersProgress, useTransformersCache } from "./model-store.js";
 import { serveTts } from "./tts-queue.js";
+import { gpuHasF16, noteFallback } from "./gpu.js";
 
 const wasmBase = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.0-dev.20260914-8d85527a0/dist/ort-wasm-simd-threaded.asyncify";
 Object.assign(env.backends.onnx.wasm, { numThreads: 1, wasmPaths: { mjs: wasmBase + ".mjs", wasm: wasmBase + ".wasm" } });
 
 const id = CHATTERBOX_TURBO ? "chatterbox-turbo" : "chatterbox";
 const RATE = 24_000;
-// WebGPU cannot run the int64 casts of Chatterbox Turbo. spacekaren's copy is the same model with int32 casts.
+// Turbo: Resemble AI's own build on both. The "int32" WebGPU copies (spacekaren/chatterbox-turbo-webgpu,
+// ttslab/chatterbox-turbo-webgpu) are broken: ONNX Runtime 1.30 and 1.31 refuse every part of them ("Type (tensor(int64))
+// of output arg (/Slice_output_0) … does not match expected type (tensor(int32))"), as Jon saw at Start.
 const REPOS = CHATTERBOX_TURBO
-    ? { webgpu: "spacekaren/chatterbox-turbo-webgpu", wasm: "ResembleAI/chatterbox-turbo-ONNX" }
+    ? { webgpu: "ResembleAI/chatterbox-turbo-ONNX", wasm: "ResembleAI/chatterbox-turbo-ONNX" }
     : { webgpu: "onnx-community/chatterbox-ONNX", wasm: "onnx-community/chatterbox-ONNX" };
 const parts = (dtype, languageModel = dtype) => ({
     embed_tokens: dtype, speech_encoder: dtype, language_model: languageModel, conditional_decoder: dtype,
 });
 // The original repo has only fp32 for every part but the language model. Turbo's q4 and q8 parts use the
 // GatherBlockQuantized op, which ONNX Runtime Web's WASM build does not have: WASM takes its fp16 parts.
+// On WebGPU, q4f16 (about 540 MB) needs a GPU with shader-f16 (most desktop GPUs, Monolith's too); without it, q4.
 const DTYPES = CHATTERBOX_TURBO
     ? { webgpu: parts("q4f16"), wasm: parts("fp16") }
     : { webgpu: parts("fp32", "fp16"), wasm: parts("fp32", "q4") };
@@ -62,8 +66,14 @@ function readWav(buffer) {
     return out;
 }
 
-serveTts(id, async ({ device }, report) => {
+serveTts(id, async ({ device, testRepo, testDtype }, report) => {
     const progress_callback = await transformersProgress(report);
+    // testRepo and testDtype: only the model check sends them, to try other builds.
+    if (testRepo) REPOS[device] = testRepo;
+    if (testDtype) DTYPES[device] = parts(testDtype);
+    // Without shader-f16: Turbo takes q4; the original takes its q4 language model (354 MB), as on WASM. Its fp32 one is
+    // a single 2 GB file, which the browser's download fails on ("network error").
+    else if (device === "webgpu" && !(await gpuHasF16())) DTYPES.webgpu = CHATTERBOX_TURBO ? parts("q4") : parts("fp32", "q4");
     const open = async () => {
         const repo = REPOS[device];
         const processor = await AutoProcessor.from_pretrained(repo, { progress_callback });
@@ -75,6 +85,8 @@ serveTts(id, async ({ device }, report) => {
         loaded = await open();
     } catch (error) {
         if (device !== "webgpu") throw error;
+        // Say why, so a GPU failure is not hidden behind a slow CPU voice.
+        noteFallback(report, "Chatterbox", error);
         device = "wasm";
         loaded = await open();
     }

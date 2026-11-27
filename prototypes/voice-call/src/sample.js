@@ -131,7 +131,8 @@ export function createSamplePlayer({ base = new URL(".", import.meta.url), idleM
         timeout(job);
         try {
             // Unlock audio in the click handler, before a model download or GPU probe suspends this function.
-            let device = settings.ttsDevice;
+            // The voice's own limits win over the Device setting, as in a call.
+            let device = spec.cpuOnly ? "wasm" : spec.gpuOnly ? "webgpu" : settings.ttsDevice;
             if (!spec.system) {
                 const Context = globalThis.AudioContext ?? globalThis.webkitAudioContext;
                 if (!Context) throw new Error("This browser does not have Web Audio.");
@@ -141,6 +142,7 @@ export function createSamplePlayer({ base = new URL(".", import.meta.url), idleM
                 if (device === "webgpu") {
                     let adapter;
                     try { adapter = await navigator.gpu?.requestAdapter(); } catch {}
+                    if (!adapter && spec.gpuOnly) throw new Error(`${spec.short} needs WebGPU, and this browser or device has none.`);
                     if (!adapter) device = "wasm";
                 }
             }

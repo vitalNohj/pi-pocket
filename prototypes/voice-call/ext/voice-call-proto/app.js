@@ -720,7 +720,7 @@ var STT = {
 var TTS = {
   kokoro: { label: "Kokoro 82M", short: "Kokoro", worker: "tts", size: "~90\u2013330 MB" },
   phonon: { label: "Phonon 31M \xB7 streams", short: "Phonon", worker: "phonon", size: "~65 MB", streams: true },
-  piper: { label: "Piper \xB7 light", short: "Piper", worker: "piper", size: "~63\u2013121 MB per voice" },
+  piper: { label: "Piper \xB7 light (CPU only)", short: "Piper", worker: "piper", size: "~63\u2013121 MB per voice", cpuOnly: true },
   supertonic: { label: "Supertonic 2", short: "Supertonic 2", worker: "supertonic", size: "~263 MB" },
   "kitten-nano": { label: "Kitten TTS Nano", short: "Kitten Nano", worker: "kitten-nano", size: "~60 MB" },
   "kitten-mini": { label: "Kitten TTS Mini", short: "Kitten Mini", worker: "kitten-mini", size: "~82 MB" },
@@ -731,14 +731,14 @@ var TTS = {
   "kokoro-fp32": { label: "Kokoro 82M v1.0 fp32", short: "Kokoro fp32", worker: "kokoro-fp32", size: "326 MB" },
   "kokoro-fp16": { label: "Kokoro 82M v1.0 fp16", short: "Kokoro fp16", worker: "kokoro-fp16", size: "163 MB" },
   "supertonic-3": { label: "Supertonic 3 (31 languages)", short: "Supertonic 3", worker: "supertonic3", size: "~207 MB WASM \xB7 ~200 MB WebGPU" },
-  "pocket-tts": { label: "Kyutai Pocket TTS 100M (CPU only)", short: "Pocket TTS", worker: "pocket-tts", size: "~400 MB" },
-  "chatterbox-turbo": { label: "Chatterbox Turbo 350M (WebGPU fp16 \xB7 WASM fp32)", short: "Chatterbox Turbo", worker: "chatterbox-turbo", size: "~1.7 GB WASM \xB7 ~560 MB WebGPU" },
+  "pocket-tts": { label: "Kyutai Pocket TTS 100M (CPU only)", short: "Pocket TTS", worker: "pocket-tts", size: "~400 MB", cpuOnly: true },
+  "chatterbox-turbo": { label: "Chatterbox Turbo 350M", short: "Chatterbox Turbo", worker: "chatterbox-turbo", size: "~540 MB WebGPU \xB7 ~850 MB WASM" },
   chatterbox: { label: "Chatterbox 0.5B", short: "Chatterbox", worker: "chatterbox", size: "~1.5 GB WASM \xB7 ~2.2 GB WebGPU" },
   outetts: { label: "OuteTTS 0.2 500M (non-commercial)", short: "OuteTTS", worker: "outetts", size: "~1.1 GB WASM \xB7 ~1.3 GB WebGPU" },
-  orpheus: { label: "Orpheus 3B 0.1 (Llama 3.2 licence, WebGPU only)", short: "Orpheus 3B", worker: "orpheus", size: "~2.2 GB" },
+  orpheus: { label: "Orpheus 3B 0.1 (Llama 3.2 licence, WebGPU only)", short: "Orpheus 3B", worker: "orpheus", size: "~2.2 GB", gpuOnly: true },
   "moss-tts-nano": { label: "MOSS-TTS-Nano 100M \xB7 streams", short: "MOSS-TTS-Nano", worker: "moss-tts", size: "~550 MB WASM \xB7 ~180 MB WebGPU", streams: true },
-  "qwen3-tts-1.7b": { label: "Qwen3-TTS 1.7B CustomVoice q4 (9 voices, WebGPU only)", short: "Qwen3-TTS 1.7B", worker: "qwen3-tts-1b7", size: "~1.45 GB" },
-  "qwen3-tts-0.6b": { label: "Qwen3-TTS 0.6B CustomVoice q4 (9 voices, WebGPU only)", short: "Qwen3-TTS 0.6B", worker: "qwen3-tts-0b6", size: "~690 MB" },
+  "qwen3-tts-1.7b": { label: "Qwen3-TTS 1.7B CustomVoice q4 (9 voices, WebGPU only)", short: "Qwen3-TTS 1.7B", worker: "qwen3-tts-1b7", size: "~1.45 GB", gpuOnly: true },
+  "qwen3-tts-0.6b": { label: "Qwen3-TTS 0.6B CustomVoice q4 (9 voices, WebGPU only)", short: "Qwen3-TTS 0.6B", worker: "qwen3-tts-0b6", size: "~690 MB", gpuOnly: true },
   system: {
     label: "System voices (Google voices in Chrome \xB7 the computer's in the desktop app)",
     short: "System voice",
@@ -2124,7 +2124,7 @@ function createSamplePlayer({ base = new URL(".", import.meta.url), idleMs = 6e4
     loading(job);
     timeout(job);
     try {
-      let device = settings.ttsDevice;
+      let device = spec.cpuOnly ? "wasm" : spec.gpuOnly ? "webgpu" : settings.ttsDevice;
       if (!spec.system) {
         const Context = globalThis.AudioContext ?? globalThis.webkitAudioContext;
         if (!Context) throw new Error("This browser does not have Web Audio.");
@@ -2137,6 +2137,7 @@ function createSamplePlayer({ base = new URL(".", import.meta.url), idleMs = 6e4
             adapter = await navigator.gpu?.requestAdapter();
           } catch {
           }
+          if (!adapter && spec.gpuOnly) throw new Error(`${spec.short} needs WebGPU, and this browser or device has none.`);
           if (!adapter) device = "wasm";
         }
       }
@@ -3770,6 +3771,7 @@ ${lines.join("\n")}`, { relay: true, afterTools: true });
     }
   }
   function progress(kind, p) {
+    if (p.status === "note") return log(p.message, "warn");
     if (state.phase !== "loading") return;
     const file = `${kind}:${p.name ?? ""}:${p.file}`;
     if (p.status === "progress" && p.total && Number.isFinite(p.loaded)) {
@@ -3884,7 +3886,9 @@ ${lines.join("\n")}`, { relay: true, afterTools: true });
       $("diagnostics").open = settings.showTimings;
       showEngines();
       let adapter = null;
-      const wantsGpu = settings.sttDevice === "webgpu" || settings.ttsDevice === "webgpu";
+      const voiceSpec = TTS[settings.ttsEngine];
+      const ttsWanted = voiceSpec.cpuOnly ? "wasm" : voiceSpec.gpuOnly ? "webgpu" : settings.ttsDevice;
+      const wantsGpu = settings.sttDevice === "webgpu" || ttsWanted === "webgpu";
       if (wantsGpu && navigator.gpu) {
         try {
           adapter = await navigator.gpu.requestAdapter();
@@ -3893,7 +3897,10 @@ ${lines.join("\n")}`, { relay: true, afterTools: true });
       }
       if (state !== attempt) return;
       const device = (wanted) => wanted === "webgpu" && adapter ? "webgpu" : "wasm";
-      devices = { stt: device(settings.sttDevice), tts: device(settings.ttsDevice) };
+      devices = { stt: device(settings.sttDevice), tts: device(ttsWanted) };
+      if (voiceSpec.gpuOnly && devices.tts !== "webgpu") {
+        throw new Error(`${voiceSpec.short} needs WebGPU, and this browser or device has none. Pick another voice.`);
+      }
       showEngines();
       if (wantsGpu && !adapter) log("WebGPU is not available here: using WASM", "warn");
       log(`Cross-origin isolated: ${crossOriginIsolated} (WASM threads ${crossOriginIsolated ? "on" : "off"})`);

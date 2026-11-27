@@ -16,10 +16,13 @@ const codecRepo = "onnx-community/WavTokenizer-large-speech-75token_decode";
 const LANGUAGES = ["en", "ja", "ko", "zh"];
 // q8 makes near-silent audio on WASM (wrong audio codes); q4 keeps the codes right.
 const DTYPES = { webgpu: "fp16", wasm: "q4" };
+import { gpuHasF16, noteFallback } from "./gpu.js";
 useTransformersCache(env, id, [repo, codecRepo]);
 
 serveTts(id, async ({ device }, report) => {
     const progress_callback = await transformersProgress(report);
+    // fp16 needs shader-f16; without it the GPU takes q4 (q8 makes near-silent audio, see above).
+    if (device === "webgpu" && !(await gpuHasF16())) DTYPES.webgpu = "q4";
     const tokenizer = await AutoTokenizer.from_pretrained(repo, { progress_callback });
     const open = () => AutoModelForCausalLM.from_pretrained(repo, { device, dtype: DTYPES[device], progress_callback });
     let model;
@@ -27,6 +30,7 @@ serveTts(id, async ({ device }, report) => {
         model = await open();
     } catch (error) {
         if (device !== "webgpu") throw error;
+        noteFallback(report, "OuteTTS", error);
         device = "wasm";
         model = await open();
     }

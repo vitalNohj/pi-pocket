@@ -60441,6 +60441,18 @@ function serveTts(modelId, load) {
   };
 }
 
+// src/gpu.js
+async function gpuHasF16() {
+  try {
+    return Boolean((await navigator.gpu?.requestAdapter())?.features.has("shader-f16"));
+  } catch {
+    return false;
+  }
+}
+function noteFallback(report, engine, error) {
+  report({ status: "note", message: `${engine} on the GPU failed (${String(error?.message ?? error).slice(0, 200)}); using the CPU.` });
+}
+
 // src/outetts-worker.js
 __webpack_exports__env.backends.onnx.wasm.wasmPaths = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/";
 __webpack_exports__env.backends.onnx.wasm.numThreads = 1;
@@ -60452,6 +60464,7 @@ var DTYPES = { webgpu: "fp16", wasm: "q4" };
 useTransformersCache(__webpack_exports__env, id2, [repo, codecRepo]);
 serveTts(id2, async ({ device }, report) => {
   const progress_callback = await transformersProgress(report);
+  if (device === "webgpu" && !await gpuHasF16()) DTYPES.webgpu = "q4";
   const tokenizer = await __webpack_exports__AutoTokenizer.from_pretrained(repo, { progress_callback });
   const open = () => __webpack_exports__AutoModelForCausalLM.from_pretrained(repo, { device, dtype: DTYPES[device], progress_callback });
   let model;
@@ -60459,6 +60472,7 @@ serveTts(id2, async ({ device }, report) => {
     model = await open();
   } catch (error) {
     if (device !== "webgpu") throw error;
+    noteFallback(report, "OuteTTS", error);
     device = "wasm";
     model = await open();
   }

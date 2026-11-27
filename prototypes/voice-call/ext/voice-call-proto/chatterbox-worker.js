@@ -32761,12 +32761,24 @@ function serveTts(modelId, load) {
   };
 }
 
+// src/gpu.js
+async function gpuHasF16() {
+  try {
+    return Boolean((await navigator.gpu?.requestAdapter())?.features.has("shader-f16"));
+  } catch {
+    return false;
+  }
+}
+function noteFallback(report, engine, error) {
+  report({ status: "note", message: `${engine} on the GPU failed (${String(error?.message ?? error).slice(0, 200)}); using the CPU.` });
+}
+
 // src/chatterbox-worker.js
 var wasmBase = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.0-dev.20260914-8d85527a0/dist/ort-wasm-simd-threaded.asyncify";
 Object.assign(env2.backends.onnx.wasm, { numThreads: 1, wasmPaths: { mjs: wasmBase + ".mjs", wasm: wasmBase + ".wasm" } });
 var id = false ? "chatterbox-turbo" : "chatterbox";
 var RATE = 24e3;
-var REPOS = false ? { webgpu: "spacekaren/chatterbox-turbo-webgpu", wasm: "ResembleAI/chatterbox-turbo-ONNX" } : { webgpu: "onnx-community/chatterbox-ONNX", wasm: "onnx-community/chatterbox-ONNX" };
+var REPOS = false ? { webgpu: "ResembleAI/chatterbox-turbo-ONNX", wasm: "ResembleAI/chatterbox-turbo-ONNX" } : { webgpu: "onnx-community/chatterbox-ONNX", wasm: "onnx-community/chatterbox-ONNX" };
 var parts = (dtype, languageModel = dtype) => ({
   embed_tokens: dtype,
   speech_encoder: dtype,
@@ -32811,8 +32823,11 @@ function readWav(buffer) {
   }
   return out;
 }
-serveTts(id, async ({ device }, report) => {
+serveTts(id, async ({ device, testRepo, testDtype }, report) => {
   const progress_callback = await transformersProgress(report);
+  if (testRepo) REPOS[device] = testRepo;
+  if (testDtype) DTYPES[device] = parts(testDtype);
+  else if (device === "webgpu" && !await gpuHasF16()) DTYPES.webgpu = false ? parts("q4") : parts("fp32", "q4");
   const open = async () => {
     const repo = REPOS[device];
     const processor2 = await AutoProcessor.from_pretrained(repo, { progress_callback });
@@ -32824,6 +32839,7 @@ serveTts(id, async ({ device }, report) => {
     loaded = await open();
   } catch (error) {
     if (device !== "webgpu") throw error;
+    noteFallback(report, "Chatterbox", error);
     device = "wasm";
     loaded = await open();
   }

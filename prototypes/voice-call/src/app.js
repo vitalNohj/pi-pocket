@@ -1107,6 +1107,7 @@ export function mount(root, io) {
     }
 
     function progress(kind, p) {
+        if (p.status === "note") return log(p.message, "warn");
         if (state.phase !== "loading") return;
         const file = `${kind}:${p.name ?? ""}:${p.file}`;
         if (p.status === "progress" && p.total && Number.isFinite(p.loaded)) {
@@ -1222,13 +1223,20 @@ export function mount(root, io) {
             showEngines();
 
             let adapter = null;
-            const wantsGpu = settings.sttDevice === "webgpu" || settings.ttsDevice === "webgpu";
+            const voiceSpec = TTS[settings.ttsEngine];
+            // The voice's own limits win over the Device setting: a CPU-only voice runs on WASM; a GPU-only one asks for
+            // WebGPU whatever the setting says, and the call stops with a clear message where there is none.
+            const ttsWanted = voiceSpec.cpuOnly ? "wasm" : voiceSpec.gpuOnly ? "webgpu" : settings.ttsDevice;
+            const wantsGpu = settings.sttDevice === "webgpu" || ttsWanted === "webgpu";
             if (wantsGpu && navigator.gpu) {
                 try { adapter = await navigator.gpu.requestAdapter(); } catch {}
             }
             if (state !== attempt) return;
             const device = (wanted) => wanted === "webgpu" && adapter ? "webgpu" : "wasm";
-            devices = { stt: device(settings.sttDevice), tts: device(settings.ttsDevice) };
+            devices = { stt: device(settings.sttDevice), tts: device(ttsWanted) };
+            if (voiceSpec.gpuOnly && devices.tts !== "webgpu") {
+                throw new Error(`${voiceSpec.short} needs WebGPU, and this browser or device has none. Pick another voice.`);
+            }
             showEngines();
             if (wantsGpu && !adapter) log("WebGPU is not available here: using WASM", "warn");
             log(`Cross-origin isolated: ${crossOriginIsolated} (WASM threads ${crossOriginIsolated ? "on" : "off"})`);
