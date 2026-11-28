@@ -79,6 +79,7 @@ function route(req, res) {
                 fetch('/fixture-view?' + data);
             }
             addEventListener('pageshow', () => measure('show'));
+            addEventListener('resize', () => measure('resize'));
             document.querySelector('button').onclick = () => measure('measure');
         </script>`);
 
@@ -112,7 +113,7 @@ function gui(operation, title, ...args) {
 }
 
 const front = (label, title = appTitle) => gui("front-text", title, label);
-const press = (label, title = appTitle) => gui("press", title, label);
+const press = (label, title = appTitle) => gui(windows ? "press" : "front-press", title, label);
 const count = async (title = appTitle) => Number((await gui("count", title)).stdout.trim());
 const windowsShown = (total, title = appTitle) =>
     until(`${total} visible ${title} windows`, async () => (await count(title)) === total);
@@ -262,14 +263,32 @@ async function modifiedSession(links) {
         const zoomed = await measure(second);
 
         assert(Number(zoomed.width) > Number(baseline.width), "Zoom changed the active extra view");
-        await gui("full-screen", appTitle);
-        const enlarged = await measure(second);
+        const fullScreenAt = events.length;
 
-        assert(
-            Number(enlarged.height) > Number(zoomed.height),
-            "Full Screen enlarged the active extra view",
-        );
         await gui("full-screen", appTitle);
+        const enlarged = await until("Full Screen enlarged the active extra view", () =>
+            events
+                .slice(fullScreenAt)
+                .find(
+                    (event) =>
+                        event.kind === "resize" &&
+                        event.title === second &&
+                        Number(event.height) > Number(zoomed.height),
+                ),
+        );
+        const restoreAt = events.length;
+
+        await gui("full-screen", appTitle);
+        await until("the active extra view left Full Screen", () =>
+            events
+                .slice(restoreAt)
+                .find(
+                    (event) =>
+                        event.kind === "resize" &&
+                        event.title === second &&
+                        Number(event.height) < Number(enlarged.height),
+                ),
+        );
         await front(second);
     }
 

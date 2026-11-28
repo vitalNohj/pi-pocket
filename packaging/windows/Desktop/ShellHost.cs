@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
@@ -14,6 +15,7 @@ namespace PiPocket
         ShellSettings settings;
         PocketWindow settingsPage;
         Task<int[]> settingsReturnHistory;
+        WindowHistoryButtons historyButtons;
         object snapshot;
         string stateFolder;
         string pageAddress;
@@ -66,6 +68,7 @@ namespace PiPocket
                     LocalNotice("Desktop Settings could not connect to the controller. Try reinstalling Pi Pocket.");
                 }));
             StartDictationKey();
+            historyButtons = new WindowHistoryButtons(HistoryWindow, NavigateHistory);
             Task<object> subscribed = controller.Call("subscribe");
             StartUiHeartbeat();
             if (openWhenReady && fresh) { OpenSettings("home"); }
@@ -374,11 +377,18 @@ namespace PiPocket
             return key == (Keys.Alt | Keys.Left) ? -1 : key == (Keys.Alt | Keys.Right) ? 1 : 0;
         }
 
+        Form HistoryWindow()
+        {
+            Form active = Form.ActiveForm;
+            PocketWindow page = active as PocketWindow;
+            return !quitting && active != null && active.Visible && (active == settings || page != null && page.IsCurrent)
+                ? active : null;
+        }
+
         internal bool HandleHistoryMessage(Form owner, ref Message message)
         {
-            // DefWindowProc turns mouse XButton releases into WM_APPCOMMAND and sends it up
-            // from the WebView2 child to the owning form. Consume it at that form only.
-            if (message.Msg != 0x0319 || !owner.Visible) { return false; }
+            // Some input devices send WM_APPCOMMAND directly instead of mouse events.
+            if (message.Msg != 0x0319 || owner != HistoryWindow()) { return false; }
             int command = (int)((message.LParam.ToInt64() >> 16) & 0x0fff);
             if (command != 1 && command != 2) { return false; } // BROWSER_BACKWARD / BROWSER_FORWARD
             owner.BeginInvoke((MethodInvoker)delegate { NavigateHistory(owner, command == 2); });
@@ -393,5 +403,73 @@ namespace PiPocket
                 if (popups.Count == 0) { Quit(); }
             });
         }
+    }
+
+    // WebView2's child belongs to the browser process; it can consume X buttons before the form
+    // sees them. Match only X button pairs that begin and end over the same foreground app view.
+    sealed class WindowHistoryButtons : IDisposable
+    {
+        const int Down = 0x020B, Up = 0x020C;
+        readonly Func<Form> front;
+        readonly Action<Form, bool> navigate;
+        readonly Form[] pressed = new Form[2];
+        readonly Hook callback;
+        readonly IntPtr hook;
+
+        public WindowHistoryButtons(Func<Form> front, Action<Form, bool> navigate)
+        {
+            this.front = front;
+            this.navigate = navigate;
+            callback = OnMouse;
+            hook = SetWindowsHookEx(14, callback, GetModuleHandle(null), 0); // WH_MOUSE_LL
+        }
+
+        IntPtr OnMouse(int code, IntPtr message, IntPtr data)
+        {
+            int kind = message.ToInt32();
+            if (code == 0 && (kind == Down || kind == Up))
+            {
+                int button = (Marshal.ReadInt32(data, 8) >> 16) - 1; // High word of MSLLHOOKSTRUCT.mouseData.
+                if (button == 0 || button == 1)
+                {
+                    Form owner = front();
+                    var cursor = new Point { X = Marshal.ReadInt32(data), Y = Marshal.ReadInt32(data, 4) };
+                    if (owner != null && (owner.Handle != GetForegroundWindow() ||
+                        owner.Handle != GetAncestor(WindowFromPoint(cursor), 2))) { owner = null; } // GA_ROOT
+                    if (kind == Down)
+                    {
+                        pressed[button] = owner;
+                        if (owner != null) { return new IntPtr(1); }
+                    }
+                    else
+                    {
+                        Form start = pressed[button];
+                        pressed[button] = null;
+                        if (owner != null && owner == start)
+                        {
+                            owner.BeginInvoke((MethodInvoker)delegate { if (owner == front()) { navigate(owner, button == 1); } });
+                            return new IntPtr(1);
+                        }
+                    }
+                }
+            }
+            return CallNextHookEx(hook, code, message, data);
+        }
+
+        public void Dispose()
+        {
+            if (hook != IntPtr.Zero) { UnhookWindowsHookEx(hook); }
+            Array.Clear(pressed, 0, pressed.Length);
+        }
+
+        [StructLayout(LayoutKind.Sequential)] struct Point { public int X, Y; }
+        delegate IntPtr Hook(int code, IntPtr message, IntPtr data);
+        [DllImport("user32.dll")] static extern IntPtr SetWindowsHookEx(int id, Hook handler, IntPtr module, uint thread);
+        [DllImport("user32.dll")] static extern bool UnhookWindowsHookEx(IntPtr hook);
+        [DllImport("user32.dll")] static extern IntPtr CallNextHookEx(IntPtr hook, int code, IntPtr message, IntPtr data);
+        [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point point);
+        [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr window, uint flags);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern IntPtr GetModuleHandle(string name);
     }
 }

@@ -636,6 +636,7 @@ namespace PiPocket
         {
             StopUiHeartbeat();
             if (windowHotkey != null) { windowHotkey.Dispose(); windowHotkey = null; }
+            if (historyButtons != null) { historyButtons.Dispose(); historyButtons = null; }
             StopDictation();
             ShellController ownedController = controller;
             if (ownedController != null) { ownedController.Dispose(); }

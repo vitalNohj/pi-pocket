@@ -598,13 +598,18 @@ case "press", "press-button", "expect-text", "expect-prefix", "focus-field", "cl
         let item = waitForNamed([app], args[4], prefix: operation == "expect-prefix")
         if operation == "press" { press(item) }
     }
-case "modified":
+case "front-press", "modified":
     prepareInput()
     guard AXIsProcessTrusted() else { fail("The app's input driver needs Accessibility permission.") }
     let app = AXUIElementCreateApplication(pid)
-    guard let front = elementAttribute(app, kAXFocusedWindowAttribute),
-        let link = bounds(waitForNamed([front], args[4], role: "AXLink")) else { fail("The link has no screen bounds.") }
-    pointAt(CGPoint(x: link.midX, y: link.midY), click: true, flags: args[5] == "shift" ? .maskShift : .maskCommand)
+    guard let front = elementAttribute(app, kAXFocusedWindowAttribute), hasName(front, title)
+    else { fail("The requested window is not focused.") }
+    if operation == "front-press" {
+        clickCenter(waitForNamed([front], args[4]))
+    } else {
+        guard let link = bounds(waitForNamed([front], args[4], role: "AXLink")) else { fail("The link has no screen bounds.") }
+        pointAt(CGPoint(x: link.midX, y: link.midY), click: true, flags: args[5] == "shift" ? .maskShift : .maskCommand)
+    }
 case "new-window", "back", "forward", "zoom-out", "full-screen":
     prepareInput()
     switch operation {
