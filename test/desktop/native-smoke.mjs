@@ -204,7 +204,7 @@ async function testStartupRetry() {
         "Saved startup backed off, did not open an HTML-only page, and recovered without editing the address.",
     );
 
-    // The existing active-page recovery still reloads the page after a failed health check.
+    // The server can reconnect without making a healthy session view reload.
     const connected = pages();
 
     remote.setMode("down");
@@ -215,8 +215,11 @@ async function testStartupRetry() {
     );
     await gui("expect-text", pageTitle, "Pi Pocket fixture server");
     assert.equal(pages(), connected, "probing left the existing page intact");
+    await gui("settings", pageTitle);
+    await shown("Reconnecting · Another server");
     remote.setMode("pocket");
-    await until("the existing session view recovered", () => pages() > connected);
+    await shown("Connected · Another server");
+    assert.equal(pages(), connected, "reconnecting also left the healthy page intact");
     await stopApp();
 
     const zero = await launchSaved(remote, "down", { healthInterval: 0 });
