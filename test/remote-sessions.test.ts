@@ -458,7 +458,15 @@ describe("a session on another computer", () => {
                 return found !== undefined;
             }, `${person.name}'s request`);
 
-            return found!;
+            const request = found!;
+
+            // The owner's poll only sees pending requests. Wait for it before withdrawing or approving.
+            await until(
+                () => asked.some((each) => each.id === request.id),
+                `the owner to see ${person.name}'s request`,
+            );
+
+            return request;
         };
 
         try {
