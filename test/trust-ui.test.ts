@@ -61,6 +61,20 @@ const tap = (page: BrowserPage, selector: string, label: string) =>
     `,
     );
 
+/**
+ * Wait until the sheet is closed and its history entry is gone. Closing a sheet goes back through history, and a full
+ * navigation begun before that arrives is cancelled by it (`net::ERR_ABORTED`).
+ */
+const sheetClosed = (page: BrowserPage) =>
+    until(
+        () =>
+            inPage<boolean>(
+                page,
+                `const { store } = await import('/store.js'); return JSON.stringify(store.state.sheet === null && (history.state?.pocket?.layers ?? 0) === 0)`,
+            ),
+        "the sheet's history entry to close",
+    );
+
 /** Go to `path` and wait for the app. */
 async function go(page: BrowserPage, path: string): Promise<void> {
     await page.setViewport(DESKTOP);
@@ -224,6 +238,7 @@ test(
         assert.equal(app.projectTrust(first, owner(app)).trusted, true);
 
         // A second project: the owner puts its card away without deciding. It still waits, and Gale still sees that.
+        await sheetClosed(ownerPage);
         await go(ownerPage, "/");
         await go(galePage, `/s/${second}`);
         await until(
@@ -335,15 +350,7 @@ test("a user who manages this server gets the trust question and can answer", re
             "the project to be trusted",
         );
         await until(async () => (await labels(page)).length === 0, "the bar to go");
-        // A full navigation before the traversal finishes can be cancelled by that traversal.
-        await until(
-            () =>
-                inPage<boolean>(
-                    page,
-                    `const { store } = await import('/store.js'); return JSON.stringify(store.state.sheet === null && (history.state?.pocket?.layers ?? 0) === 0)`,
-                ),
-            "the trust sheet's history entry to close",
-        );
+        await sheetClosed(page);
 
         // Another project, in a session she starts herself, so it stays hers. She is asked about it. Then the
         // owner takes the permission back: nobody asked on her behalf while the answer was hers, so no request
