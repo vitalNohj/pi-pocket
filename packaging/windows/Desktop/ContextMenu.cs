@@ -16,8 +16,7 @@ namespace PiPocket
     {
         bool CanAddPageContextItems()
         {
-            return bridgeEnabled && committed && !IsDisposed && !Disposing && generation == host.PageGeneration &&
-                Browser != null && IsServerAddress(Browser.Source, origin);
+            return bridgeEnabled && committed && IsCurrent && Browser != null && IsServerAddress(Browser.Source, origin);
         }
 
         void AddPageContextMenu(CoreWebView2Environment environment)

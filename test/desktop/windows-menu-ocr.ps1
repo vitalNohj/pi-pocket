@@ -42,11 +42,16 @@ function Find-MenuCommand([string]$Command) {
     $pattern = '^' + [regex]::Escape($labelText) + '[.\u2026]*(?:\s+(?:Ctrl|Alt|Shift|Win)\s*\+\s*.+)?$'
     foreach ($line in $result.Lines) {
         if ($line.Text.Trim() -notmatch $pattern) { continue }
-        $word = $line.Words[0].BoundingRect
-        $centerX = [int]($word.X + $word.Width / 2)
-        $centerY = [int]($word.Y + $word.Height / 2)
-        if ([Math]::Abs($centerX - $X) -lt 360 -and [Math]::Abs($centerY - $Y) -lt 450) {
-            return "$centerX $centerY"
+        # Windows PowerShell can enumerate this WinRT collection, but indexing it as an array
+        # does not reliably give one word for a multi-word line.
+        foreach ($word in $line.Words) {
+            $bounds = $word.BoundingRect
+            $centerX = [int]($bounds.X + $bounds.Width / 2)
+            $centerY = [int]($bounds.Y + $bounds.Height / 2)
+            if ([Math]::Abs($centerX - $X) -lt 360 -and [Math]::Abs($centerY - $Y) -lt 450) {
+                return "$centerX $centerY"
+            }
+            break
         }
     }
 }
