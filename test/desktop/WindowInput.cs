@@ -86,15 +86,14 @@ static class WindowInput
                 case "expect-field": WaitForField(window, args[3], args.Length > 4 ? args[4] : null); break;
                 case "expect-text": WaitForNamed(() => Named(AutomationElement.FromHandle(window), args[3]), args[3]); break;
                 case "expect-prefix": WaitForNamed(() => WithPrefix(AutomationElement.FromHandle(window), args[3]), args[3]); break;
+                case "focus-field": FocusField(window, args[3]); break;
                 case "press": ClickElement(WaitForNamed(() => Named(AutomationElement.FromHandle(window), args[3]), args[3])); break;
                 case "shot": Screenshot(window, args[3]); break;
                 case "dictation-menu": DictationMenu(pid, window, args[3]); break;
                 case "click": Click(window, int.Parse(args[3], CultureInfo.InvariantCulture), int.Parse(args[4], CultureInfo.InvariantCulture)); break;
                 case "type": SendKeys.SendWait(args[3]); break;
                 case "paste":
-                    var editor = WaitForNamed(() => NamedEdit(window, args[4]), args[4]);
-                    editor.SetFocus();
-                    Thread.Sleep(150);
+                    FocusField(window, args[4]);
                     Clipboard.SetText(args[3]);
                     SendKeys.SendWait("^a^v");
                     break;
@@ -139,6 +138,12 @@ static class WindowInput
         return AutomationElement.FromHandle(window).FindFirst(TreeScope.Descendants, new AndCondition(
             new PropertyCondition(AutomationElement.NameProperty, name),
             new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Edit)));
+    }
+
+    static void FocusField(IntPtr window, string name)
+    {
+        WaitForNamed(() => NamedEdit(window, name), name).SetFocus();
+        Thread.Sleep(150);
     }
 
     static AutomationElement WithPrefix(AutomationElement root, string prefix)

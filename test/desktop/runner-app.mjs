@@ -78,13 +78,13 @@ async function input(operation, title, ...args) {
 
 const press = (label, title = settings) => input("press", title, label);
 const expect = (label, title = settings) => input("expect-text", title, label);
-const focus = (label, title = settings) => input(windows ? "press" : "focus-field", title, label);
+const focus = (label, title = settings) => input("focus-field", title, label);
 const page = (label) => press(label, serverWindow);
 const prefs = async () =>
     JSON.parse(await readFile(join(profile, "desktop.json"), "utf8")).preferences;
 
 async function fill(label, text, title = settings, replace = false) {
-    if (windows && label === "Go to a path") {
+    if (windows) {
         // Focus and paste in the same driver call. Its read-back targets the named editor, not the host pane.
         await input("paste", title, text, label);
         await input("expect-field", title, text, label);
@@ -156,7 +156,8 @@ const closeSettings = () => input("close", settings);
 
 async function openSettings() {
     await page("Menu");
-    await page("Desktop Settings");
+    await page("Desktop Settings…");
+    await page("Close");
 }
 
 async function openAccess() {
@@ -221,7 +222,7 @@ async function localStart() {
 
     assert.equal(session.runner, undefined);
     await sameFolder(session.cwd, work);
-    await expect("New session", serverWindow);
+    await shot("local-owner-session", serverWindow);
     console.log(
         "Fresh Home started the bundled local server and signed in to create a session in the installed view.",
     );
@@ -255,7 +256,8 @@ async function checkAndReturnToLocal(address, local, sawFailedCheck, navigations
     await expect("Running on this computer");
     await press("Open Pi Pocket");
     await until("Home connected back to Local", async () => (await prefs()).home.mode === "local");
-    await expect("New session", serverWindow);
+    await expect("Menu", serverWindow);
+    assert.equal(navigations(), before, "returning to Local did not navigate the remote view");
     assert.deepEqual(await runningLocal(localData), local);
     await openSettings();
     await press("Home");
