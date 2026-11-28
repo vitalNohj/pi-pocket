@@ -28,7 +28,7 @@ async function until(condition) {
 
 const desktopFixtures = new WeakMap();
 
-async function desktop(t, existingInstall = false, folder = undefined) {
+async function desktop(t, existingInstall = false, folder = undefined, localHost = undefined) {
     let fixtures = desktopFixtures.get(t);
 
     if (!fixtures) {
@@ -78,7 +78,7 @@ async function desktop(t, existingInstall = false, folder = undefined) {
                 void controller.receive({
                     id: 2000 + packet.id,
                     command: "host.result",
-                    value: { id: packet.id, ok: true, value: local },
+                    value: { id: packet.id, ok: true, value: localHost?.(packet.action) ?? local },
                 });
             }
         },
@@ -707,4 +707,116 @@ test("the appearance cache is bounded and a stopped local server keeps its own t
     const reopened = await desktop(t, false, folder);
 
     assert.deepEqual(reopened.controller.snapshot().window.theme, lightTheme);
+});
+
+async function localDesktop(t, { owned = true } = {}) {
+    let launch = 0;
+    const fixture = await desktop(t, false, undefined, (action) => {
+        if (action === "local.open") {
+            launch++;
+
+            return {
+                status: "running",
+                owned,
+                verified: true,
+                address: "http://127.0.0.1:3469",
+                ...(owned ? { launch } : {}),
+            };
+        }
+    });
+    const { call, action, controller } = fixture;
+
+    await call("patchPreferences", { home: { healthInterval: 0 } });
+    await action("home.local.open");
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+
+    return {
+        ...fixture,
+        launches: () => launch,
+        state: () => controller.snapshot(),
+        exit: (id = launch, status = 1) =>
+            call("host.report", {
+                event: "local.launcherExit",
+                data: { launch: id, status, signal: false },
+            }),
+    };
+}
+
+test("short-lived owned launchers get one warning and exactly five retries, even after readiness", async (t) => {
+    const { state, exit, launches, action, call } = await localDesktop(t);
+    let generation = state().home.active.generation;
+
+    await reportTheme(call, generation, lightTheme);
+    assert.equal(await exit(), true, "warn once");
+    assert.equal(await exit(), false, "ignore a duplicate exit");
+    assert.equal(state().home.active, null);
+    assert.deepEqual(state().window.theme, lightTheme, "offline Settings keeps the local theme");
+    assert.match(state().home.local.message, /stopped unexpectedly/);
+
+    for (const [index, delay] of [2000, 4000, 8000, 16000, 32000].entries()) {
+        assert.match(state().home.local.message, new RegExp(`in ${delay / 1000} seconds`));
+        t.mock.timers.tick(delay - 1);
+        assert.equal(launches(), index + 1);
+        t.mock.timers.tick(1);
+        await until(() => state().home.active?.generation > generation);
+        assert.equal(launches(), index + 2);
+        assert.equal(state().home.active.generation, ++generation);
+        assert.equal(await exit(), false, "do not post another notice during this recovery");
+    }
+
+    assert.match(state().home.local.message, /Automatic retries stopped after 5 attempts/);
+    t.mock.timers.tick(120_000);
+    assert.equal(launches(), 6);
+    await action("home.local.startNow", { launch: 1 });
+    assert.equal(launches(), 7, "Start now on the original notice bypasses the timer/cap");
+    assert.equal(state().home.active.generation, generation + 1);
+    assert.deepEqual(state().window.theme, lightTheme);
+});
+
+test("owned recovery in the background leaves the remote page and runner unchanged", async (t) => {
+    const remote = await fixture();
+
+    t.after(() => remote.close());
+    const { controller, action, hosts, exit, launches, state } = await localDesktop(t);
+
+    await action("home.connect", { address: remote.address });
+    controller.setSlice("runner", { status: "connected" });
+    const { home, runner } = state();
+
+    assert.equal(await exit(), true);
+    assert.deepEqual(state().home.active, home.active);
+    await action("home.local.open"); // The existing Home Start button also starts it now.
+    assert.equal(launches(), 2);
+    assert.deepEqual(state().home.active, home.active);
+    assert.deepEqual(state().runner, runner);
+    assert.equal(state().preferences.home.mode, "remote");
+    await action("home.local.stop");
+    assert.equal(await exit(), false, "a late exit report after Stop is no longer current");
+    t.mock.timers.tick(120_000);
+    assert.deepEqual(hosts, ["local.open", "local.open", "local.stop"]);
+    assert.deepEqual(state().home.active, home.active);
+    assert.deepEqual(state().runner, runner);
+});
+
+test("configuration failure, Quit and borrowed launchers do not start a retry", async (t) => {
+    const owned = await localDesktop(t);
+
+    assert.equal(await owned.exit(1, 78), true);
+    assert.match(owned.state().home.local.message, /Fix the startup problem/);
+    t.mock.timers.tick(120_000);
+    assert.equal(owned.launches(), 1);
+    await owned.action("home.local.startNow", { launch: 1 });
+    assert.equal(owned.launches(), 2);
+    assert.equal(await owned.exit(), true);
+    owned.controller.close();
+    t.mock.timers.tick(120_000);
+    assert.equal(owned.launches(), 2);
+    t.mock.timers.reset();
+
+    const borrowed = await localDesktop(t, { owned: false });
+
+    assert.equal(borrowed.state().home.local.owned, false);
+    await assert.rejects(borrowed.action("home.local.stop"), { code: "unavailable" });
+    t.mock.timers.tick(120_000);
+    assert.deepEqual(borrowed.hosts, ["local.open"]);
 });

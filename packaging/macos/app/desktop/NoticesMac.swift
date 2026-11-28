@@ -4,6 +4,8 @@ import UserNotifications
 
 final class NoticesMac: NSObject, UNUserNotificationCenterDelegate {
     private static let group = "finishes"
+    private static let launcherSlot = "launcher-exit"
+    private var launcherActions: [String: () -> Void] = [:]
     private let center = UNUserNotificationCenter.current()
     private let activate: (NoticeTicket?, String) -> Void
     private let report: (String, String) -> Void
@@ -32,7 +34,10 @@ final class NoticesMac: NSObject, UNUserNotificationCenterDelegate {
         super.init()
         let deny = UNNotificationAction(identifier: "deny", title: "Deny", options: [.foreground])
         let allow = UNNotificationAction(identifier: "allow", title: "Allow", options: [.foreground])
+        let showLog = UNNotificationAction(identifier: "log", title: "Show log", options: [.foreground])
+        let startNow = UNNotificationAction(identifier: "start", title: "Start now", options: [.foreground])
         center.setNotificationCategories([
+            UNNotificationCategory(identifier: Self.launcherSlot, actions: [showLog, startNow], intentIdentifiers: [], options: []),
             UNNotificationCategory(identifier: "deny-only", actions: [deny], intentIdentifiers: [], options: []),
             UNNotificationCategory(identifier: "allow-deny", actions: [allow, deny], intentIdentifiers: [], options: []),
             UNNotificationCategory(identifier: Self.group, actions: [], intentIdentifiers: [], options: [.customDismissAction]),
@@ -73,7 +78,7 @@ final class NoticesMac: NSObject, UNUserNotificationCenterDelegate {
 
     func configure(enabled: Bool, sound: Bool, mode: String, limit: Int) {
         // Remove cards and invalidate action tickets made under the previous policy.
-        if (self.enabled && !enabled) || allowMode != mode || commandLimit != limit { clear(remember: enabled) }
+        if (self.enabled && !enabled) || allowMode != mode || commandLimit != limit { clear(remember: enabled, launcher: !enabled) }
         self.enabled = enabled
         self.sound = sound
         allowMode = mode
@@ -158,6 +163,15 @@ final class NoticesMac: NSObject, UNUserNotificationCenterDelegate {
         show(slot: "local", title: "Pi Pocket", body: body, path: "/", notice: nil, lease: nil, auth: 0, modern: false)
     }
 
+    func launcherStopped(showLog: @escaping () -> Void, startNow: @escaping () -> Void, openHome: @escaping () -> Void) {
+        guard enabled else { return }
+        launcherActions = ["log": showLog, "start": startNow, UNNotificationDefaultActionIdentifier: openHome]
+        show(slot: Self.launcherSlot, title: "Local Pi Pocket stopped", body: "The local launcher stopped unexpectedly. Open Desktop Settings for recovery status.",
+            path: "/", notice: nil, lease: nil, auth: 0, modern: false)
+    }
+
+    func clearLauncherWarning() { remove(Self.launcherSlot) }
+
     private func show(slot: String, title: String, body: String, path: String, notice: NoticeData?, lease: String?, auth: Int, modern: Bool) {
         guard enabled else { return }
         let approval = modern ? notice?.approval : nil
@@ -171,7 +185,8 @@ final class NoticesMac: NSObject, UNUserNotificationCenterDelegate {
         content.body = command?.body ?? body
         content.sound = sound ? .default : nil
         content.userInfo = ["token": ticket.token]
-        content.categoryIdentifier = slot == Self.group ? Self.group : approval == nil ? "" : ticket.allow ? "allow-deny" : "deny-only"
+        if slot == Self.group || slot == Self.launcherSlot { content.categoryIdentifier = slot }
+        else { content.categoryIdentifier = approval == nil ? "" : ticket.allow ? "allow-deny" : "deny-only" }
         content.threadIdentifier = "pi-pocket"
         let notification = UNNotificationRequest(identifier: slot, content: content, trigger: nil)
         if command != nil {
@@ -216,6 +231,7 @@ final class NoticesMac: NSObject, UNUserNotificationCenterDelegate {
 
     private func remove(_ slot: String) {
         tickets.removeValue(forKey: slot)
+        if slot == Self.launcherSlot { launcherActions = [:] }
         center.removePendingNotificationRequests(withIdentifiers: [slot])
         center.removeDeliveredNotifications(withIdentifiers: [slot])
     }
@@ -229,10 +245,11 @@ final class NoticesMac: NSObject, UNUserNotificationCenterDelegate {
         held = false
     }
 
-    func clear(remember: Bool) {
+    func clear(remember: Bool, launcher: Bool = false) {
         seen()
         latestLease = nil
-        Array(tickets.keys).forEach { remove($0) }
+        // A local launcher warning belongs to the app, not the page or the signed-in account.
+        Array(tickets.keys).filter { launcher || $0 != Self.launcherSlot }.forEach { remove($0) }
         if !remember { dedup.removeAll() }
     }
 
@@ -251,6 +268,12 @@ final class NoticesMac: NSObject, UNUserNotificationCenterDelegate {
             self.prune()
             let token = request.content.userInfo["token"] as? String
             let ticket = self.tickets[request.identifier].flatMap { $0.token == token ? $0 : nil }
+            if request.identifier == Self.launcherSlot {
+                guard self.enabled, ticket != nil, let work = self.launcherActions[action] else { return }
+                self.remove(Self.launcherSlot)
+                work()
+                return
+            }
             if action == UNNotificationDismissActionIdentifier {
                 if ticket != nil && request.identifier == Self.group {
                     self.remove(Self.group)

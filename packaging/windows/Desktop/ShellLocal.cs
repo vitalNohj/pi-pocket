@@ -16,16 +16,20 @@ namespace PiPocket
     sealed partial class TrayApp
     {
         readonly object launcherGate = new object();
-        volatile bool stoppingLocal;
+        Process stoppingLauncher;
+        IntPtr localJob;
+        int localLaunch;
+        volatile int pendingLocalExit;
         volatile int localPid;
         string localAddress;
 
-        object Local(string status, bool owned, bool verified, string address = null, string message = null)
+        object Local(string status, bool owned, bool verified, string address = null, string message = null, int launch = 0)
         {
             var value = new Dictionary<string, object> { { "status", status }, { "owned", owned }, { "verified", verified } };
 
             if (address != null) { value.Add("address", address); }
             if (message != null) { value.Add("message", message); }
+            if (owned && launch > 0) { value.Add("launch", launch); }
             return value;
         }
 
@@ -35,14 +39,26 @@ namespace PiPocket
             bool verified;
             string address = RunningAddress(-1, out pid, out verified);
             if (address == null) { return Local("stopped", false, false); }
-            localAddress = address;
-            localPid = pid;
-            return Local("running", launcher != null && !launcher.HasExited && launcher.Id == pid, verified, address,
-                verified ? null : "The app could not verify the listener. Sign in on the page as you would in a browser.");
+            lock (launcherGate)
+            {
+                localAddress = address;
+                localPid = pid;
+                bool owned = launcher != null && !launcher.HasExited && launcher.Id == pid;
+                return Local("running", owned, verified, address,
+                    verified ? null : "The app could not verify the listener. Sign in on the page as you would in a browser.", localLaunch);
+            }
         }
 
         object OpenLocal()
         {
+            lock (launcherGate)
+            {
+                if (quitting) { return Local("stopped", false, false); }
+                if (stoppingLauncher != null && !stoppingLauncher.HasExited)
+                {
+                    return LocalProblem("The local launcher is still stopping.");
+                }
+            }
             int pid;
             bool verified;
             string address = RunningAddress(-1, out pid, out verified);
@@ -57,7 +73,11 @@ namespace PiPocket
                 lock (launcherGate)
                 {
                     if (quitting) { return Local("stopped", false, false); }
-                    if (launcher == null || launcher.HasExited) { StartLauncher(); }
+                    if (launcher == null || launcher.HasExited)
+                    {
+                        ClearLauncher();
+                        StartLauncher();
+                    }
                     started = launcher;
                 }
                 Stopwatch waited = Stopwatch.StartNew();
@@ -66,9 +86,14 @@ namespace PiPocket
                     address = RunningAddress(started.Id, out pid, out verified);
                     if (address != null)
                     {
-                        localAddress = address;
-                        localPid = pid;
-                        return Local("running", true, verified, address, verified ? null : "Automatic sign-in is unavailable for this listener.");
+                        lock (launcherGate)
+                        {
+                            if (launcher != started || stoppingLauncher == started || started.HasExited) { break; }
+                            localAddress = address;
+                            localPid = pid;
+                            return Local("running", true, verified, address,
+                                verified ? null : "Automatic sign-in is unavailable for this listener.", localLaunch);
+                        }
                     }
                     Thread.Sleep(250);
                 }
@@ -80,27 +105,56 @@ namespace PiPocket
         object LocalProblem(string message, string reason = null)
         {
             Log("Error: " + (reason ?? message));
-            return Local("error", launcher != null && !launcher.HasExited, false, null, message);
+            lock (launcherGate)
+            {
+                return Local("error", launcher != null && !launcher.HasExited, false, null, message, localLaunch);
+            }
+        }
+
+        // Only under launcherGate. Closing this job reaps only this launcher's remaining children.
+        void ClearLauncher()
+        {
+            launcher = null;
+            stoppingLauncher = null;
+            localAddress = null;
+            localPid = 0;
+            if (localJob != IntPtr.Zero)
+            {
+                Native.CloseHandle(localJob);
+                localJob = IntPtr.Zero;
+            }
+        }
+
+        void LauncherExited(Process ended, int launch)
+        {
+            int code;
+            lock (launcherGate)
+            {
+                if (ended != launcher) { return; }
+                bool expected = quitting || ended == stoppingLauncher;
+                code = ended.ExitCode;
+                ClearLauncher();
+                if (expected) { return; }
+                pendingLocalExit = launch;
+            }
+            Log("The local launcher stopped unexpectedly (exit code " + code + ").");
+            OnUi(() => WarnLauncherExit(launch, code));
         }
 
         object StopLocal()
         {
             lock (launcherGate)
             {
-                stoppingLocal = true;
-                try
+                pendingLocalExit = 0;
+                stoppingLauncher = launcher;
+                if (launcher != null && !launcher.HasExited)
                 {
-                    if (launcher != null && !launcher.HasExited)
-                    {
-                        launcher.StandardInput.Close();
-                        if (!launcher.WaitForExit(20000)) { throw new InvalidOperationException("The launcher is still stopping."); }
-                    }
-                    launcher = null;
-                    localAddress = null;
-                    localPid = 0;
-                    return Local("stopped", false, false);
+                    launcher.StandardInput.Close();
+                    if (!launcher.WaitForExit(20000)) { throw new InvalidOperationException("The launcher is still stopping."); }
                 }
-                finally { stoppingLocal = false; }
+                ClearLauncher();
+                OnUi(() => Bridge.Notices.ClearLauncherWarning());
+                return Local("stopped", false, false);
             }
         }
 
@@ -112,7 +166,8 @@ namespace PiPocket
             {
                 string address = localAddress;
                 int pid = localPid;
-                if (launcher == null || launcher.HasExited || launcher.Id != pid)
+                Process current = launcher;
+                if (current == null || current.HasExited || current.Id != pid)
                 {
                     DialogResult answer = MessageBox.Show("Restart the server started by the console or another launcher?",
                         "Restart Server", MessageBoxButtons.OKCancel, MessageBoxIcon.Question);

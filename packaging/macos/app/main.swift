@@ -259,6 +259,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     var popups: [NSWindow: NSObjectProtocol] = [:]
     var statusItem: NSStatusItem?
     var launcher: Process?
+    var stoppingLauncher: Process?
+    var localLaunch = 0
     var lifeline: Pipe?
     var controller: ShellController?
     var uiHeartbeat: Timer?
@@ -424,10 +426,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
 
         environment["NO_COLOR"] = "1"
         process.environment = environment
+        localLaunch += 1
+        let launch = localLaunch
         process.terminationHandler = { [weak self] ended in
-            DispatchQueue.main.async { self?.launcherEnded(ended) }
+            self?.localQueue.async { [weak self] in self?.launcherEnded(ended, launch: launch) }
         }
         // Before it runs: one that ends at once must still count as this app's launcher.
+        stoppingLauncher = nil
         launcher = process
         lifeline = input
 
@@ -446,12 +451,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         }
     }
 
-    func launcherEnded(_ process: Process) {
-        if quitting || process !== launcher { return }
-        let message = "The local launcher stopped (exit code \(process.terminationStatus)). Check the server log."
-
-        log(message)
-        report("local", localSnapshot("error", message: message))
+    func warnLauncherExit(launch: Int, status: Int32, signal: Bool) {
+        guard !quitting else { return }
+        controller?.call("host.report", ["event": "local.launcherExit", "data": [
+            "launch": launch, "status": status, "signal": signal,
+        ]]) { [weak self] answer in
+            guard let self = self, !self.quitting, case .success(let value) = answer, value as? Bool == true else { return }
+            self.sessionBridge.notices.launcherStopped(
+                showLog: { [weak self] in self?.shellAction("local.log") },
+                startNow: { [weak self] in self?.shellAction("home.local.startNow", data: ["launch": launch]) },
+                openHome: { [weak self] in self?.openSettings("home") })
+        }
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {

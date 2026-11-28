@@ -1,9 +1,9 @@
 // Run the installed app, not a copy of the Settings page. Input and screenshots come from the OS.
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
-import { cp, mkdtemp, mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { cp, mkdtemp, mkdir, readFile, readdir, rename, stat, writeFile } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -296,6 +296,186 @@ async function testStartupRetry() {
     );
 }
 
+async function testOwnedLauncherRecovery() {
+    const page = "Pi Pocket";
+    const press = (label) => gui("press", settingsTitle, label);
+    const expect = (label) => gui("expect-text", settingsTitle, label);
+    const file = join(data, "launcher-running.json");
+    const install = windows
+        ? dirname(exe)
+        : join(homedir(), "Library/Application Support/Pi Pocket");
+    const log = windows
+        ? join(install, "launcher.log")
+        : join(homedir(), "Library/Logs/Pi Pocket/launcher.log");
+    const signIn = windows
+        ? "The WebView2 window's /api/me answered 200."
+        : "The window is signed in.";
+    const launches = new Set();
+    const signIns = async () => (await readFile(log, "utf8")).split(signIn).length - 1;
+    const record = async () =>
+        JSON.parse(
+            await readFile(file, "utf8").catch((error) => {
+                if (error.code !== "ENOENT") {
+                    throw error;
+                }
+
+                return "null";
+            }),
+        );
+
+    async function ready() {
+        let running;
+
+        await until(
+            "a new desktop launcher published a ready record",
+            async () => {
+                running = await record();
+
+                return running?.desktop && !launches.has(running.pid) && !exited(running.pid);
+            },
+            90_000,
+        );
+        assert(Number.isInteger(running.pid) && running.pid > 0 && running.pid !== app);
+        assert.equal(new URL(running.url).hostname, "127.0.0.1");
+        launches.add(running.pid);
+
+        return running.pid;
+    }
+
+    async function crash(pid) {
+        assert(
+            launches.has(pid) && (await record())?.pid === pid,
+            "only terminate this fixture's launcher",
+        );
+        process.kill(pid, "SIGKILL");
+        await until("the fixture's launcher exited", () => exited(pid));
+    }
+
+    async function openRemoteSettings() {
+        if (windows) {
+            const step = remote.step({ badge: 2 });
+
+            await until("the remote page reported a tray badge", () =>
+                remote.requests.some(({ path }) => path === `/pocket/step-${step}`),
+            );
+            await gui("close-to-tray", page);
+            await gui("tray", "2 need you", "-", "Desktop Settings", "-", "-");
+        } else {
+            // Use the installed AppKit menu fixture already used by the bridge smoke.
+            const next = join(stateFolder, "status-menu-action.next");
+
+            await writeFile(next, "settings");
+            await rename(next, join(stateFolder, "status-menu-action.txt"));
+        }
+
+        await press("Home");
+        await press("This computer");
+    }
+
+    const saved = JSON.parse(await readFile(settings, "utf8"));
+
+    Object.assign(saved.preferences.home, { mode: null, healthInterval: 0 });
+    await writeFile(settings, JSON.stringify(saved));
+    environment.PI_POCKET_ACCESS = "local";
+    app = await start();
+    await press("Start Pi Pocket");
+    let pid = await ready();
+
+    await until("the first local window signed in once", async () => (await signIns()) >= 1);
+    await shot(page, "launcher-initial-sign-in");
+    await crash(pid);
+    pid = await ready();
+    await until("the recovered local window signed in once", async () => (await signIns()) >= 2);
+    await shot(page, "launcher-recovered");
+    assert.equal(await signIns(), 2);
+
+    for (let retry = 2; retry <= 5; retry++) {
+        await crash(pid);
+        pid = await ready();
+    }
+
+    await crash(pid);
+    await expect("Pi Pocket could not start");
+    await gui("expect-prefix", settingsTitle, "The local launcher stopped unexpectedly");
+    await expect("Show server log");
+    await expect("Start Pi Pocket");
+    await shot(settingsTitle, "launcher-retry-cap");
+    assert.equal(launches.size, 6, "one initial launch and five retries");
+    await sleep(3000);
+    assert.equal((await record())?.pid ?? pid, pid, "no extra launcher after the cap");
+
+    await press("Another server");
+    await gui(windows ? "press" : "focus-field", settingsTitle, "Server address");
+    await gui("selectAll", settingsTitle);
+    await gui("type", settingsTitle, remote.address);
+    await gui("expect-field", settingsTitle, remote.address);
+    const pages = () => remote.requests.filter(({ path }) => path === "/pocket/page-only").length;
+    const before = pages();
+
+    await press("Connect");
+    await until("the remote page loaded", () => pages() > before);
+    const current = pages();
+    const localSignIns = await signIns();
+
+    await openRemoteSettings();
+    await press("Start Pi Pocket");
+    pid = await ready();
+    await expect("Running on this computer");
+    await crash(pid);
+    pid = await ready();
+    await expect("Running on this computer");
+    await shot(settingsTitle, "launcher-recovered-in-background");
+    await press("Stop");
+    await press("Continue");
+    await expect("Not running");
+    await until("Stop ended the owned launcher", () => exited(pid));
+    await sleep(3000);
+    assert.equal(await record(), null, "Stop did not start a new launcher");
+    assert.equal(pages(), current, "owned recovery and Stop did not navigate the remote page");
+    assert.equal(await signIns(), localSignIns, "background recovery did not sign in a local view");
+    await stopApp();
+
+    // This process has its own stdin lifeline; the desktop has no ownership of it.
+    const borrowed = spawn(
+        join(install, windows ? "node/node.exe" : "node/bin/node"),
+        [
+            join(
+                install,
+                windows ? "app/node_modules/pi-pocket" : "app/lib/node_modules/pi-pocket",
+                "bin/pi-pocket.js",
+            ),
+            "--desktop",
+            "--data",
+            data,
+        ],
+        { env: environment, stdio: ["pipe", "ignore", "inherit"], windowsHide: true },
+    );
+
+    try {
+        assert.equal(await ready(), borrowed.pid);
+        Object.assign(saved.preferences.home, { mode: null });
+        await writeFile(settings, JSON.stringify(saved));
+        app = await start();
+        await expect("Already running (console or other launcher)");
+        await press("Open Pi Pocket");
+        await gui("find", page);
+        await crash(borrowed.pid);
+        await sleep(3000);
+        assert.equal(
+            (await record())?.pid ?? borrowed.pid,
+            borrowed.pid,
+            "borrowed exit did not start a launcher",
+        );
+        await stopApp();
+    } finally {
+        borrowed.stdin.end();
+    }
+
+    console.log(
+        "Owned launcher recovery stopped after five retries, kept the remote page, and did not restart after Stop or a borrowed exit.",
+    );
+}
+
 try {
     await mkdir(out, { recursive: true });
 
@@ -424,6 +604,7 @@ try {
     await testBridge({ remote, gui, until, prefs, waitForSettings, shot, out, stateFolder });
     await stopApp();
     await testStartupRetry();
+    await testOwnedLauncherRecovery();
     console.log("The installed app passed the offline Settings and remote Home smoke test.");
 } finally {
     if (app && !exited(app)) {
