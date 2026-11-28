@@ -16,12 +16,22 @@ namespace PiPocket
             CoreWebView2ContextMenuItem separator = null, settingsItem = null, windowOptions = null;
             Browser.ContextMenuRequested += delegate(object sender, CoreWebView2ContextMenuRequestedEventArgs args)
             {
-                if (!CanAddPageContextItems() || !args.ContextMenuTarget.IsRequestedForMainFrame) { return; }
-
                 try
                 {
-                    // Keep the engine's editing and spelling commands in their original order.
+                    var target = args.ContextMenuTarget;
                     var items = args.MenuItems;
+                    bool canAdd = CanAddPageContextItems();
+                    bool activeGeneration = generation == host.PageGeneration;
+                    bool usableView = Browser != null && !IsDisposed && !Disposing;
+                    bool sameOrigin = usableView && IsServerAddress(Browser.Source, origin);
+                    bool mainFrame = target.IsRequestedForMainFrame;
+                    host.Log("WebView2 context menu: canAdd=" + canAdd + " bridgeEnabled=" + bridgeEnabled +
+                        " committed=" + committed + " activeGeneration=" + activeGeneration + " usableView=" + usableView +
+                        " sameOrigin=" + sameOrigin + " mainFrame=" + mainFrame + " kind=" + target.Kind +
+                        " editable=" + target.IsEditable + " count=" + items.Count);
+                    if (!canAdd || !mainFrame) { return; }
+
+                    // Keep the engine's editing and spelling commands in their original order.
                     if (settingsItem == null) { settingsItem = ContextSettings(environment, "Desktop Settings…", null); }
                     items.Insert(0, settingsItem);
                     if (windowOptions == null)

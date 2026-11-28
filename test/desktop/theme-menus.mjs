@@ -1,7 +1,7 @@
 // Run the installed native app with a disposable, verified loopback page and profile.
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -152,6 +152,22 @@ async function stop() {
         }
     });
     app = undefined;
+
+    if (windows) {
+        const log = await readFile(join(dirname(exe), "launcher.log"), "utf8").catch(() => "");
+        const rows = log
+            .split(/\r?\n/)
+            .filter(
+                (line) =>
+                    line.startsWith("WebView2 context menu:") ||
+                    line.startsWith("Could not extend the WebView2 context menu:"),
+            );
+        const report =
+            rows.join("\n") || "No WebView2 context-menu events or errors in launcher.log.";
+
+        console.log(report);
+        await appendFile(join(evidence, "context-menu.log"), `${report}\n`);
+    }
 }
 
 async function gui(command, title, ...args) {
@@ -308,18 +324,6 @@ try {
     console.log(
         "Installed light, dark and high contrast themes; native page and composer menus; offline Settings, tray, and reconnection passed.",
     );
-} catch (error) {
-    if (windows) {
-        const log = await readFile(join(dirname(exe), "launcher.log"), "utf8").catch(() => "");
-
-        for (const line of log.split(/\r?\n/)) {
-            if (line.startsWith("Could not extend the WebView2 context menu:")) {
-                console.error(line);
-            }
-        }
-    }
-
-    throw error;
 } finally {
     await stop().catch((error) => console.error(error.message));
     await new Promise((done) => server.close(done));
