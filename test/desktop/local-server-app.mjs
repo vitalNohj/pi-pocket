@@ -113,6 +113,19 @@ export async function testLocalServer({ gui, until, prefs, shot, stateFolder, da
         await gui("find", settings);
     };
 
+    const waitForLocalPage = async (port) => {
+        // The HTTP listener can answer before the native window signs in and loads the page.
+        await until("the local page subscribed to its desktop bridge", async () => {
+            const log = await readFile(installed.log, "utf8").catch(() => "");
+            const ready = log.lastIndexOf(`Pi Pocket is ready at ${endpoint(port)}.`);
+
+            return (
+                ready >= 0 &&
+                log.includes("A Pi Pocket page subscribed to the desktop bridge.", ready)
+            );
+        });
+    };
+
     const expectDefaultWorkspace = async (dataRoot, port) => {
         const config = JSON.parse(await readFile(join(dataRoot, "config.json"), "utf8"));
         const response = await request(`${endpoint(port)}/api/me`, {
@@ -124,16 +137,7 @@ export async function testLocalServer({ gui, until, prefs, shot, stateFolder, da
             await realpath((await response.json()).server.defaultCwd),
             await realpath(workspace),
         );
-        // The HTTP listener can answer before the native window signs in and loads the page.
-        await until("the local page subscribed to its desktop bridge", async () => {
-            const log = await readFile(installed.log, "utf8").catch(() => "");
-            const ready = log.lastIndexOf(`Pi Pocket is ready at ${endpoint(port)}.`);
-
-            return (
-                ready >= 0 &&
-                log.includes("A Pi Pocket page subscribed to the desktop bridge.", ready)
-            );
-        });
+        await waitForLocalPage(port);
         await gui("new", pocket);
         // Check the selected folder, not the shortcut's display text, which can be truncated.
         // Leave off the accented letter because the picker can return either Unicode form.
@@ -269,6 +273,7 @@ export async function testLocalServer({ gui, until, prefs, shot, stateFolder, da
     await shot(pocket, "local-server-default-workspace");
     await relaunch();
     await ready(newData, port, replaced);
+    await waitForLocalPage(port);
     assert.deepEqual((await prefs()).server, saved);
     await reopen();
     await serverSettings();
@@ -350,7 +355,7 @@ export async function testLocalServer({ gui, until, prefs, shot, stateFolder, da
         nextExposure,
         prefix,
         ready,
-        openBorrowed: () => press("Open Pi Pocket"),
+        openBorrowed: () => gui(windows ? "press" : "press-button", settings, "Open Pi Pocket"),
     });
     console.log(
         "Installed local server: selected Unicode folders, saved and restarted, checked device-only and LAN, and left the borrowed launcher alone.",

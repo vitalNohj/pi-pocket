@@ -384,7 +384,7 @@ case "click":
         styleMask: [.titled, .closable, .miniaturizable, .resizable])
     let point = CGPoint(x: rect.minX + Double(args[4])!, y: rect.minY + frame.height - 710 + Double(args[5])!)
     pointAt(point, click: true)
-case "press", "expect-text", "expect-prefix", "focus-field", "click-button", "focus-choice":
+case "press", "press-button", "expect-text", "expect-prefix", "focus-field", "click-button", "focus-choice":
     prepareInput()
     guard AXIsProcessTrusted() else { fail("The app's input driver needs Accessibility permission.") }
     let app = AXUIElementCreateApplication(pid)
@@ -406,8 +406,10 @@ case "press", "expect-text", "expect-prefix", "focus-field", "click-button", "fo
             fail("Could not focus '\(args[4])'.")
         }
     } else {
-        let item = waitForNamed([app], args[4], prefix: operation == "expect-prefix")
-        if operation == "press" { press(item) }
+        // A Settings button can have the same title as an item in the native app menu.
+        let role = operation == "press-button" ? kAXButtonRole : nil
+        let item = waitForNamed([app], args[4], role: role, prefix: operation == "expect-prefix")
+        if operation == "press" || operation == "press-button" { press(item) }
     }
 case "new":
     prepareInput()
