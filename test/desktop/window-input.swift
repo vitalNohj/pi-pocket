@@ -77,7 +77,7 @@ func fail(_ text: String) -> Never {
     exit(1)
 }
 
-func window() -> (Int, CGRect)? {
+func visibleWindows() -> [(Int, CGRect)] {
     let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
     let windows: [(Int, CGRect)] = list.compactMap { item in
         guard item[kCGWindowOwnerPID as String] as? Int32 == pid,
@@ -88,8 +88,10 @@ func window() -> (Int, CGRect)? {
         if let name = item[kCGWindowName as String] as? String, !name.isEmpty, name != title { return nil }
         return (number, rect)
     }
-    return windows.first
+    return windows
 }
+
+func window() -> (Int, CGRect)? { visibleWindows().first }
 
 func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
     var value: CFTypeRef?
@@ -338,12 +340,12 @@ func capture(_ path: String, window: Int? = nil) throws {
     try capture((window.map { ["-o", "-l", String($0)] } ?? ["-m"]) + [path])
 }
 
-func pointAt(_ point: CGPoint, click: Bool, right: Bool = false) {
+func pointAt(_ point: CGPoint, click: Bool, right: Bool = false, flags: CGEventFlags = []) {
     let buttons: [CGEventType] = right ? [.rightMouseDown, .rightMouseUp] : [.leftMouseDown, .leftMouseUp]
     for type: CGEventType in click ? [.mouseMoved] + buttons : [.mouseMoved] {
         guard let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: right ? .right : .left)
         else { fail("Cannot create mouse event.") }
-        event.flags = []
+        event.flags = flags
         if type != .mouseMoved { event.setIntegerValueField(.mouseEventClickState, value: 1) }
         event.post(tap: .cghidEventTap)
         Thread.sleep(forTimeInterval: 0.04)
@@ -477,6 +479,20 @@ if operation == "wait-closed" {
     }
     fail("The installed app did not close '\(title)'.")
 }
+if operation == "count" {
+    print(visibleWindows().count)
+    exit(0)
+}
+if operation == "front-text" {
+    guard AXIsProcessTrusted() else { fail("The app's input driver needs Accessibility permission.") }
+    let app = AXUIElementCreateApplication(pid)
+    _ = waitForElement("'\(args[4])' in the front window", timeout: 15) {
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+            let front = elementAttribute(app, kAXFocusedWindowAttribute), hasName(front, title) else { return nil }
+        return named([front], args[4])
+    }
+    exit(0)
+}
 
 let (number, rect) = waitForWindow()
 switch operation {
@@ -581,6 +597,22 @@ case "press", "press-button", "expect-text", "expect-prefix", "focus-field", "cl
     } else {
         let item = waitForNamed([app], args[4], prefix: operation == "expect-prefix")
         if operation == "press" { press(item) }
+    }
+case "modified":
+    prepareInput()
+    guard AXIsProcessTrusted() else { fail("The app's input driver needs Accessibility permission.") }
+    let app = AXUIElementCreateApplication(pid)
+    guard let front = elementAttribute(app, kAXFocusedWindowAttribute),
+        let link = bounds(waitForNamed([front], args[4], role: kAXLinkRole)) else { fail("The link has no screen bounds.") }
+    pointAt(CGPoint(x: link.midX, y: link.midY), click: true, flags: args[5] == "shift" ? .maskShift : .maskCommand)
+case "new-window", "back", "forward", "zoom-out", "full-screen":
+    prepareInput()
+    switch operation {
+    case "new-window": key(45, flags: [.maskCommand, .maskShift])
+    case "back": key(33, flags: .maskCommand) // Cmd+[
+    case "forward": key(30, flags: .maskCommand) // Cmd+]
+    case "zoom-out": key(27, flags: .maskCommand)
+    default: key(3, flags: [.maskCommand, .maskControl])
     }
 case "new":
     prepareInput()

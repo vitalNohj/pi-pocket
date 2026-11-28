@@ -30,6 +30,31 @@ func pageOrigin(_ url: URL?) -> String? {
     return "\(scheme)://\(name)\(port.map { ":\($0)" } ?? "")"
 }
 
+// Keep WebKit's own gestures and page previews for page history. Only track a gesture
+// ourselves when its destination is the other native view (Settings or the session).
+final class DesktopHistoryWebView: WKWebView {
+    var settingsStep: ((_ forward: Bool, _ perform: Bool) -> Bool)?
+
+    override func swipe(with event: NSEvent) {
+        if event.deltaX != 0, settingsStep?(event.deltaX < 0, true) == true { return }
+        super.swipe(with: event)
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        let x = event.scrollingDeltaX
+        let forward = x < 0
+        if event.phase == .began, abs(x) > abs(event.scrollingDeltaY),
+            NSEvent.isSwipeTrackingFromScrollEventsEnabled, settingsStep?(forward, false) == true {
+            event.trackSwipeEvent(options: [.lockDirection, .clampGestureAmount],
+                dampenAmountThresholdMin: forward ? -1 : 0, max: forward ? 0 : 1) { [weak self] amount, _, complete, _ in
+                if complete, abs(amount) >= 1 { _ = self?.settingsStep?(forward, true) }
+            }
+            return
+        }
+        super.scrollWheel(with: event)
+    }
+}
+
 // Owned by one view, even when several views share the same server and cookie store.
 final class PageRecovery {
     let generation: Int
@@ -221,6 +246,7 @@ extension AppDelegate {
     }
 
     func closeSessionWindows(keepUnboundNewSession: Bool = false) {
+        clearSettingsHistory()
         sessionBridge.reset(keepUnboundNewSession: keepUnboundNewSession)
         for extra in Array(popups.keys) {
             if let observer = popups.removeValue(forKey: extra) { NotificationCenter.default.removeObserver(observer) }
@@ -239,6 +265,7 @@ extension AppDelegate {
 
     func releasePage(_ view: WKWebView?) {
         guard let view = view else { return }
+        if view === settingsPage { clearSettingsHistory() }
         recoveries.removeValue(forKey: ObjectIdentifier(view))?.timer?.invalidate()
         view.navigationDelegate = nil
         view.uiDelegate = nil
@@ -261,6 +288,7 @@ extension AppDelegate {
         if action == "window.open" { openWindow(); return }
         if action == "app.quit" { NSApp.terminate(nil); return }
         if action == "settings.open" { openSettings((data as? [String: Any])?["section"] as? String); return }
+        if action == "window.back" || action == "window.forward" { navigateHistory(forward: action == "window.forward"); return }
         var value: [String: Any] = ["id": action]
 
         if let data = data { value["data"] = data }
@@ -317,8 +345,8 @@ extension AppDelegate {
             if let id = data["id"] as? String, let feed = data["feed"] as? String {
                 sessionBridge.openPin("/s/\(id)", feed: feed)
             }
-        case "window.back": frontView?.goBack()
-        case "window.forward": frontView?.goForward()
+        case "window.back": navigateHistory(forward: false)
+        case "window.forward": navigateHistory(forward: true)
         case "window.actualSize": actualSize()
         case "window.zoomIn": zoomIn()
         case "window.zoomOut": zoomOut()
@@ -400,6 +428,10 @@ extension AppDelegate {
         if quitting { return }
         report("diagnostics.action", "settings.open")
         report("settings.opened", true)
+        if let source = (NSApp.keyWindow as? PocketNativeWindow)?.chrome?.webView, recovery(for: source) != nil {
+            settingsPage = source
+            settingsReturnItem = nil
+        }
         refreshWindowLogin()
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
@@ -409,8 +441,10 @@ extension AppDelegate {
                 else { reply(.failure(shellError("The desktop controller is not available."))) }
             }, onClose: { [weak self] in
                 self?.settings = nil
+                self?.clearSettingsHistory()
                 if self?.window?.isVisible != true, self?.popups.isEmpty == true { NSApp.setActivationPolicy(.accessory) }
             })
+            if let view = settings?.view { installSettingsStep(in: view) }
         }
         settings?.open(section)
         sessionBridge.notices.refreshPermission()
@@ -421,8 +455,70 @@ extension AppDelegate {
     }
 
     func backToPage() {
+        if let settings = settings, let source = settingsPage, recovery(for: source) != nil, let owner = source.window {
+            // The hidden view retains the section picked in Settings. No page URL is loaded to
+            // implement this step; the originating page and its own history stay as they were.
+            settingsReturnItem = source.backForwardList.currentItem
+            settings.window.orderOut(nil)
+            owner.makeKeyAndOrderFront(nil)
+            return
+        }
         settings?.window.close()
         if page != nil { openWindow() }
+    }
+
+    func clearSettingsHistory() {
+        settingsPage = nil
+        settingsReturnItem = nil
+        if let settings = settings, !settings.window.isVisible { settings.window.close() }
+    }
+
+    func pageHistoryChanged(_ view: WKWebView) {
+        if view === settingsPage, settings?.window.isVisible == false, let item = settingsReturnItem,
+            view.backForwardList.currentItem !== item, !view.backForwardList.forwardList.contains(item) {
+            clearSettingsHistory()
+        }
+    }
+
+    private var historyView: WKWebView? {
+        if let settings = settings, settings.window.isKeyWindow { return settings.view }
+        return (NSApp.keyWindow as? PocketNativeWindow)?.chrome?.webView
+    }
+
+    func canNavigateHistory(forward: Bool) -> Bool {
+        guard let view = historyView else { return false }
+        if hasSettingsStep(forward: forward, from: view) { return true }
+        guard recovery(for: view) != nil else { return false }
+        return forward ? view.canGoForward : view.canGoBack
+    }
+
+    private func hasSettingsStep(forward: Bool, from view: WKWebView) -> Bool {
+        guard let settings = settings, let source = settingsPage, recovery(for: source) != nil else { return false }
+        if !forward { return view === settings.view }
+        return view === source && !settings.window.isVisible && source.backForwardList.currentItem === settingsReturnItem
+    }
+
+    private func takeSettingsStep(forward: Bool) {
+        if forward { settings?.window.makeKeyAndOrderFront(nil) }
+        else { backToPage() }
+    }
+
+    private func navigateHistory(forward: Bool) {
+        guard let view = historyView else { return }
+        if hasSettingsStep(forward: forward, from: view) { takeSettingsStep(forward: forward) }
+        else if recovery(for: view) != nil {
+            if forward { view.goForward() }
+            else { view.goBack() }
+        }
+    }
+
+    private func installSettingsStep(in view: DesktopHistoryWebView) {
+        view.settingsStep = { [weak self, weak view] forward, perform in
+            guard let self = self, let view = view, self.historyView === view,
+                self.hasSettingsStep(forward: forward, from: view) else { return false }
+            if perform { self.takeSettingsStep(forward: forward) }
+            return true
+        }
     }
 
     func pageNotice(_ text: String?, in requested: WKWebView? = nil) {
@@ -434,7 +530,8 @@ extension AppDelegate {
     }
 
     func makeSessionView(_ configuration: WKWebViewConfiguration) -> WKWebView {
-        let view = WKWebView(frame: .zero, configuration: configuration)
+        let view = DesktopHistoryWebView(frame: .zero, configuration: configuration)
+        installSettingsStep(in: view)
         view.navigationDelegate = self
         view.uiDelegate = self
         view.allowsBackForwardNavigationGestures = true

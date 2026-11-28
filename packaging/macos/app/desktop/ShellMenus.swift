@@ -191,8 +191,8 @@ extension AppDelegate: NSMenuDelegate, NSMenuItemValidation {
         case "home.local.restart": return page?.local == true && (activeHome["local"] as? [String: Any])?["verified"] as? Bool == true
         case "window.newSession": return page?.bridge == true
         case "window.newWindow", "window.reload", "window.zoomIn", "window.zoomOut", "window.actualSize": return page != nil
-        case "window.back": return frontView?.canGoBack == true
-        case "window.forward": return frontView?.canGoForward == true
+        case "window.back": return canNavigateHistory(forward: false)
+        case "window.forward": return canNavigateHistory(forward: true)
         case "window.devTools": return devTools && frontView != nil
         default: return true
         }

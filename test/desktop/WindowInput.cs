@@ -141,6 +141,26 @@ static class WindowInput
                 WaitForWindow(pid, args[2], closed: true);
                 return 0;
             }
+            if (operation == "count")
+            {
+                int count = 0;
+                EnumWindows(delegate(IntPtr w, IntPtr ignored)
+                {
+                    if (MatchesWindow(w, pid, args[2])) { count++; }
+                    return true;
+                }, IntPtr.Zero);
+                Console.WriteLine(count);
+                return 0;
+            }
+            if (operation == "front-text")
+            {
+                WaitForNamed(delegate
+                {
+                    IntPtr front = GetForegroundWindow();
+                    return MatchesWindow(front, pid, args[2]) ? Named(AutomationElement.FromHandle(front), args[3]) : null;
+                }, args[3]);
+                return 0;
+            }
             IntPtr window = WaitForWindow(pid, args[2]);
             if (operation == "find") { return 0; }
             if (operation == "peek-text" || operation == "peek-words")
@@ -189,6 +209,20 @@ static class WindowInput
                 case "press-local": PressNamed(window, args[3]); break;
                 case "toggle-check": ClickElement(WaitForNamed(() => Named(AutomationElement.FromHandle(window), args[3], ControlType.CheckBox), args[3])); break;
                 case "focus-choice": ClickElement(WaitForNamed(() => Named(AutomationElement.FromHandle(window), args[3], ControlType.ComboBox), args[3])); break;
+                case "modified":
+                    var link = WaitForNamed(() => Named(AutomationElement.FromHandle(window), args[3]), args[3]);
+                    byte modifier = args[4] == "shift" ? (byte)0x10 : (byte)0x11;
+                    keybd_event(modifier, 0, 0, UIntPtr.Zero);
+                    try { ClickElement(link); }
+                    finally { keybd_event(modifier, 0, 2, UIntPtr.Zero); }
+                    break;
+                case "mouse-back":
+                case "mouse-forward":
+                    PointAt(WaitForNamed(() => Named(AutomationElement.FromHandle(window), args[3]), args[3]));
+                    uint button = operation == "mouse-back" ? 1u : 2u;
+                    mouse_event(0x80, 0, 0, button, UIntPtr.Zero); // XBUTTONDOWN
+                    mouse_event(0x100, 0, 0, button, UIntPtr.Zero); // XBUTTONUP
+                    break;
                 case "shot": Screenshot(window, args[3]); break;
                 case "context": PageContext(window, args[3], args[4], args.Length > 5 ? args[5] : null); break;
                 case "choose-tray-style":
@@ -224,6 +258,11 @@ static class WindowInput
                 case "reload": SendKeys.SendWait("^r"); break;
                 case "settings": SendKeys.SendWait("^,"); break;
                 case "escape-window": SendKeys.SendWait("{ESC}"); break;
+                case "new-window": SendKeys.SendWait("^+n"); break;
+                case "back": SendKeys.SendWait("%{LEFT}"); break;
+                case "forward": SendKeys.SendWait("%{RIGHT}"); break;
+                case "zoom-out": SendKeys.SendWait("^-"); break;
+                case "full-screen": SendKeys.SendWait("{F11}"); break;
                 case "chooseNext": SendKeys.SendWait("{DOWN}{ENTER}"); break;
                 case "selectAll": SendKeys.SendWait("^a"); break;
                 case "select-file":
@@ -604,6 +643,16 @@ static class WindowInput
         throw new InvalidOperationException("The field did not contain the fixture text. " + lastFocus);
     }
 
+    static bool MatchesWindow(IntPtr window, int pid, string title)
+    {
+        int owner;
+        GetWindowThreadProcessId(window, out owner);
+        if (owner != pid || !IsWindowVisible(window)) { return false; }
+        var caption = new StringBuilder(256);
+        GetWindowText(window, caption, caption.Capacity);
+        return caption.ToString() == title;
+    }
+
     static IntPtr WaitForWindow(int pid, string title, bool closed = false)
     {
         using (Process app = Process.GetProcessById(pid))
@@ -614,12 +663,7 @@ static class WindowInput
                 IntPtr result = IntPtr.Zero;
                 EnumWindows(delegate(IntPtr window, IntPtr ignored)
                 {
-                    int owner;
-                    GetWindowThreadProcessId(window, out owner);
-                    if (owner != pid || !IsWindowVisible(window)) { return true; }
-                    var caption = new StringBuilder(256);
-                    GetWindowText(window, caption, caption.Capacity);
-                    if (caption.ToString() != title) { return true; }
+                    if (!MatchesWindow(window, pid, title)) { return true; }
                     result = window;
                     return false;
                 }, IntPtr.Zero);

@@ -153,7 +153,12 @@ function pageScript(prefix) {
     `;
 }
 
-export async function fixture({ prefix = "/pocket", mode = "pocket", dictation = false } = {}) {
+export async function fixture({
+    prefix = "/pocket",
+    mode = "pocket",
+    dictation = false,
+    route,
+} = {}) {
     let current = mode;
     let step = { number: 0 };
     const requests = [];
@@ -164,6 +169,10 @@ export async function fixture({ prefix = "/pocket", mode = "pocket", dictation =
         });
         const send = (code, type, body) =>
             response.writeHead(code, { "Content-Type": type }).end(body);
+
+        if (current === "pocket" && route?.(request, response)) {
+            return;
+        }
 
         if (current === "down") {
             send(503, "text/html", "<h1>Temporarily unavailable</h1>");

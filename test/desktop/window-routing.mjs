@@ -1,0 +1,339 @@
+// Use real links, native input and the system browser with the installed app and a disposable profile.
+import assert from "node:assert/strict";
+import { execFile, spawn } from "node:child_process";
+import { mkdtemp, mkdir, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { promisify } from "node:util";
+import { fixture } from "./fixture.mjs";
+
+const windows = process.platform === "win32";
+const [exe, input, out] = process.argv.slice(2).map((arg) => resolve(arg));
+const exec = promisify(execFile);
+const state = await mkdtemp(join(tmpdir(), "pocket-window-routing-"));
+const env = { ...process.env, PI_POCKET_DESKTOP_STATE: state, PI_POCKET_DIR: join(state, "data") };
+const appTitle = "Pi Pocket";
+const settingsTitle = "Desktop Settings — Pi Pocket";
+const prefix = "/pocket";
+const list = "Routing fixture · session list";
+const first = "Routing fixture · session four";
+const second = "Routing fixture · session seventeen";
+const report = "Routing fixture · server page";
+const routes = new Map([
+    [prefix, list],
+    [`${prefix}/`, list],
+    [`${prefix}/s/4`, first],
+    [`${prefix}/s/17`, second],
+    ["/s/4", "Routing fixture · outside base path"],
+    [`${prefix}/report`, report],
+    ["/outside", "Routing fixture · external site"],
+]);
+const events = [];
+let nextDocument = 0;
+let pid;
+let external;
+
+function route(req, res) {
+    const url = new URL(req.url, "http://fixture.invalid");
+
+    if (url.pathname === "/fixture-view") {
+        events.push(Object.fromEntries(url.searchParams));
+        res.writeHead(204).end();
+
+        return true;
+    }
+
+    const title = routes.get(url.pathname);
+
+    if (!title) {
+        return false;
+    }
+
+    const document = ++nextDocument;
+    const cookie = (req.headers.cookie ?? "").includes("routing=fixture");
+    const links = `
+        <a href="${prefix}/s/4">Session four link</a>
+        <a href="${prefix}/s/17">Session seventeen link</a>
+        <a href="${prefix}/report" target="_blank" rel="noopener">Server report link</a>
+        <a href="/s/4" target="_blank" rel="noopener">Outside base path link</a>
+        ${external ? `<a href="${external.address}">External site link</a>` : ""}`;
+
+    if (title === list) {
+        res.setHeader("Set-Cookie", "routing=fixture; Path=/pocket; HttpOnly; SameSite=Lax");
+    }
+
+    res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" })
+        .end(`<!doctype html><title>Window routing fixture</title>
+        <style>body{background:#eef3ff;color:#18263b;font:20px system-ui;padding:55px}
+        a,button{display:block;margin:12px;font:inherit}</style>
+        <h1>${title}</h1>
+        ${title === first || title === list ? links : ""}
+        <button>Measure view</button>
+        <script>
+            function measure(kind) {
+                const embedded = Boolean(window.chrome?.webview || window.webkit?.messageHandlers?.pocket);
+                const data = new URLSearchParams({kind, title: ${JSON.stringify(title)},
+                    document: ${document}, view: embedded ? 'app' : 'browser', cookie: ${cookie},
+                    history: history.length, width: innerWidth, height: innerHeight});
+                fetch('/fixture-view?' + data);
+            }
+            addEventListener('pageshow', () => measure('show'));
+            document.querySelector('button').onclick = () => measure('measure');
+        </script>`);
+
+    return true;
+}
+
+external = await fixture({ prefix: "/outside", route });
+const remote = await fixture({ prefix, route });
+
+async function until(description, condition, ms = 25_000) {
+    const end = Date.now() + ms;
+
+    while (Date.now() < end) {
+        const result = await condition();
+
+        if (result) {
+            return result;
+        }
+
+        await delay(200);
+    }
+
+    throw new Error(`Timed out: ${description}`);
+}
+
+function gui(operation, title, ...args) {
+    return exec(input, [String(pid), operation, title, ...args], {
+        timeout: 30_000,
+        windowsHide: true,
+    });
+}
+
+const front = (label, title = appTitle) => gui("front-text", title, label);
+const press = (label, title = appTitle) => gui("press", title, label);
+const count = async (title = appTitle) => Number((await gui("count", title)).stdout.trim());
+const windowsShown = (total, title = appTitle) =>
+    until(`${total} visible ${title} windows`, async () => (await count(title)) === total);
+const shown = (title, view = "app", after = 0) =>
+    until(`${title} loaded in ${view}`, () =>
+        events.slice(after).find((e) => e.kind === "show" && e.title === title && e.view === view),
+    );
+
+async function shot(name, title = appTitle) {
+    const path = join(out, `${name}.png`);
+
+    await gui("shot", title, path);
+    assert((await stat(path)).size > 4000, `${name} contains an installed-app screenshot`);
+}
+
+async function measure(title) {
+    const start = events.length;
+
+    await press("Measure view");
+
+    return until(`${title} reported its viewport and history`, () =>
+        events.slice(start).find((event) => event.kind === "measure" && event.title === title),
+    );
+}
+
+async function start(links) {
+    await writeFile(
+        join(state, "desktop.json"),
+        JSON.stringify({
+            schemaVersion: 1,
+            windowPreferencesVersion: 1,
+            preferences: {
+                home: { mode: "remote", remoteAddress: remote.address, healthInterval: 0 },
+                window: { links, titleBar: "system", showMenuBar: true },
+            },
+        }),
+    );
+
+    if (windows) {
+        const { stdout } = await exec(input, ["launch", exe], { env, timeout: 15_000 });
+
+        return Number(stdout.trim());
+    }
+
+    const child = spawn(exe, { env, stdio: "ignore" });
+
+    await new Promise((done, reject) => {
+        child.once("spawn", done);
+        child.once("error", reject);
+    });
+
+    return child.pid;
+}
+
+async function quit() {
+    await exec(exe, ["--quit"], { env, timeout: 15_000 });
+    await until("the fixture app quit", () => {
+        try {
+            process.kill(pid, 0);
+
+            return false;
+        } catch (error) {
+            if (error.code !== "ESRCH") {
+                throw error;
+            }
+
+            return true;
+        }
+    });
+    pid = undefined;
+}
+
+async function settingsHistory() {
+    const anchor = await measure(first);
+
+    await gui("settings", appTitle);
+    await press("Window", settingsTitle);
+    await front("Window options", settingsTitle);
+    await gui(windows ? "mouse-back" : "back", settingsTitle, "Window options");
+    await front(first);
+    await windowsShown(0, settingsTitle);
+    const restored = await measure(first);
+
+    assert.equal(restored.document, anchor.document, "Back did not load the server page again");
+    assert.equal(restored.history, anchor.history, "Settings did not change the web history");
+
+    await gui(windows ? "mouse-back" : "back", appTitle, first);
+    await front(list);
+    await gui(windows ? "mouse-forward" : "forward", appTitle, list);
+    await front(first);
+    await gui(windows ? "mouse-forward" : "forward", appTitle, first);
+    await front("Window options", settingsTitle);
+    await shot("settings-forward-kept-section", settingsTitle);
+    await gui("back", settingsTitle);
+    await front(first);
+    await windowsShown(0, settingsTitle);
+}
+
+async function modifiedSession(links) {
+    const after = events.length;
+
+    await gui(
+        "modified",
+        appTitle,
+        "Session seventeen link",
+        links === "app" ? "shift" : "primary",
+    );
+    const view = await shown(second, "app", after);
+
+    assert.equal(view.cookie, "true", "the extra session has the same sign-in cookie");
+    await front(second);
+    await windowsShown(2);
+    assert(
+        !events.slice(after).some((event) => event.title === second && event.view === "browser"),
+    );
+    await shot(`${links}-modified-session`);
+
+    if (links === "app") {
+        const baseline = await measure(second);
+        const reloadAt = events.length;
+
+        await gui("reload", appTitle);
+        const reloaded = await shown(second, "app", reloadAt);
+
+        assert.notEqual(
+            reloaded.document,
+            baseline.document,
+            "Reload requested the active session",
+        );
+        assert(!events.slice(reloadAt).some((event) => event.title === first));
+        await front(second);
+        await gui("zoom-out", appTitle);
+        const zoomed = await measure(second);
+
+        assert(Number(zoomed.width) > Number(baseline.width), "Zoom changed the active extra view");
+        await gui("full-screen", appTitle);
+        const enlarged = await measure(second);
+
+        assert(
+            Number(enlarged.height) > Number(zoomed.height),
+            "Full Screen enlarged the active extra view",
+        );
+        await gui("full-screen", appTitle);
+        await front(second);
+    }
+
+    await gui("close", appTitle);
+    await windowsShown(1);
+    await front(first);
+}
+
+try {
+    await mkdir(out, { recursive: true });
+
+    for (const links of ["app", "browser"]) {
+        const initial = events.length;
+
+        pid = await start(links);
+        assert(Number.isSafeInteger(pid) && pid > 0);
+        await shown(list, "app", initial);
+        await front(list);
+        await press("Session four link");
+        await front(first);
+        assert.equal(await count(), 1, "a plain session link stayed in its own view");
+
+        if (links === "app") {
+            await settingsHistory();
+        }
+
+        await modifiedSession(links);
+
+        // New Window is an app action, not a page pop-out, even in System browser mode.
+        await gui("new-window", appTitle);
+        await windowsShown(2);
+        await front(list);
+        await gui("close", appTitle);
+        await windowsShown(1);
+        await front(first);
+
+        const atReport = events.length;
+
+        await press("Server report link");
+        await shown(report, links, atReport);
+
+        if (links === "app") {
+            await windowsShown(2);
+            await front(report);
+            await shot("app-server-page");
+            await gui("close", appTitle);
+            await windowsShown(1);
+            const atExternal = events.length;
+
+            await press("External site link");
+            await shown("Routing fixture · external site", "browser", atExternal);
+        } else {
+            const atLookalike = events.length;
+
+            await press("Outside base path link");
+            await shown("Routing fixture · outside base path", "browser", atLookalike);
+        }
+
+        assert.equal(await count(), 1, "external routing did not create a native window");
+        await quit();
+        console.log(`Installed link routing and window actions passed in ${links} mode.`);
+    }
+} catch (error) {
+    if (pid) {
+        const title = (await count(settingsTitle).catch(() => 0)) ? settingsTitle : appTitle;
+
+        await shot("routing-failure", title).catch(() => {});
+    }
+
+    console.error("Fixture view events:", events.slice(-20));
+
+    throw error;
+} finally {
+    try {
+        if (pid) {
+            await quit();
+        }
+    } finally {
+        await Promise.all([external.close(), remote.close()]);
+    }
+}

@@ -12,6 +12,8 @@ namespace PiPocket
         readonly string shellFolder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Pi Pocket");
         ShellController controller;
         ShellSettings settings;
+        PocketWindow settingsPage;
+        string settingsReturnAddress;
         object snapshot;
         string stateFolder;
         string pageAddress;
@@ -155,6 +157,11 @@ namespace PiPocket
             if (quitting) { return; }
             if (action == "app.quit") { Quit(); return; }
             if (action == "window.open") { OpenWindow(); return; }
+            if (action == "window.back" || action == "window.forward")
+            {
+                NavigateHistory(Form.ActiveForm, action == "window.forward");
+                return;
+            }
             if (controller == null) { return; }
             var value = new Dictionary<string, object> { { "id", action } };
             if (data != null) { value.Add("data", data); }
@@ -187,7 +194,7 @@ namespace PiPocket
 
         async Task<object> HandleOperation(string action, object data)
         {
-            PocketWindow front = ActivePocketWindow;
+            PocketWindow front = RecoveryTarget;
             switch (action)
             {
                 case "dictation.toggle": return await DictationOperation("toggle", data);
@@ -205,8 +212,8 @@ namespace PiPocket
                 case "window.reload": Report("diagnostics.action", action); ReloadActivePage(); break;
                 case "window.newSession": Report("diagnostics.action", action); Bridge.NewSession(); break;
                 case "window.newWindow": Report("diagnostics.action", action); await NewSessionWindow(); break;
-                case "window.back": if (front != null && front.Browser != null && front.Browser.CanGoBack) { front.Browser.GoBack(); } break;
-                case "window.forward": if (front != null && front.Browser != null && front.Browser.CanGoForward) { front.Browser.GoForward(); } break;
+                case "window.back": NavigateHistory(Form.ActiveForm, false); break;
+                case "window.forward": NavigateHistory(Form.ActiveForm, true); break;
                 case "window.pinned": Bridge.OpenPin("/s/" + ShellWire.Text(data, "id"), ShellWire.Text(data, "feed")); break;
                 case "window.zoomIn": if (front != null) { front.Zoom(0.1); } break;
                 case "window.zoomOut": if (front != null) { front.Zoom(-0.1); } break;
@@ -258,17 +265,28 @@ namespace PiPocket
             if (quitting || controller == null) { return; }
             Report("diagnostics.action", "settings.open");
             Report("settings.opened", true);
+            PocketWindow source = Form.ActiveForm as PocketWindow;
+            if (source != null && source.IsCurrent)
+            {
+                settingsPage = source;
+                settingsReturnAddress = null;
+            }
             if (settings != null)
             {
-                settings.SelectSection(section);
+                if (section != null) { settings.SelectSection(section); }
                 settings.Show();
                 settings.Activate();
                 return;
             }
-            ShellSettings made = new ShellSettings(baseIcon, (command, data) => controller.Call(command, data));
+            ShellSettings made = new ShellSettings(this, baseIcon, (command, data) => controller.Call(command, data));
             settings = made;
             made.Activated += delegate { RefreshWindowPlatform(); };
-            made.Disposed += delegate { if (settings == made) { settings = null; } };
+            made.Disposed += delegate
+            {
+                if (settings != made) { return; }
+                settings = null;
+                ClearSettingsHistory();
+            };
             made.Activated += delegate { Bridge.Notices.RefreshPermission(); };
             made.SelectSection(section);
             made.Show();
@@ -287,8 +305,71 @@ namespace PiPocket
 
         void BackToPage()
         {
+            if (settings != null && settingsPage != null && settingsPage.IsCurrent)
+            {
+                // Keep the bundled view, including the section the user picked in it. The server
+                // never sees a Settings URL in its history, nor does it reload when we return.
+                settingsReturnAddress = settingsPage.Browser == null ? null : settingsPage.Browser.Source;
+                settings.Hide();
+                settingsPage.ShowWindow();
+                return;
+            }
             if (settings != null) { settings.Close(); }
             if (ready) { OpenWindow(); }
+        }
+
+        void ClearSettingsHistory()
+        {
+            settingsPage = null;
+            settingsReturnAddress = null;
+            if (settings != null && !settings.Visible) { settings.Close(); }
+        }
+
+        internal void PageHistoryChanged(PocketWindow page)
+        {
+            // A traversal back from the anchor has a page Forward entry. Navigating down a new
+            // branch with a different address leaves neither that entry nor the Settings step.
+            if (page == settingsPage && settings != null && !settings.Visible &&
+                !page.Browser.CanGoForward && page.Browser.Source != settingsReturnAddress)
+            {
+                ClearSettingsHistory();
+            }
+        }
+
+        internal void NavigateHistory(Form source, bool forward)
+        {
+            if (quitting || source == null || !source.Visible) { return; }
+            if (source == settings)
+            {
+                if (!forward && settingsPage != null && settingsPage.IsCurrent) { BackToPage(); }
+                return;
+            }
+            PocketWindow page = source as PocketWindow;
+            if (page == null || !page.IsCurrent || page.Browser == null) { return; }
+            if (forward && page == settingsPage && settings != null && !settings.Visible && page.Browser.Source == settingsReturnAddress)
+            {
+                settings.Show();
+                settings.Activate();
+            }
+            else if (forward && page.Browser.CanGoForward) { page.Browser.GoForward(); }
+            else if (!forward && page.Browser.CanGoBack) { page.Browser.GoBack(); }
+        }
+
+        internal static int HistoryArrow(Keys key)
+        {
+            return key == (Keys.Alt | Keys.Left) ? -1 : key == (Keys.Alt | Keys.Right) ? 1 : 0;
+        }
+
+        internal bool HandleHistoryMessage(Form owner, ref Message message)
+        {
+            // DefWindowProc turns mouse XButton releases into WM_APPCOMMAND and sends it up
+            // from the WebView2 child to the owning form. Consume it at that form only.
+            if (message.Msg != 0x0319 || !owner.Visible) { return false; }
+            int command = (int)((message.LParam.ToInt64() >> 16) & 0x0fff);
+            if (command != 1 && command != 2) { return false; } // BROWSER_BACKWARD / BROWSER_FORWARD
+            owner.BeginInvoke((MethodInvoker)delegate { NavigateHistory(owner, command == 2); });
+            message.Result = new IntPtr(1);
+            return true;
         }
 
         internal void MainClosed()

@@ -78,6 +78,13 @@ namespace PiPocket
             retryPage = new ToolStripButton("Reload", null, delegate { ReloadPage(); }) { Available = false };
             shellStrip.Items.Insert(1, retryPage);
             recoveryTimer.Tick += delegate { WatchPage(); };
+            view.KeyDown += delegate (object sender, KeyEventArgs args)
+            {
+                int step = TrayApp.HistoryArrow(args.KeyData);
+                if (step == 0) { return; }
+                args.SuppressKeyPress = true;
+                BeginInvoke((MethodInvoker)delegate { host.NavigateHistory(this, step > 0); });
+            };
             VisibleChanged += delegate { LayoutChrome(); PublishVisibility(); };
             Resize += delegate { LayoutChrome(); PublishVisibility(); };
             DpiChanged += delegate { LayoutChrome(); };
@@ -148,10 +155,10 @@ namespace PiPocket
                 // Recover outside the callback, after the engine reports the exit to its other views.
                 if (RecoveryState != "failed") { PresentRecovery("hung", "The page is not responding. Reload it or open Desktop Settings."); }
             };
+            core.HistoryChanged += delegate { if (IsCurrent) { host.PageHistoryChanged(this); } };
             core.NewWindowRequested += delegate (object sender, CoreWebView2NewWindowRequestedEventArgs args)
             {
-                if (IsCurrent) { host.NewWindowRequested(sender, args); }
-                else { args.Handled = true; }
+                host.NewWindowRequested(this, args);
             };
             core.WindowCloseRequested += delegate { if (IsCurrent) { BeginInvoke((MethodInvoker)Close); } };
 
@@ -173,6 +180,13 @@ namespace PiPocket
             return Uri.TryCreate(address, UriKind.Absolute, out uri) &&
                 (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps) && uri.UserInfo.Length == 0 &&
                 string.Equals(uri.GetLeftPart(UriPartial.Authority), origin, StringComparison.OrdinalIgnoreCase);
+        }
+
+        internal bool IsSessionLink(string address)
+        {
+            if (!bridgeEnabled || !IsServerAddress(address, origin)) { return false; }
+            string path = new Uri(address).AbsolutePath;
+            return path.StartsWith(basePath + "/s/", StringComparison.Ordinal) && BridgeProtocol.IsTarget(path.Substring(basePath.Length));
         }
 
         ulong navigation;
@@ -613,6 +627,7 @@ namespace PiPocket
         protected override void WndProc(ref Message message)
         {
             if (message.Msg == DictationFixtureMenuMessage && ShowDictationFixtureMenu()) { return; }
+            if (host != null && host.HandleHistoryMessage(this, ref message)) { return; }
             // Alt alone reveals the native menu. Alt+Space goes to the OS system menu.
             if (message.Msg == 0x0112 && (message.WParam.ToInt64() & 0xfff0) == 0xf100 && message.LParam == IntPtr.Zero && !fullScreen)
             {
