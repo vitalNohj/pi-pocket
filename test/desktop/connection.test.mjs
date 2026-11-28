@@ -65,10 +65,14 @@ async function desktop(t, existingInstall = false, folder = undefined, localHost
                 hosts.push(packet.action);
                 const local = {
                     status: "running",
-                    owned: existingInstall,
+                    owned: packet.action === "local.open" || existingInstall,
                     verified: true,
                     address: "http://127.0.0.1:3469",
                 };
+
+                if (packet.action === "local.open") {
+                    local.settings = packet.data.settings;
+                }
 
                 if (
                     packet.action === "local.stop" ||
