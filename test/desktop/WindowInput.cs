@@ -84,6 +84,7 @@ static class WindowInput
             switch (operation)
             {
                 case "expect-field": WaitForFocusedField(window, args[3]); break;
+                case "focus-field": ClickElement(WaitForNamed(() => Named(AutomationElement.FromHandle(window), args[3], ControlType.Edit), args[3])); break;
                 case "expect-text": WaitForNamed(() => Named(AutomationElement.FromHandle(window), args[3]), args[3]); break;
                 case "expect-prefix": WaitForNamed(() => WithPrefix(AutomationElement.FromHandle(window), args[3]), args[3]); break;
                 case "press": ClickElement(WaitForNamed(() => Named(AutomationElement.FromHandle(window), args[3]), args[3])); break;
@@ -120,9 +121,11 @@ static class WindowInput
         }
     }
 
-    static AutomationElement Named(AutomationElement root, string name)
+    static AutomationElement Named(AutomationElement root, string name, ControlType type = null)
     {
-        return root.FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.NameProperty, name));
+        Condition match = new PropertyCondition(AutomationElement.NameProperty, name);
+        if (type != null) { match = new AndCondition(match, new PropertyCondition(AutomationElement.ControlTypeProperty, type)); }
+        return root.FindFirst(TreeScope.Descendants, match);
     }
 
     static AutomationElement WithPrefix(AutomationElement root, string prefix)

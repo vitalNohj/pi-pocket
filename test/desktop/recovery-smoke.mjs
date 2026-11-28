@@ -35,10 +35,13 @@ let pid;
 
 const fixture = createServer((req, res) => {
     const path = new URL(req.url, "http://test.invalid").pathname;
-    const count = requests.filter((entry) => entry.path === path).length + 1;
+    // An identity failure also makes the controller probe the entry URL. That is not a view reload.
+    const browser = req.headers["user-agent"]?.startsWith("Mozilla/") ?? false;
+    const count =
+        requests.filter((entry) => entry.path === path && entry.browser === browser).length + 1;
     const cookie = req.headers.cookie?.includes("recovery=fixture") ?? false;
 
-    requests.push({ path, cookie });
+    requests.push({ path, cookie, browser });
     res.setHeader("Cache-Control", "no-store");
 
     if (path.endsWith("/api/pocket/info")) {
@@ -80,7 +83,7 @@ const fixture = createServer((req, res) => {
 
 await new Promise((done) => fixture.listen(0, "127.0.0.1", done));
 const origin = `http://127.0.0.1:${fixture.address().port}`;
-const visits = (path) => requests.filter((entry) => entry.path === path);
+const visits = (path) => requests.filter((entry) => entry.browser && entry.path === path);
 
 async function until(description, seen, ms = 25_000) {
     const end = Date.now() + ms;
@@ -138,12 +141,24 @@ function exited() {
 
 async function connect(path) {
     await gui("click", settingsTitle, 95, 104); // Home
-    await gui("click", settingsTitle, 420, 193); // Another server
-    await gui("click", settingsTitle, 390, 384); // Server address
+
+    if (path === base) {
+        await gui("click", settingsTitle, 420, 193); // Another server on fresh Home
+        await gui("click", settingsTitle, 390, 384); // Server address
+    } else {
+        // Home adds the active address above the choices after the first connection.
+        await gui("focus-field", settingsTitle, "Server address");
+    }
+
     await gui("selectAll", settingsTitle);
     await gui("type", settingsTitle, origin + path);
     await gui("expect-field", settingsTitle, origin + path);
-    await gui("click", settingsTitle, 350, windows ? 442 : 430); // Connect
+
+    if (path === base) {
+        await gui("click", settingsTitle, 350, windows ? 442 : 430); // Connect
+    } else {
+        await gui("press", settingsTitle, "Connect");
+    }
 }
 
 try {
