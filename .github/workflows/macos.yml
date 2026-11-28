@@ -340,6 +340,8 @@ jobs:
               run: |
                   # The installer writes this marker before it replaces an older native app.
                   printf '%s\n' 'Previous desktop install.' > "$APP/desktop-upgrade.txt"
+                  # Keep earlier fixture output separate from this launch's bridge assertions.
+                  if [ -f "$LOG" ]; then mv "$LOG" "$RUNNER_TEMP/launcher-previous-tests.log"; fi
                   open "$BUNDLE"
                   ready=""
                   for try in $(seq 1 180); do

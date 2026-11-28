@@ -26,10 +26,29 @@ async function until(condition) {
     assert.fail("The connection did not reach the expected state.");
 }
 
+const desktopFixtures = new WeakMap();
+
 async function desktop(t, existingInstall = false, folder = undefined) {
+    let fixtures = desktopFixtures.get(t);
+
+    if (!fixtures) {
+        fixtures = { controllers: [], folders: [] };
+        desktopFixtures.set(t, fixtures);
+        t.after(async () => {
+            // Some tests reopen a folder. Drain all writers before removing it.
+            for (const controller of fixtures.controllers) {
+                await controller.close();
+            }
+
+            for (const owned of fixtures.folders) {
+                await rm(owned, { recursive: true, force: true });
+            }
+        });
+    }
+
     if (!folder) {
         folder = await mkdtemp(join(tmpdir(), "desktop-controller-"));
-        t.after(() => rm(folder, { recursive: true, force: true }));
+        fixtures.folders.push(folder);
     }
 
     const messages = [];
@@ -65,7 +84,7 @@ async function desktop(t, existingInstall = false, folder = undefined) {
         },
     });
 
-    t.after(() => controller.close());
+    fixtures.controllers.push(controller);
     await controller.load();
     let id = 0;
 
@@ -98,7 +117,7 @@ async function saveRemote(t, address, home) {
 
     await desktopApp.call("patchPreferences", { home });
     await desktopApp.action("home.connect", { address });
-    desktopApp.controller.close();
+    await desktopApp.controller.close();
 
     return desktopApp.folder;
 }
