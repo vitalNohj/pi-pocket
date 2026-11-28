@@ -135,9 +135,7 @@ static class WindowInput
 
     static AutomationElement NamedEdit(IntPtr window, string name)
     {
-        return AutomationElement.FromHandle(window).FindFirst(TreeScope.Descendants, new AndCondition(
-            new PropertyCondition(AutomationElement.NameProperty, name),
-            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Edit)));
+        return Named(AutomationElement.FromHandle(window), name, ControlType.Edit);
     }
 
     static void FocusField(IntPtr window, string name)
@@ -283,7 +281,7 @@ static class WindowInput
     static string DescribeField(AutomationElement field, string value)
     {
         return field == null ? "no element" : field.Current.ControlType.ProgrammaticName + " '" +
-            field.Current.Name + "', Value '" + (value ?? "<not available>") + "'";
+            field.Current.Name + "', " + (value == null ? "no readable value" : "value length " + value.Length);
     }
 
     static void WaitForField(IntPtr window, string expected, string label)
