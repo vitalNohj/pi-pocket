@@ -857,9 +857,10 @@ namespace PiPocket
             Bridge.ResetConnection(keepUnboundNewSession);
             if (window != null)
             {
-                window.SaveBounds();
-                window.Dispose();
+                PocketWindow closing = window;
                 window = null;
+                closing.SaveBounds();
+                closing.Dispose();
             }
 
             foreach (PocketWindow popup in popups.ToArray())

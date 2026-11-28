@@ -351,15 +351,27 @@ async function testOwnedLauncherRecovery() {
         await until("the fixture's launcher exited", () => exited(pid));
     }
 
-    async function openRemoteSettings() {
-        if (windows) {
-            const step = remote.step({ badge: 2 });
+    function pageStep(data) {
+        const step = remote.step(data);
 
-            await until("the remote page reported a tray badge", () =>
-                remote.requests.some(({ path }) => path === `/pocket/step-${step}`),
-            );
+        return until(`the remote page handled step ${step}`, () =>
+            remote.requests.some(({ path }) => path === `/pocket/step-${step}`),
+        );
+    }
+
+    async function openHome(remotePage = false) {
+        if (windows) {
+            if (remotePage) {
+                await pageStep({ badge: 2 });
+            }
+
             await gui("close-to-tray", page);
-            await gui("tray", "2 need you", "-", "Desktop Settings", "-", "-");
+
+            if (remotePage) {
+                await gui("tray", "2 need you", "-", "Desktop Settings", "-", "-");
+            } else {
+                await gui("tray-shot", "Desktop Settings…", join(out, "launcher-local-menu.png"));
+            }
         } else {
             // Use the installed AppKit menu fixture already used by the bridge smoke.
             const next = join(stateFolder, "status-menu-action.next");
@@ -369,7 +381,6 @@ async function testOwnedLauncherRecovery() {
         }
 
         await press("Home");
-        await press("This computer");
     }
 
     const saved = JSON.parse(await readFile(settings, "utf8"));
@@ -414,8 +425,19 @@ async function testOwnedLauncherRecovery() {
     assert.equal(launches.size, 6, "one initial launch and five retries");
     await sleep(35_000); // Longer than the final retry interval of 32 seconds.
     assert.equal((await record())?.pid ?? pid, pid, "no extra launcher after the cap");
-    console.log("The installed app stopped after five retries and left the Home controls available.");
+    console.log(
+        "The installed app stopped after five retries and left the Home controls available.",
+    );
 
+    const capSignIns = await signIns();
+
+    await press("Start Pi Pocket");
+    pid = await ready();
+    await until(
+        "manual Start opened a newly signed-in local window",
+        async () => (await signIns()) > capSignIns,
+    );
+    await openHome();
     await press("Another server");
     await gui(windows ? "press" : "focus-field", settingsTitle, "Server address");
     await gui("selectAll", settingsTitle);
@@ -426,12 +448,12 @@ async function testOwnedLauncherRecovery() {
 
     await press("Connect");
     await until("the remote page loaded", () => pages() > before);
+    assert.equal((await prefs()).home.mode, "remote");
     const current = pages();
     const localSignIns = await signIns();
 
-    await openRemoteSettings();
-    await press("Start Pi Pocket");
-    pid = await ready();
+    await openHome(true);
+    await press("This computer");
     await expect("Running on this computer");
     await crash(pid);
     pid = await ready();
@@ -441,11 +463,25 @@ async function testOwnedLauncherRecovery() {
     await press("Continue");
     await expect("Not running");
     await until("Stop ended the owned launcher", () => exited(pid));
+    await pageStep({ badge: 0 });
     await sleep(3000);
     assert.equal(await record(), null, "Stop did not start a new launcher");
     assert.equal(pages(), current, "owned recovery and Stop did not navigate the remote page");
     assert.equal(await signIns(), localSignIns, "background recovery did not sign in a local view");
+    console.log(
+        "The remote page handled events after launcher recovery and Stop without reloading.",
+    );
+
+    await press("Start Pi Pocket");
+    pid = await ready();
+    await until(
+        "the local window signed in before Quit",
+        async () => (await signIns()) > localSignIns,
+    );
     await stopApp();
+    await until("Quit ended the owned launcher", () => exited(pid));
+    await sleep(3000);
+    assert.equal(await record(), null, "Quit did not start a new launcher");
 
     // This process has its own stdin lifeline; the desktop has no ownership of it.
     const borrowed = spawn(
@@ -484,7 +520,7 @@ async function testOwnedLauncherRecovery() {
     }
 
     console.log(
-        "Owned launcher recovery stopped after five retries, kept the remote page, and did not restart after Stop or a borrowed exit.",
+        "Owned launcher recovery stopped after five retries, kept the remote page, and did not restart after Stop, Quit, or a borrowed exit.",
     );
 }
 
