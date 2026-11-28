@@ -211,6 +211,11 @@ test(
             `return JSON.stringify(document.querySelectorAll(".agent-row").length === 2)`,
             "a row each",
         );
+        // A finished row gets its × once its report has reached Pi: until then it says "report on its way to Pi".
+        await see(
+            `return JSON.stringify([...document.querySelectorAll(".agent-row.done")].some((row) => row.querySelector(".agent-name")?.textContent === "quick" && row.querySelector(".agent-chip") === null))`,
+            "quick's report with Pi",
+        );
         // Only the finished one has ×; the working one has Stop.
         assert.equal(
             await inPage<string[]>(

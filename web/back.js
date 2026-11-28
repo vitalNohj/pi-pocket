@@ -61,7 +61,9 @@ function traverse(delta, { follow = false } = {}) {
 
         const timer = setTimeout(done, TRAVERSE_MS);
 
-        expected = { done, follow };
+        // The route shown as it goes: a route the app shows by the time it lands (`pushRoute` meanwhile) is newer than
+        // the address it lands on, and its own entry follows in the queue.
+        expected = { done, follow, from: shown };
         history.go(delta);
     });
 }
@@ -144,11 +146,11 @@ function settle() {
 
 addEventListener("popstate", (event) => {
     if (expected) {
-        const { done, follow } = expected;
+        const { done, follow, from } = expected;
 
         done();
 
-        if (follow && location.pathname !== shown) {
+        if (follow && shown === from && location.pathname !== shown) {
             shown = location.pathname;
             routeListener();
         }
