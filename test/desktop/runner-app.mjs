@@ -249,8 +249,22 @@ async function checkAndReturnToLocal(address, local, sawFailedCheck, navigations
     await press("Home");
     await press("This computer");
     await expect("Running on this computer");
-    await press("Open Pi Pocket");
-    await until("Home connected back to Local", async () => (await prefs()).home.mode === "local");
+    if (windows) {
+        await press("Open Pi Pocket");
+    } else {
+        await input("click-button", settings, "Open Pi Pocket");
+    }
+
+    try {
+        await until(
+            "Home connected back to Local",
+            async () => (await prefs()).home.mode === "local",
+        );
+    } catch (error) {
+        await shot("local-return-unconfirmed", settings).catch(() => {});
+        throw error;
+    }
+
     await expect("Menu", serverWindow);
     assert.equal(navigations(), before, "returning to Local did not navigate the remote view");
     assert.deepEqual(await runningLocal(localData), local);

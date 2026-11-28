@@ -323,11 +323,18 @@ case "click":
         styleMask: [.titled, .closable, .miniaturizable, .resizable])
     let point = CGPoint(x: rect.minX + Double(args[4])!, y: rect.minY + frame.height - 710 + Double(args[5])!)
     pointAt(point, click: true)
-case "press", "expect-text", "expect-prefix", "focus-field":
+case "press", "expect-text", "expect-prefix", "focus-field", "click-button":
     prepareInput()
     guard AXIsProcessTrusted() else { fail("The app's input driver needs Accessibility permission.") }
     let app = AXUIElementCreateApplication(pid)
-    if operation == "focus-field" {
+    if operation == "click-button" {
+        // Do not select a similarly named label or native menu action in another accessibility root.
+        let owner = waitForElement("the \(title) accessibility window", timeout: 5) {
+            let windows = attribute(app, kAXWindowsAttribute) as? [AXUIElement] ?? []
+            return windows.first { hasName($0, title) }
+        }
+        clickCenter(waitForNamed([owner], args[4], role: kAXButtonRole))
+    } else if operation == "focus-field" {
         // Match the editable control, not the adjacent static text with the same name.
         let field = waitForNamed([app], args[4], role: kAXTextFieldRole)
         clickCenter(field)
