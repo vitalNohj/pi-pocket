@@ -69,6 +69,9 @@ namespace PiPocket
             RestoreSavedBounds();
             Controls.Add(view);
             AddDesktopMenus();
+            // The seamless frame is black; the notice needs its own native background and text colors.
+            shellStrip.BackColor = remoteNotice.BackColor = SystemColors.Control;
+            shellStrip.ForeColor = remoteNotice.ForeColor = SystemColors.ControlText;
             retryPage = new ToolStripButton("Reload", null, delegate { ReloadPage(); }) { Available = false };
             shellStrip.Items.Insert(1, retryPage);
             recoveryTimer.Tick += delegate { WatchPage(); };
@@ -310,7 +313,7 @@ namespace PiPocket
                 else
                 {
                     host.WriteWebViewLog("Page recovery (" + Role + "): stopped.");
-                    PresentRecovery("failed", "The page could not recover. Reload it or open Desktop Settings to check the connection.");
+                    PresentRecovery("failed", "The page could not recover.");
                 }
                 return;
             }
