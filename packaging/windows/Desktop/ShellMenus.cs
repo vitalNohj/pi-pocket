@@ -1,6 +1,7 @@
 using System;
 using System.Drawing;
 using System.Windows.Forms;
+using Microsoft.Win32;
 
 namespace PiPocket
 {
@@ -30,6 +31,9 @@ namespace PiPocket
                 }
             };
             tray.ContextMenuStrip = trayMenu;
+            UserPreferenceChangedEventHandler refresh = delegate { OnUi(ApplyTrayIcon); };
+            SystemEvents.UserPreferenceChanged += refresh;
+            tray.Disposed += delegate { SystemEvents.UserPreferenceChanged -= refresh; };
         }
 
         ToolStripItem TrayEntry(object entry)

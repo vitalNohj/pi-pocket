@@ -1,25 +1,61 @@
 using System;
+using System.Runtime.InteropServices;
 using Microsoft.Web.WebView2.Core;
 
 namespace PiPocket
 {
-    internal static class WindowContextMenu
+    sealed partial class PocketWindow
     {
-        public static void Add(CoreWebView2 browser, CoreWebView2Environment environment, string origin, Action openOptions)
+        bool CanAddPageContextItems()
         {
-            browser.ContextMenuRequested += delegate(object sender, CoreWebView2ContextMenuRequestedEventArgs args)
-            {
-                if (!args.ContextMenuTarget.IsRequestedForMainFrame || !PocketWindow.IsServerAddress(browser.Source, origin))
-                {
-                    return;
-                }
+            return bridgeEnabled && committed && IsCurrent && Browser != null && IsServerAddress(Browser.Source, origin);
+        }
 
-                // Let WebView2 draw and operate all of its own items, including keyboard access and spelling.
-                var entry = environment.CreateContextMenuItem("Window options…", null, CoreWebView2ContextMenuItemKind.Command);
-                entry.CustomItemSelected += delegate { openOptions(); };
-                args.MenuItems.Add(environment.CreateContextMenuItem(string.Empty, null, CoreWebView2ContextMenuItemKind.Separator));
-                args.MenuItems.Add(entry);
+        void AddPageContextMenu(CoreWebView2Environment environment)
+        {
+            Browser.ContextMenuRequested += delegate(object sender, CoreWebView2ContextMenuRequestedEventArgs args)
+            {
+                if (!CanAddPageContextItems()) { return; }
+                try
+                {
+                    var target = args.ContextMenuTarget;
+                    string current = Browser.Source;
+                    if (!string.Equals(target.PageUri, current, StringComparison.Ordinal)) { return; }
+                    // Some runtimes report that a top-level right-click was in a subframe.
+                    // For that case, require the target frame's exact URL, not just the server origin.
+                    if (!target.IsRequestedForMainFrame && !string.Equals(target.FrameUri, current, StringComparison.Ordinal)) { return; }
+
+                    // Keep the engine's editing and spelling commands in their original order.
+                    var items = args.MenuItems;
+                    var settingsItem = ContextSettings(environment, "Desktop Settings…", null);
+                    var windowOptions = environment.CreateContextMenuItem("Window options", null, CoreWebView2ContextMenuItemKind.Submenu);
+                    windowOptions.Children.Insert(0, ContextSettings(environment, "Window Settings…", "window"));
+                    windowOptions.Children.Insert(1, ContextSettings(environment, "Appearance Settings…", "appearance"));
+                    bool hasNativeItems = items.Count > 0;
+                    items.Insert(0, settingsItem);
+                    items.Insert(1, windowOptions);
+                    if (hasNativeItems)
+                    {
+                        var separator = environment.CreateContextMenuItem("Pi Pocket", null, CoreWebView2ContextMenuItemKind.Separator);
+                        items.Insert(2, separator);
+                    }
+                }
+                catch (COMException error)
+                {
+                    // An older runtime can still show its own menu if it rejects an app item.
+                    host.Log("Could not extend the WebView2 context menu: 0x" + error.ErrorCode.ToString("X8"));
+                }
             };
+        }
+
+        CoreWebView2ContextMenuItem ContextSettings(CoreWebView2Environment environment, string label, string section)
+        {
+            var item = environment.CreateContextMenuItem(label, null, CoreWebView2ContextMenuItemKind.Command);
+            item.CustomItemSelected += delegate
+            {
+                host.OnUi(delegate { if (CanAddPageContextItems()) { host.OpenSettings(section); } });
+            };
+            return item;
         }
     }
 }

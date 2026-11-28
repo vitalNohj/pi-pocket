@@ -5,6 +5,13 @@ import CoreGraphics
 import Vision
 
 let args = CommandLine.arguments
+if args[1] == "image-color" {
+    guard let data = try? Data(contentsOf: URL(fileURLWithPath: args[2])), let image = NSBitmapImageRep(data: data),
+        let color = image.colorAt(x: Int(args[3])!, y: Int(args[4])!)?.usingColorSpace(.sRGB)
+    else { fatalError("Could not sample the window capture.") }
+    print([color.redComponent, color.greenComponent, color.blueComponent].map { String(Int(($0 * 255).rounded())) }.joined(separator: " "))
+    exit(0)
+}
 let pid = Int32(args[1])!
 let operation = args[2]
 let title = args[3]
@@ -233,15 +240,49 @@ func capture(_ path: String, window: Int? = nil) throws {
     try capture((window.map { ["-o", "-l", String($0)] } ?? ["-m"]) + [path])
 }
 
-func pointAt(_ point: CGPoint, click: Bool) {
-    for type: CGEventType in click ? [.mouseMoved, .leftMouseDown, .leftMouseUp] : [.mouseMoved] {
-        guard let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: .left)
+func pointAt(_ point: CGPoint, click: Bool, right: Bool = false) {
+    let buttons: [CGEventType] = right ? [.rightMouseDown, .rightMouseUp] : [.leftMouseDown, .leftMouseUp]
+    for type: CGEventType in click ? [.mouseMoved] + buttons : [.mouseMoved] {
+        guard let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: right ? .right : .left)
         else { fail("Cannot create mouse event.") }
         event.flags = []
         if type != .mouseMoved { event.setIntegerValueField(.mouseEventClickState, value: 1) }
         event.post(tap: .cghidEventTap)
         Thread.sleep(forTimeInterval: 0.04)
     }
+}
+
+func usePageContext(target: String, command: String, proof: String, paste: String?) throws {
+    prepareInput()
+    guard AXIsProcessTrusted() else { fail("The app's input driver needs Accessibility permission.") }
+    let item = waitForNamed([AXUIElementCreateApplication(pid)], target)
+    guard let rect = bounds(item) else { fail("The context menu target has no screen bounds.") }
+    if let paste = paste {
+        NSPasteboard.general.clearContents()
+        guard NSPasteboard.general.setString(paste, forType: .string) else { fail("Cannot seed the test clipboard.") }
+    }
+    let point = CGPoint(x: rect.midX, y: rect.midY)
+    pointAt(point, click: true, right: true)
+    let screen = CGDisplayBounds(CGMainDisplayID())
+    // The verified fixture page never renders the native command labels in its content.
+    for _ in 0..<7 {
+        Thread.sleep(forTimeInterval: 0.3)
+        try capture(proof)
+        let recognition = VNRecognizeTextRequest()
+        recognition.recognitionLevel = .accurate
+        try VNImageRequestHandler(url: URL(fileURLWithPath: proof), options: [:]).perform([recognition])
+        for result in recognition.results ?? [] {
+            guard let word = result.topCandidates(1).first?.string, word.localizedCaseInsensitiveContains(command) else { continue }
+            let rect = result.boundingBox
+            let center = CGPoint(x: screen.minX + rect.midX * screen.width, y: screen.minY + (1 - rect.midY) * screen.height)
+            if abs(center.x - point.x) < 360 && abs(center.y - point.y) < 400 {
+                pointAt(center, click: true)
+                return
+            }
+        }
+    }
+    key(53)
+    fail("The page context menu did not show '\(command)'.")
 }
 
 func useStatusMenu(badge: String, submenu: String, select: String, proof: String, other: String, anchor: CGPoint?) throws {
@@ -310,6 +351,8 @@ switch operation {
 case "find": break
 case "shot":
     try capture(args[4], window: number)
+case "context":
+    try usePageContext(target: args[4], command: args[5], proof: args[6], paste: args.count > 7 ? args[7] : nil)
 case "dictation-menu":
     prepareInput()
     key(109, flags: [.maskControl, .maskShift]) // Ctrl+Shift+F10 in the isolated fixture profile.

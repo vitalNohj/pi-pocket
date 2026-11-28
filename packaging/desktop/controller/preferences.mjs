@@ -1,9 +1,11 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs, { mkdir, open, rm, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { isRecord, MAX_PACKET_BYTES } from "../protocol/index.mjs";
+import { isRecord, MAX_PACKET_BYTES, onlyKeys } from "../protocol/index.mjs";
 
+export const WINDOW_THEME_LIMIT = 8;
+const themeCacheBytes = 4096;
 const replaceDelays = [30, 60, 120, 240];
 
 async function replace(source, target) {
@@ -12,6 +14,7 @@ async function replace(source, target) {
     for (const ms of replaceDelays) {
         try {
             await fs.rename(source, target);
+
             return;
         } catch (error) {
             if (!["EACCES", "EBUSY", "EPERM"].includes(error.code)) {
@@ -25,30 +28,34 @@ async function replace(source, target) {
     await fs.rename(source, target);
 }
 
+async function readJson(file, maxBytes) {
+    const handle = await open(file, "r");
+
+    try {
+        if (!(await handle.stat()).isFile()) {
+            throw new Error("Not a settings file");
+        }
+
+        const buffer = Buffer.alloc(maxBytes + 1);
+        const { bytesRead } = await handle.read(buffer);
+
+        if (bytesRead === buffer.length) {
+            throw new Error("Settings file too large");
+        }
+
+        return JSON.parse(buffer.subarray(0, bytesRead).toString("utf8"));
+    } finally {
+        await handle.close();
+    }
+}
+
 export async function readPreferences(file, defaults, rules) {
     const preferences = structuredClone(defaults);
     const warnings = [];
     let stored;
 
     try {
-        const handle = await open(file, "r");
-
-        try {
-            if (!(await handle.stat()).isFile()) {
-                throw new Error("Not a settings file");
-            }
-
-            const buffer = Buffer.alloc(MAX_PACKET_BYTES + 1);
-            const { bytesRead } = await handle.read(buffer);
-
-            if (bytesRead === buffer.length) {
-                throw new Error("Settings file too large");
-            }
-
-            stored = JSON.parse(buffer.subarray(0, bytesRead).toString("utf8"));
-        } finally {
-            await handle.close();
-        }
+        stored = await readJson(file, MAX_PACKET_BYTES);
     } catch (error) {
         if (error.code === "ENOENT") {
             return { preferences, warnings, missing: true };
@@ -124,10 +131,57 @@ export function patchPreferences(previous, patch, rules) {
     return next;
 }
 
-export async function savePreferences(file, preferences) {
-    const content = `${JSON.stringify({ schemaVersion: 1, windowPreferencesVersion: 1, preferences }, null, 4)}\n`;
+export function windowThemeKey(mode, address) {
+    // A base path can be private. The appearance cache does not need to store addresses.
+    return `${mode}:${createHash("sha256").update(address).digest("hex")}`;
+}
 
-    if (Buffer.byteLength(content) > MAX_PACKET_BYTES) {
+export const validWindowTheme = (data) =>
+    onlyKeys(data, ["dark", "background", "panel", "text", "accent"]) &&
+    typeof data.dark === "boolean" &&
+    [data.background, data.panel, data.text, data.accent].every(
+        (color) => typeof color === "string" && color.length === 7 && /^#[0-9a-f]{6}$/i.test(color),
+    );
+
+export async function readWindowThemes(file) {
+    const stored = await readJson(file, themeCacheBytes).catch(() => null);
+
+    if (
+        stored?.version !== 1 ||
+        !Array.isArray(stored.entries) ||
+        stored.entries.length > WINDOW_THEME_LIMIT
+    ) {
+        return new Map();
+    }
+
+    return new Map(
+        stored.entries.filter(
+            (entry) =>
+                Array.isArray(entry) &&
+                entry.length === 2 &&
+                typeof entry[0] === "string" &&
+                /^(local|remote):[0-9a-f]{64}$/.test(entry[0]) &&
+                validWindowTheme(entry[1]),
+        ),
+    );
+}
+
+export function saveWindowThemes(file, themes) {
+    return saveJson(file, { version: 1, entries: [...themes] }, themeCacheBytes);
+}
+
+export function savePreferences(file, preferences) {
+    return saveJson(
+        file,
+        { schemaVersion: 1, windowPreferencesVersion: 1, preferences },
+        MAX_PACKET_BYTES,
+    );
+}
+
+async function saveJson(file, data, maxBytes) {
+    const content = `${JSON.stringify(data, null, 4)}\n`;
+
+    if (Buffer.byteLength(content) > maxBytes) {
         throw new Error("Settings file too large");
     }
 

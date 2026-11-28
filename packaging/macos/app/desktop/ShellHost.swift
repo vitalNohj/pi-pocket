@@ -121,7 +121,9 @@ extension AppDelegate {
     func applySnapshot(_ next: [String: Any]) {
         if (next["revision"] as? Int ?? -1) < (snapshot["revision"] as? Int ?? -1) { return }
         let first = snapshot.isEmpty
+        let oldPalette = savedWindowPalette
         snapshot = next
+        if oldPalette != savedWindowPalette { applyStatusTheme() }
         let notices = prefs["notifications"] as? [String: Any] ?? [:]
         sessionBridge.notices.configure(enabled: notices["enabled"] as? Bool ?? true,
             sound: notices["sound"] as? Bool ?? true, mode: notices["approve"] as? String ?? "full",
@@ -583,11 +585,4 @@ extension AppDelegate {
         }
     }
 
-    func setBadge(_ count: Int) {
-        NSApp.dockTile.badgeLabel = count > 0 ? String(count) : nil
-        let label = count > 0 ? "Pi Pocket (\(count) need you)" : "Pi Pocket"
-        statusItem?.button?.title = count > 99 ? "π 99+" : count > 0 ? "π \(count)" : "π"
-        statusItem?.button?.toolTip = label
-        statusItem?.button?.setAccessibilityLabel(label)
-    }
 }

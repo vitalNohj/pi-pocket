@@ -48,7 +48,33 @@ static class WindowInput
                 return 0;
             }
 
+            if (args[0] == "image-color")
+            {
+                using (var image = new Bitmap(args[1]))
+                {
+                    Color color = image.GetPixel(int.Parse(args[2], CultureInfo.InvariantCulture), int.Parse(args[3], CultureInfo.InvariantCulture));
+                    Console.WriteLine("{0} {1} {2}", color.R, color.G, color.B);
+                }
+                return 0;
+            }
+
             SetProcessDpiAwarenessContext(new IntPtr(-4)); // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
+            if (args[0] == "screen-click")
+            {
+                if (!SetCursorPos(int.Parse(args[1], CultureInfo.InvariantCulture), int.Parse(args[2], CultureInfo.InvariantCulture)))
+                {
+                    throw new InvalidOperationException("Cannot move the pointer to the menu command.");
+                }
+                mouse_event(2, 0, 0, 0, UIntPtr.Zero);
+                mouse_event(4, 0, 0, 0, UIntPtr.Zero);
+                return 0;
+            }
+            if (args[0] == "escape")
+            {
+                SendKeys.SendWait("{ESC}");
+                return 0;
+            }
+
             int pid = int.Parse(args[0], CultureInfo.InvariantCulture);
             string operation = args[1];
             if (operation == "tray-shot")
@@ -89,6 +115,11 @@ static class WindowInput
                 case "expect-prefix": WaitForNamed(() => WithPrefix(AutomationElement.FromHandle(window), args[3]), args[3]); break;
                 case "press": ClickElement(WaitForNamed(() => Named(AutomationElement.FromHandle(window), args[3]), args[3])); break;
                 case "shot": Screenshot(window, args[3]); break;
+                case "context": PageContext(window, args[3], args[4], args.Length > 5 ? args[5] : null); break;
+                case "choose-tray-style":
+                    ClickElement(WaitForNamed(() => Named(AutomationElement.FromHandle(window), "Tray menu style"), "Tray menu style"));
+                    SendKeys.SendWait("{HOME}{ENTER}"); // Windows (the first option).
+                    break;
                 case "dictation-menu": DictationMenu(pid, window, args[3]); break;
                 case "click": Click(window, int.Parse(args[3], CultureInfo.InvariantCulture), int.Parse(args[4], CultureInfo.InvariantCulture)); break;
                 case "type": SendKeys.SendWait(args[3]); break;
@@ -234,6 +265,18 @@ static class WindowInput
             mouse_event(down, 0, 0, 0, UIntPtr.Zero);
             mouse_event(down * 2, 0, 0, 0, UIntPtr.Zero);
         }
+    }
+
+    static void PageContext(IntPtr window, string target, string path, string paste)
+    {
+        if (paste != null) { Clipboard.SetText(paste); }
+        var root = AutomationElement.FromHandle(window);
+        PointAt(WaitForNamed(() => Named(root, target), target), 8);
+        var point = Cursor.Position;
+        var screen = Screen.FromPoint(point).Bounds;
+        Thread.Sleep(400);
+        Capture(screen, path);
+        Console.WriteLine("{0} {1} {2} {3}", screen.X, screen.Y, point.X - screen.X, point.Y - screen.Y);
     }
 
     static void RunnerTray(int pid, string label, string path)
