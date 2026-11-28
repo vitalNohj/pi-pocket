@@ -144,4 +144,5 @@ for chrome in system seamless; do
 done
 mv -f "$page.saved" "$page"
 rm -f "$existing" "$completed"
+bounded 180 node "$here/window-evidence.mjs" downloads "$app" "$RUNNER_TEMP/desktop-input" "$out" "$driver"
 printf '%s\n' 'System and Seamless; light and dark; a second window; existing name kept; Save dialog cancelled.' > "$out/assertions.txt"

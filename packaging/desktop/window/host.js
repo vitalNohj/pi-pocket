@@ -1,6 +1,43 @@
 // Document-start script shared by the two native hosts. The caller supplies a fixed origin and its own message channel.
-(function installWindowHost(origin, key, initial, send) {
+(function installWindowHost(origin, key, initial, send, downloadBase = null) {
     if (window.top !== window || window.origin !== origin || location.origin !== origin) {
+        return;
+    }
+
+    const post = (type, body = {}) => send({ key, type, ...body });
+
+    if (downloadBase !== null) {
+        // This listener also works on pages from before Window Controls Overlay support. Pass a hint,
+        // not a command: the host must independently check the actual browser download and its source.
+        addEventListener(
+            "click",
+            (event) => {
+                const link =
+                    event.target instanceof Element ? event.target.closest("a[href]") : null;
+
+                if (!event.isTrusted || !link) {
+                    return;
+                }
+
+                const url = new URL(link.href);
+                const exact =
+                    url.origin === origin &&
+                    !url.username &&
+                    !url.password &&
+                    !url.hash &&
+                    url.pathname.startsWith(downloadBase + "/") &&
+                    /^\/api\/c\/[0-9]+\/download$/.test(url.pathname.slice(downloadBase.length)) &&
+                    url.searchParams.size === 1 &&
+                    url.searchParams.get("path")?.trim();
+
+                // An ordinary link clears any older hint, even if it is itself a download.
+                post("download-link", { url: exact ? url.href : null });
+            },
+            true,
+        );
+    }
+
+    if (!initial) {
         return;
     }
 
@@ -11,7 +48,6 @@
     let ready = false;
     let latestTheme;
     let frame = 0;
-    const post = (type, body = {}) => send({ key, type, ...body });
 
     const getTitlebarAreaRect = () => {
         const { side, width, height } = state;
@@ -127,32 +163,6 @@
             }
         }
     }
-
-    // Use the actual top-frame link activation, not a remembered or redirected download URL. The native download
-    // event must independently match this URL; the message cannot create a download or name its destination.
-    addEventListener(
-        "click",
-        (event) => {
-            const link = event.target instanceof Element ? event.target.closest("a[href]") : null;
-
-            if (!ready || !event.isTrusted || !link || !link.hasAttribute("download")) {
-                return;
-            }
-
-            const url = new URL(link.href);
-
-            if (
-                url.origin === origin &&
-                !url.hash &&
-                /^\/api\/c\/[0-9]+\/download$/.test(url.pathname) &&
-                url.searchParams.getAll("path").length === 1 &&
-                url.searchParams.get("path")
-            ) {
-                post("download-link", { url: url.href });
-            }
-        },
-        true,
-    );
 
     Object.defineProperty(window, "__piPocketWindow", {
         value: Object.freeze({

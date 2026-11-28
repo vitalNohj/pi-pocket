@@ -2,9 +2,16 @@ import Cocoa
 import WebKit
 
 final class WindowDownloads: NSObject, WKDownloadDelegate {
+    struct Link {
+        let url: URL
+        let name: String
+        let epoch: Int
+    }
+
     private struct Request {
         weak var window: NSWindow?
-        var directFrom: URL?
+        var link: Link?
+        let current: () -> Bool
         var folder: URL?
         var temporary: URL?
         var destination: URL?
@@ -15,17 +22,28 @@ final class WindowDownloads: NSObject, WKDownloadDelegate {
 
     init(saved: @escaping () -> Void) { self.saved = saved }
 
-    static func fileRoute(_ url: URL?, onServer: (URL?) -> Bool) -> Bool {
-        guard let url = url, onServer(url), let parts = URLComponents(url: url, resolvingAgainstBaseURL: true),
-            parts.fragment == nil, parts.path.range(of: #"^/api/c/[0-9]+/download$"#, options: .regularExpression) != nil,
-            let items = parts.queryItems?.filter({ $0.name == "path" }), items.count == 1,
-            let path = items.first?.value, !path.isEmpty
-        else { return false }
-        return true
+    static func link(_ url: URL, base: URL, epoch: Int) -> Link? {
+        let prefix = BridgeProtocol.basePath(base)
+        guard let origin = pageOrigin(url), origin == pageOrigin(base),
+            let parts = URLComponents(url: url, resolvingAgainstBaseURL: true), parts.fragment == nil,
+            parts.percentEncodedPath.hasPrefix(prefix + "/"),
+            parts.percentEncodedPath.dropFirst(prefix.count).range(of: #"\A/api/c/[0-9]+/download\z"#, options: .regularExpression) != nil,
+            let items = parts.queryItems, items.count == 1, items[0].name == "path",
+            let path = items[0].value, !path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else { return nil }
+        return Link(url: url, name: safeName(path), epoch: epoch)
     }
 
-    func attach(_ download: WKDownload, to window: NSWindow?, directFrom: URL?) {
-        requests[download] = Request(window: window, directFrom: directFrom)
+    private static func safeName(_ path: String) -> String {
+        let leaf = path.components(separatedBy: CharacterSet(charactersIn: "/\\")).last ?? ""
+        let name = leaf.components(separatedBy: CharacterSet.controlCharacters.union(CharacterSet(charactersIn: ":")))
+            .joined(separator: "_").trimmingCharacters(in: .whitespacesAndNewlines)
+        return ["", ".", ".."].contains(name) ? "download" : name
+    }
+
+    func attach(_ download: WKDownload, to window: NSWindow?, link: Link?, current: @escaping () -> Bool) {
+        let original: URLRequest? = download.originalRequest
+        requests[download] = Request(window: window, link: original?.url == link?.url ? link : nil, current: current)
         download.delegate = self
     }
 
@@ -33,7 +51,7 @@ final class WindowDownloads: NSObject, WKDownloadDelegate {
         _ download: WKDownload, willPerformHTTPRedirection response: HTTPURLResponse, newRequest: URLRequest,
         decisionHandler: @escaping (WKDownload.RedirectPolicy) -> Void
     ) {
-        requests[download]?.directFrom = nil
+        requests[download]?.link = nil
         decisionHandler(.allow)
     }
 
@@ -43,18 +61,20 @@ final class WindowDownloads: NSObject, WKDownloadDelegate {
     ) {
         guard let request = requests[download] else { completionHandler(nil); return }
         let folder = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
-        let leaf = (suggestedFilename as NSString).lastPathComponent
-        let name = ["", ".", "..", "/"].contains(leaf) ? "download" : leaf
-
-        if let origin = request.directFrom, origin == response.url, let folder = folder {
-            prepare(download, destination: folder.appendingPathComponent(name), completion: completionHandler)
+        let http = response as? HTTPURLResponse
+        let disposition = http?.value(forHTTPHeaderField: "Content-Disposition")?.components(separatedBy: ";").first
+        // The verified file route sends an attachment only after the server authorizes the request.
+        // A download attribute or a suggestion from an error response does not prove that.
+        if let link = request.link, request.current(), link.url == response.url, http?.statusCode == 200,
+            disposition?.trimmingCharacters(in: .whitespaces).lowercased() == "attachment", let folder = folder {
+            prepare(download, destination: folder.appendingPathComponent(link.name), completion: completionHandler)
             return
         }
 
-        requests[download]?.directFrom = nil
+        requests[download]?.link = nil
         let panel = NSSavePanel()
         panel.directoryURL = folder
-        panel.nameFieldStringValue = name
+        panel.nameFieldStringValue = Self.safeName(suggestedFilename)
         let choose: (NSApplication.ModalResponse) -> Void = { answer in
             if answer == .OK, let path = panel.url {
                 self.prepare(download, destination: path, completion: completionHandler)
@@ -95,7 +115,8 @@ final class WindowDownloads: NSObject, WKDownloadDelegate {
         else { return }
         defer { clean(request) }
 
-        if request.directFrom != nil {
+        if request.link != nil {
+            guard request.current() else { return }
             let directory = destination.deletingLastPathComponent()
             let stem = destination.deletingPathExtension().lastPathComponent
             let suffix = destination.pathExtension.isEmpty ? "" : "." + destination.pathExtension
