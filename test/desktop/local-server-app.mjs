@@ -88,19 +88,21 @@ export async function testLocalServer({ gui, until, prefs, shot, stateFolder, da
         );
     };
 
-    const chooseExposure = async (label) => {
+    const chooseExposure = async (label, hint) => {
         if (windows) {
             await gui("focus-choice", settings, "Who can connect");
             await gui("chooseNext", settings);
         } else {
             await gui("choose-option", settings, "Who can connect", label);
+            // WebKit can return before it sends the selection change to the form.
+            await prefix(hint);
         }
     };
 
     const serverSettings = () => press("Local server settings");
     const home = () => press("Go to Home");
     const start = () => press("Start Pi Pocket");
-    const save = () => press("Save local settings");
+    const save = () => gui(windows ? "press" : "press-button", settings, "Save local settings");
 
     const apply = async () => {
         await press("Restart to apply");
@@ -249,7 +251,7 @@ export async function testLocalServer({ gui, until, prefs, shot, stateFolder, da
 
     await edit("Data folder", newData);
     await choose("Choose data folder…", true);
-    await chooseExposure("Local network");
+    await chooseExposure("Local network", "Devices on your network can reach this server");
     await save();
     await until(
         "the LAN and data settings saved",
@@ -314,7 +316,7 @@ export async function testLocalServer({ gui, until, prefs, shot, stateFolder, da
         await reopen();
         await serverSettings();
         await prefix("Another launcher owns this server.");
-        await chooseExposure("Tailscale");
+        await chooseExposure("Tailscale", "Devices on your tailnet can reach this server");
         await save();
         await until(
             "the borrowed instance's next-launch preferences saved",
@@ -409,7 +411,10 @@ async function testExposure({
         for (const access of ["tailscale", "cloudflare"]) {
             if (access === "cloudflare") {
                 await serverSettings();
-                await chooseExposure("Cloudflare Tunnel");
+                await chooseExposure(
+                    "Cloudflare Tunnel",
+                    "The tunnel gives your server a public HTTPS address",
+                );
                 await save();
                 await until(
                     "Cloudflare selected",

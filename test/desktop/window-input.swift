@@ -403,11 +403,17 @@ case "press", "press-button", "expect-text", "expect-prefix", "focus-field", "cl
         guard AXUIElementSetAttributeValue(field, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success else {
             fail("Could not focus '\(args[4])'.")
         }
+    } else if operation == "press-button" {
+        // Wait for a real button, not a menu item with the same title or a disabled button.
+        let button = waitForElement("the enabled '(args[4])' button", timeout: 15) {
+            guard let item = named([app], args[4], role: kAXButtonRole),
+                attribute(item, kAXEnabledAttribute) as? Bool == true else { return nil }
+            return item
+        }
+        press(button)
     } else {
-        // A Settings button can have the same title as an item in the native app menu.
-        let role = operation == "press-button" ? kAXButtonRole : nil
-        let item = waitForNamed([app], args[4], role: role, prefix: operation == "expect-prefix")
-        if operation == "press" || operation == "press-button" { press(item) }
+        let item = waitForNamed([app], args[4], prefix: operation == "expect-prefix")
+        if operation == "press" { press(item) }
     }
 case "new":
     prepareInput()
