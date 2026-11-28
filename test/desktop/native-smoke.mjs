@@ -378,7 +378,17 @@ async function testOwnedLauncherRecovery() {
     await writeFile(settings, JSON.stringify(saved));
     environment.PI_POCKET_ACCESS = "local";
     app = await start();
-    await press("Start Pi Pocket");
+    await expect("Not running");
+    await shot(settingsTitle, "launcher-ready-to-start");
+
+    if (windows) {
+        // Use the same viewport input as the fresh Home smoke: WebView2 can expose the
+        // Start button before it returns a clickable point on the first frame.
+        await gui("click", settingsTitle, 308, 352);
+    } else {
+        await press("Start Pi Pocket");
+    }
+
     let pid = await ready();
 
     await until("the first local window signed in once", async () => (await signIns()) >= 1);
@@ -388,6 +398,7 @@ async function testOwnedLauncherRecovery() {
     await until("the recovered local window signed in once", async () => (await signIns()) >= 2);
     await shot(page, "launcher-recovered");
     assert.equal(await signIns(), 2);
+    console.log("The owned launcher recovered and opened one newly signed-in local window.");
 
     for (let retry = 2; retry <= 5; retry++) {
         await crash(pid);
@@ -401,8 +412,9 @@ async function testOwnedLauncherRecovery() {
     await expect("Start Pi Pocket");
     await shot(settingsTitle, "launcher-retry-cap");
     assert.equal(launches.size, 6, "one initial launch and five retries");
-    await sleep(3000);
+    await sleep(35_000); // Longer than the final retry interval of 32 seconds.
     assert.equal((await record())?.pid ?? pid, pid, "no extra launcher after the cap");
+    console.log("The installed app stopped after five retries and left the Home controls available.");
 
     await press("Another server");
     await gui(windows ? "press" : "focus-field", settingsTitle, "Server address");
@@ -604,7 +616,17 @@ try {
     await testBridge({ remote, gui, until, prefs, waitForSettings, shot, out, stateFolder });
     await stopApp();
     await testStartupRetry();
-    await testOwnedLauncherRecovery();
+
+    try {
+        await testOwnedLauncherRecovery();
+    } catch (error) {
+        if (app && !exited(app)) {
+            await shot(settingsTitle, "launcher-failed-home").catch(() => {});
+        }
+
+        throw error;
+    }
+
     console.log("The installed app passed the offline Settings and remote Home smoke test.");
 } finally {
     if (app && !exited(app)) {
