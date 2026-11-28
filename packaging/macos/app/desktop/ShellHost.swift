@@ -85,6 +85,7 @@ extension AppDelegate {
         do {
             controller = try ShellController(folder: stateFolder, assets: assets, existing: existing,
                 receive: { [weak self] in self?.controllerPacket($0) }, disconnected: { [weak self] in self?.controllerFailed() })
+            startUiHeartbeat()
             dictation.installKeys()
             if openWhenReady && fresh { openSettings("home") }
             controller?.call("subscribe") { [weak self] answer in
@@ -97,8 +98,61 @@ extension AppDelegate {
         } catch { controllerFailed() }
     }
 
+    #if DESKTOP_STATUS_SMOKE
+    var diagnosticFixture: Bool {
+        let environment = ProcessInfo.processInfo.environment
+        return environment["PI_POCKET_DIAGNOSTICS_SMOKE"] == "1" && environment["PI_POCKET_DESKTOP_STATE"] != nil
+    }
+    #endif
+
+    private func startUiHeartbeat() {
+        let workspace = NSWorkspace.shared.notificationCenter
+        let distributed = DistributedNotificationCenter.default()
+        func watch(_ center: NotificationCenter, _ notice: Notification.Name, _ reason: String, _ pause: Bool) {
+            let token = center.addObserver(forName: notice, object: nil, queue: .main) { [weak self] _ in
+                guard let self = self else { return }
+                if pause { self.heartbeatPauses.insert(reason) }
+                else { self.heartbeatPauses.remove(reason) }
+                self.report("diagnostics.beat", false)
+            }
+            heartbeatObservers.append((center, token))
+        }
+        watch(workspace, NSWorkspace.willSleepNotification, "power", true)
+        watch(workspace, NSWorkspace.didWakeNotification, "power", false)
+        watch(workspace, NSWorkspace.screensDidSleepNotification, "display", true)
+        watch(workspace, NSWorkspace.screensDidWakeNotification, "display", false)
+        watch(workspace, NSWorkspace.sessionDidResignActiveNotification, "session", true)
+        watch(workspace, NSWorkspace.sessionDidBecomeActiveNotification, "session", false)
+        // Screen lock is separate from fast user switching and sleeping displays.
+        watch(distributed, Notification.Name("com.apple.screenIsLocked"), "lock", true)
+        watch(distributed, Notification.Name("com.apple.screenIsUnlocked"), "lock", false)
+        report("diagnostics.action", "ui.start")
+        report("diagnostics.beat", true)
+        let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
+            guard let self = self, self.heartbeatPauses.isEmpty else { return }
+            #if DESKTOP_STATUS_SMOKE
+            if self.diagnosticFixture, FileManager.default.fileExists(atPath: self.stateFolder.appendingPathComponent("pause-heartbeat").path) { return }
+            #endif
+            self.report("diagnostics.beat", true)
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        uiHeartbeat = timer
+    }
+
+    func stopUiHeartbeat() {
+        uiHeartbeat?.invalidate()
+        uiHeartbeat = nil
+        for (center, token) in heartbeatObservers { center.removeObserver(token) }
+        heartbeatObservers.removeAll()
+    }
+
+    func recordView(_ kind: String, _ view: WKWebView) {
+        report("diagnostics.view", [kind, view === webView ? "main" : "extra"])
+    }
+
     func controllerFailed() {
         guard !quitting else { return }
+        stopUiHeartbeat()
         dictation.cancel()
         log("Desktop controller stopped.")
         if openWhenReady { openSettings("home") }
@@ -247,11 +301,11 @@ extension AppDelegate {
             do { try dictation.operation(String(action.dropFirst("dictation.".count)), data) }
             catch { reply(.failure(error)); return }
         case "settings.open": openSettings(data["section"] as? String)
-        case "settings.back": backToPage()
+        case "settings.back": report("diagnostics.action", action); backToPage()
         case "window.open": openWindow()
         case "window.reload": reload()
-        case "window.newSession": newSession()
-        case "window.newWindow": newSessionWindow()
+        case "window.newSession": report("diagnostics.action", action); newSession()
+        case "window.newWindow": report("diagnostics.action", action); newSessionWindow()
         case "window.pinned":
             if let id = data["id"] as? String, let feed = data["feed"] as? String {
                 sessionBridge.openPin("/s/\(id)", feed: feed)
@@ -262,7 +316,7 @@ extension AppDelegate {
         case "window.zoomIn": zoomIn()
         case "window.zoomOut": zoomOut()
         case "window.minimize": NSApp.keyWindow?.miniaturize(nil)
-        case "window.fullScreen": NSApp.keyWindow?.toggleFullScreen(nil)
+        case "window.fullScreen": report("diagnostics.action", action); NSApp.keyWindow?.toggleFullScreen(nil)
         case "window.close": NSApp.keyWindow?.performClose(nil)
         case "window.shortcut":
             do { try setWindowHotkey(data["enabled"] as? Bool == true, data["shortcut"] as? String ?? "") }
@@ -282,11 +336,18 @@ extension AppDelegate {
         case "preferences.open", "logs.open", "local.log":
             let file = action == "local.log" ? logFile : stateFolder.appendingPathComponent(action == "preferences.open" ? "desktop.json" : "diagnostics.log")
             if !FileManager.default.fileExists(atPath: file.path) { reply(.failure(shellError("There is no file to show yet."))); return }
+            if action == "logs.open" || action == "local.log" { report("diagnostics.action", action) }
             NSWorkspace.shared.activateFileViewerSelecting([file])
+            #if DESKTOP_STATUS_SMOKE
+            if diagnosticFixture {
+                try? file.path.write(to: stateFolder.appendingPathComponent("opened-file"), atomically: true, encoding: .utf8)
+            }
+            #endif
         case "updates.openDownload", "updates.pickInstaller":
             handleUpdateOperation(action, data, reply: reply)
             return
         case "local.inspect", "local.open", "local.stop", "local.restart":
+            if action != "local.inspect" { report("diagnostics.action", action) }
             if action == "local.restart", local?.pid != launcher?.processIdentifier {
                 let alert = NSAlert()
                 alert.messageText = "Restart the server started by the console or another launcher?"
@@ -323,6 +384,7 @@ extension AppDelegate {
 
     func openSettings(_ section: String?) {
         if quitting { return }
+        report("diagnostics.action", "settings.open")
         refreshWindowLogin()
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
@@ -420,7 +482,10 @@ extension AppDelegate {
         recovery.status = status
         recovery.reload.isHidden = status != "hung" && status != "failed"
         if changed || recovery.label.stringValue != (text ?? "") { pageNotice(text, in: view) }
-        if changed, recoveryTarget === view { reportSelectedPage() }
+        if changed {
+            if status == "hung" || status == "failed" { recordView(status, view) }
+            if recoveryTarget === view { reportSelectedPage() }
+        }
     }
 
     func showPageReady(_ view: WKWebView, _ recovery: PageRecovery) {
@@ -497,9 +562,11 @@ extension AppDelegate {
             switch recovery.attempt {
             case 0:
                 recovery.attempt = 1
+                recordView("reload", view)
                 log("Page recovery (\(role)): reloading.")
                 retryPageNavigation(view, recovery)
             case 1:
+                recordView("recreate", view)
                 log("Page recovery (\(role)): recreating.")
                 replacePage(view, recovery)
             default:

@@ -7,6 +7,7 @@
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
@@ -257,18 +258,71 @@ namespace PiPocket
         }
     }
 
+    // The host owns the only writer. Never let slow disk IO or launcher output block the UI.
+    sealed class LauncherLog
+    {
+        const int Limit = 2 * 1024 * 1024;
+        readonly BlockingCollection<string> pending = new BlockingCollection<string>(128);
+        readonly string file, old;
+        readonly Thread writer;
+
+        public LauncherLog(string file)
+        {
+            this.file = file;
+            old = Path.Combine(Path.GetDirectoryName(file), "launcher.old.log");
+            writer = new Thread(Write) { IsBackground = true };
+            writer.Start();
+        }
+
+        public void Append(string line)
+        {
+            if (line.Length > 2048) { return; }
+            try { pending.TryAdd(line); }
+            catch (InvalidOperationException) { } // The app is closing.
+        }
+
+        void Write()
+        {
+            foreach (string line in pending.GetConsumingEnumerable())
+            {
+                try
+                {
+                    byte[] bytes = Encoding.UTF8.GetBytes(line + "\n");
+                    var current = new FileInfo(file);
+                    if (current.Exists && current.Length > Limit) { current.Delete(); }
+                    else if (current.Exists && current.Length + bytes.Length > Limit)
+                    {
+                        if (File.Exists(old)) { File.Replace(file, old, null); }
+                        else { File.Move(file, old); }
+                    }
+                    using (var output = new FileStream(file, FileMode.Append, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete))
+                    {
+                        output.Write(bytes, 0, bytes.Length);
+                    }
+                }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+        }
+
+        public void Finish()
+        {
+            pending.CompleteAdding();
+            writer.Join(1000);
+        }
+    }
+
     sealed partial class TrayApp : ApplicationContext
     {
         readonly string appDir = Path.GetDirectoryName(Application.ExecutablePath);
         readonly string dataDir;
         readonly string logFile;
-        readonly object logLock = new object();
+        readonly LauncherLog launcherLog;
         readonly NotifyIcon tray = new NotifyIcon();
         readonly Control ui = new Control();
         readonly EventWaitHandle openEvent;
         readonly EventWaitHandle quitEvent;
         IntPtr job = IntPtr.Zero;
-        StreamWriter log;
         Process launcher;
         Process edge;
         string url;
@@ -291,6 +345,13 @@ namespace PiPocket
                 ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".pi-pocket")
                 : Path.GetFullPath(data);
             logFile = Path.Combine(appDir, "launcher.log");
+#if DESKTOP_RECOVERY_SMOKE
+            if (DiagnosticFixture)
+            {
+                logFile = Path.Combine(Path.GetFullPath(Environment.GetEnvironmentVariable("PI_POCKET_DESKTOP_STATE")), "launcher.log");
+            }
+#endif
+            launcherLog = new LauncherLog(logFile);
             loginLaunch = login && !hidden;
             openWhenReady = !hidden && !login;
             // The handle that BeginInvoke needs, made on this thread.
@@ -353,47 +414,61 @@ namespace PiPocket
             }
         }
 
-        internal void Log(string line)
-        {
-            lock (logLock)
-            {
-                if (log != null)
-                {
-                    log.WriteLine(line);
-                }
-            }
-        }
+        // Host messages are fixed text or typed values such as an exit code, never exception messages.
+        internal void Log(string line) { launcherLog.Append(line); }
 
-        void OpenLog()
+        void ReadLauncher(StreamReader stream)
         {
-            if (log != null) { return; }
+            // Keep only a short prefix. Even an unterminated line must not grow the reader's memory.
+            var line = new StringBuilder(512);
+            var buffer = new char[2048];
             try
             {
-                if (File.Exists(logFile))
+                using (stream)
                 {
-                    File.Copy(logFile, Path.Combine(appDir, "launcher.old.log"), true);
+                    int count;
+                    while ((count = stream.Read(buffer, 0, buffer.Length)) > 0)
+                    {
+                        for (int i = 0; i < count; i++)
+                        {
+                            if (buffer[i] == '\n') { LauncherLine(line.ToString().Trim()); line.Clear(); }
+                            else if (line.Length < 512) { line.Append(buffer[i]); }
+                        }
+                    }
+                    if (line.Length > 0) { LauncherLine(line.ToString().Trim()); }
                 }
             }
-            catch (IOException)
+            catch (IOException) { }
+        }
+
+        void LauncherLine(string line)
+        {
+            // Classify known launcher messages; never write any part of the child output itself.
+            string status;
+            if (line.StartsWith("✓ Pi Pocket is ready at ", StringComparison.Ordinal)) { status = "ready"; }
+            else if (line == "↻ Restarting the server…") { status = "restarting"; }
+            else if (line == "✓ Server restarted. Running work continues.") { status = "restarted"; }
+            else if (line.StartsWith("The server stopped (", StringComparison.Ordinal)) { status = "retrying"; }
+            else if (line.StartsWith("Going back to the version before the update failed:", StringComparison.Ordinal)) { status = "rollback-failed"; }
+            else if (line.Contains("so Pi Pocket went back to ")) { status = "rollback"; }
+            else if (line == "Pi Pocket could not start (see above)." || line.StartsWith("Could not run the server:", StringComparison.Ordinal)) { status = "startup-failed"; }
+            else if (line.Contains("EADDRINUSE")) { status = "port-in-use"; }
+            else { return; }
+
+            Log("Server: " + status + ".");
+            if (status == "restarting" || status == "restarted" || status == "retrying" || status == "rollback" || status == "rollback-failed")
             {
-                // The new log matters more than the old one.
+                // Call is thread-safe. Do not queue callbacks on the UI thread to report child output.
+                ShellController current = controller;
+                if (current != null && !quitting) { current.Call("host.report", new { @event = "diagnostics.server", data = status }); }
             }
-
-            StreamWriter writer = new StreamWriter(logFile, false, new UTF8Encoding(false));
-            writer.AutoFlush = true;
-
-            lock (logLock)
-            {
-                log = writer;
-            }
-
-            Log("Pi Pocket desktop app " + Program.Version + ", " + DateTime.Now.ToString("u"));
         }
 
 /// Setup writes app\setup-finished.txt after it copied the package: without it, the copy stopped. An older package
 /// than this app is one Setup did not replace: an older launcher refuses --desktop.
-        string[] PackageProblem()
+        string[] PackageProblem(out string reason)
         {
+            reason = null;
             string folder = Path.Combine(appDir, @"app\node_modules\pi-pocket");
             string again = "Run Pi Pocket Setup " + Program.Version + " again. Your sessions and settings stay.";
             string version = null;
@@ -416,6 +491,7 @@ namespace PiPocket
             string marker = Path.Combine(appDir, @"app\setup-finished.txt");
             if (version == null || !File.Exists(marker))
             {
+                reason = "Pi Pocket is not fully installed.";
                 return new string[]
                 {
                     "Pi Pocket is not fully installed: Setup did not finish putting the pi-pocket package in " +
@@ -427,6 +503,7 @@ namespace PiPocket
             string minimum = DesktopUpdates.RuntimeFloor(marker);
             if (!string.Equals(minimum, "0.0.0-dev") && Program.CompareVersions(version, minimum) < 0)
             {
+                reason = "The installed pi-pocket package is older than this app.";
                 return new string[]
                 {
                     "The pi-pocket package of Pi Pocket is version " + version + ", older than this app (" +
@@ -467,20 +544,6 @@ namespace PiPocket
             launcher = new Process();
             launcher.StartInfo = start;
             launcher.EnableRaisingEvents = true;
-            launcher.OutputDataReceived += delegate (object sender, DataReceivedEventArgs e)
-            {
-                if (e.Data != null)
-                {
-                    Log(e.Data);
-                }
-            };
-            launcher.ErrorDataReceived += delegate (object sender, DataReceivedEventArgs e)
-            {
-                if (e.Data != null)
-                {
-                    Log(e.Data);
-                }
-            };
             launcher.Exited += delegate (object sender, EventArgs args)
             {
                 Process ended = (Process)sender;
@@ -489,8 +552,9 @@ namespace PiPocket
             launcher.Start();
             // At once, before the launcher starts the server: the server and every command that it runs join the job.
             AddToJob(launcher);
-            launcher.BeginOutputReadLine();
-            launcher.BeginErrorReadLine();
+            StreamReader standardOutput = launcher.StandardOutput, standardError = launcher.StandardError;
+            new Thread(() => ReadLauncher(standardOutput)) { IsBackground = true }.Start();
+            new Thread(() => ReadLauncher(standardError)) { IsBackground = true }.Start();
         }
 
 /// Ends every process in it when this app ends, also when it crashes. This app is not in it: the default browser stays.
@@ -517,7 +581,7 @@ namespace PiPocket
 
             if (!Native.AssignProcessToJobObject(job, process.Handle))
             {
-                Log("Could not add process " + process.Id + " to the job: " + new Win32Exception().Message);
+                Log("Could not add process " + process.Id + " to the job (error " + Marshal.GetLastWin32Error() + ").");
             }
         }
 
@@ -542,6 +606,7 @@ namespace PiPocket
 
         void Stop()
         {
+            StopUiHeartbeat();
             if (windowHotkey != null) { windowHotkey.Dispose(); windowHotkey = null; }
             StopDictation();
             ShellController ownedController = controller;
@@ -560,6 +625,7 @@ namespace PiPocket
                 }
 
                 if (ownedController != null) { ownedController.WaitForExit(); }
+                launcherLog.Finish();
                 OnUi(Exit);
             });
             stop.IsBackground = true;
@@ -576,16 +642,6 @@ namespace PiPocket
             if (dottedIcon != null) { dottedIcon.Dispose(); }
             if (themedTrayIcon != null) { themedTrayIcon.Dispose(); }
             baseIcon.Dispose();
-
-            lock (logLock)
-            {
-                if (log != null)
-                {
-                    log.Dispose();
-                    log = null;
-                }
-            }
-
             ExitThread();
         }
 
@@ -596,6 +652,7 @@ namespace PiPocket
                 return;
             }
 
+            Report("diagnostics.action", "window.open");
             if (!ready)
             {
                 openWhenReady = true;
@@ -867,7 +924,7 @@ namespace PiPocket
                 }
                 catch (Exception error)
                 {
-                    Log("Could not start Edge: " + error.Message);
+                    Log("Could not start Edge (error " + error.HResult + ").");
                 }
             }
 

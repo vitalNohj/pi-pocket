@@ -62,8 +62,8 @@ namespace PiPocket
 
         internal void ReportWebViewFailure(ShellWebProfile profile, string stage, Exception error)
         {
-            WriteWebViewLog(string.Format("WebView2 {0} {1} failed: 0x{2:X8}; user data folder: {3}",
-                profile, stage, error.HResult, webDataFolder));
+            WriteWebViewLog(string.Format("WebView2 {0} {1} failed: 0x{2:X8}", profile, stage, error.HResult));
+            if (profile == ShellWebProfile.Settings) { RecordView("failed", "settings"); }
         }
 
         internal void WriteWebViewLog(string message)

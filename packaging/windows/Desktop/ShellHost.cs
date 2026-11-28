@@ -58,11 +58,13 @@ namespace PiPocket
             controller = new ShellController(start, packet => OnUi(delegate { ControllerPacket(packet); }),
                 () => OnUi(delegate
                 {
+                    StopUiHeartbeat();
                     StopDictation();
                     LocalNotice("Desktop Settings could not connect to the controller. Try reinstalling Pi Pocket.");
                 }));
             StartDictationKey();
             Task<object> subscribed = controller.Call("subscribe");
+            StartUiHeartbeat();
             if (openWhenReady && fresh) { OpenSettings("home"); }
             try { ApplySnapshot(await subscribed); }
             catch (InvalidOperationException) { }
@@ -188,11 +190,11 @@ namespace PiPocket
                 case "dictation.copy": return await DictationOperation("copy", data);
                 case "dictation.event": return await DictationOperation("event", data);
                 case "settings.open": OpenSettings(ShellWire.Text(data, "section")); break;
-                case "settings.back": BackToPage(); break;
+                case "settings.back": Report("diagnostics.action", action); BackToPage(); break;
                 case "window.open": OpenWindow(); break;
-                case "window.reload": ReloadActivePage(); break;
-                case "window.newSession": Bridge.NewSession(); break;
-                case "window.newWindow": await NewSessionWindow(); break;
+                case "window.reload": Report("diagnostics.action", action); ReloadActivePage(); break;
+                case "window.newSession": Report("diagnostics.action", action); Bridge.NewSession(); break;
+                case "window.newWindow": Report("diagnostics.action", action); await NewSessionWindow(); break;
                 case "window.back": if (front != null && front.Browser != null && front.Browser.CanGoBack) { front.Browser.GoBack(); } break;
                 case "window.forward": if (front != null && front.Browser != null && front.Browser.CanGoForward) { front.Browser.GoForward(); } break;
                 case "window.pinned": Bridge.OpenPin("/s/" + ShellWire.Text(data, "id"), ShellWire.Text(data, "feed")); break;
@@ -200,7 +202,7 @@ namespace PiPocket
                 case "window.zoomOut": if (front != null) { front.Zoom(-0.1); } break;
                 case "window.actualSize": if (front != null) { front.Zoom(0); } break;
                 case "window.devTools": if (NativeDeveloperTools && front != null && front.Browser != null) { front.Browser.OpenDevToolsWindow(); } break;
-                case "window.fullScreen": if (front != null) { front.ToggleFullScreen(); } break;
+                case "window.fullScreen": Report("diagnostics.action", action); if (front != null) { front.ToggleFullScreen(); } break;
                 case "window.minimize": if (front != null) { front.WindowState = FormWindowState.Minimized; } break;
                 case "window.close": if (Form.ActiveForm != null) { Form.ActiveForm.Close(); } break;
                 case "window.shortcut": SetWindowHotkey(ShellWire.Flag(data, "enabled"), ShellWire.Text(data, "shortcut")); break;
@@ -215,12 +217,12 @@ namespace PiPocket
                 case "help.documentation": OpenInDefaultBrowser("https://github.com/vitalNohj/pi-pocket/blob/desktop-native/docs/desktop-app.md"); break;
                 case "help.releases": OpenInDefaultBrowser("https://github.com/vitalNohj/pi-pocket/releases"); break;
                 case "preferences.open": await OpenText(Path.Combine(stateFolder, "desktop.json")); break;
-                case "logs.open": await OpenText(Path.Combine(stateFolder, "diagnostics.log")); break;
-                case "local.log": await OpenText(logFile); break;
+                case "logs.open": Report("diagnostics.action", action); await OpenText(Path.Combine(stateFolder, "diagnostics.log")); break;
+                case "local.log": Report("diagnostics.action", action); await OpenText(logFile); break;
                 case "local.inspect": return await Task.Run(() => InspectLocal());
-                case "local.open": return await Task.Run(() => OpenLocal());
-                case "local.stop": return await Task.Run(() => StopLocal());
-                case "local.restart": await RestartLocal(); break;
+                case "local.open": Report("diagnostics.action", action); return await Task.Run(() => OpenLocal());
+                case "local.stop": Report("diagnostics.action", action); return await Task.Run(() => StopLocal());
+                case "local.restart": Report("diagnostics.action", action); await RestartLocal(); break;
                 case "updates.openDownload": return DesktopUpdates.OpenDownload(ShellWire.Text(data, "url"));
                 case "updates.pickInstaller": return DesktopUpdates.PickInstaller(settings);
                 default: throw new InvalidOperationException("This action is not available yet.");
@@ -228,18 +230,22 @@ namespace PiPocket
             return null;
         }
 
-        static Task OpenText(string file)
+        Task OpenText(string file)
         {
             return Task.Run(delegate
             {
                 if (!File.Exists(file)) { throw new InvalidOperationException("There is no file to show yet."); }
-                Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "notepad.exe"), Quote(file)) { UseShellExecute = false });
+                using (Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "notepad.exe"), Quote(file)) { UseShellExecute = false })) { }
+#if DESKTOP_RECOVERY_SMOKE
+                if (DiagnosticFixture) { File.WriteAllText(Path.Combine(stateFolder, "opened-file"), file); }
+#endif
             });
         }
 
         internal async void OpenSettings(string section)
         {
             if (quitting || controller == null) { return; }
+            Report("diagnostics.action", "settings.open");
             if (settings != null)
             {
                 settings.SelectSection(section);

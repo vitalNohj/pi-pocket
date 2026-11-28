@@ -5,6 +5,7 @@
 // /api/pocket/info, /api/sign-in-link, and /api/restart.
 import Cocoa
 import CoreFoundation
+import Darwin
 import WebKit
 
 let appVersion = "0.0.0-dev"  // build.sh puts the package's version here.
@@ -20,7 +21,16 @@ let dataFolder: URL = {
 
     return home.appendingPathComponent(".pi-pocket")
 }()
-let logFolder = home.appendingPathComponent("Library/Logs/Pi Pocket")
+let logFolder: URL = {
+    #if DESKTOP_STATUS_SMOKE
+    let environment = ProcessInfo.processInfo.environment
+    if environment["PI_POCKET_DIAGNOSTICS_SMOKE"] == "1",
+        let state = environment["PI_POCKET_DESKTOP_STATE"], state.hasPrefix("/") {
+        return URL(fileURLWithPath: state, isDirectory: true)
+    }
+    #endif
+    return home.appendingPathComponent("Library/Logs/Pi Pocket")
+}()
 let logFile = logFolder.appendingPathComponent("launcher.log")
 
 /// Same order as compareVersions in place-app.mjs.
@@ -78,7 +88,7 @@ func compareVersions(_ a: String, _ b: String) -> Int {
 }
 
 /// An older package than this app is one the install did not replace: an older launcher refuses --desktop.
-func packageProblem() -> (title: String, advice: String)? {
+func packageProblem() -> (title: String, advice: String, log: String)? {
     let folder = appFolder.appendingPathComponent("app/lib/node_modules/pi-pocket")
     let again = "Install Pi Pocket \(appVersion) again: open its .pkg file. Your sessions and settings stay."
 
@@ -87,7 +97,8 @@ func packageProblem() -> (title: String, advice: String)? {
         let manifest = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
         let version = manifest["version"] as? String
     else {
-        return ("Pi Pocket is not fully installed: \(folder.path) holds no pi-pocket package.", again)
+        return ("Pi Pocket is not fully installed: \(folder.path) holds no pi-pocket package.", again,
+            "Pi Pocket is not fully installed.")
     }
 
     // A desktop-only update leaves the full install's runtime version floor in place.
@@ -97,7 +108,8 @@ func packageProblem() -> (title: String, advice: String)? {
     if minimum != "0.0.0-dev" && compareVersions(version, minimum) < 0 {
         return (
             "The pi-pocket package of Pi Pocket is version \(version), older than this app (\(minimum)).",
-            "The install did not finish putting the package in place, so Pi Pocket cannot start. \(again)"
+            "The install did not finish putting the package in place, so Pi Pocket cannot start. \(again)",
+            "The installed pi-pocket package is older than this app."
         )
     }
 
@@ -165,24 +177,77 @@ func request(_ method: String, _ url: URL, token: String?) throws -> Data {
     return data
 }
 
-/// Opened to append: this app and its launcher write to the log at once.
-func appendHandle() throws -> FileHandle {
-    try FileManager.default.createDirectory(at: logFolder, withIntermediateDirectories: true)
-    let descriptor = open(logFile.path, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0o600)
+private let logQueue = DispatchQueue(label: "Pi Pocket launcher log", qos: .utility)
+private let logSlots = DispatchSemaphore(value: 128)
+private let logLimit = 2 * 1024 * 1024
 
-    if descriptor < 0 {
-        throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+// One writer, off the main thread. Only fixed messages and typed values reach this sink.
+func log(_ line: String) {
+    guard line.utf8.count <= 2048, logSlots.wait(timeout: .now()) == .success else { return }
+    logQueue.async {
+        defer { logSlots.signal() }
+        let files = FileManager.default
+        let bytes = Data("\(line)\n".utf8)
+        do {
+            try files.createDirectory(at: logFolder, withIntermediateDirectories: true)
+            let size = (try? files.attributesOfItem(atPath: logFile.path)[.size] as? Int) ?? 0
+            if size > logLimit {
+                try files.removeItem(at: logFile)
+            } else if size + bytes.count > logLimit {
+                let old = logFolder.appendingPathComponent("launcher.old.log")
+                guard rename(logFile.path, old.path) == 0 else { return }
+            }
+            let descriptor = open(logFile.path, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0o600)
+            guard descriptor >= 0 else { return }
+            let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+            try handle.write(contentsOf: bytes)
+        } catch { /* A log failure must not affect the app. */ }
     }
-
-    return FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
 }
 
-func log(_ line: String) {
-    guard let handle = try? appendHandle() else {
-        return
-    }
+private func launcherStatus(_ line: String) -> String? {
+    // Classify known launcher messages without retaining their paths, arguments or errors.
+    if line.hasPrefix("✓ Pi Pocket is ready at ") { return "ready" }
+    if line == "↻ Restarting the server…" { return "restarting" }
+    if line == "✓ Server restarted. Running work continues." { return "restarted" }
+    if line.hasPrefix("The server stopped (") { return "retrying" }
+    if line.hasPrefix("Going back to the version before the update failed:") { return "rollback-failed" }
+    if line.contains("so Pi Pocket went back to ") { return "rollback" }
+    if line == "Pi Pocket could not start (see above)." || line.hasPrefix("Could not run the server:") { return "startup-failed" }
+    if line.contains("EADDRINUSE") { return "port-in-use" }
+    return nil
+}
 
-    handle.write(Data("\(line)\n".utf8))
+private func readLauncher(_ stream: FileHandle, report: @escaping (String) -> Void) {
+    DispatchQueue.global(qos: .utility).async {
+        defer { try? stream.close() }
+        var line = [UInt8]()
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        var lastReport: TimeInterval = -.infinity
+        func consume() {
+            let text = String(decoding: line, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            line.removeAll(keepingCapacity: true)
+            guard let status = launcherStatus(text) else { return }
+            log("Server: \(status).")
+            // Bound the hand-off to the window thread, even if a child floods the pipe.
+            let now = ProcessInfo.processInfo.systemUptime
+            if ["restarting", "restarted", "retrying", "rollback", "rollback-failed"].contains(status),
+                now - lastReport >= 0.25 {
+                lastReport = now
+                report(status)
+            }
+        }
+        while true {
+            let count = buffer.withUnsafeMutableBytes { Darwin.read(stream.fileDescriptor, $0.baseAddress, $0.count) }
+            if count < 0 && errno == EINTR { continue }
+            if count <= 0 { break }
+            for byte in buffer.prefix(count) {
+                if byte == 10 { consume() }
+                else if line.count < 512 { line.append(byte) }
+            }
+        }
+        if !line.isEmpty { consume() }
+    }
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate,
@@ -196,6 +261,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     var launcher: Process?
     var lifeline: Pipe?
     var controller: ShellController?
+    var uiHeartbeat: Timer?
+    var heartbeatPauses = Set<String>()
+    var heartbeatObservers: [(NotificationCenter, NSObjectProtocol)] = []
     lazy var dictation = DictationHost(self)
     var snapshot: [String: Any] = [:]
     var settings: ShellSettings?
@@ -246,8 +314,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         }
 
         if let other = others.first {
-            log("Pi Pocket.app runs already (process \(other.processIdentifier)): this one exits.")
-
             if initialNewSession || openWhenReady {
                 center.postNotificationName(initialNewSession ? newSessionNotice : openNotice, object: nil, userInfo: nil, deliverImmediately: true)
                 other.activate(options: [])
@@ -329,13 +395,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             ])
         }
 
-        try FileManager.default.createDirectory(at: logFolder, withIntermediateDirectories: true)
-        let old = logFolder.appendingPathComponent("launcher.old.log")
-
-        try? FileManager.default.removeItem(at: old)
-        try? FileManager.default.moveItem(at: logFile, to: old)
-        log("Pi Pocket desktop app \(appVersion), \(Date())")
-        let output = try appendHandle()
+        let output = Pipe()
 
         // The user's login shell, as Terminal starts it, for the PATH of ~/.zprofile. Only shells that take sh's -c.
         var shell = "/bin/zsh"
@@ -380,7 +440,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             throw error
         }
 
-        try? output.close()
+        try? output.fileHandleForWriting.close()
+        readLauncher(output.fileHandleForReading) { [weak self] status in
+            DispatchQueue.main.async { self?.report("diagnostics.server", status) }
+        }
     }
 
     func launcherEnded(_ process: Process) {
@@ -396,6 +459,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         guard confirmRunnerQuit() else { return .terminateCancel }
         if quitting { return .terminateLater }
         quitting = true
+        stopUiHeartbeat()
         windowHotkey?.clear()
         windowDownloads.close()
         dictation.close()
@@ -412,6 +476,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
                 self.launcher?.terminate()
             }
             ownedController?.waitForExit()
+            let flushed = DispatchSemaphore(value: 0)
+            logQueue.async { flushed.signal() }
+            _ = flushed.wait(timeout: .now() + 1)
             // AppKit waits in modal panel mode after .terminateLater. Use that mode for the reply.
             CFRunLoopPerformBlock(loop, mode) { sender.reply(toApplicationShouldTerminate: true) }
             CFRunLoopWakeUp(loop)
@@ -433,6 +500,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     }
 
     @objc func reload() {
+        report("diagnostics.action", "window.reload")
         if let view = recoveryTarget { reloadPage(view) }
         else { openWindow() }
     }
@@ -457,6 +525,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     }
 
     func openWindow() {
+        report("diagnostics.action", "window.open")
         openWhenReady = true
         guard let page = page else { openSettings("home"); return }
         NSApp.setActivationPolicy(.regular)
@@ -636,6 +705,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             recovery.loaded = true
             recovery.answered = ProcessInfo.processInfo.systemUptime
         } else {
+            recordView("failed", view)
             pageNotice("Could not load this server. Check the address or try again.", in: view)
         }
     }
@@ -706,7 +776,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         recovery.committedOrigin = nil
         recovery.readySince = nil
         recovery.loaded = false
-        if !recovery.exited { log("Page recovery (\(webView === self.webView ? "main" : "extra")): renderer exited.") }
+        if !recovery.exited {
+            recordView("exit", webView)
+            log("Page recovery (\(webView === self.webView ? "main" : "extra")): renderer exited.")
+        }
         recovery.exited = true
         if recovery.status != "failed" {
             presentPage(webView, recovery, "hung", "The page is not responding. Reload it or open Desktop Settings.")

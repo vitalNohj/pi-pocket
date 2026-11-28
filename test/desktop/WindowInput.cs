@@ -120,6 +120,11 @@ static class WindowInput
                     ClickElement(WaitForNamed(() => Named(AutomationElement.FromHandle(window), "Tray menu style"), "Tray menu style"));
                     SendKeys.SendWait("{HOME}{ENTER}"); // Windows (the first option).
                     break;
+                case "menu":
+                    ClickElement(WaitForNamed(() => Named(AutomationElement.FromHandle(window), args[3]) ??
+                        Named(AutomationElement.FromHandle(window), "&" + args[3]), args[3]));
+                    ClickElement(WaitForUI(pid, args[4], true));
+                    break;
                 case "dictation-menu": DictationMenu(pid, window, args[3]); break;
                 case "click": Click(window, int.Parse(args[3], CultureInfo.InvariantCulture), int.Parse(args[4], CultureInfo.InvariantCulture)); break;
                 case "type": SendKeys.SendWait(args[3]); break;

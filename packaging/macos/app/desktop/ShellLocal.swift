@@ -133,7 +133,7 @@ extension AppDelegate {
             return localSnapshot("running", server: server)
         }
         if let problem = packageProblem() {
-            return localProblem("\(problem.title) \(problem.advice)")
+            return localProblem("\(problem.title) \(problem.advice)", reason: problem.log)
         }
         do {
             if launcher?.isRunning != true { try startLauncher() }
@@ -153,8 +153,8 @@ extension AppDelegate {
         return localProblem("Pi Pocket did not get ready. Check the server log. If the port is in use, choose Another server instead.")
     }
 
-    func localProblem(_ message: String) -> [String: Any] {
-        log("Error: \(message)")
+    func localProblem(_ message: String, reason: String? = nil) -> [String: Any] {
+        log("Error: \(reason ?? message)")
         return localSnapshot("error", message: message)
     }
 

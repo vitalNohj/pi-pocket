@@ -13,7 +13,7 @@ The console launcher stays, as **Pi Pocket (console)**: it has the access menu (
 | The window            | A WinForms window with Microsoft WebView2                                                                       | An AppKit window with `WKWebView`                                                            |
 | Its icon              | The notification area. Closing the window keeps it there; a click reopens the window                            | **π** in the menu bar. Closing the window keeps it there; the Dock icon goes with the window |
 | At sign-in (optional) | The Startup shortcut runs `Pi Pocket.exe --hidden`: the icon only                                               | A LaunchAgent runs `open -g -a Pi Pocket.app --args --hidden`: the menu bar item only        |
-| The log               | `%LOCALAPPDATA%\Pi Pocket\launcher.log`, and `launcher.old.log` from the run before                             | `~/Library/Logs/Pi Pocket/launcher.log`, and `launcher.old.log`                              |
+| The launcher log      | `launcher.log` in the per-user app install folder                                                               | `~/Library/Logs/Pi Pocket/launcher.log`                                                      |
 
 1. **One app per user.** A second start (the Start menu again, Spotlight, the Dock) asks the first one to show its window, then exits. Windows uses a named mutex and event in the session's `Local\` namespace; macOS a distributed notification. `--quit` asks the running one to quit, as its **Quit** does; the installers use it.
 2. **A server that runs already is used.** Each launcher writes `launcher-running.json` in the data folder when its server is ready, and removes it when it quits ([`src/launcher/desktop.ts`](../src/launcher/desktop.ts)): its process, the server's local address, and whether a desktop app started it. The app uses that server when the process is there and `GET /api/pocket/info` answers. **Quit** then leaves it running: another launcher, such as Pi Pocket (console), started it.
@@ -73,6 +73,12 @@ the runner is idle. Closing a window to the tray does not stop it.
 
 The runner comes with the full offline installer. The desktop app does not download or update the
 runner. For more on linking and access, see [Runners](runners.md).
+
+## Troubleshooting logs
+
+Use **Help → Open Diagnostics Log** or the footer in **Desktop Settings**. The log records connection failures, view recovery, local startup failures, and UI stalls longer than 3 seconds. A stall record names the last recorded desktop action, not the data that action used. The controller observes the heartbeat separately from the window and does not restart anything when the heartbeat stops. Lock and sleep time do not count as a stall.
+
+Use **Desktop Settings → Home → This computer → Show server log** for launcher status. These logs use fixed messages rather than copying server output, paths, credentials, commands, or dictation. Diagnostics keeps up to 1 MiB per file (`diagnostics.log` and `diagnostics.old.log`); the launcher log keeps up to 2 MiB per file (`launcher.log` and `launcher.old.log`). They rotate during use, before a write crosses the limit.
 
 ## How it is tested
 

@@ -117,6 +117,7 @@ namespace PiPocket
                     ResetWindowPage();
                     if (args.WebErrorStatus != CoreWebView2WebErrorStatus.OperationCanceled)
                     {
+                        host.RecordView("failed", Role);
                         PresentRecovery(RecoveryState, "Could not load this server. Check the address or try again.");
                     }
                 }
@@ -132,7 +133,11 @@ namespace PiPocket
                 epoch++;
                 readyAt = -1;
                 documentReady = false;
-                if (!processExited) { host.WriteWebViewLog("Page recovery (" + Role + "): renderer exited."); }
+                if (!processExited)
+                {
+                    host.RecordView("exit", Role);
+                    host.WriteWebViewLog("Page recovery (" + Role + "): renderer exited.");
+                }
                 processExited = true;
                 browserExited |= args.ProcessFailedKind == CoreWebView2ProcessFailedKind.BrowserProcessExited;
                 // Recover outside the callback, after the engine reports the exit to its other views.
@@ -241,7 +246,11 @@ namespace PiPocket
             RecoveryState = state;
             retryPage.Available = state == "hung" || state == "failed";
             if (remoteNotice.Text != (notice ?? "")) { ShowPageNotice(notice); }
-            if (changed) { host.ReportPage(this); }
+            if (changed)
+            {
+                if (state == "hung" || state == "failed") { host.RecordView(state, Role); }
+                host.ReportPage(this);
+            }
         }
 
         internal void ConnectionLost()
@@ -262,6 +271,7 @@ namespace PiPocket
         internal void InitializationFailed()
         {
             if (!IsCurrent) { return; }
+            host.RecordView("failed", Role);
             processExited = true;
             PresentRecovery("recovering", "Could not open the embedded page. Trying again…");
         }
@@ -302,11 +312,13 @@ namespace PiPocket
                 if (attempt == 0)
                 {
                     attempt++;
+                    host.RecordView("reload", Role);
                     host.WriteWebViewLog("Page recovery (" + Role + "): reloading.");
                     RetryNavigation();
                 }
                 else if (attempt == 1)
                 {
+                    host.RecordView("recreate", Role);
                     host.WriteWebViewLog("Page recovery (" + Role + "): recreating.");
                     host.RecreatePage(this, entryAddress, recoveryAddress, boundsFile, 2);
                 }
