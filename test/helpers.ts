@@ -1,6 +1,6 @@
 // What the server tests share: an isolated Pi install and data folder, a scripted model, and small helpers. Import
 // this before anything from src/: it points Pi's config at a temporary folder first.
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -18,9 +18,62 @@ import type { Client } from "../src/server/room.ts";
 
 export const context = BACKGROUND_CONTEXT;
 
+function processIsGone(pid: number): boolean {
+    try {
+        process.kill(pid, 0);
+    } catch (error) {
+        return (error as NodeJS.ErrnoException).code === "ESRCH";
+    }
+
+    return false;
+}
+
+/** Recover folders whose test process was killed before it could clean up. */
+function sweepTestFolders(base: string): void {
+    try {
+        const uid = process.getuid?.();
+
+        if (uid === undefined) {
+            return;
+        }
+
+        for (const name of readdirSync(base)) {
+            const match = /^pi-pocket-test-(?:home-)?([1-9]\d*)-[A-Za-z0-9]{6}$/.exec(name);
+
+            if (match === null) {
+                continue;
+            }
+
+            const pid = Number(match[1]);
+            const folder = join(base, name);
+
+            try {
+                const info = lstatSync(folder);
+
+                if (
+                    info.isDirectory() &&
+                    info.uid === uid &&
+                    pid <= 0x7fff_ffff &&
+                    processIsGone(pid)
+                ) {
+                    rmSync(folder, { recursive: true, force: true });
+                }
+            } catch {
+                // Another test process may have removed the folder already.
+            }
+        }
+    } catch {
+        // A failed sweep must not stop a test from starting.
+    }
+}
+
+const temporary = tmpdir();
+
+sweepTestFolders(temporary);
+
 // Its real path: on macOS the temporary folder is under `/var`, a link to `/private/var`, and the app gives the real path
 // of the folders it works in.
-export const root = realpathSync(mkdtempSync(join(tmpdir(), "pi-pocket-test-")));
+export const root = realpathSync(mkdtempSync(join(temporary, `pi-pocket-test-${process.pid}-`)));
 /**
  * A loopback address of its own for a test's server, apart from other tests' `127.0.0.1`. macOS answers only on
  * `127.0.0.1`: a listen on `127.0.0.2` fails there.
@@ -39,7 +92,9 @@ mkdirSync(work);
  * The home folder the app finds `~/.agents/skills` in, for the same isolation. Beside `root`, not in it, so the folder
  * `addPerson` gives people (`root`) does not hold it.
  */
-export const home = mkdtempSync(join(tmpdir(), "pi-pocket-test-home-"));
+export const home = mkdtempSync(join(temporary, `pi-pocket-test-home-${process.pid}-`));
+
+process.once("exit", cleanUp);
 
 const { PocketApp } = await import("../src/server/app.ts");
 const { SessionsDoc } = await import("../src/server/docs.ts");
@@ -398,7 +453,7 @@ export function fakeTab(id: ConversationId | undefined, user: User, protocol = 2
     return { client, events, last, field };
 }
 
-/** Remove the temporary folder: call from `after`, once the app is closed. */
+/** Remove both temporary folders: call from `after`, once the app is closed. Also runs at exit. */
 export function cleanUp(): void {
     // A browser's helper processes can still write to its profile here for a moment after it closes: retry, and a
     // folder that stays only warns, so a slow exit does not fail the file.
