@@ -154,17 +154,7 @@ async function launch() {
 const quit = () => exec(exe, ["--quit"], { ...options, env });
 const closeSettings = () => input("close", settings);
 
-async function openSettings() {
-    if (windows) {
-        await input("settings", serverWindow);
-
-        return;
-    }
-
-    await page("Menu");
-    await page("Desktop Settings…");
-    await page("Close");
-}
+const openSettings = () => input("settings", serverWindow);
 
 async function openAccess() {
     await page("Menu");
@@ -457,7 +447,6 @@ try {
     await fill("Name", name, serverWindow);
     await page("Get a link code");
     await until("the code requested by the web UI", () => code);
-    await page("Done");
     await page("Close");
     await openSettings();
     await press("Runner");
