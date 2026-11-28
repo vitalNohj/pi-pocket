@@ -4,8 +4,9 @@ import { execFile, spawn } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 const windows = process.platform === "win32";
@@ -165,6 +166,46 @@ async function gui(command, title, ...args) {
 
 const photo = (name) => join(evidence, `${name}.png`);
 const shot = (title, name) => gui("shot", title, photo(name));
+const ocr = fileURLToPath(new URL("./windows-menu-ocr.ps1", import.meta.url));
+
+async function context(target, command, name, clipboard) {
+    const proof = photo(name);
+    const clip = clipboard ? [clipboard] : [];
+
+    if (!windows) {
+        await gui("context", page, target, command.replace(/…$/, ""), proof, ...clip);
+
+        return;
+    }
+
+    const menu = await gui("context", page, target, proof, ...clip);
+    const [left, top, anchorX, anchorY] = menu.stdout.trim().split(/\s+/).map(Number);
+
+    try {
+        const { stdout } = await exec(
+            "powershell.exe",
+            [
+                "-NoProfile",
+                "-NonInteractive",
+                "-File",
+                ocr,
+                proof,
+                command,
+                String(anchorX),
+                String(anchorY),
+            ],
+            options,
+        );
+        const [x, y] = stdout.trim().split(/\s+/).map(Number);
+
+        assert([left, top, x, y].every(Number.isInteger), "Expected a native menu row");
+        await exec(driver, ["screen-click", String(left + x), String(top + y)], options);
+    } catch (error) {
+        await exec(driver, ["escape"], options).catch(() => {});
+        throw error;
+    }
+}
+
 const loadCache = () =>
     readFile(cache, "utf8")
         .then(JSON.parse)
@@ -215,14 +256,19 @@ try {
     await gui("press", page, "Dark");
     await expectPalette("Dark");
     await shot(page, "theme-dark");
-    await gui("context", page, "Theme fixture composer", "Paste", photo("composer-context"), paste);
+    await context("Theme fixture composer", "Paste", "composer-context", paste);
     await wait("paste from the native composer menu", () => pasted);
-    await gui(
-        "context",
-        page,
+
+    if (windows) {
+        await context("Theme fixture composer", "Desktop Settings…", "composer-settings-context");
+        await gui("expect-text", settings, "Connected · Another server");
+        await gui("press", settings, "← Back to Pi Pocket");
+    }
+
+    await context(
         windows ? "Ordinary page text" : "Theme fixture drag area",
-        windows ? "Desktop Settings…" : "Desktop Settings",
-        photo("page-context"),
+        "Desktop Settings…",
+        "page-context",
     );
     await gui("expect-text", settings, "Connected · Another server");
     await expectDarkSettings("settings-from-context");
@@ -262,6 +308,18 @@ try {
     console.log(
         "Installed light, dark and high contrast themes; native page and composer menus; offline Settings, tray, and reconnection passed.",
     );
+} catch (error) {
+    if (windows) {
+        const log = await readFile(join(dirname(exe), "launcher.log"), "utf8").catch(() => "");
+
+        for (const line of log.split(/\r?\n/)) {
+            if (line.startsWith("Could not extend the WebView2 context menu:")) {
+                console.error(line);
+            }
+        }
+    }
+
+    throw error;
 } finally {
     await stop().catch((error) => console.error(error.message));
     await new Promise((done) => server.close(done));
