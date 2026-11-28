@@ -1,17 +1,9 @@
+using System;
 using System.Runtime.InteropServices;
 using Microsoft.Web.WebView2.Core;
 
 namespace PiPocket
 {
-    sealed partial class TrayApp
-    {
-        internal void StartContextMenuTrace()
-        {
-            // Remote-only runs do not normally open the local launcher's log.
-            if (System.Environment.GetEnvironmentVariable("PI_POCKET_TEST_CONTEXT_MENU") == "1") { OpenLog(); }
-        }
-    }
-
     sealed partial class PocketWindow
     {
         bool CanAddPageContextItems()
@@ -21,31 +13,20 @@ namespace PiPocket
 
         void AddPageContextMenu(CoreWebView2Environment environment)
         {
-            host.StartContextMenuTrace();
             Browser.ContextMenuRequested += delegate(object sender, CoreWebView2ContextMenuRequestedEventArgs args)
             {
+                if (!CanAddPageContextItems()) { return; }
                 try
                 {
                     var target = args.ContextMenuTarget;
-                    var items = args.MenuItems;
-                    bool canAdd = CanAddPageContextItems();
-                    bool activeGeneration = generation == host.PageGeneration;
-                    bool usableView = Browser != null && !IsDisposed && !Disposing;
-                    string current = usableView ? Browser.Source : null;
-                    bool sameOrigin = usableView && IsServerAddress(current, origin);
-                    bool mainFrame = target.IsRequestedForMainFrame;
-                    bool currentPage = string.Equals(target.PageUri, current, System.StringComparison.Ordinal);
-                    bool currentFrame = string.Equals(target.FrameUri, current, System.StringComparison.Ordinal);
-                    host.Log("WebView2 context menu: canAdd=" + canAdd + " bridgeEnabled=" + bridgeEnabled +
-                        " committed=" + committed + " activeGeneration=" + activeGeneration + " usableView=" + usableView +
-                        " sameOrigin=" + sameOrigin + " mainFrame=" + mainFrame + " currentPage=" + currentPage +
-                        " currentFrame=" + currentFrame + " kind=" + target.Kind + " editable=" + target.IsEditable +
-                        " count=" + items.Count);
+                    string current = Browser.Source;
+                    if (!string.Equals(target.PageUri, current, StringComparison.Ordinal)) { return; }
                     // Some runtimes report that a top-level right-click was in a subframe.
                     // For that case, require the target frame's exact URL, not just the server origin.
-                    if (!canAdd || !currentPage || (!mainFrame && !currentFrame)) { return; }
+                    if (!target.IsRequestedForMainFrame && !string.Equals(target.FrameUri, current, StringComparison.Ordinal)) { return; }
 
                     // Keep the engine's editing and spelling commands in their original order.
+                    var items = args.MenuItems;
                     var settingsItem = ContextSettings(environment, "Desktop Settings…", null);
                     var windowOptions = environment.CreateContextMenuItem("Window options", null, CoreWebView2ContextMenuItemKind.Submenu);
                     windowOptions.Children.Insert(0, ContextSettings(environment, "Window Settings…", "window"));
@@ -65,7 +46,6 @@ namespace PiPocket
                     host.Log("Could not extend the WebView2 context menu: 0x" + error.ErrorCode.ToString("X8"));
                 }
             };
-            host.Log("WebView2 context menu: listener registered; runtime=" + environment.BrowserVersionString);
         }
 
         CoreWebView2ContextMenuItem ContextSettings(CoreWebView2Environment environment, string label, string section)

@@ -166,9 +166,7 @@ jobs:
               if: always()
               with:
                   name: windows-theme-and-menu-evidence
-                  path: |
-                      ${{ runner.temp }}/theme-menu-evidence/*.png
-                      ${{ runner.temp }}/theme-menu-evidence/context-menu.log
+                  path: ${{ runner.temp }}/theme-menu-evidence/*.png
                   if-no-files-found: ignore
                   retention-days: 14
 

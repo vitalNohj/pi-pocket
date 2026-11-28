@@ -1,10 +1,10 @@
 // Run the installed native app with a disposable, verified loopback page and profile.
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
-import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -15,10 +15,6 @@ const state = await mkdtemp(join(tmpdir(), "pocket-theme-menus-"));
 const preferences = join(state, "desktop.json");
 const cache = join(state, "window-themes.json");
 const env = { ...process.env, PI_POCKET_DESKTOP_STATE: state, PI_POCKET_DIR: join(state, "data") };
-
-if (windows) {
-    env.PI_POCKET_TEST_CONTEXT_MENU = "1";
-}
 const exec = promisify(execFile);
 const options = { env, timeout: 30_000, windowsHide: true };
 const settings = "Desktop Settings — Pi Pocket";
@@ -70,7 +66,7 @@ const server = createServer((request, response) => {
             <title>Pi Pocket theme fixture</title>
             <style>
                 body {margin:0; background:var(--desk);color:var(--text);font:18px system-ui}
-                header {height:60px; display:grid; place-items:center; background:var(--panel)}
+                header {height:60px; display:grid; place-items:center; background:var(--panel); -webkit-user-select:none; user-select:none}
                 main {padding:20px 40px}
                 button {font:inherit; padding:8px 12px}
                 textarea {display:block; margin-top:20px; width:370px; height:35px; font:inherit; text-align:center}
@@ -161,22 +157,6 @@ async function stop() {
         }
     });
     app = undefined;
-
-    if (windows) {
-        const log = await readFile(join(dirname(exe), "launcher.log"), "utf8").catch(() => "");
-        const rows = log
-            .split(/\r?\n/)
-            .filter(
-                (line) =>
-                    line.startsWith("WebView2 context menu:") ||
-                    line.startsWith("Could not extend the WebView2 context menu:"),
-            );
-        const report =
-            rows.join("\n") || "No WebView2 context-menu events or errors in launcher.log.";
-
-        console.log(report);
-        await appendFile(join(evidence, "context-menu.log"), `${report}\n`);
-    }
 }
 
 async function gui(command, title, ...args) {
@@ -320,14 +300,19 @@ try {
     assert.equal(pages, loaded, "offline Settings used the cache without a page load");
 
     if (windows) {
+        // Otherwise "Pi Pocket" also matches the Settings window's taskbar button.
+        await gui("close-to-tray", settings);
         await gui("tray-shot", "Desktop Settings…", photo("tray-offline-pocket"));
+        await gui("expect-text", settings, "No server open");
         await gui("press", settings, "Appearance");
         await gui("choose-tray-style", settings);
         await wait(
             "switch to the Windows tray style",
             async () => (await saved()).preferences.appearance.trayStyle === "system",
         );
+        await gui("close-to-tray", settings);
         await gui("tray-shot", "Desktop Settings…", photo("tray-offline-windows"));
+        await gui("expect-text", settings, "No server open");
     } else {
         await gui("tray-shot", "Desktop Settings…", photo("status-menu-offline"));
     }
