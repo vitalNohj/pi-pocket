@@ -83,8 +83,7 @@ static class WindowInput
 
             switch (operation)
             {
-                case "expect-field": WaitForFocusedField(window, args[3]); break;
-                case "focus-field": ClickElement(WaitForNamed(() => Named(AutomationElement.FromHandle(window), args[3], ControlType.Edit), args[3])); break;
+                case "expect-field": WaitForField(window, args[3], args.Length > 4 ? args[4] : null); break;
                 case "expect-text": WaitForNamed(() => Named(AutomationElement.FromHandle(window), args[3]), args[3]); break;
                 case "expect-prefix": WaitForNamed(() => WithPrefix(AutomationElement.FromHandle(window), args[3]), args[3]); break;
                 case "press": ClickElement(WaitForNamed(() => Named(AutomationElement.FromHandle(window), args[3]), args[3])); break;
@@ -93,6 +92,9 @@ static class WindowInput
                 case "click": Click(window, int.Parse(args[3], CultureInfo.InvariantCulture), int.Parse(args[4], CultureInfo.InvariantCulture)); break;
                 case "type": SendKeys.SendWait(args[3]); break;
                 case "paste":
+                    var editor = WaitForNamed(() => NamedEdit(window, args[4]), args[4]);
+                    editor.SetFocus();
+                    Thread.Sleep(150);
                     Clipboard.SetText(args[3]);
                     SendKeys.SendWait("^a^v");
                     break;
@@ -130,6 +132,13 @@ static class WindowInput
         Condition match = new PropertyCondition(AutomationElement.NameProperty, name);
         if (type != null) { match = new AndCondition(match, new PropertyCondition(AutomationElement.ControlTypeProperty, type)); }
         return root.FindFirst(TreeScope.Descendants, match);
+    }
+
+    static AutomationElement NamedEdit(IntPtr window, string name)
+    {
+        return AutomationElement.FromHandle(window).FindFirst(TreeScope.Descendants, new AndCondition(
+            new PropertyCondition(AutomationElement.NameProperty, name),
+            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Edit)));
     }
 
     static AutomationElement WithPrefix(AutomationElement root, string prefix)
@@ -257,9 +266,24 @@ static class WindowInput
         Thread.Sleep(250);
     }
 
-    static void WaitForFocusedField(IntPtr window, string expected)
+    static string FieldValue(AutomationElement field)
     {
-        // Poll observations only. Do not post more input or change the field.
+        object pattern;
+        if (field == null) { return null; }
+        if (field.Current.IsPassword) { return "<protected>"; }
+        return field.TryGetCurrentPattern(ValuePattern.Pattern, out pattern) ?
+            ((ValuePattern)pattern).Current.Value : null;
+    }
+
+    static string DescribeField(AutomationElement field, string value)
+    {
+        return field == null ? "no element" : field.Current.ControlType.ProgrammaticName + " '" +
+            field.Current.Name + "', Value '" + (value ?? "<not available>") + "'";
+    }
+
+    static void WaitForField(IntPtr window, string expected, string label)
+    {
+        // Poll observations only. The main WebView can report its hosting pane as global UIA focus.
         Stopwatch wait = Stopwatch.StartNew();
         string lastFocus = "No focus observation.";
         while (wait.Elapsed.TotalSeconds < 5)
@@ -267,31 +291,22 @@ static class WindowInput
             try
             {
                 IntPtr foreground = GetForegroundWindow();
+                AutomationElement focus = AutomationElement.FocusedElement;
+                AutomationElement field = label == null ? focus : NamedEdit(window, label);
+                string value = FieldValue(field);
+                if (foreground == window && field != null && field.Current.ControlType == ControlType.Edit &&
+                    !field.Current.IsOffscreen && value == expected) { return; }
+
                 var title = new StringBuilder(256);
                 GetWindowText(foreground, title, title.Capacity);
-                string observation = "Foreground window '" + title + "' (" + foreground + ").";
-                AutomationElement field = AutomationElement.FocusedElement;
-                if (field == null)
-                {
-                    lastFocus = observation + " No focused element.";
-                }
-                else
-                {
-                    var current = field.Current;
-                    var type = current.ControlType;
-                    object pattern;
-                    string value = current.IsPassword ? "<protected>" :
-                        field.TryGetCurrentPattern(ValuePattern.Pattern, out pattern) ?
-                        ((ValuePattern)pattern).Current.Value : null;
-                    if (foreground == window && type == ControlType.Edit && value == expected) { return; }
-                    lastFocus = observation + " Focused " + type.ProgrammaticName + " '" + current.Name +
-                        "', Value '" + (value ?? "<not available>") + "'.";
-                }
+                lastFocus = "Foreground window '" + title + "' (" + foreground + "). Focused: " +
+                    DescribeField(focus, label == null ? value : FieldValue(focus)) + ".";
+                if (label != null) { lastFocus += " Edit '" + label + "': " + DescribeField(field, value) + "."; }
             }
             catch (ElementNotAvailableException) { } // The WebView can replace an accessibility node while rendering.
             Thread.Sleep(100);
         }
-        throw new InvalidOperationException("The focused field did not contain the fixture text. " + lastFocus);
+        throw new InvalidOperationException("The field did not contain the fixture text. " + lastFocus);
     }
 
     static IntPtr WaitForWindow(int pid, string title)

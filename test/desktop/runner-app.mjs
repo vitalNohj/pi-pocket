@@ -84,19 +84,21 @@ const prefs = async () =>
     JSON.parse(await readFile(join(profile, "desktop.json"), "utf8")).preferences;
 
 async function fill(label, text, title = settings, replace = false) {
-    await focus(label, title);
-
     if (windows && label === "Go to a path") {
-        // Use literal text rather than SendKeys syntax for a path from the Windows test runner.
-        await input("paste", title, text);
-    } else {
-        if (replace) {
-            await input("selectAll", title);
-        }
+        // Focus and paste in the same driver call. Its read-back targets the named editor, not the host pane.
+        await input("paste", title, text, label);
+        await input("expect-field", title, text, label);
 
-        await input("type", title, text);
+        return;
     }
 
+    await focus(label, title);
+
+    if (replace) {
+        await input("selectAll", title);
+    }
+
+    await input("type", title, text);
     await input("expect-field", title, text);
 }
 
