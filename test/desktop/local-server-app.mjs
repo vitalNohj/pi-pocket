@@ -88,9 +88,13 @@ export async function testLocalServer({ gui, until, prefs, shot, stateFolder, da
         );
     };
 
-    const nextExposure = async () => {
-        await gui("focus-choice", settings, "Who can connect");
-        await gui("chooseNext", settings);
+    const chooseExposure = async (label) => {
+        if (windows) {
+            await gui("focus-choice", settings, "Who can connect");
+            await gui("chooseNext", settings);
+        } else {
+            await gui("choose-option", settings, "Who can connect", label);
+        }
     };
 
     const serverSettings = () => press("Local server settings");
@@ -245,7 +249,7 @@ export async function testLocalServer({ gui, until, prefs, shot, stateFolder, da
 
     await edit("Data folder", newData);
     await choose("Choose data folder…", true);
-    await nextExposure();
+    await chooseExposure("Local network");
     await save();
     await until(
         "the LAN and data settings saved",
@@ -310,7 +314,7 @@ export async function testLocalServer({ gui, until, prefs, shot, stateFolder, da
         await reopen();
         await serverSettings();
         await prefix("Another launcher owns this server.");
-        await nextExposure();
+        await chooseExposure("Tailscale");
         await save();
         await until(
             "the borrowed instance's next-launch preferences saved",
@@ -352,7 +356,7 @@ export async function testLocalServer({ gui, until, prefs, shot, stateFolder, da
         start,
         reopen,
         stop,
-        nextExposure,
+        chooseExposure,
         prefix,
         ready,
         openBorrowed: () => gui(windows ? "press" : "press-button", settings, "Open Pi Pocket"),
@@ -377,7 +381,7 @@ async function testExposure({
     start,
     reopen,
     stop,
-    nextExposure,
+    chooseExposure,
     prefix,
     ready,
     openBorrowed,
@@ -405,7 +409,7 @@ async function testExposure({
         for (const access of ["tailscale", "cloudflare"]) {
             if (access === "cloudflare") {
                 await serverSettings();
-                await nextExposure();
+                await chooseExposure("Cloudflare Tunnel");
                 await save();
                 await until(
                     "Cloudflare selected",
@@ -448,11 +452,23 @@ async function testExposure({
 
 function launcherFixture(data, cwd, port) {
     return `import assert from "node:assert/strict";
-import { readFileSync, writeFileSync, rmSync } from "node:fs";
+import { readFileSync, writeFileSync, rmSync, statSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 const [mode, outcome] = readFileSync(join(${JSON.stringify(data)}, "test-outcome"), "utf8").split(":");
-assert.deepEqual(process.argv.slice(2), ["--desktop", "--data", ${JSON.stringify(data)}, "--cwd", ${JSON.stringify(cwd)}, "--port", ${JSON.stringify(String(port))}, "--access", mode]);
+const args = process.argv.slice(2);
+const expected = ["--desktop", "--data", ${JSON.stringify(data)}, "--cwd", ${JSON.stringify(cwd)}, "--port", ${JSON.stringify(String(port))}, "--access", mode];
+// macOS can pass a path in a different Unicode form. Check that it names the same directory.
+function directory(path) {
+    const info = statSync(path, { bigint: true });
+    assert(info.isDirectory());
+    return [info.dev, info.ino];
+}
+for (const index of [2, 4]) {
+    args[index] = directory(args[index]);
+    expected[index] = directory(expected[index]);
+}
+assert.deepEqual(args, expected);
 if (outcome === "missing") {
     console.error(mode === "tailscale" ? "  Tailscale is not connected on this machine. Connect it with: tailscale up" : "  cloudflared is not installed. Install it with: winget install --id Cloudflare.cloudflared");
     process.exit(1);

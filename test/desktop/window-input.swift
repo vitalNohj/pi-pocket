@@ -384,7 +384,7 @@ case "click":
         styleMask: [.titled, .closable, .miniaturizable, .resizable])
     let point = CGPoint(x: rect.minX + Double(args[4])!, y: rect.minY + frame.height - 710 + Double(args[5])!)
     pointAt(point, click: true)
-case "press", "press-button", "expect-text", "expect-prefix", "focus-field", "click-button", "focus-choice":
+case "press", "press-button", "expect-text", "expect-prefix", "focus-field", "click-button":
     prepareInput()
     guard AXIsProcessTrusted() else { fail("The app's input driver needs Accessibility permission.") }
     let app = AXUIElementCreateApplication(pid)
@@ -395,8 +395,6 @@ case "press", "press-button", "expect-text", "expect-prefix", "focus-field", "cl
             return windows.first { hasName($0, title) }
         }
         clickCenter(waitForNamed([owner], args[4], role: kAXButtonRole))
-    } else if operation == "focus-choice" {
-        clickCenter(waitForNamed([app], args[4], role: "AXPopUpButton"))
     } else if operation == "focus-field" {
         // Match the editable control, not the adjacent static text with the same name.
         let field = waitForNamed([app], args[4], role: kAXTextFieldRole)
@@ -430,6 +428,28 @@ case "chooseNext":
     prepareInput()
     key(125) // Down
     key(36) // Return
+case "choose-option":
+    prepareInput()
+    guard AXIsProcessTrusted() else { fail("The app's input driver needs Accessibility permission.") }
+    let app = AXUIElementCreateApplication(pid)
+    let popup = waitForElement("the enabled '\(args[4])' control", timeout: 15) {
+        // Do not click through a folder sheet while AppKit is dismissing it.
+        let main = elementAttribute(app, kAXFocusedWindowAttribute)
+        let sheets = main.flatMap { attribute($0, "AXSheets") as? [AXUIElement] } ?? []
+        guard sheets.isEmpty, let item = named([app], args[4], role: kAXPopUpButtonRole),
+            (attribute(item, kAXEnabledAttribute) as? Bool) != false else { return nil }
+        return item
+    }
+    clickCenter(popup)
+    Thread.sleep(forTimeInterval: 0.5) // Let WebKit open its menu.
+    if let option = named([popup, app], args[5], role: kAXMenuItemRole) {
+        press(option)
+    } else {
+        // These tests choose the next option. Some hosted desktops do not expose the open menu in AX.
+        key(125)
+        Thread.sleep(forTimeInterval: 0.25)
+        key(36)
+    }
 case "type", "paste":
     prepareInput()
     // Paste the fixture address as one edit. WKWebView can delay individual Quartz key events while checking spelling.
