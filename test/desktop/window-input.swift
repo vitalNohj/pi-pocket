@@ -346,6 +346,17 @@ if operation == "tray" {
     exit(0)
 }
 
+if operation == "wait-closed" {
+    guard AXIsProcessTrusted() else { fail("The app's input driver needs Accessibility permission.") }
+    let app = AXUIElementCreateApplication(pid)
+    for _ in 0..<60 {
+        if let windows = attribute(app, kAXWindowsAttribute) as? [AXUIElement],
+           !windows.contains(where: { hasName($0, title) }) { exit(0) }
+        Thread.sleep(forTimeInterval: 0.3)
+    }
+    fail("The installed app did not close '\(title)'.")
+}
+
 let (number, rect) = waitForWindow()
 switch operation {
 case "find": break
@@ -366,11 +377,18 @@ case "click":
         styleMask: [.titled, .closable, .miniaturizable, .resizable])
     let point = CGPoint(x: rect.minX + Double(args[4])!, y: rect.minY + frame.height - 710 + Double(args[5])!)
     pointAt(point, click: true)
-case "press", "expect-text", "expect-prefix", "focus-field":
+case "press", "expect-text", "expect-prefix", "focus-field", "click-button":
     prepareInput()
     guard AXIsProcessTrusted() else { fail("The app's input driver needs Accessibility permission.") }
     let app = AXUIElementCreateApplication(pid)
-    if operation == "focus-field" {
+    if operation == "click-button" {
+        // Do not select a similarly named label or native menu action in another accessibility root.
+        let owner = waitForElement("the \(title) accessibility window", timeout: 5) {
+            let windows = attribute(app, kAXWindowsAttribute) as? [AXUIElement] ?? []
+            return windows.first { hasName($0, title) }
+        }
+        clickCenter(waitForNamed([owner], args[4], role: kAXButtonRole))
+    } else if operation == "focus-field" {
         // Match the editable control, not the adjacent static text with the same name.
         let field = waitForNamed([app], args[4], role: kAXTextFieldRole)
         clickCenter(field)
@@ -391,6 +409,9 @@ case "reload":
 case "settings":
     prepareInput()
     key(43, flags: .maskCommand) // Cmd+Comma
+case "escape":
+    prepareInput()
+    key(53)
 case "selectAll":
     prepareInput()
     key(0, flags: .maskCommand) // Cmd+A

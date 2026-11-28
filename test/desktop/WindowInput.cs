@@ -87,6 +87,11 @@ static class WindowInput
                 Tray(pid, args[2], args[3], args[4], args[5], args[6]);
                 return 0;
             }
+            if (operation == "wait-closed")
+            {
+                WaitForWindow(pid, args[2], closed: true);
+                return 0;
+            }
             IntPtr window = WaitForWindow(pid, args[2]);
             if (operation == "find") { return 0; }
             if (operation == "close" || operation == "close-to-tray")
@@ -109,10 +114,10 @@ static class WindowInput
 
             switch (operation)
             {
-                case "expect-field": WaitForFocusedField(window, args[3]); break;
-                case "focus-field": ClickElement(WaitForNamed(() => Named(AutomationElement.FromHandle(window), args[3], ControlType.Edit), args[3])); break;
+                case "expect-field": WaitForField(window, args[3], args.Length > 4 ? args[4] : null); break;
                 case "expect-text": WaitForNamed(() => Named(AutomationElement.FromHandle(window), args[3]), args[3]); break;
                 case "expect-prefix": WaitForNamed(() => WithPrefix(AutomationElement.FromHandle(window), args[3]), args[3]); break;
+                case "focus-field": FocusField(window, args[3]); break;
                 case "press": ClickElement(WaitForNamed(() => Named(AutomationElement.FromHandle(window), args[3]), args[3])); break;
                 case "shot": Screenshot(window, args[3]); break;
                 case "context": PageContext(window, args[3], args[4], args.Length > 5 ? args[5] : null); break;
@@ -123,6 +128,11 @@ static class WindowInput
                 case "dictation-menu": DictationMenu(pid, window, args[3]); break;
                 case "click": Click(window, int.Parse(args[3], CultureInfo.InvariantCulture), int.Parse(args[4], CultureInfo.InvariantCulture)); break;
                 case "type": SendKeys.SendWait(args[3]); break;
+                case "paste":
+                    FocusField(window, args[4]);
+                    Clipboard.SetText(args[3]);
+                    SendKeys.SendWait("^a^v");
+                    break;
                 case "type-private":
                     string code = Console.ReadLine();
                     if (code == null || !System.Text.RegularExpressions.Regex.IsMatch(code, "^[A-Z0-9]{4}(-[A-Z0-9]{4}){2}$"))
@@ -157,6 +167,17 @@ static class WindowInput
         Condition match = new PropertyCondition(AutomationElement.NameProperty, name);
         if (type != null) { match = new AndCondition(match, new PropertyCondition(AutomationElement.ControlTypeProperty, type)); }
         return root.FindFirst(TreeScope.Descendants, match);
+    }
+
+    static AutomationElement NamedEdit(IntPtr window, string name)
+    {
+        return Named(AutomationElement.FromHandle(window), name, ControlType.Edit);
+    }
+
+    static void FocusField(IntPtr window, string name)
+    {
+        WaitForNamed(() => NamedEdit(window, name), name).SetFocus();
+        Thread.Sleep(150);
     }
 
     static AutomationElement WithPrefix(AutomationElement root, string prefix)
@@ -296,28 +317,50 @@ static class WindowInput
         Thread.Sleep(250);
     }
 
-    static void WaitForFocusedField(IntPtr window, string expected)
+    static string FieldValue(AutomationElement field)
     {
-        // Poll observations only. Do not post more input or change the field.
+        object pattern;
+        if (field == null) { return null; }
+        if (field.Current.IsPassword) { return "<protected>"; }
+        return field.TryGetCurrentPattern(ValuePattern.Pattern, out pattern) ?
+            ((ValuePattern)pattern).Current.Value : null;
+    }
+
+    static string DescribeField(AutomationElement field, string value)
+    {
+        return field == null ? "no element" : field.Current.ControlType.ProgrammaticName + " '" +
+            field.Current.Name + "', " + (value == null ? "no readable value" : "value length " + value.Length);
+    }
+
+    static void WaitForField(IntPtr window, string expected, string label)
+    {
+        // Poll observations only. The main WebView can report its hosting pane as global UIA focus.
         Stopwatch wait = Stopwatch.StartNew();
+        string lastFocus = "No focus observation.";
         while (wait.Elapsed.TotalSeconds < 5)
         {
             try
             {
-                AutomationElement field = AutomationElement.FocusedElement;
-                object pattern;
-                if (GetForegroundWindow() == window && field != null &&
-                    field.Current.ControlType == ControlType.Edit &&
-                    field.TryGetCurrentPattern(ValuePattern.Pattern, out pattern) &&
-                    ((ValuePattern)pattern).Current.Value == expected) { return; }
+                IntPtr foreground = GetForegroundWindow();
+                AutomationElement focus = AutomationElement.FocusedElement;
+                AutomationElement field = label == null ? focus : NamedEdit(window, label);
+                string value = FieldValue(field);
+                if (foreground == window && field != null && field.Current.ControlType == ControlType.Edit &&
+                    !field.Current.IsOffscreen && value == expected) { return; }
+
+                var title = new StringBuilder(256);
+                GetWindowText(foreground, title, title.Capacity);
+                lastFocus = "Foreground window '" + title + "' (" + foreground + "). Focused: " +
+                    DescribeField(focus, label == null ? value : FieldValue(focus)) + ".";
+                if (label != null) { lastFocus += " Edit '" + label + "': " + DescribeField(field, value) + "."; }
             }
             catch (ElementNotAvailableException) { } // The WebView can replace an accessibility node while rendering.
             Thread.Sleep(100);
         }
-        throw new InvalidOperationException("The focused Server address field did not contain the fixture address.");
+        throw new InvalidOperationException("The field did not contain the fixture text. " + lastFocus);
     }
 
-    static IntPtr WaitForWindow(int pid, string title)
+    static IntPtr WaitForWindow(int pid, string title, bool closed = false)
     {
         using (Process app = Process.GetProcessById(pid))
         {
@@ -336,12 +379,13 @@ static class WindowInput
                     result = window;
                     return false;
                 }, IntPtr.Zero);
-                if (result != IntPtr.Zero) { return result; }
+                if (closed ? result == IntPtr.Zero : result != IntPtr.Zero) { return result; }
                 Thread.Sleep(250);
             }
             app.Refresh();
             string main = app.HasExited ? "app exited" : "main window: '" + app.MainWindowTitle + "'";
-            throw new InvalidOperationException("The installed app did not show '" + title + "' (" + main + ").");
+            throw new InvalidOperationException("The installed app did not " + (closed ? "close" : "show") +
+                " '" + title + "' (" + main + ").");
         }
     }
 
