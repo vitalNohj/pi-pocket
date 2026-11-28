@@ -3470,7 +3470,6 @@ export class PocketApp {
                     seesFrom: (person) => config.seenFrom(id, person),
                     givenBy: (person) => config.givenBy(id, person),
                     holders: (right) => config.rightHolders(id, right),
-                    sharesNew: (giver) => config.sharesNew(id, giver),
                 };
             },
             approved: (id) => this.folderApprovals.live(id),
@@ -5212,16 +5211,6 @@ export class PocketApp {
     }
 
     /**
-     * The share list a new session on computer `runner` (undefined: this server) that `user` starts begins with, as
-     * a `SessionMeta` part: no one, unless that computer shares new sessions with its people.
-     */
-    initialShares(runner: string | undefined, user: User): { sharedWith?: string[] } {
-        const shared = this.policy.initialShares(runner ?? THIS_SERVER, user.id);
-
-        return shared.length === 0 ? {} : { sharedWith: shared };
-    }
-
-    /**
      * A session on another computer acts there as the person who started it: only while they may still use it
      * (`access.ts` `mayStart`). Who leaves a computer hands their sessions there to who is in charge (`handOver`).
      */
@@ -6748,22 +6737,6 @@ export class PocketApp {
         void this.#refreshUser(userId);
         this.accessChanged();
         this.#peopleChanged();
-    }
-
-    /** Share the sessions `by` starts on `computer` from now on, with one person. */
-    setShareNew(by: User, computer: string, personId: unknown, on: unknown): void {
-        if (typeof on !== "boolean" || typeof personId !== "string") {
-            throw new HttpError(400, "Send a person id, with on true or false.");
-        }
-
-        const ending = !on && this.config.sharesNew(computer, by.id).includes(personId);
-
-        if (!ending && !this.policy.mayShareNew(by, computer, { id: personId })) {
-            throw new HttpError(404, "No such person there.");
-        }
-
-        this.config.setSharesNew(computer, by.id, personId, on);
-        this.accessChanged();
     }
 
     /**

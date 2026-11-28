@@ -178,6 +178,12 @@ async function tap(label: string): Promise<void> {
     await inPage(`${found}.click(); return JSON.stringify(true);`);
 }
 
+/** In the page: no row of the old "Share my new sessions" switch, and no group named for it. */
+const SHARE_NEW_GONE = `return JSON.stringify(
+    document.querySelector('[data-part="share-new"]') === null &&
+        ![...document.querySelectorAll(".pages-detail .group-title")].some((each) => each.textContent.trim() === "New sessions"),
+)`;
+
 /** The switches of the page shown, by what a screen reader calls them; a disabled one says so. */
 const switches = () =>
     inPage<string[]>(`
@@ -1577,8 +1583,8 @@ test(
             // Someone else's, as the owner sees it: every group of theirs, in each part of their page.
             await show("Gina");
             await until(
-                async () => (await titles()).some(([title]) => title === "New sessions"),
-                "Gina's New sessions group",
+                async () => (await titles()).some(([title]) => title === "Computers"),
+                "Gina's Computers group",
             );
 
             const places = await titles();
@@ -1593,7 +1599,7 @@ test(
 
             assert.deepEqual(
                 places.map(([title]) => title),
-                ["Computers", "New sessions"],
+                ["Computers"],
             );
             assert.deepEqual(
                 rules.map(([title]) => title),
@@ -3907,10 +3913,7 @@ test(
                 ],
             });
             await showPart("Computers");
-            assert.deepEqual(
-                (await switches()).filter((each) => !each.startsWith("Share my new sessions")),
-                [],
-            );
+            assert.deepEqual(await switches(), []);
             await showPart("Permissions");
 
             // On: her open session offers the wheel without a reload, and she takes it from the owner.
@@ -4038,17 +4041,24 @@ test(
                 "never ends",
             ]);
 
-            // Her own browser: she may share her new sessions, but may not change the other person's permissions.
+            // Her own browser: she may not change the other person's permissions, and no switch shares her new sessions.
             const ginas = await theirs.open(1);
 
             page = ginas;
             await page.navigate(`${base}/login?token=${encodeURIComponent(token)}`);
             await open("people");
             await show("Vera");
-            await showPart("Computers");
-            assert.deepEqual(await switches(), [
-                "Share my new sessions on This server with Vera: off",
-            ]);
+            // The server has answered what she can give Vera (nothing: the page waits no longer), so "no switch" is
+            // read from the page as it stays.
+            await until(
+                async () =>
+                    await inPage<boolean>(
+                        `return JSON.stringify(document.querySelector(".pages-detail .sheet-page-title")?.textContent.trim().startsWith("Vera") === true && document.querySelector(".pages-detail .loader") === null)`,
+                    ),
+                "Vera's page, as Gina reads it, loaded",
+            );
+            assert.deepEqual(await switches(), []);
+            assert.equal(await inPage<boolean>(SHARE_NEW_GONE), true);
             assert.equal(await removable(), false);
 
             // The owner turns it on, after a question.
@@ -4171,15 +4181,11 @@ test(
             assert.ok((await switches()).includes("Gina manages users: on"));
             assert.deepEqual(await wider(), []);
 
-            // Taken back: she shares her own new sessions, but can no longer change Vera's permissions.
+            // Taken back: she can no longer change Vera's permissions, and no switch is left on the page.
             page = ginas;
             app.setRight(owner(app), { person: guest.id, right: "managesUsers", on: false });
-            await until(
-                async () =>
-                    (await switches()).join() ===
-                    "Share my new sessions on This server with Vera: off",
-                "only the new sessions switch remains",
-            );
+            await until(async () => (await switches()).length === 0, "no switch remains");
+            assert.equal(await inPage<boolean>(SHARE_NEW_GONE), true);
             assert.equal(await removable(), false);
 
             // Settings, what holds for everyone, is for who manages Pi Pocket: not hers until the owner lets her.
@@ -4936,107 +4942,6 @@ test(
                     await app.removeUser(owner(app), each.id);
                 }
             }
-        }
-    },
-);
-
-test(
-    "a person's New sessions switch shares the next session, also for a giver not in charge",
-    real,
-    async () => {
-        const boss = owner(app);
-        const giver = app.config.addUser("Future giver", "guest");
-        const receiver = app.config.addUser("Future receiver", "viewer").user;
-        const previous = page;
-        const made: Browsers[] = [];
-        const row = `[data-part="share-new"][data-computer="${THIS_SERVER}"]`;
-        const readRow = () =>
-            inPage<{ label: string; on: string; text: string; group: string } | null>(`
-            const row = document.querySelector(${JSON.stringify(row)});
-            const button = row?.querySelector('[role="switch"]');
-
-            return JSON.stringify(button ? {
-                label: button.getAttribute("aria-label"),
-                on: button.getAttribute("aria-checked"),
-                text: row.textContent,
-                group: row.parentElement.querySelector(".group-title").textContent,
-            } : null);
-        `);
-        const label = "Share my new sessions on This server with Future receiver";
-
-        try {
-            await app.choosePerson(THIS_SERVER, giver.user.id, true);
-            await app.choosePerson(THIS_SERVER, receiver.id, true);
-            await app.giveFolders(boss, THIS_SERVER, giver.user.id, [work]);
-            await open("people");
-            await show(receiver.name);
-            await showPart("Computers");
-            await until(async () => (await readRow())?.label === `${label}: off`, "owner's switch");
-
-            page = await ownBrowser(made, giver.token);
-            await open("people");
-            await show(receiver.name);
-            await showPart("Computers");
-            await until(
-                async () => (await readRow())?.label === `${label}: off`,
-                "chosen user's switch",
-            );
-            const off = (await readRow())!;
-
-            assert.equal(off.group, "New sessions");
-            assert.equal(off.on, "false");
-            assert.match(off.text, /Share my new sessions on This server/);
-            assert.match(off.text, /Your new sessions there start private\./);
-            await inPage(`
-                const fetch = window.fetch.bind(window);
-                window.sharingCalls = [];
-                window.fetch = (url, options) => {
-                    if (typeof url === "string" && url.startsWith(${JSON.stringify(`/api/users/${receiver.id}/`)})) {
-                        window.sharingCalls.push(options.method + " " + url.split("/").pop());
-                    }
-
-                    return fetch(url, options);
-                };
-
-                return JSON.stringify(true);
-            `);
-            await tap(`${label}: off`);
-            await until(async () => (await readRow())?.label === `${label}: on`, "switch turns on");
-            assert.deepEqual(await inPage<string[]>("return JSON.stringify(window.sharingCalls)"), [
-                "POST share-new",
-            ]);
-            const on = (await readRow())!;
-
-            assert.equal(on.on, "true");
-            assert.match(
-                on.text,
-                /Each session you start there from now on is shared with Future receiver\./,
-            );
-            const stop = answerRequests(app, () => true);
-
-            try {
-                const id = await inPage<ConversationId>(`
-                const { actions } = await import("/store.js");
-                return JSON.stringify((await actions.createSession(${JSON.stringify(work)})).id);
-            `);
-                const meta = app.sessionMeta(id);
-
-                assert.equal(meta?.createdBy, giver.user.id);
-                assert.deepEqual(meta?.sharedWith, [receiver.id]);
-            } finally {
-                stop();
-            }
-        } finally {
-            page = previous;
-
-            for (const browser of made) {
-                await browser.closeAll({ final: true });
-            }
-
-            await app.choosePerson(THIS_SERVER, giver.user.id, false);
-            await app.choosePerson(THIS_SERVER, receiver.id, false);
-            await app.removeUser(boss, giver.user.id);
-            await app.removeUser(boss, receiver.id);
         }
     },
 );

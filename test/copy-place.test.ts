@@ -555,6 +555,8 @@ describe("a copy with a place", () => {
 
         try {
             await asking(async (guest) => {
+                // addPerson shares the existing source. Taking that share back must end access.
+                app.config.setSeenFolder(THIS_SERVER, guest.id, root, false);
                 const copying = app.commands.fork(id, guest, {
                     entryId: reply,
                     place: { runner: laptop.id, cwd: laptop.folder },

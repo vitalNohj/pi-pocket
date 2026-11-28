@@ -811,25 +811,6 @@ export function createApi(options: HttpOptions, auth: Auth) {
             }
         }
 
-        // The sessions I start on one computer from now on, shared with this person or not.
-        if (
-            first === "users" &&
-            second !== undefined &&
-            third === "share-new" &&
-            fourth === undefined &&
-            method === "POST"
-        ) {
-            const body = await readJson<{ computer?: unknown; on?: unknown } | null>(request);
-
-            if (typeof body?.computer !== "string") {
-                throw new HttpError(400, "Send a computer id.");
-            }
-
-            app.setShareNew(user, body.computer, second, body.on);
-
-            return json(response, 200, app.commands.sharingWith(user, second));
-        }
-
         // Chat with one person (`direct.ts`): only the two read it, and each asks as themselves, never for another.
         if (first === "users" && second !== undefined && third === "chat") {
             if (fourth === undefined && method === "GET") {
