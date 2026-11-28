@@ -61,6 +61,11 @@ static class WindowInput
                 Tray(pid, args[2], args[3], args[4], args[5], args[6]);
                 return 0;
             }
+            if (operation == "wait-closed")
+            {
+                WaitForWindow(pid, args[2], closed: true);
+                return 0;
+            }
             IntPtr window = WaitForWindow(pid, args[2]);
             if (operation == "find") { return 0; }
             if (operation == "close" || operation == "close-to-tray")
@@ -312,7 +317,7 @@ static class WindowInput
         throw new InvalidOperationException("The field did not contain the fixture text. " + lastFocus);
     }
 
-    static IntPtr WaitForWindow(int pid, string title)
+    static IntPtr WaitForWindow(int pid, string title, bool closed = false)
     {
         using (Process app = Process.GetProcessById(pid))
         {
@@ -331,12 +336,13 @@ static class WindowInput
                     result = window;
                     return false;
                 }, IntPtr.Zero);
-                if (result != IntPtr.Zero) { return result; }
+                if (closed ? result == IntPtr.Zero : result != IntPtr.Zero) { return result; }
                 Thread.Sleep(250);
             }
             app.Refresh();
             string main = app.HasExited ? "app exited" : "main window: '" + app.MainWindowTitle + "'";
-            throw new InvalidOperationException("The installed app did not show '" + title + "' (" + main + ").");
+            throw new InvalidOperationException("The installed app did not " + (closed ? "close" : "show") +
+                " '" + title + "' (" + main + ").");
         }
     }
 

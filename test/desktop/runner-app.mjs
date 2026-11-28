@@ -307,8 +307,11 @@ async function borrowLocal() {
         60_000,
     );
 
-    // The Home card still displays the last stopped snapshot. Start inspects before it launches.
+    // Start inspects before it launches. Wait for the actual switch to close Settings,
+    // not just for a Pi Pocket window, since the old Remote window is still open.
     await press("Start Pi Pocket");
+    await input("wait-closed", settings);
+    assert.equal((await prefs()).home.mode, "local");
     await input("find", serverWindow);
     await openSettings();
     await press("Home");

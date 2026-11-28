@@ -305,6 +305,17 @@ if operation == "tray" {
     exit(0)
 }
 
+if operation == "wait-closed" {
+    guard AXIsProcessTrusted() else { fail("The app's input driver needs Accessibility permission.") }
+    let app = AXUIElementCreateApplication(pid)
+    for _ in 0..<60 {
+        if let windows = attribute(app, kAXWindowsAttribute) as? [AXUIElement],
+           !windows.contains(where: { hasName($0, title) }) { exit(0) }
+        Thread.sleep(forTimeInterval: 0.3)
+    }
+    fail("The installed app did not close '\(title)'.")
+}
+
 let (number, rect) = waitForWindow()
 switch operation {
 case "find": break
