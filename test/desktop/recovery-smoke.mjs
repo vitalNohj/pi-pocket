@@ -68,7 +68,7 @@ const fixture = createServer((req, res) => {
            ${seedCookie ? `<script>fetch('${base}/cookie-check')</script>` : ""}`
         : `<h1>${path === "/replacement" ? "Replacement fixture view" : "Recovery fixture page"}</h1>
            <p>${cookie ? "Fixture sign-in retained" : "No fixture sign-in"}</p>
-           ${path === base ? `<button onclick="open('${base}/s/7')">Open extra fixture view</button>` : ""}
+           ${path === base ? `<button onclick="window.open('${base}/s/7', '_blank')">Open extra fixture view</button>` : ""}
            ${path === `${base}/s/7` ? `<a href="${base}/s/8">Open next fixture session</a>` : ""}
            ${path === `${base}/s/8` ? `<a href="${base}/s/9">Open stalled fixture session</a>` : ""}`;
 
@@ -210,6 +210,7 @@ try {
     );
 
     await gui("press", pageTitle, "Open extra fixture view");
+    await until("the extra view requested its session", () => visits(`${base}/s/7`).length >= 1);
     await until("the extra view received the real renderer exit callback", async () =>
         (await log()).includes("Page recovery (extra): renderer exited."),
     );
