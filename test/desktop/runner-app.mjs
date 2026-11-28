@@ -161,12 +161,6 @@ const openSettings = () => input("settings", serverWindow);
 // The macOS File menu also has a "Close" action. Dismiss only the web sheet.
 const closeSheet = () => (windows ? page("Close") : input("escape", serverWindow));
 
-async function openAccess() {
-    await page("Menu");
-    await page("Access");
-    await page("By computer");
-}
-
 async function connect(address) {
     await press("Home");
     await press("Another server");
@@ -525,7 +519,9 @@ try {
         "A session made in the normal folder picker ran work in the selected folder and showed native activity.",
     );
 
-    await openAccess();
+    // The picker shortcut opens Access directly on the computer tab.
+    await input("new", serverWindow);
+    await page("Manage runners…");
     await page(name);
     await page(`${guestName} may use ${name}: off`);
     const realWork = app.cwdOf(session);
