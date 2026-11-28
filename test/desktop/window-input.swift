@@ -348,6 +348,9 @@ case "reload":
 case "settings":
     prepareInput()
     key(43, flags: .maskCommand) // Cmd+Comma
+case "escape":
+    prepareInput()
+    key(53)
 case "selectAll":
     prepareInput()
     key(0, flags: .maskCommand) // Cmd+A

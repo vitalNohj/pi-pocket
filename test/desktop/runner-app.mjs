@@ -73,7 +73,11 @@ function exited(processId = pid) {
 }
 
 async function input(operation, title, ...args) {
-    await exec(driver, [String(pid), operation, title, ...args], options);
+    try {
+        await exec(driver, [String(pid), operation, title, ...args], options);
+    } catch (cause) {
+        throw new Error(`Installed window input failed: ${operation} in ${title}.`, { cause });
+    }
 }
 
 const press = (label, title = settings) => input("press", title, label);
@@ -153,8 +157,9 @@ async function launch() {
 
 const quit = () => exec(exe, ["--quit"], { ...options, env });
 const closeSettings = () => input("close", settings);
-
 const openSettings = () => input("settings", serverWindow);
+// The macOS File menu also has a "Close" action. Dismiss only the web sheet.
+const closeSheet = () => (windows ? page("Close") : input("escape", serverWindow));
 
 async function openAccess() {
     await page("Menu");
@@ -227,7 +232,7 @@ async function localStart() {
 }
 
 async function checkAndReturnToLocal(address, local, sawFailedCheck, navigations) {
-    await page("Close");
+    await closeSheet();
     const before = navigations();
 
     await openSettings();
@@ -447,7 +452,7 @@ try {
     await fill("Name", name, serverWindow);
     await page("Get a link code");
     await until("the code requested by the web UI", () => code);
-    await page("Close");
+    await closeSheet();
     await openSettings();
     await press("Runner");
     await expect("Not linked");
@@ -509,6 +514,13 @@ try {
     assert.equal((await command).ok, true);
     await expect("Connected");
     await closeSettings();
+
+    if (windows) {
+        // The tray row opens only Runner Settings. A second start shows the original main window.
+        await exec(exe, [], { ...options, env });
+        await input("find", serverWindow);
+    }
+
     console.log(
         "A session made in the normal folder picker ran work in the selected folder and showed native activity.",
     );
@@ -525,7 +537,7 @@ try {
         () =>
             app.config.runners.find((runner) => runner.id === id)?.given?.[guest.id]?.length === 1,
     );
-    await page("Close");
+    await closeSheet();
 
     // Relaunch on the same remote server. Normal sign-in asks before switching to the guest account.
     await quit();
