@@ -1,7 +1,7 @@
 // Tests the shipped logging paths with an installed test build and a disposable launcher child.
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -147,11 +147,6 @@ try {
     );
     await gui("expect-text", "Pi Pocket could not start");
     await shot("local-start-failed");
-    await gui("press", "Show server log");
-    await until(
-        "Show server log handed the correct file to the OS",
-        async () => (await read(join(state, "opened-file"))) === launcherLog,
-    );
     const log = await read(diagnostics);
 
     assert(
@@ -160,6 +155,15 @@ try {
     );
     assert((await stat(diagnostics)).size < DIAGNOSTICS_LIMIT);
     await writeFile(join(out, "diagnostics.txt"), log);
+    await gui("press", "Show server log");
+    const selected = join(state, "opened-file");
+
+    await until("Show server log handed a file to the OS", async () => !!(await read(selected)));
+    assert.equal(
+        await realpath(await read(selected)),
+        await realpath(launcherLog),
+        "Show server log selected launcher.log",
+    );
     console.log(
         "The running launcher rotated its 2 MiB log with tiny fixture output. Startup failure was recorded and Show server log selected launcher.log.",
     );

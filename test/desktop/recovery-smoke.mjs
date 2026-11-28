@@ -1,7 +1,7 @@
 // Installed-app acceptance. The HTTP outage and test-build renderer exit affect only these fixtures.
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
-import { mkdtemp, mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -284,15 +284,20 @@ try {
     assert.equal(visits(`${base}/s/9`).length, 1, "the old generation never made a stale retry");
     assert.equal(visits(base).length, mainVisits);
     await gui("expect-text", pageTitle, "Replacement fixture view");
-    await gui("menu", pageTitle, "Help", "Open Diagnostics Log");
-    await until(
-        "the Help action handed diagnostics.log to the OS",
-        async () => (await read(join(state, "opened-file"))) === diagnosticsFile,
-    );
     const records = await read(diagnosticsFile);
 
     assert(!records.includes(origin));
     await writeFile(join(out, "diagnostics.txt"), records);
+    await gui("menu", pageTitle, "Help", "Open Diagnostics Log");
+    const selected = join(state, "opened-file");
+
+    // The native app can expand the short Windows temp path that the test inherited.
+    await until("the Help action handed a file to the OS", async () => !!(await read(selected)));
+    assert.equal(
+        await realpath(await read(selected)),
+        await realpath(diagnosticsFile),
+        "Help selected diagnostics.log",
+    );
     console.log(
         "Diagnostics recorded the extra renderer exit, and the Help menu selected diagnostics.log.",
     );
