@@ -486,8 +486,20 @@ async function testOwnedLauncherRecovery() {
         await writeFile(settings, JSON.stringify(saved));
         app = await start();
         await expect("Already running (console or other launcher)");
-        await press("Open Pi Pocket");
-        await gui("find", page);
+
+        if (windows) {
+            await press("Open Pi Pocket");
+        } else {
+            // The Mac accessibility tree also has a status menu item called Open Pi Pocket.
+            // Click the button on the Home card, not the menu item.
+            await gui("click", settingsTitle, 308, 352);
+        }
+
+        await until(
+            "the borrowed server was selected",
+            async () => (await prefs()).home.mode === "local",
+        );
+        await shot(page, "launcher-borrowed");
         await crash(borrowed.pid);
         await sleep(3000);
         assert.equal(
