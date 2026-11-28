@@ -155,6 +155,12 @@ const quit = () => exec(exe, ["--quit"], { ...options, env });
 const closeSettings = () => input("close", settings);
 
 async function openSettings() {
+    if (windows) {
+        await input("settings", serverWindow);
+
+        return;
+    }
+
     await page("Menu");
     await page("Desktop Settings…");
     await page("Close");
@@ -435,6 +441,7 @@ try {
     );
     assert.deepEqual(await runningLocal(localData), local);
     await shot("server-connected", serverWindow);
+    console.log("The embedded view connected and signed in to Remote while Local stayed up.");
     await checkAndReturnToLocal(
         address,
         local,
@@ -456,7 +463,7 @@ try {
     await press("Runner");
     await expect("Not linked");
     await press("I trust this server");
-    await fill("Runner server address", address);
+    await fill("Runner server address", address, settings, true);
     await focus("One-time code");
     await typeCode(code);
     code = undefined;
