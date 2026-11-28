@@ -672,18 +672,25 @@ try {
     environment.PI_POCKET_DIR = localData;
     app = await start();
     await waitForSettings(1);
-    await testLocalServer({
-        gui,
-        until,
-        prefs,
-        shot,
-        stateFolder: localState,
-        data: localData,
-        async relaunch() {
-            await stopApp();
-            app = await start();
-        },
-    });
+
+    try {
+        await testLocalServer({
+            gui,
+            until,
+            prefs,
+            shot,
+            stateFolder: localState,
+            data: localData,
+            async relaunch() {
+                await stopApp();
+                app = await start();
+            },
+        });
+    } catch (error) {
+        await shot(settingsTitle, "local-server-check-failed").catch(() => {});
+
+        throw error;
+    }
     await stopApp();
 } finally {
     if (app && !exited(app)) {

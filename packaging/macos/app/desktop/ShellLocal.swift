@@ -124,8 +124,8 @@ func runningServer(data: URL, pid: pid_t? = nil) -> LocalServer? {
     let record = data.appendingPathComponent("launcher-running.json")
     guard let metadata = try? record.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]),
         metadata.isRegularFile == true, let size = metadata.fileSize, size <= 4096, let changed = metadata.contentModificationDate,
-        let data = try? Data(contentsOf: record), data.count <= 4096,
-        let running = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any], running["version"] as? Int == 1,
+        let recordBytes = try? Data(contentsOf: record), recordBytes.count <= 4096,
+        let running = (try? JSONSerialization.jsonObject(with: recordBytes)) as? [String: Any], running["version"] as? Int == 1,
         let found = running["pid"] as? Int, found > 0, found <= Int(Int32.max), pid == nil || pid == pid_t(found),
         let address = running["url"] as? String, let url = URL(string: address), let rawHost = url.host,
         let port = url.port, (1...65535).contains(port), ["http", "https"].contains(url.scheme ?? ""),

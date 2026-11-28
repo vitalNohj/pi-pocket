@@ -72,6 +72,7 @@ export async function testLocalServer({ gui, until, prefs, shot, stateFolder, da
         await gui("focus-field", settings, label);
         await gui("selectAll", settings);
         await gui("paste", settings, value);
+        await gui("expect-field", settings, value);
     };
 
     const choose = async (label, accept) => {
@@ -106,6 +107,13 @@ export async function testLocalServer({ gui, until, prefs, shot, stateFolder, da
     const reopen = async () => {
         await gui("settings", pocket);
         await gui("find", settings);
+    };
+
+    const expectDefaultWorkspace = async () => {
+        // The HTTP listener can answer before the native window signs in and loads the page.
+        await gui("expect-text", pocket, "New session");
+        await gui("new", pocket);
+        await gui("expect-text", pocket, "Default workspace");
     };
 
     const ready = async (root, port, previous) => {
@@ -178,8 +186,7 @@ export async function testLocalServer({ gui, until, prefs, shot, stateFolder, da
         false,
         "device-only excludes the runner's LAN address",
     );
-    await gui("new", pocket);
-    await gui("expect-text", pocket, "Default workspace");
+    await expectDefaultWorkspace();
     await reopen();
     await serverSettings();
 
@@ -241,8 +248,7 @@ export async function testLocalServer({ gui, until, prefs, shot, stateFolder, da
     ).json();
 
     assert.equal(await realpath(hello.server.defaultCwd), await realpath(workspace));
-    await gui("new", pocket);
-    await gui("expect-text", pocket, "Default workspace");
+    await expectDefaultWorkspace();
     await shot(pocket, "local-server-default-workspace");
     await relaunch();
     await ready(newData, port, replaced);
