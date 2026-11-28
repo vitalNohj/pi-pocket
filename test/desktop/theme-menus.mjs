@@ -15,6 +15,10 @@ const state = await mkdtemp(join(tmpdir(), "pocket-theme-menus-"));
 const preferences = join(state, "desktop.json");
 const cache = join(state, "window-themes.json");
 const env = { ...process.env, PI_POCKET_DESKTOP_STATE: state, PI_POCKET_DIR: join(state, "data") };
+
+if (windows) {
+    env.PI_POCKET_TEST_CONTEXT_MENU = "1";
+}
 const exec = promisify(execFile);
 const options = { env, timeout: 30_000, windowsHide: true };
 const settings = "Desktop Settings — Pi Pocket";

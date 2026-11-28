@@ -3,6 +3,15 @@ using Microsoft.Web.WebView2.Core;
 
 namespace PiPocket
 {
+    sealed partial class TrayApp
+    {
+        internal void StartContextMenuTrace()
+        {
+            // Remote-only runs do not normally open the local launcher's log.
+            if (System.Environment.GetEnvironmentVariable("PI_POCKET_TEST_CONTEXT_MENU") == "1") { OpenLog(); }
+        }
+    }
+
     sealed partial class PocketWindow
     {
         bool CanAddPageContextItems()
@@ -13,6 +22,7 @@ namespace PiPocket
 
         void AddPageContextMenu(CoreWebView2Environment environment)
         {
+            host.StartContextMenuTrace();
             CoreWebView2ContextMenuItem separator = null, settingsItem = null, windowOptions = null;
             Browser.ContextMenuRequested += delegate(object sender, CoreWebView2ContextMenuRequestedEventArgs args)
             {
@@ -54,6 +64,7 @@ namespace PiPocket
                     host.Log("Could not extend the WebView2 context menu: 0x" + error.ErrorCode.ToString("X8"));
                 }
             };
+            host.Log("WebView2 context menu: listener registered; runtime=" + environment.BrowserVersionString);
         }
 
         CoreWebView2ContextMenuItem ContextSettings(CoreWebView2Environment environment, string label, string section)
