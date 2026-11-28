@@ -3,6 +3,7 @@
 import {
     type App,
     cleanUp,
+    context,
     lastText,
     newSession,
     openApp,
@@ -19,7 +20,7 @@ import { createServer, type Server } from "node:http";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai/providers/faux";
-import type { ConversationId } from "@earendil-works/pi-durable";
+import type { ConversationId, TaskId } from "@earendil-works/pi-durable";
 import { Browsers } from "../src/server/browser.ts";
 import { findBrowser } from "../src/server/browser/discovery.ts";
 import type { BrowserPage } from "../src/server/browser/page.ts";
@@ -48,6 +49,19 @@ const inPage = async <T>(script: string): Promise<T> =>
     JSON.parse(await page.evaluate(`return JSON.stringify(${script})`)) as T;
 const see = (condition: string, what: string) =>
     until(() => inPage<boolean>(`Boolean(await (async () => ${condition})())`), what, 20_000);
+/** Wait without importing a module: the app has installed its import map by the time it draws. */
+const ready = () =>
+    until(
+        () => inPage<boolean>(`document.querySelector('[data-part="app"]') !== null`),
+        "the app",
+        20_000,
+    );
+
+const reload = async () => {
+    await page.reload();
+    await ready();
+};
+
 const settle = () =>
     page.evaluate(`
         await Promise.all(document.getAnimations()
@@ -148,7 +162,8 @@ async function lost(path: string, words: string) {
             }
 
             window.fetch = real;
-            await real(url, init);
+            const response = await real(url, init);
+            window.lostAnswer = await response.clone().json();
             window.lost = true;
 
             return new Response('{}', { status: 502 });
@@ -165,6 +180,7 @@ async function fresh(mode: "floating" | "board", viewport: Viewport = VIEWPORTS.
     await place(mode);
     await page.setViewport(viewport);
     await page.navigate(`${base}/s/${background}`);
+    await ready();
     await see(`${STORE}.store.state.streamId && ${PIP}.pipAvailable()`, "connected, PiP on");
     await shut("PiP closed at the start");
     await settle();
@@ -204,6 +220,7 @@ before(async () => {
     });
     page = await browsers.open(1);
     await page.navigate(`${base}/login?token=${encodeURIComponent(app.config.ownerToken)}`);
+    await ready();
     await see(`${STORE}.store.state.me?.role === 'owner'`, "owner signed in");
     assert.equal(await inPage(`(await import('/theme.js')).prefs().pip`), "floating");
 });
@@ -261,6 +278,7 @@ test("Board: the ways in open it, and Back, Alt+A, and its × close it", real, a
 
     // A notification's link, from a fresh tab at home.
     await page.navigate(`${base}/?pip=1`);
+    await ready();
     await boarded("?pip=1");
     await page.evaluate(`${PIP}.closePip()`);
     await see(`location.pathname === '/' && !${PIP}.pipShown()`, "home again");
@@ -276,7 +294,7 @@ test("Board: the session under it stays marked open, and is where it closes to",
     assert.equal(await markedOpen(), Number(background));
 
     // Kept on PiP's history entry: through a reload, and back to it from another session.
-    await page.evaluate(`location.reload()`);
+    await reload();
     await boarded("PiP after a reload");
     await see(`document.querySelector('.sidebar .session-row') !== null`, "the list");
     assert.equal(await markedOpen(), Number(background));
@@ -348,7 +366,7 @@ test("Phones: × closes past the Files tile, and PiP opens again without it", re
     await page.evaluate(`sessionStorage.setItem('pocket.files', '1')`);
 
     for (const when of ["the update's reload", "another reload"]) {
-        await page.evaluate(`location.reload()`);
+        await reload();
         await boarded(`PiP after ${when}`);
         await settle();
         assert.equal(await inPage(`${STORE}.store.state.filesOpen`), false, when);
@@ -648,9 +666,10 @@ test("A queued message's Edit during a send: kept through a reload or a move", r
     const back = (words: string, what: string) =>
         see(`document.querySelector('${BOX}').value === '${words}'`, what);
 
-    const edit = async (twice = false) => {
+    const edit = async (twice = false, beforeClick?: () => Promise<unknown>) => {
         await page.evaluate(`${queued}.click()`);
         await see(EDIT, "its Edit");
+        await beforeClick?.();
         await page.evaluate(`${EDIT}.click()${twice ? `; ${EDIT}.click()` : ""}`);
         await see(`!${queued}`, "taken back");
     };
@@ -686,7 +705,7 @@ test("A queued message's Edit during a send: kept through a reload or a move", r
         await see(`window.reached`, "on the server, its answer lost");
         await edit(true);
         await see(`Object.keys(localStorage).some((key) => key.includes(':takenBack.'))`, "kept");
-        await page.evaluate(`location.reload()`);
+        await reload();
         await see(`${STORE}.store.state.streamId`, "loaded again");
         await back("hello", "only the words of the send");
         await page.press("Enter");
@@ -713,19 +732,51 @@ test("A queued message's Edit during a send: kept through a reload or a move", r
         await page.press("Enter");
         await see(queued, "queued again");
 
-        // With no send on its way, also when one begins in the frame it comes back in.
+        // Hold the redraw to exercise this ordering: send x as the confirmed edit is kept, before
+        // the box takes it. The send must contain only x, and the edit must wait for it.
         await type(BOX, "x");
-        await page.evaluate(`const storage = (await import('/person-storage.js')).personStorage;
-            const set = storage.set;
-            storage.set = (key, value) => {
-                if (key.startsWith('takenBack.') && value !== null) {
-                    storage.set = set;
-                    setTimeout(() => document.querySelector('.pane .send-button').click());
-                }
+        await see(`!document.querySelector('.pane .send-button').disabled`, "x ready to send");
 
-                return set(key, value);
-            };`);
-        await edit();
+        try {
+            await edit(false, () =>
+                page.evaluate(`const storage = (await import('/person-storage.js')).personStorage;
+                const options = (await import('preact')).options;
+                const set = storage.set;
+                const debounce = options.debounceRendering;
+                const microtask = window.queueMicrotask;
+                const redraws = [];
+                options.debounceRendering = (run) => { redraws.push(run); };
+                window.queueMicrotask = (run) => {
+                    if (String(run).includes('render(html')) redraws.push(run);
+                    else microtask(run);
+                };
+                window.releaseEditFrame = () => {
+                    storage.set = set;
+                    options.debounceRendering = debounce;
+                    window.queueMicrotask = microtask;
+                    redraws.splice(0).forEach((run) => microtask(run));
+                };
+                storage.set = (key, value) => {
+                    const result = set(key, value);
+                    if (key.startsWith('takenBack.') && value !== null) {
+                        storage.set = set;
+                        const button = document.querySelector('.pane .send-button');
+                        window.editFrameButtonEnabled = !button.disabled;
+                        button.click();
+                        queueMicrotask(window.releaseEditFrame);
+                    }
+                    return result;
+                };`),
+            );
+        } finally {
+            await page.evaluate(`window.releaseEditFrame?.()`);
+        }
+
+        assert.equal(
+            await inPage(`window.editFrameButtonEnabled`),
+            true,
+            "x could be sent in the frame",
+        );
         await see(`${STORE}.store.state.view.inbox.some((item) => item.text === 'x')`, "x went");
         await back("tell him hello from me\\nhello", "taken back, without x");
         assert.deepEqual(
@@ -747,6 +798,17 @@ test("A `!` command with its answer lost runs once when sent again", real, async
 
     await fresh("board");
     await lost("/shell", echo("x"));
+    const first = await inPage<number>("window.lostAnswer.taskId");
+
+    await page.evaluate(`const real = window.fetch;
+        window.fetch = async (url, init) => {
+            const response = await real(url, init);
+            if (String(url).endsWith('/shell')) {
+                window.fetch = real;
+                window.retriedShell = await response.clone().json();
+            }
+            return response;
+        };`);
     // Sent again from its box shown again.
     await page.press("Alt+a");
     await boarded("PiP's board over the session");
@@ -754,6 +816,19 @@ test("A `!` command with its answer lost runs once when sent again", real, async
     await backTo(background, "the session again");
     await page.press("Enter");
     await see(`document.querySelector('${BOX}').value === ''`, "sent again");
+    await see(`window.retriedShell`, "the retried command's answer");
+    // Acceptance is not completion: wait for the original task before checking its file.
+    assert.equal(
+        await inPage(`window.retriedShell.taskId`),
+        first,
+        "the retry found the same task",
+    );
+    await until(
+        async () =>
+            (await app.harness.getTask(first as TaskId, context))?.state.status === "terminal",
+        "the first command to finish",
+    );
+    assert.equal(file(), "x\n");
     // After a lost answer, the same command typed again is a new one, and so is another command.
     await lost("/shell", echo("y"));
     await type(BOX, "");
@@ -798,6 +873,7 @@ test("A message goes once: refused, its answer lost to a reload, sent again", re
         await until(async () => (await sent()) === 1, "the message there");
     } finally {
         await page.navigate(`${base}/s/${background}`);
+        await ready();
     }
 
     await see(`document.querySelector('${BOX}')?.value === 'keep me'`, "the box after a reload");
@@ -810,12 +886,18 @@ test("A message goes once: refused, its answer lost to a reload, sent again", re
     await type(BOX, "keep me");
     await page.press("Enter");
     await until(async () => (await sent()) === 2, "a new message");
+    // The server records a message before its answer unlocks the box.
+    await see(`document.querySelector('${BOX}')?.value === ''`, "the new send finished in the box");
     // After a lost answer, the same words typed again, or with another quote, are a new message.
     await lost("/submit", "keep me");
     await type(BOX, "");
     await type(BOX, "keep me");
     await page.press("Enter");
     await until(async () => (await sent()) === 4, "typed again");
+    await see(
+        `document.querySelector('${BOX}')?.value === ''`,
+        "the retyped send finished in the box",
+    );
     await lost("/submit", "> one part\n\nkeep me");
     await type(BOX, "> another part\n\nkeep me");
     await page.press("Enter");
