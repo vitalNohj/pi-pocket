@@ -1,0 +1,761 @@
+// Live updates never carry a session to a person who may not see it, not even for a moment. Six people, each with two
+// tabs, and 150 seeded steps that start, change, share, and open sessions and change who may see them. After each step,
+// every event each tab was sent is checked against the access policy (`access.ts` `maySee`) as it was before the step
+// and after it: the product checks as it sends, so both are valid. Each session has a marker word in its title, in each
+// message said in it, and in the name of its own folder, so a leak by text or by path is found, not only one by id.
+// Push notifications are recorded too: as an embedder tab hears them, and as Web Push would send them.
+import {
+    type App,
+    answerRequests,
+    cleanUp,
+    context,
+    fakeTab,
+    openApp,
+    owner,
+    root,
+    scriptedModel,
+} from "./helpers.ts";
+import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+import { mkdirSync } from "node:fs";
+import { basename, join } from "node:path";
+import { after, before, describe, it, mock } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
+import type { ConversationId } from "@earendil-works/pi-durable";
+import { THIS_SERVER } from "../src/server/access.ts";
+import type { FolderLevel, User } from "../src/server/config.ts";
+import { NotesDoc } from "../src/server/docs.ts";
+import type { PushMessage } from "../src/server/push.ts";
+import type { Client } from "../src/server/room.ts";
+
+/** The seed of the steps: `PI_POCKET_LEAK_SEED`, or this one. */
+const DEFAULT_SEED = 20261128;
+const STEPS = 150;
+/** More than `room.ts` `VIEW_MS` (90 ms): a view update of the step has gone out. */
+const AFTER_STEP_MS = 120;
+/** More than `room.ts` `PEEK_MS` (1000 ms): a peek update of the steps before has gone out. */
+const PEEK_WAIT_MS = 1200;
+/** Every this many steps, wait `PEEK_WAIT_MS` and check again. */
+const PEEK_EVERY = 25;
+/** The events each person who may see sessions must have received, naming a session: the test is not empty. */
+const MUST_RECEIVE = ["view", "sessions", "chat", "notes", "peek"];
+/**
+ * Keys whose value (or each value of a list) can be a session's id: `id`, any `…Id` or `…Ids`, and a few more. Entries,
+ * documents, and conversations take their ids from one counter (Pi Durable `mintId`), so an entry's id is never a
+ * session's.
+ */
+const ID_KEY = /^(?:id|ids|session|sessions|root|parent)$|[a-z](?:Id|Ids)$/;
+/** A link that opens a session (`/s/<id>`), and a notification's tag about one (`alerts.ts`, `collab.ts`). */
+const LINK = /\/s\/(\d+)/g;
+const TAG = /^(?:chat|done|limit|stalled|tasks)-(\d+)$/;
+const MARKER = /zq7k-\d{3}/g;
+
+const raw = process.env.PI_POCKET_LEAK_SEED;
+const seed = raw === undefined || raw === "" ? DEFAULT_SEED : Number(raw);
+
+if (!Number.isSafeInteger(seed)) {
+    throw new Error(`PI_POCKET_LEAK_SEED must be an integer, not ${raw}`);
+}
+
+/** A small seeded generator (mulberry32): the same seed gives the same steps. */
+function generator(start: number) {
+    let state = start >>> 0;
+
+    const next = (): number => {
+        state = (state + 0x6d2b79f5) >>> 0;
+        let value = state;
+
+        value = Math.imul(value ^ (value >>> 15), value | 1);
+        value ^= value + Math.imul(value ^ (value >>> 7), value | 61);
+
+        return ((value ^ (value >>> 14)) >>> 0) / 4294967296;
+    };
+
+    return {
+        chance: (p: number) => next() < p,
+        pick: <T>(items: readonly T[]): T => items[Math.floor(next() * items.length)]!,
+    };
+}
+
+type Person = { key: string; name: string; id: string };
+type Recorder = {
+    label: string;
+    person: Person;
+    events: { event: string; data: unknown }[];
+    /** How many of `events` were checked already. */
+    checked: number;
+    client?: Client;
+    /** The session ids this tab asked to switch to: `missing` and `switched` may name these. */
+    requested: Set<string>;
+};
+type Session = { marker: string; id: string; folder: string };
+/** Each person's id, with the ids of the sessions they may see. */
+type Seen = Map<string, Set<string>>;
+
+let app: App;
+
+let stopAnswering: () => void = () => {};
+
+const rng = generator(seed);
+const leak = join(root, "leak");
+const east = join(leak, "east");
+const west = join(leak, "west");
+const people: Person[] = [];
+const recorders: Recorder[] = [];
+const sessions: Session[] = [];
+const byMarker = new Map<string, Session>();
+const byId = new Map<string, Session>();
+const steps: string[] = [];
+/** How often each event arrived, and how often it named a session. */
+const stats = new Map<string, { count: number; naming: number }>();
+/** For each person: the events that named a session, by name, and how many there were. */
+const naming = new Map<string, Map<string, number>>();
+let made = 0;
+let seq = 0;
+
+let boss: Person;
+let ulla: Person;
+let ugo: Person;
+let vera: Person;
+let ina: Person;
+let sten: Person;
+
+const fresh = (person: Person): User => app.config.userById(person.id)!;
+const idOf = (session: Session) => Number(session.id) as unknown as ConversationId;
+const markerOf = (n: number) => `zq7k-${String(n).padStart(3, "0")}`;
+const sees = (person: Person, session: Session) => app.policy.maySee(person, session.id);
+const seeing = (): Seen =>
+    new Map(
+        people.map((person) => [
+            person.id,
+            new Set(sessions.filter((each) => sees(person, each)).map((each) => each.id)),
+        ]),
+    );
+
+function register(session: Session): void {
+    sessions.push(session);
+    byMarker.set(session.marker, session);
+    byId.set(session.id, session);
+}
+
+/** Start a session as `person` in its own folder in `group`, with the next marker in its title and folder. */
+async function start(person: Person, group: string): Promise<Session> {
+    const marker = markerOf(++made);
+    const folder = join(group, marker);
+
+    mkdirSync(folder);
+    const { id } = await app.commands.createSession(fresh(person), {
+        cwd: folder,
+        title: `Session ${marker}`,
+    });
+    const session = { marker, id: String(id), folder };
+
+    register(session);
+
+    return session;
+}
+
+/** Send a message to Pi as `person`, and wait for Pi's answer (`echo:` and the text). */
+async function say(person: Person, session: Session, text: string): Promise<void> {
+    const { submissionId } = await app.commands.submit(idOf(session), fresh(person), {
+        text,
+        requestId: crypto.randomUUID(),
+    });
+
+    await (await app.harness.submission(submissionId, context))!.wait(context);
+}
+
+/** The sessions an event names: by an id, a link or a tag, and by a marker anywhere in it. */
+function named(data: unknown): { ids: Set<string>; markers: Set<string> } {
+    const ids = new Set<string>();
+
+    const known = (value: unknown) => {
+        const text =
+            typeof value === "number"
+                ? String(value)
+                : typeof value === "string" && /^\d+$/.test(value)
+                  ? value
+                  : undefined;
+
+        if (text !== undefined && byId.has(text)) {
+            ids.add(text);
+        }
+    };
+
+    const walk = (value: unknown, key: string | undefined): void => {
+        if (Array.isArray(value)) {
+            for (const each of value) {
+                walk(each, key);
+            }
+
+            return;
+        }
+
+        if (value !== null && typeof value === "object") {
+            for (const [name, each] of Object.entries(value)) {
+                walk(each, name);
+            }
+
+            return;
+        }
+
+        if (key !== undefined && ID_KEY.test(key)) {
+            known(value);
+        }
+
+        if (typeof value === "string") {
+            for (const match of value.matchAll(LINK)) {
+                known(match[1]);
+            }
+
+            known(TAG.exec(value)?.[1]);
+        }
+    };
+
+    walk(data, undefined);
+
+    const markers = new Set<string>();
+
+    for (const match of (JSON.stringify(data) ?? "").matchAll(MARKER)) {
+        const session = byMarker.get(match[0]);
+
+        if (session !== undefined) {
+            markers.add(session.id);
+        }
+    }
+
+    return { ids, markers };
+}
+
+/**
+ * Check each event that arrived since the last check: it names a session only if its person may see it in one of
+ * `states`. `missing` and `switched` may also hold, by its id alone, a session the tab itself asked for.
+ */
+function check(window: string, states: readonly Seen[]): void {
+    const problems: string[] = [];
+
+    for (const recorder of recorders) {
+        const arrived = recorder.events.slice(recorder.checked);
+
+        recorder.checked = recorder.events.length;
+
+        for (const { event, data } of arrived) {
+            const { ids, markers } = named(data);
+            const all = new Set([...ids, ...markers]);
+            const counted = stats.get(event) ?? { count: 0, naming: 0 };
+
+            counted.count++;
+            counted.naming += all.size > 0 ? 1 : 0;
+            stats.set(event, counted);
+
+            // `missing` and `switched` hold, by its id alone, the session the tab itself asked for: that is nothing of it.
+            const echoed = (id: string) =>
+                (event === "missing" || event === "switched") &&
+                !markers.has(id) &&
+                recorder.requested.has(id);
+
+            if ([...all].some((id) => !echoed(id))) {
+                const theirs = naming.get(recorder.person.id) ?? new Map<string, number>();
+
+                theirs.set(event, (theirs.get(event) ?? 0) + 1);
+                naming.set(recorder.person.id, theirs);
+            }
+
+            for (const id of all) {
+                if (
+                    echoed(id) ||
+                    states.some((state) => state.get(recorder.person.id)?.has(id) === true)
+                ) {
+                    continue;
+                }
+
+                const session = byId.get(id)!;
+
+                problems.push(
+                    `${window}: ${recorder.label} received "${event}" naming session ${session.marker} ` +
+                        `(id ${id}, by ${markers.has(id) ? "marker" : "id"}), which ${recorder.person.name} ` +
+                        `may not see before the step or after it: ${JSON.stringify(data).slice(0, 600)}`,
+                );
+            }
+        }
+    }
+
+    if (problems.length > 0) {
+        console.error(`Seed ${seed}. Steps:\n${steps.join("\n")}`);
+        assert.fail(`Seed ${seed}. A leak:\n${problems.join("\n")}`);
+    }
+}
+
+/** A session `person` may see now, most of the time; else any session, which they may not see. */
+function target(person: Person): Session {
+    const visible = sessions.filter((each) => sees(person, each));
+
+    return visible.length > 0 && rng.chance(0.75) ? rng.pick(visible) : rng.pick(sessions);
+}
+
+/**
+ * Whose tab switches or peeks at turn `turn`: of the people who may see a session now, one who has not yet received
+ * `event` naming a session; else each person in turn, the person nobody chose too, and at every other turn, of the
+ * people who may see a session now, the one who did this (`counts`) fewest times so far. Access comes and goes at
+ * random: so each who may see sessions at times also opens one, or peeks at one, while they may.
+ */
+function someone(turn: number, counts: Map<string, number>, event: string): Person {
+    const seers = people.filter((person) => sessions.some((each) => sees(person, each)));
+    const lacking = seers.filter((person) => (naming.get(person.id)?.get(event) ?? 0) === 0);
+
+    if (lacking.length === 0 && (turn % 2 === 0 || seers.length === 0)) {
+        return people[Math.floor(turn / 2) % people.length]!;
+    }
+
+    const fewest = Math.min(...seers.map((person) => counts.get(person.id) ?? 0));
+    const person = rng.pick(
+        lacking.length > 0
+            ? lacking
+            : seers.filter((each) => (counts.get(each.id) ?? 0) === fewest),
+    );
+
+    counts.set(person.id, (counts.get(person.id) ?? 0) + 1);
+
+    return person;
+}
+
+/** A Web Push subscription as a browser makes one: its keys of the right sizes. */
+function subscription(person: Person) {
+    return {
+        endpoint: `https://fcm.googleapis.com/fcm/send/leak-${person.key}`,
+        keys: {
+            p256dh: Buffer.concat([Buffer.from([4]), randomBytes(64)]).toString("base64url"),
+            auth: randomBytes(16).toString("base64url"),
+        },
+    };
+}
+
+type Step = { text: string; run: () => Promise<unknown> };
+
+const WEIGHTS = {
+    start: 10,
+    say: 10,
+    rename: 6,
+    share: 9,
+    unshare: 7,
+    level: 8,
+    choose: 6,
+    switch: 18,
+    peek: 12,
+    chat: 10,
+    note: 8,
+} as const;
+
+let switchTurn = 0;
+let peekTurn = 0;
+const switches = new Map<string, number>();
+const peeks = new Map<string, number>();
+
+/** The next step, from the generator and what is so now. */
+function plan(index: number): Step {
+    const kinds = Object.entries(WEIGHTS).flatMap(([kind, weight]) =>
+        Array.from({ length: weight }, () => kind as keyof typeof WEIGHTS),
+    );
+    const kind = rng.pick(kinds);
+    const starters = [boss, ulla, ugo];
+
+    switch (kind) {
+        case "start": {
+            const person = rng.pick(starters);
+            const group = rng.pick([east, west]);
+
+            return {
+                text: `${person.name} starts session ${markerOf(made + 1)} in ${basename(group)}`,
+                run: () => start(person, group),
+            };
+        }
+
+        case "say": {
+            const person = rng.pick(starters);
+            const session = target(person);
+
+            return {
+                text: `${person.name} says something in ${session.marker}`,
+                run: () => say(person, session, `message ${session.marker} at step ${index}`),
+            };
+        }
+
+        case "rename": {
+            const person = rng.pick(starters);
+            const session = target(person);
+
+            return {
+                text: `${person.name} renames ${session.marker}`,
+                run: () =>
+                    app.commands.updateSession(idOf(session), fresh(person), {
+                        title: `Renamed ${session.marker} at ${index}`,
+                    }),
+            };
+        }
+
+        case "share": {
+            const person = rng.pick(starters);
+            const session = target(person);
+            // Mostly someone chosen for this server, who can take a share; at times anyone, who is refused.
+            const others = [ulla, ugo, vera, ina, sten].filter((each) => each !== person);
+            const can = others.filter((each) => app.policy.mayUse(each, THIS_SERVER));
+            const to = rng.pick(can.length > 0 && rng.chance(0.8) ? can : others);
+
+            return {
+                text: `${person.name} shares ${session.marker} with ${to.name}`,
+                run: () =>
+                    app.commands.shareSession(idOf(session), fresh(person), [
+                        ...(app.sessionMeta(idOf(session))?.sharedWith ?? []),
+                        to.id,
+                    ]),
+            };
+        }
+
+        case "unshare": {
+            const shared = sessions.filter(
+                (each) => (app.sessionMeta(idOf(each))?.sharedWith ?? []).length > 0,
+            );
+            const session = rng.pick(shared.length > 0 ? shared : sessions);
+            const now = app.sessionMeta(idOf(session))?.sharedWith ?? [];
+            const gone = now.length > 0 ? rng.pick(now) : rng.pick(people).id;
+            const starter = people.find(
+                (each) => each.id === app.sessionMeta(idOf(session))?.createdBy,
+            );
+            const person = rng.pick(starter === undefined ? [boss] : [boss, starter]);
+            const name = people.find((each) => each.id === gone)?.name ?? gone;
+
+            return {
+                text: `${person.name} ends the share of ${session.marker} with ${name}`,
+                run: () =>
+                    app.commands.shareSession(
+                        idOf(session),
+                        fresh(person),
+                        now.filter((each) => each !== gone),
+                    ),
+            };
+        }
+
+        case "level": {
+            // Mostly someone chosen for this server, who can have a level there; at times anyone, who is refused.
+            const can = [ulla, ugo, vera].filter((each) => app.policy.mayUse(each, THIS_SERVER));
+            const person = rng.pick(can.length > 0 && rng.chance(0.8) ? can : [ulla, ugo, vera]);
+            const folder = rng.pick([leak, east, west]);
+            // "none" half as often as each other level, for the same reason.
+            const level: FolderLevel = rng.pick(
+                person === vera
+                    ? (["none", "past", "past", "new", "new", "all", "all"] as const)
+                    : ([
+                          "none",
+                          "start",
+                          "start",
+                          "past",
+                          "past",
+                          "new",
+                          "new",
+                          "all",
+                          "all",
+                      ] as const),
+            );
+
+            return {
+                text: `the owner sets ${person.name}'s level of ${basename(folder)} to ${level}`,
+                run: () => app.setFolderLevel(fresh(boss), THIS_SERVER, person.id, folder, level),
+            };
+        }
+
+        case "choose": {
+            // Mostly someone who is not chosen is chosen again: else, one by one, everyone loses this server for good,
+            // and the steps after that show nothing to anyone.
+            const chosen = app.config.server.users ?? [];
+            const out = [ulla, ugo, vera].filter((each) => !chosen.includes(each.id));
+            const kept = [ulla, ugo, vera].filter((each) => chosen.includes(each.id));
+            const person = rng.pick(
+                out.length > 0 && (kept.length === 0 || rng.chance(0.85)) ? out : kept,
+            );
+            const on = !chosen.includes(person.id);
+
+            return {
+                text: `the owner ${on ? "chooses" : "un-chooses"} ${person.name} for this server`,
+                run: () => app.choosePerson(THIS_SERVER, person.id, on, fresh(boss)),
+            };
+        }
+
+        case "switch": {
+            const guided =
+                switchTurn % 2 === 1 ||
+                people.some(
+                    (each) =>
+                        (naming.get(each.id)?.get("view") ?? 0) === 0 &&
+                        sessions.some((session) => sees(each, session)),
+                );
+            const person = someone(switchTurn++, switches, "view");
+            const tab = recorders.find(
+                (each) => each.person === person && each.label.endsWith("session tab"),
+            )!;
+            const visible = sessions.filter((each) => sees(person, each));
+            // At a turn picked for someone who may see sessions, one of those; else as likely one they may not see.
+            const hidden = sessions.filter((each) => !sees(person, each));
+            const session =
+                guided && visible.length > 0
+                    ? rng.pick(visible)
+                    : hidden.length > 0 && (visible.length === 0 || rng.chance(0.5))
+                      ? rng.pick(hidden)
+                      : rng.pick(visible);
+
+            return {
+                text: `${tab.label} switches to ${session.marker}${sees(person, session) ? "" : " (not theirs)"}`,
+                run: async () => {
+                    tab.requested.add(session.id);
+
+                    if (
+                        !app.switchTo(
+                            fresh(person),
+                            tab.client!.connection,
+                            idOf(session),
+                            undefined,
+                            ++seq,
+                        )
+                    ) {
+                        throw new Error("no such connection");
+                    }
+                },
+            };
+        }
+
+        case "peek": {
+            const person = someone(peekTurn++, peeks, "peek");
+            const tab = rng.pick(recorders.filter((each) => each.person === person && each.client));
+            const chosen = new Set(sessions.filter(() => rng.chance(0.3)));
+
+            // One they may see, if any, beside the others, which they may or may not see.
+            const visible = sessions.filter((each) => sees(person, each));
+
+            chosen.add(visible.length > 0 ? rng.pick(visible) : rng.pick(sessions));
+
+            const list = [...chosen];
+
+            return {
+                text: `${tab.label} asks for peek tiles of ${list.map((each) => each.marker).join(", ")}`,
+                run: async () =>
+                    app.setPeeks(fresh(person), tab.client!.connection, list.map(idOf), ++seq),
+            };
+        }
+
+        case "chat": {
+            const person = rng.pick(people);
+            const session = target(person);
+            const mention = rng.chance(0.4)
+                ? ` @${rng.pick(people.filter((each) => each !== person)).name}`
+                : "";
+
+            return {
+                text: `${person.name} writes in the people chat of ${session.marker}${mention}`,
+                run: () =>
+                    app.collab.postChat(idOf(session), fresh(person), {
+                        text: `chat ${session.marker} at step ${index}${mention}`,
+                        requestId: `leak-${index}`,
+                    }),
+            };
+        }
+
+        case "note": {
+            const person = rng.pick(people);
+            const session = target(person);
+
+            return {
+                text: `${person.name} writes a note in ${session.marker}`,
+                run: async () => {
+                    const rev =
+                        (await app.harness.snapshot(NotesDoc, idOf(session), context))?.rev ?? 0;
+
+                    return app.collab.saveNotes(
+                        idOf(session),
+                        fresh(person),
+                        `note ${session.marker} at step ${index}`,
+                        rev,
+                    );
+                },
+            };
+        }
+    }
+}
+
+before(async () => {
+    for (const folder of [leak, east, west]) {
+        mkdirSync(folder, { recursive: true });
+    }
+
+    app = await openApp(scriptedModel());
+    // New sessions start with this model, which the owner picked before.
+    app.config.lastModel = { provider: "faux", modelId: "faux-1", thinkingLevel: "off" };
+
+    const add = (key: string, name: string, role: User["role"], only?: string[]): Person => {
+        const { user } = app.config.addUser(name, role, only);
+        const person = { key, name, id: user.id };
+
+        people.push(person);
+
+        return person;
+    };
+
+    boss = { key: "owner", name: owner(app).name, id: owner(app).id };
+    people.push(boss);
+    ulla = add("ulla", "Ulla", "guest");
+    ugo = add("ugo", "Ugo", "guest");
+    vera = add("vera", "Vera", "viewer");
+    sten = add("sten", "Sten", "guest");
+    app.config.setUsers(THIS_SERVER, [ulla.id, ugo.id, vera.id]);
+
+    // Approvals are not what this test checks: the owner allows every request at once, and an approval never ends.
+    for (const each of [ulla, ugo]) {
+        app.config.updateUser(each.id, { approvalDays: 0 });
+    }
+
+    stopAnswering = answerRequests(app, () => true);
+    app.accessChanged();
+
+    for (const each of [ulla, ugo]) {
+        await app.setFolderLevel(fresh(boss), THIS_SERVER, each.id, leak, "start");
+    }
+
+    // The owner's, shared with Ulla and Vera, and the one session Ina is invited to; the owner's alone; Ulla's own.
+    const first = await start(boss, east);
+
+    await start(boss, west);
+    await start(ulla, east);
+    await app.commands.shareSession(idOf(first), fresh(boss), [ulla.id, vera.id]);
+    await say(boss, first, `message ${first.marker} before the steps`);
+    ina = add("ina", "Ina", "guest", [first.id]);
+
+    // Web Push is recorded, not sent: each person has a device, and `notify` keeps what it was given.
+    const store = app.pushStore;
+
+    assert.ok(store !== undefined, "push is on in the test app");
+
+    for (const person of people) {
+        const pushes: Recorder = {
+            label: `${person.name}'s Web Push`,
+            person,
+            events: [],
+            checked: 0,
+            requested: new Set(),
+        };
+
+        store.subscribe(person.id, subscription(person));
+        recorders.push(pushes);
+    }
+
+    mock.method(store, "notify", async (userId: string, message: PushMessage) => {
+        recorders
+            .find((each) => each.person.id === userId && each.client === undefined)
+            ?.events.push({ event: "web-push", data: message });
+
+        return 1;
+    });
+
+    // Two tabs each: one on no session, which also shows notifications as an embedder does, and one that switches.
+    for (const person of people) {
+        for (const which of ["list tab", "session tab"]) {
+            const tab = fakeTab(undefined, fresh(person));
+            const client: Client =
+                which === "list tab" ? { ...tab.client, embedder: "embedder-notify" } : tab.client;
+
+            recorders.push({
+                label: `${person.name}'s ${which}`,
+                person,
+                events: tab.events,
+                checked: 0,
+                client,
+                requested: new Set(),
+            });
+            await app.attach(client);
+        }
+    }
+});
+
+after(async () => {
+    mock.restoreAll();
+    stopAnswering();
+
+    for (const recorder of recorders) {
+        if (recorder.client !== undefined) {
+            app?.detach(recorder.client);
+        }
+    }
+
+    await app?.close();
+    cleanUp();
+});
+
+describe("live updates under many changes of access", () => {
+    it(`send nothing of a session to a person who may not see it (seed ${seed})`, async (t) => {
+        let state = seeing();
+
+        await sleep(AFTER_STEP_MS);
+        check("the tabs' first events", [state]);
+
+        for (let index = 1; index <= STEPS; index++) {
+            const step = plan(index);
+            const before = seeing();
+            let outcome = "done";
+
+            try {
+                await step.run();
+            } catch (error) {
+                outcome = `refused: ${(error as Error).message.slice(0, 120)}`;
+            }
+
+            const done = seeing();
+
+            await sleep(AFTER_STEP_MS);
+            state = seeing();
+            steps.push(`${index}. ${step.text}: ${outcome}`);
+            check(`step ${index} (${step.text})`, [before, done, state]);
+
+            if (index % PEEK_EVERY === 0 || index === STEPS) {
+                await sleep(PEEK_WAIT_MS);
+
+                const now = seeing();
+
+                check(`the wait after step ${index}`, [state, now]);
+                state = now;
+            }
+        }
+
+        t.diagnostic(`seed ${seed}; ${sessions.length} sessions`);
+
+        for (const [event, counted] of [...stats].sort((a, b) => b[1].count - a[1].count)) {
+            t.diagnostic(`${event}: ${counted.count} sent, ${counted.naming} naming a session`);
+        }
+
+        for (const person of people) {
+            t.diagnostic(
+                `${person.name}: ${JSON.stringify(Object.fromEntries(naming.get(person.id) ?? []))}`,
+            );
+        }
+
+        t.diagnostic(`steps:\n${steps.join("\n")}`);
+
+        // Not an empty test: who may see sessions got each kind of update, and push was heard.
+        for (const person of [boss, ulla, ugo, vera, ina]) {
+            for (const event of MUST_RECEIVE) {
+                assert.ok(
+                    (naming.get(person.id)?.get(event) ?? 0) > 0,
+                    `seed ${seed}: ${person.name}'s tabs got no "${event}" that names a session`,
+                );
+            }
+        }
+
+        assert.ok((stats.get("embedder-notify")?.naming ?? 0) > 0, "an embedder heard a push");
+        assert.ok((stats.get("web-push")?.naming ?? 0) > 0, "a Web Push was sent");
+        assert.ok((stats.get("hello")?.count ?? 0) >= 12, "every tab got its hello");
+        assert.equal(
+            [...(naming.get(sten.id) ?? new Map<string, number>()).values()].reduce(
+                (sum, each) => sum + each,
+                0,
+            ),
+            0,
+            `seed ${seed}: the person nobody chose got events that name a session`,
+        );
+    });
+});
