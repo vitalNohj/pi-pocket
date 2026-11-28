@@ -82,17 +82,16 @@ function viewOf(id, state = store.state) {
 
 /**
  * The message the server answered `took` for shows in `view`: waiting in its queue, as the row that names its
- * submission, or, when the answer says which entry it is, once the view has that entry.
+ * submission, or, when the answer says which entry it is, once the view has that entry. Only that message: entry ids
+ * are not in a view's order (another session's rows, and what is written before a message, take ids too), so a newer
+ * row says nothing about this one.
  */
 function shown(view, took) {
     if ((view.inbox ?? []).some((item) => item.id === took.submissionId)) {
         return true;
     }
 
-    if (
-        took.entry !== undefined &&
-        (view.entries.has(took.entry) || view.order.at(-1) >= took.entry)
-    ) {
+    if (took.entry !== undefined && view.entries.has(took.entry)) {
         return true;
     }
 
@@ -216,8 +215,11 @@ async function once(id, body, left, stop) {
  *
  * A try the server did not answer, or answered with "come back" (`again`), goes again by itself, each time as the same
  * `body` under its request id, so the message goes once however many tries reach the server. A refusal (the server
- * said why) rejects at once. After `sendLimits.total` it rejects too: the box that sent it has its words still, and
- * sent again with the same request id they go once.
+ * said why) rejects at once. After `sendLimits.total` it rejects too, and no try goes after that, however late a wait
+ * ended: the box that sent it has its words still, and sent again with the same request id they go once.
+ *
+ * Each try says whose message it is (`person`, who is signed in now): the server takes none that comes after someone
+ * else signed in on this browser, which would be a second message, theirs.
  *
  * Cancelled by the person (`cancelSend`) before the server answered, it resolves with undefined, and a notice says so.
  * A try that reached the server stays there: the message may show all the same, and its words, sent again unchanged,
@@ -231,11 +233,32 @@ export async function submitMessage(id, body) {
     store.set({});
 
     const until = send.started + sendLimits.total;
+    const person = store.state.me?.id;
+    const whole = typeof person === "string" ? { ...body, person } : body;
+
+    /**
+     * It ends here, with no answer: what the box that sent it is told. A try may have reached the server all the same,
+     * so the notice does not say the message did not go.
+     */
+    const over = (error) => {
+        drop(id, send);
+
+        return new Error(
+            `No answer came: ${error.message ?? String(error)}. Your message may not have gone. It is back in its box; sent again as it is, it goes once.`,
+        );
+    };
+
     let answer;
+    let failed;
 
     for (let tries = 0; answer === undefined && !stop.aborted; tries++) {
+        // A wait can end long after its time (a tab put to sleep, a laptop closed): no try goes past the end.
+        if (failed !== undefined && Date.now() >= until) {
+            throw over(failed);
+        }
+
         try {
-            answer = await once(id, body, until - Date.now(), stop);
+            answer = await once(id, whole, until - Date.now(), stop);
         } catch (error) {
             const wait = sendLimits.waits[Math.min(tries, sendLimits.waits.length - 1)];
 
@@ -250,13 +273,10 @@ export async function submitMessage(id, body) {
             }
 
             if (Date.now() + wait >= until) {
-                drop(id, send);
-
-                throw new Error(
-                    `Not sent: ${error.message ?? String(error)}. Your message is back in its box; sent again, it goes once.`,
-                );
+                throw over(error);
             }
 
+            failed = error;
             send.error = error.message ?? String(error);
             store.set({});
             await pause(wait, stop);

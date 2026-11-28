@@ -76,6 +76,15 @@ export async function conversationRoutes(
             throw new HttpError(400, "attachments must be a list");
         }
 
+        // A request id is each person's own, so a try that comes with another person's sign-in (they signed in on
+        // that browser since the tab sent it) would not find the first one: it would be a second message, theirs.
+        if (body.person !== undefined && body.person !== user.id) {
+            throw new HttpError(
+                409,
+                "Someone else is signed in on this browser now. The message was not sent again.",
+            );
+        }
+
         return json(response, 200, await app.commands.submit(id, user, body));
     }
 

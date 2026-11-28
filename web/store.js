@@ -2916,15 +2916,6 @@ const answered = (key) => (answer) => {
 };
 
 export const actions = {
-    /** `inlineFiles`: the files the message mentions with @ go along with it. */
-    submit: (text, attachments, mode, inlineFiles = false, requestId = uid()) =>
-        api(`c/${current()}/submit`, {
-            text,
-            attachments,
-            mode,
-            requestId,
-            ...(inlineFiles ? { inlineFiles } : {}),
-        }).then(answered("submissionId")),
     /** Run a command in the session's folder (`!`); `context: false` keeps it from Pi (`!!`). */
     shell: (command, context, requestId = uid()) =>
         api(`c/${current()}/shell`, { command, context, requestId }).then(answered("taskId")),

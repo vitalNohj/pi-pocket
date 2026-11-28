@@ -220,6 +220,12 @@ export interface SubmitRequest {
     mode?: "steer" | "followUp" | "interrupt";
     /** Client-generated, so a retried POST does not submit twice. */
     requestId: string;
+    /**
+     * Whose message it is, as the tab that sends it knows (the person signed in there when it was sent). Over HTTP, a
+     * message for another person than the one signed in is refused: a tab's retry after someone else signed in on
+     * its browser would be a second message, theirs.
+     */
+    person?: string;
     /** Send the files the message mentions with `@` along with it, so Pi need not read them first. */
     inlineFiles?: boolean;
     /**

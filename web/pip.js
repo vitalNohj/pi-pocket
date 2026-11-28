@@ -522,21 +522,32 @@ export async function askPipFrom(source, text, send) {
 const PIP_REQUEST = "pipRequest";
 /** What tells the words of PiP's box, to PiP `id`, from other words. */
 const wordsMark = (id, words) => fingerprint(JSON.stringify([id, words.trim()]));
+/**
+ * The message this tab's box sent last that did not go (it failed, or was cancelled), `{ what, requestId }`. The
+ * storage keeps one request id for the person, which another tab's send replaces: this tab's message, sent again
+ * unchanged, is still the one it sent, under its own id.
+ */
+let unsent = null;
 
 /**
  * The request id of the message PiP's box sends: `words` as typed, and `text`, `paths`, and `about` as they go (the
  * words with their quote, the files, the quote's session). Kept until it went, so the same message sent again goes
  * once. A reload keeps the box's words, but not its quote or files: the same words alone, sent again, are still that
- * message, and go under its id.
+ * message, and go under its id. What this tab sent itself (`unsent`) comes first: the kept id may be another tab's.
  */
 function pipRequest(id, words, text, paths, about) {
+    const message = [id, text, paths, about];
     const mark = wordsMark(id, words);
+
+    if (unsent?.what === fingerprint(JSON.stringify(message))) {
+        return unsent.requestId;
+    }
 
     if (text === words && paths.length === 0 && keptRequest(PIP_REQUEST)?.words === mark) {
         return keptRequest(PIP_REQUEST).requestId;
     }
 
-    return requestFor(PIP_REQUEST, [id, text, paths, about], { words: mark });
+    return requestFor(PIP_REQUEST, message, { words: mark });
 }
 
 /** Send PiP a message; false when it did not go (a notice says why). PiP made just now is waited for. */
@@ -928,9 +939,9 @@ function Composer({ id, busy, board = false }) {
     const hasMessage = text.trim() !== "" || files.length > 0 || Boolean(quote);
     const sendDisabled =
         !hasMessage || (uploading && !COMPACT.test(text.trim())) || Boolean(pending);
-    // The box's message, still on its way to the server: the request id kept for it says which send it is.
-    const cancellable =
-        Boolean(pending) && id !== undefined && sendGoing(id, keptRequest(PIP_REQUEST)?.requestId);
+    // The box's message, still on its way to the server: the request id it went with says which send it is (the one
+    // the storage keeps may be another tab's by now).
+    const cancellable = Boolean(pending) && id !== undefined && sendGoing(id, pending.requestId);
 
     useLayoutEffect(() => {
         const unsubscribe = composerDraft.subscribe(setSaved);
@@ -1046,13 +1057,32 @@ function Composer({ id, busy, board = false }) {
                       about,
                   );
 
+            // With the send itself, which both of PiP's places show: its spinner cancels this one.
+            token.requestId = requestId;
             // Compact never sends or removes the attachments waiting in the box.
             success = compact
                 ? (await compactPip(id, compact[1]?.trim())) !== undefined
                 : await send(id, text, busy, attachments, about, requestId);
 
-            if (success && requestId !== undefined) {
-                forgetRequest(PIP_REQUEST, requestId);
+            if (requestId !== undefined) {
+                if (success) {
+                    forgetRequest(PIP_REQUEST, requestId);
+                }
+
+                // Not gone, it is this message still, sent again as it is, whatever the storage keeps by then.
+                unsent = success
+                    ? null
+                    : {
+                          what: fingerprint(
+                              JSON.stringify([
+                                  id,
+                                  text,
+                                  attachments.map((file) => file.path),
+                                  about,
+                              ]),
+                          ),
+                          requestId,
+                      };
             }
         } finally {
             composerDraft.finish(token, success);
@@ -1191,6 +1221,8 @@ function Composer({ id, busy, board = false }) {
                         forgetRequest(PIP_REQUEST);
                     }
 
+                    unsent = null;
+
                     change(event.currentTarget.value);
                 }}
                 onPaste=${onPaste}
@@ -1233,7 +1265,7 @@ function Composer({ id, busy, board = false }) {
                         // The focus stays in the box, which has its words back.
                         (event) => event.preventDefault()
                     }
-                    onClick=${() => cancelSend(id, keptRequest(PIP_REQUEST)?.requestId)}
+                    onClick=${() => cancelSend(id, pending?.requestId)}
                 >
                     <${Spinner} />
                 </button>`

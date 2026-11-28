@@ -921,6 +921,166 @@ test(
     },
 );
 
+test(
+    "PiP's send is its tab's own: another tab's kept id takes neither its cancel nor its id",
+    real,
+    async () => {
+        const WORDS = ".pip-panel .pip-composer textarea";
+        const CANCEL = ".pip-panel .pip-cancel";
+
+        await fresh("floating");
+        await page.evaluate(`${PIP}.openPip()`);
+        await floating("in the corner");
+        // No try gets an answer; each one's request id and person are noted.
+        await page.evaluate(`const real = window.fetch;
+        window.tries = [];
+        window.fetch = (url, init) => {
+            if (!String(url).endsWith('/submit')) {
+                return real(url, init);
+            }
+
+            const { requestId, person } = JSON.parse(init.body);
+
+            window.tries.push({ requestId, person });
+
+            return window.answered
+                ? real(url, init)
+                : new Promise((resolve, reject) =>
+                      init.signal.addEventListener('abort', () => reject(new DOMException('stopped', 'AbortError'))));
+        };
+        window.unlose = () => { window.fetch = real; };`);
+
+        try {
+            await type(WORDS, "mine, from this tab");
+            await page.press("Enter");
+            await see(
+                `window.tries.length === 1 && !document.querySelector('${CANCEL}')?.disabled`,
+                "on its way",
+            );
+            // Another tab of this person sends to PiP: the one request id the storage keeps is that tab's now.
+            await page.evaluate(`(await import('/person-storage.js')).personStorage.set('pipRequest',
+            JSON.stringify({ what: 'another', words: 'another', requestId: 'another-tab' }))`);
+            await page.evaluate(`${STORE}.store.set({})`);
+            await settle();
+            assert.equal(
+                await inPage(`document.querySelector('${CANCEL}')?.disabled`),
+                false,
+                "the spinner still cancels this tab's send",
+            );
+            await page.click({ selector: CANCEL });
+            await see(
+                `document.querySelector('${WORDS}').value === 'mine, from this tab' && !document.querySelector('${WORDS}').readOnly`,
+                "the words, back to send again",
+            );
+            // Sent again as it is, it is the same message: its own id, not a new one, nor the other tab's.
+            await page.evaluate(`window.answered = true`);
+            await page.evaluate(`document.querySelector('${WORDS}').focus()`);
+            await page.press("Enter");
+            await see(`document.querySelector('${WORDS}').value === ''`, "sent again");
+            const tries = await inPage<{ requestId: string; person: string }[]>(`window.tries`);
+            const me = await inPage<string>(`${STORE}.store.state.me.id`);
+
+            assert.equal(tries.length, 2);
+            assert.equal(tries[1]!.requestId, tries[0]!.requestId, "the same request id");
+            assert.notEqual(tries[0]!.requestId, "another-tab");
+            // Each try says whose message it is: the server takes none after someone else signed in here.
+            assert.deepEqual(
+                tries.map((each) => each.person),
+                [me, me],
+            );
+        } finally {
+            await page.evaluate(`window.unlose?.()`);
+        }
+
+        await see(
+            `document.querySelector('.pip-panel')?.textContent.includes('PiP heard: mine, from this tab')`,
+            "PiP answered",
+        );
+        await page.evaluate(`${PIP}.closePip()`);
+    },
+);
+
+test("Sending… ends on its own message, and no try goes after its 90 seconds", real, async () => {
+    const OUTBOX = "(await import('/outbox.js'))";
+    const line = () =>
+        inPage<boolean>(
+            `Boolean(document.querySelector('.pane .live-line')?.textContent.includes('Sending…'))`,
+        );
+
+    await fresh("board");
+
+    try {
+        // The server took the message as an entry the view does not have, and every row shown has a higher id: none
+        // of them is this message, so the line waits (here for the view that never comes: 2 seconds, not 15).
+        await page.evaluate(`const real = window.fetch;
+            ${OUTBOX}.sendLimits.shown = 2000;
+            window.fetch = (url, init) =>
+                String(url).endsWith('/submit')
+                    ? Promise.resolve(new Response(
+                          JSON.stringify({ submissionId: 2 ** 40, requestId: 'x', status: 'placed', entry: 0 }),
+                          { status: 200, headers: { 'content-type': 'application/json' } }))
+                    : real(url, init);
+            window.unlose = () => { window.fetch = real; };`);
+        await app.commands.submit(background, owner(app), {
+            text: "a row already here",
+            requestId: crypto.randomUUID(),
+        });
+        await see(`${STORE}.store.state.view.order.at(-1) > 0`, "rows with higher ids show");
+        await type(BOX, "is a newer row mine");
+        await page.evaluate(`document.querySelector('${BOX}').focus()`);
+        await page.press("Enter");
+        await see(`document.querySelector('${BOX}').value === ''`, "the server took it");
+        assert.equal(await line(), true, "a newer row is not this message");
+        await see(
+            `!document.querySelector('.pane .live-line')?.textContent.includes('Sending…')`,
+            "the line lets go in the end",
+        );
+        await page.evaluate(`window.unlose()`);
+
+        // A try fails, and its wait ends long after the 90 seconds (a tab put to sleep): no other try goes.
+        await page.evaluate(`const real = window.fetch;
+            ${OUTBOX}.sendLimits.waits = [400];
+            window.tries = 0;
+            window.fetch = (url, init) => {
+                if (!String(url).endsWith('/submit')) {
+                    return real(url, init);
+                }
+
+                window.tries++;
+
+                return Promise.resolve(new Response('{}', { status: 502 }));
+            };
+            window.unlose = () => { window.fetch = real; };`);
+        await type(BOX, "too late to try");
+        await page.evaluate(`document.querySelector('${BOX}').focus()`);
+        await page.press("Enter");
+        await page.evaluate(`await new Promise((resolve) => {
+                const look = () => (window.tries === 1 ? resolve() : setTimeout(look, 5));
+
+                look();
+            });
+            const now = Date.now;
+
+            window.clock = () => { Date.now = now; };
+            Date.now = () => now() + 100_000;`);
+        await see(
+            `!document.querySelector('${BOX}').readOnly && document.querySelector('${BOX}').value === 'too late to try'`,
+            "the words, back in the box",
+        );
+        assert.equal(await inPage(`window.tries`), 1, "no try after the end");
+        // A try may have reached the server: the notice does not say the message did not go.
+        await see(
+            `${STORE}.store.state.notices.some((notice) => notice.message.includes('may not have gone'))`,
+            "the notice",
+        );
+    } finally {
+        await page.evaluate(`window.clock?.(); window.unlose?.();
+            Object.assign(${OUTBOX}.sendLimits, { shown: 15_000, waits: [1000, 2000, 4000, 8000] });`);
+    }
+
+    await type(BOX, "");
+});
+
 test("PiP turned off in Extensions closes the board", real, async () => {
     await fresh("board");
     await page.evaluate(`${PIP}.openPip()`);

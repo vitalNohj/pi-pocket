@@ -939,6 +939,66 @@ test("take turns: only the driver steers, others ask, the driver hands over", as
     }
 });
 
+test("a message sent again for another person than the one signed in is refused", async () => {
+    const { createServer } = await import("node:http");
+    const { createHandler } = await import("../src/server/http.ts");
+    const server = createServer(
+        createHandler({ app, listen: { host: "127.0.0.1", port: 0 }, restart: () => {} }),
+    );
+
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    const id = await newSession();
+    const alex = app.config.addUser("Alex", "guest");
+    const send = (token: string, person?: string) =>
+        fetch(`${base}/api/c/${id}/submit`, {
+            method: "POST",
+            headers: {
+                authorization: `Bearer ${token}`,
+                "x-pocket": "1",
+                "content-type": "application/json",
+            },
+            body: JSON.stringify({
+                text: "sent once, by its person",
+                requestId: "one-request",
+                ...(person === undefined ? {} : { person }),
+            }),
+        });
+    const placed = async () =>
+        (await app.transcripts.allEntries(id, true)).filter(
+            (entry) => entry.kind === "user" && entry.text.includes("sent once, by its person"),
+        ).length;
+
+    try {
+        // The owner's tab sends it, saying whose it is; its answer is lost.
+        const first = await send(app.config.ownerToken, owner().id);
+
+        assert.equal(first.status, 200);
+        await until(async () => (await placed()) === 1, "the message");
+        // Alex signs in on that browser, and the tab tries again: with Alex's sign-in, and the owner's name on it.
+        const other = await send(alex.token, owner().id);
+
+        assert.equal(other.status, 409);
+        assert.match(
+            ((await other.json()) as { error: string }).error,
+            /Someone else is signed in/,
+        );
+        // The owner's own retry is that message still.
+        const again = await send(app.config.ownerToken, owner().id);
+
+        assert.equal(again.status, 200);
+        assert.equal(
+            ((await again.json()) as { submissionId: number }).submissionId,
+            ((await first.json()) as { submissionId: number }).submissionId,
+        );
+        assert.equal(await placed(), 1, "once");
+    } finally {
+        server.closeAllConnections();
+        server.close();
+        app.config.removeUser(alex.user.id);
+    }
+});
+
 test("a person's message row names the submission it came from, so the tab that sent it knows it", async () => {
     const id = await newSession();
     const tab = fakeTab(id, owner());

@@ -116,6 +116,8 @@ const PEEK_REASON = 300;
 const QUEUED_TEXT = 500;
 /** How many of the newest messages keep which submission placed them (`Room.submissionPlaced`). */
 const LINKS = 256;
+/** How many of a run's messages are read at once as a view opens, for the entry each was placed as. */
+const LINK_READS = 8;
 
 /** What a peek tile shows of a session: its last steps, the subagents at work there, and the calls waiting. */
 export type PeekSummary = {
@@ -462,14 +464,26 @@ export class Room {
         // The messages of the run under way were placed before this view opened (PiP's, asked as its panel opens): their
         // records say which entries they are.
         const run = (watch.value.docs["pi.live"] as LiveState | undefined)?.run;
+        // Only the newest can be kept (`LINKS`). The reads do not depend on each other, so they go side by side, a
+        // few at a time: a long run's would otherwise hold the view back one after another. Each link is its own,
+        // so the order they come in does not matter.
+        const inputs: SubmissionId[] = (run?.inputs ?? []).slice(-LINKS);
+        let next = 0;
 
-        for (const input of run?.inputs ?? []) {
-            const record = await (await harness.submission(input, context))?.status(context);
+        await Promise.all(
+            Array.from({ length: Math.min(LINK_READS, inputs.length) }, async () => {
+                while (next < inputs.length) {
+                    const input = inputs[next++]!;
+                    const record = await (
+                        await harness.submission(input, context)
+                    )?.status(context);
 
-            if (record?.entry !== undefined) {
-                this.submissionPlaced(Number(record.entry), Number(input satisfies SubmissionId));
-            }
-        }
+                    if (record?.entry !== undefined) {
+                        this.submissionPlaced(Number(record.entry), Number(input));
+                    }
+                }
+            }),
+        );
 
         this.authors = {
             ...((await harness.snapshot(AuthorsDoc, this.id, context))?.entries ?? {}),
