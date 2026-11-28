@@ -6,6 +6,7 @@
 
     const overlay = new EventTarget();
     const root = document.documentElement;
+    const forcedColors = matchMedia("(forced-colors: active)");
     let state = initial;
     let ready = false;
     let latestTheme;
@@ -65,6 +66,12 @@
     // Resolve theme tokens to opaque sRGB. The native app never receives server CSS, HTML or arbitrary styles.
     function publishTheme() {
         frame = 0;
+
+        // This is the server's palette, not the user's temporary OS contrast colors.
+        if (forcedColors.matches) {
+            return;
+        }
+
         const html = document.documentElement;
         const style = getComputedStyle(html);
         const node = document.createElement("span");
@@ -81,8 +88,17 @@
         html.append(node);
 
         function color(token) {
-            node.style.color = `var(${token})`;
+            const value = style.getPropertyValue(token).trim();
+
+            if (!value) {
+                return null;
+            }
+
+            // An invalid declaration must not inherit the preview node's previous color.
+            node.style.color = "transparent";
+            node.style.color = value;
             paint.clearRect(0, 0, 1, 1);
+            paint.fillStyle = "transparent";
             paint.fillStyle = getComputedStyle(node).color;
             paint.fillRect(0, 0, 1, 1);
             const pixels = paint.getImageData(0, 0, 1, 1).data;
@@ -97,7 +113,7 @@
             panel: color("--panel"),
             text: color("--text"),
             accent: color("--accent"),
-            dark: style.colorScheme.startsWith("dark"),
+            dark: style.colorScheme.replace(/^only\s+/, "").startsWith("dark"),
         };
 
         node.remove();
@@ -160,6 +176,7 @@
                 new MutationObserver(queueTheme).observe(html, { attributes: true });
                 document.addEventListener("load", queueTheme, true);
                 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", queueTheme);
+                forcedColors.addEventListener("change", queueTheme);
                 queueTheme();
 
                 addEventListener("mousedown", (event) => {
@@ -177,6 +194,11 @@
                         state.nativeDragContext &&
                         overlay.visible &&
                         event.isTrusted &&
+                        !event.defaultPrevented &&
+                        event.target instanceof Element &&
+                        !event.target.isContentEditable &&
+                        !event.target.closest("input, textarea, select, button, a[href]") &&
+                        getSelection()?.isCollapsed !== false &&
                         dragTarget(event)
                     ) {
                         event.preventDefault();

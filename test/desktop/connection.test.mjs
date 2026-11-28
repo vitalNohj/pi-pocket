@@ -576,3 +576,116 @@ test("legacy manifest, explicit HTML preview, and allowed redirects are separate
         "preview",
     );
 });
+
+const lightTheme = {
+    dark: false,
+    background: "#e8dbcb",
+    panel: "#fff4e6",
+    text: "#2b2139",
+    accent: "#723d13",
+};
+const darkTheme = {
+    dark: true,
+    background: "#000000",
+    panel: "#131313",
+    text: "#ffffff",
+    accent: "#ffff00",
+};
+const reportTheme = (call, generation, palette) =>
+    call("host.report", { event: "window.theme", data: { generation, palette } });
+
+async function themeServer(t) {
+    const server = createServer((_request, response) =>
+        response
+            .writeHead(200, { "Content-Type": "application/json" })
+            .end(JSON.stringify({ name: "pi-pocket", bridge: 1 })),
+    );
+
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    t.after(() => server.close());
+
+    return `http://127.0.0.1:${server.address().port}`;
+}
+
+test("the last valid palette is restored offline for the selected server only", async (t) => {
+    const { action, call, controller, folder } = await desktop(t);
+    const origin = await themeServer(t);
+    const one = `${origin}/private-one`;
+    const two = `${origin}/private-two`;
+    const current = () => controller.snapshot().window.theme;
+    const file = join(folder, "window-themes.json");
+
+    await assert.rejects(reportTheme(call, 0, lightTheme), { code: "invalid" });
+    const first = await action("home.connect", { address: one });
+    const prefs = await readFile(join(folder, "desktop.json"), "utf8");
+
+    await assert.rejects(reportTheme(call, first.generation, { ...lightTheme, url: origin }));
+    await assert.rejects(
+        reportTheme(call, first.generation, { ...lightTheme, accent: "#123456\n" }),
+    );
+    await assert.rejects(
+        reportTheme(call, first.generation, { ...lightTheme, text: "var(--text)" }),
+    );
+    assert.equal(current(), null);
+    await Promise.all([
+        reportTheme(call, first.generation, lightTheme),
+        reportTheme(call, first.generation, darkTheme),
+    ]);
+    assert.deepEqual(current(), darkTheme);
+    assert.equal(await readFile(join(folder, "desktop.json"), "utf8"), prefs);
+
+    const second = await action("home.connect", { address: two });
+
+    assert.equal(current(), null, "two base paths on one origin do not share a palette");
+    await assert.rejects(reportTheme(call, first.generation, darkTheme), { code: "invalid" });
+    await reportTheme(call, second.generation, lightTheme);
+    await action("home.connect", { address: one });
+    assert.deepEqual(current(), darkTheme);
+    assert(!/private-|127\.0\.0\.1/.test(await readFile(file, "utf8")));
+    controller.close();
+
+    const reopened = await desktop(t, false, folder);
+
+    assert.equal(reopened.controller.snapshot().home.active, null);
+    assert.deepEqual(reopened.controller.snapshot().window.theme, darkTheme);
+    await reopened.action("home.connect", { address: two });
+    assert.deepEqual(reopened.controller.snapshot().window.theme, lightTheme);
+    reopened.controller.close();
+
+    for (const malformed of ["{", '{"version":25,"entries":[]}', " ".repeat(4097)]) {
+        await writeFile(file, malformed);
+        const fallback = await desktop(t, false, folder);
+
+        assert.equal(fallback.controller.snapshot().window.theme, null);
+        assert.equal(fallback.controller.snapshot().preferences.home.remoteAddress, two);
+        fallback.controller.close();
+    }
+});
+
+test("the appearance cache is bounded and a stopped local server keeps its own theme", async (t) => {
+    const { action, call, controller, folder } = await desktop(t);
+    const origin = await themeServer(t);
+    const report = (generation, palette) => reportTheme(call, generation, palette);
+
+    for (let i = 0; i < 10; i++) {
+        const { generation } = await action("home.connect", { address: `${origin}/${i}` });
+
+        await report(generation, darkTheme);
+    }
+
+    await action("home.connect", { address: `${origin}/0` });
+    assert.equal(controller.snapshot().window.theme, null);
+    await action("home.connect", { address: `${origin}/9` });
+    assert.deepEqual(controller.snapshot().window.theme, darkTheme);
+    await action("home.local.open");
+    assert.equal(controller.snapshot().window.theme, null, "local never borrows a remote theme");
+    await report(controller.activeGeneration, lightTheme);
+    await action("home.local.stop");
+    assert.equal(controller.snapshot().home.active, null);
+    assert.deepEqual(controller.snapshot().window.theme, lightTheme);
+    controller.close();
+
+    const reopened = await desktop(t, false, folder);
+
+    assert.deepEqual(reopened.controller.snapshot().window.theme, lightTheme);
+});

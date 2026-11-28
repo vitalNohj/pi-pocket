@@ -1121,7 +1121,7 @@
         const controls = [
             element(
                 "p",
-                "Desktop Settings follow the Pi Pocket theme. Without a Pi Pocket page, they use the system theme.",
+                "Desktop Settings remember this server’s light or dark theme, even when the server is offline.",
             ),
             checkbox("See-through background", "appearance", "transparent"),
             number("Opacity (%)", "appearance", "opacity", 0, 100),

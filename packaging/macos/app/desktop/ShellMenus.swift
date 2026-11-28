@@ -79,6 +79,50 @@ extension AppDelegate: NSMenuDelegate, NSMenuItemValidation {
         setBadge(0)
     }
 
+    var savedWindowPalette: WindowPalette? {
+        guard let state = snapshot["window"] as? [String: Any], let theme = state["theme"] as? [String: Any] else { return nil }
+        return WindowPalette(theme)
+    }
+
+    func setBadge(_ count: Int) {
+        NSApp.dockTile.badgeLabel = count > 0 ? String(count) : nil
+        let label = count > 0 ? "Pi Pocket (\(count) need you)" : "Pi Pocket"
+        statusItem?.button?.toolTip = label
+        statusItem?.button?.setAccessibilityLabel(label)
+        applyStatusTheme()
+    }
+
+    func applyStatusTheme() {
+        guard let button = statusItem?.button else { return }
+        let count = Int(NSApp.dockTile.badgeLabel ?? "") ?? 0
+        let suffix = count > 99 ? "99+" : count > 0 ? String(count) : ""
+        guard !NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast,
+            let palette = savedWindowPalette, let ink = palette.markInk
+        else {
+            button.image = nil
+            button.imagePosition = .noImage
+            button.title = suffix.isEmpty ? "π" : "π \(suffix)"
+            return
+        }
+
+        // Only the Pi Pocket mark takes the palette. The menu and count stay in the system style.
+        let image = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { rect in
+            let circle = NSBezierPath(ovalIn: rect.insetBy(dx: 1, dy: 1))
+            palette.panel.setFill()
+            circle.fill()
+            ink.setStroke()
+            circle.stroke()
+            let mark = NSAttributedString(string: "π", attributes: [.font: NSFont.boldSystemFont(ofSize: 13), .foregroundColor: ink])
+            let size = mark.size()
+            mark.draw(at: NSPoint(x: rect.midX - size.width / 2, y: rect.midY - size.height / 2))
+            return true
+        }
+        image.isTemplate = false
+        button.image = image
+        button.title = suffix
+        button.imagePosition = suffix.isEmpty ? .imageOnly : .imageLeft
+    }
+
     func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
         let menu = NSMenu()
 

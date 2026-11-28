@@ -574,6 +574,7 @@ namespace PiPocket
             tray.Dispose();
             Bridge.Dispose();
             if (dottedIcon != null) { dottedIcon.Dispose(); }
+            if (themedTrayIcon != null) { themedTrayIcon.Dispose(); }
             baseIcon.Dispose();
 
             lock (logLock)
@@ -792,8 +793,6 @@ namespace PiPocket
             }
 
             badge = count;
-            if (count > 0 && dottedIcon == null) { dottedIcon = TaskbarBadge.TrayDot(baseIcon); }
-            tray.Icon = count > 0 ? dottedIcon : baseIcon;
             UpdateTrayText();
             if (pageGeneration > 0) { Report("badge", new { generation = pageGeneration, count = count }); }
 
@@ -810,6 +809,7 @@ namespace PiPocket
 
         void UpdateTrayText()
         {
+            ApplyTrayIcon();
             string name = localPage && launcher == null ? "Pi Pocket (started by another launcher)" : "Pi Pocket";
             tray.Text = badge > 0 ? name + " (" + badge + " need you)" : name;
         }

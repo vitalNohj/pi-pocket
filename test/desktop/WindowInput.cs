@@ -48,6 +48,16 @@ static class WindowInput
                 return 0;
             }
 
+            if (args[0] == "image-color")
+            {
+                using (var image = new Bitmap(args[1]))
+                {
+                    Color color = image.GetPixel(int.Parse(args[2], CultureInfo.InvariantCulture), int.Parse(args[3], CultureInfo.InvariantCulture));
+                    Console.WriteLine("{0} {1} {2}", color.R, color.G, color.B);
+                }
+                return 0;
+            }
+
             SetProcessDpiAwarenessContext(new IntPtr(-4)); // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
             int pid = int.Parse(args[0], CultureInfo.InvariantCulture);
             string operation = args[1];
@@ -89,6 +99,11 @@ static class WindowInput
                 case "expect-prefix": WaitForNamed(() => WithPrefix(AutomationElement.FromHandle(window), args[3]), args[3]); break;
                 case "press": ClickElement(WaitForNamed(() => Named(AutomationElement.FromHandle(window), args[3]), args[3])); break;
                 case "shot": Screenshot(window, args[3]); break;
+                case "context": PageContext(window, args[3], args[4], args[5], args.Length > 6 ? args[6] : null); break;
+                case "choose-tray-style":
+                    ClickElement(WaitForNamed(() => Named(AutomationElement.FromHandle(window), "Tray menu style"), "Tray menu style"));
+                    SendKeys.SendWait("{HOME}{ENTER}"); // Windows (the first option).
+                    break;
                 case "dictation-menu": DictationMenu(pid, window, args[3]); break;
                 case "click": Click(window, int.Parse(args[3], CultureInfo.InvariantCulture), int.Parse(args[4], CultureInfo.InvariantCulture)); break;
                 case "type": SendKeys.SendWait(args[3]); break;
@@ -233,6 +248,29 @@ static class WindowInput
         {
             mouse_event(down, 0, 0, 0, UIntPtr.Zero);
             mouse_event(down * 2, 0, 0, 0, UIntPtr.Zero);
+        }
+    }
+
+    static void PageContext(IntPtr window, string target, string command, string path, string paste)
+    {
+        if (paste != null) { Clipboard.SetText(paste); }
+        var root = AutomationElement.FromHandle(window);
+        PointAt(WaitForNamed(() => Named(root, target), target), 8);
+        try
+        {
+            var match = new AndCondition(
+                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.MenuItem),
+                new PropertyCondition(AutomationElement.NameProperty, command),
+                new PropertyCondition(AutomationElement.IsOffscreenProperty, false));
+            var item = WaitForNamed(() => AutomationElement.RootElement.FindFirst(TreeScope.Subtree, match), command);
+            Capture(SystemInformation.VirtualScreen, path);
+            PointAt(item, 2);
+        }
+        catch
+        {
+            Capture(SystemInformation.VirtualScreen, path);
+            SendKeys.SendWait("{ESC}");
+            throw;
         }
     }
 

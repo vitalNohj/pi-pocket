@@ -81,7 +81,7 @@ extension AppDelegate {
                 self.reportWindowEffect(effect)
             }
         }
-        chrome.apply(windowPrefs)
+        chrome.apply(windowPrefs, palette: page?.bridge == true ? savedWindowPalette : nil)
         window.center()
 
         if main {
@@ -124,6 +124,7 @@ extension AppDelegate {
     }
 
     @objc func applyWindowOptions() {
+        applyStatusTheme()
         if window == nil {
             let workspace = NSWorkspace.shared
             reportWindowEffect(workspace.accessibilityDisplayShouldIncreaseContrast ||

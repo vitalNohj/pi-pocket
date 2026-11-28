@@ -67,10 +67,3 @@ export const validWindowStatus = (data) =>
     onlyKeys(data, ["effect", "shortcutActive"]) &&
     (data.effect === undefined || effects.includes(data.effect)) &&
     (data.shortcutActive === undefined || boolean(data.shortcutActive));
-
-export const validWindowTheme = (data) =>
-    onlyKeys(data, ["dark", "background", "panel", "text", "accent"]) &&
-    boolean(data.dark) &&
-    [data.background, data.panel, data.text, data.accent].every(
-        (color) => typeof color === "string" && /^#[0-9a-f]{6}$/i.test(color),
-    );

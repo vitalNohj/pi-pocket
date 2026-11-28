@@ -172,16 +172,42 @@ final class WindowChrome: NSView {
     }
 }
 
-struct WindowPalette {
+struct WindowPalette: Equatable {
     let panel: NSColor
+    let text: NSColor
+    let accent: NSColor
     let dark: Bool
 
     init?(_ body: [String: Any]) {
-        guard let text = body["panel"] as? String, text.count == 7, text.first == "#",
-            let rgb = UInt32(text.dropFirst(), radix: 16), let dark = body["dark"] as? Bool
+        guard Self.color(body["background"]) != nil, let panel = Self.color(body["panel"]),
+            let text = Self.color(body["text"]), let accent = Self.color(body["accent"]),
+            let dark = body["dark"] as? Bool
         else { return nil }
-        panel = NSColor(srgbRed: CGFloat(rgb >> 16) / 255, green: CGFloat((rgb >> 8) & 255) / 255,
-            blue: CGFloat(rgb & 255) / 255, alpha: 1)
+        self.panel = panel
+        self.text = text
+        self.accent = accent
         self.dark = dark
+    }
+
+    private static func color(_ value: Any?) -> NSColor? {
+        guard let hex = value as? String, hex.utf8.count == 7, hex.first == "#",
+            hex.dropFirst().allSatisfy({ $0.isHexDigit }), let rgb = UInt32(hex.dropFirst(), radix: 16)
+        else { return nil }
+        return NSColor(srgbRed: CGFloat(rgb >> 16) / 255, green: CGFloat((rgb >> 8) & 255) / 255,
+            blue: CGFloat(rgb & 255) / 255, alpha: 1)
+    }
+
+    var markInk: NSColor? {
+        func luminance(_ color: NSColor) -> CGFloat {
+            func linear(_ value: CGFloat) -> CGFloat {
+                return value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
+            }
+            return 0.2126 * linear(color.redComponent) + 0.7152 * linear(color.greenComponent) + 0.0722 * linear(color.blueComponent)
+        }
+        let paper = luminance(panel)
+        return [accent, text].first { color in
+            let ink = luminance(color)
+            return (max(ink, paper) + 0.05) / (min(ink, paper) + 0.05) >= 4.5
+        }
     }
 }

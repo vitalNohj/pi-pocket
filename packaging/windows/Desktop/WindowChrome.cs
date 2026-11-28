@@ -19,7 +19,7 @@ namespace PiPocket
         FormWindowState restoredState;
         Region viewClip;
         string lastGeometry;
-        Color? desk, panel, text;
+        Color? desk, panel, text, accent;
         bool dark;
         internal string EffectStatus { get; private set; }
 
@@ -27,7 +27,8 @@ namespace PiPocket
         {
             downloads = new WindowDownloads(this, origin, host.DownloadNotice);
             Browser.DownloadStarting += downloads.Start;
-            WindowContextMenu.Add(Browser, environment, origin, ShowWindowOptions);
+            AddPageContextMenu(environment);
+            SeedWindowPalette();
             view.ZoomFactorChanged += delegate { LayoutChrome(); };
             Browser.Settings.IsZoomControlEnabled = true;
             ApplyWindowPreferences();
@@ -76,11 +77,14 @@ namespace PiPocket
             Color? newDesk = ReadColor(BridgeProtocol.Text(message, "background", 7));
             Color? newPanel = ReadColor(BridgeProtocol.Text(message, "panel", 7));
             Color? newText = ReadColor(BridgeProtocol.Text(message, "text", 7));
+            Color? newAccent = ReadColor(BridgeProtocol.Text(message, "accent", 7));
             object mode;
-            if (!newDesk.HasValue || !newPanel.HasValue || !newText.HasValue || !message.TryGetValue("dark", out mode) || !(mode is bool)) { return; }
+            if (!newDesk.HasValue || !newPanel.HasValue || !newText.HasValue || !newAccent.HasValue ||
+                !message.TryGetValue("dark", out mode) || !(mode is bool)) { return; }
             desk = newDesk;
             panel = newPanel;
             text = newText;
+            accent = newAccent;
             dark = (bool)mode;
             host.ReportWindowTheme(this, new {
                 dark = dark,
@@ -96,7 +100,7 @@ namespace PiPocket
         {
             int rgb;
             if (value == null || value.Length != 7 || value[0] != '#' || !int.TryParse(value.Substring(1),
-                System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture, out rgb)) { return null; }
+                System.Globalization.NumberStyles.AllowHexSpecifier, System.Globalization.CultureInfo.InvariantCulture, out rgb)) { return null; }
             return Color.FromArgb(unchecked((int)0xff000000) | rgb);
         }
 

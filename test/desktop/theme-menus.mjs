@@ -1,0 +1,269 @@
+// Run the installed native app with a disposable, verified loopback page and profile.
+import assert from "node:assert/strict";
+import { execFile, spawn } from "node:child_process";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { promisify } from "node:util";
+
+const windows = process.platform === "win32";
+const [exe, driver, evidence] = process.argv.slice(2).map((arg) => resolve(arg));
+const state = await mkdtemp(join(tmpdir(), "pocket-theme-menus-"));
+const preferences = join(state, "desktop.json");
+const cache = join(state, "window-themes.json");
+const env = { ...process.env, PI_POCKET_DESKTOP_STATE: state, PI_POCKET_DIR: join(state, "data") };
+const exec = promisify(execFile);
+const options = { env, timeout: 30_000, windowsHide: true };
+const settings = "Desktop Settings — Pi Pocket";
+const page = "Pi Pocket";
+const paste = "native theme menu paste worked";
+const palettes = {
+    Light: {
+        background: "#ebdfcf",
+        panel: "#fff4e6",
+        text: "#2b2139",
+        accent: "#723d13",
+        dark: false,
+    },
+    Dark: {
+        background: "#27153f",
+        panel: "#39244d",
+        text: "#fff4e6",
+        accent: "#ffc47f",
+        dark: true,
+    },
+    "High contrast": {
+        background: "#000000",
+        panel: "#14102f",
+        text: "#ffffff",
+        accent: "#ffff00",
+        dark: true,
+    },
+};
+let app;
+let online = true;
+let pages = 0;
+let pasted = false;
+const server = createServer((request, response) => {
+    if (!online) {
+        response.writeHead(503).end();
+    } else if (request.url === "/api/pocket/info") {
+        response.writeHead(200, { "Content-Type": "application/json" });
+        response.end(JSON.stringify({ name: "pi-pocket", bridge: 1 }));
+    } else if (request.url === "/pasted") {
+        pasted = true;
+        response.writeHead(204).end();
+    } else if (request.url === "/") {
+        pages++;
+        response.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+        response.end(`<!doctype html>
+            <title>Pi Pocket theme fixture</title>
+            <style>
+                body {margin:0; background:var(--desk);color:var(--text);font:18px system-ui}
+                header {height:60px; display:grid; place-items:center; background:var(--panel)}
+                main {padding:20px 40px}
+                button {font:inherit; padding:8px 12px}
+                textarea {display:block; margin-top:20px; width:370px; height:35px; font:inherit; text-align:center}
+            </style>
+            <header>Theme fixture drag area</header>
+            <main>
+                <h1>Pi Pocket theme fixture</h1>
+                <p>Ordinary page text</p>
+                ${Object.keys(palettes)
+                    .map((name) => `<button>${name}</button>`)
+                    .join(" ")}
+                <textarea aria-label="Theme fixture composer" spellcheck="true">mispell</textarea>
+            </main>
+            <script>
+                const palettes = ${JSON.stringify(palettes)};
+                function theme(name) {
+                    const {background, panel, text, accent, dark} = palettes[name];
+                    const style = document.documentElement.style;
+                    for (const [key, value] of Object.entries({'--desk':background, '--panel':panel, '--text':text, '--accent':accent})) {
+                        style.setProperty(key, value);
+                    }
+                    style.colorScheme = dark ? 'dark' : 'light';
+                }
+                theme('Light');
+                const header = document.querySelector('header');
+                for (const button of document.querySelectorAll('button')) {
+                    button.onclick = () => theme(button.textContent);
+                }
+                document.querySelector('textarea').addEventListener('input', (event) => {
+                    if (event.target.value.includes(${JSON.stringify(paste)})) fetch('/pasted', {method:'POST'});
+                });
+                window.addEventListener('load', () => {
+                    window.__piPocketWindow?.ready((event) => header.contains(event.target));
+                });
+            </script>`);
+    } else {
+        response.writeHead(404).end();
+    }
+});
+
+async function wait(description, check, timeout = 20_000) {
+    const deadline = Date.now() + timeout;
+
+    do {
+        if (await check()) {
+            return;
+        }
+
+        await sleep(250);
+    } while (Date.now() < deadline);
+
+    assert.fail(`The installed app did not ${description}.`);
+}
+
+async function start() {
+    if (windows) {
+        const { stdout } = await exec(driver, ["launch", exe], options);
+
+        app = Number(stdout.trim());
+        assert(Number.isSafeInteger(app) && app > 0);
+    } else {
+        const child = spawn(exe, { env, stdio: ["ignore", "ignore", "inherit"] });
+
+        await new Promise((ok, fail) => child.once("spawn", ok).once("error", fail));
+        app = child.pid;
+    }
+}
+
+async function stop() {
+    if (!app) {
+        return;
+    }
+
+    await exec(exe, ["--quit"], options);
+    await wait("quit", () => {
+        try {
+            process.kill(app, 0);
+
+            return false;
+        } catch (error) {
+            if (error.code !== "ESRCH") {
+                throw error;
+            }
+
+            return true;
+        }
+    });
+    app = undefined;
+}
+
+async function gui(command, title, ...args) {
+    try {
+        return await exec(driver, [String(app), command, title, ...args], options);
+    } catch (error) {
+        console.error(`${command} ${title}: ${error.stderr || error.message}`);
+
+        throw error;
+    }
+}
+
+const photo = (name) => join(evidence, `${name}.png`);
+const shot = (title, name) => gui("shot", title, photo(name));
+const loadCache = () =>
+    readFile(cache, "utf8")
+        .then(JSON.parse)
+        .catch(() => ({}));
+const saved = async () => JSON.parse(await readFile(preferences, "utf8"));
+
+async function expectPalette(name) {
+    const expected = palettes[name];
+
+    await wait(`remember the ${name} palette`, async () => {
+        const last = (await loadCache()).entries?.at(-1)?.[1];
+
+        return last && Object.entries(expected).every(([key, color]) => last[key] === color);
+    });
+}
+
+async function expectDarkSettings(name) {
+    await shot(settings, name);
+    // The empty left gutter in the shipped sidebar has no text or controls at this point.
+    const { stdout } = await exec(driver, ["image-color", photo(name), "12", "150"], options);
+    const rgb = stdout.trim().split(/\s+/).map(Number);
+
+    assert(
+        rgb.length === 3 && rgb.every((value) => value < 85),
+        `Expected dark Settings; sampled ${rgb}`,
+    );
+}
+
+try {
+    await mkdir(evidence, { recursive: true });
+    await new Promise((ready) => server.listen(0, "127.0.0.1", ready));
+    const address = `http://127.0.0.1:${server.address().port}`;
+
+    await writeFile(
+        preferences,
+        JSON.stringify({
+            schemaVersion: 1,
+            windowPreferencesVersion: 1,
+            preferences: {
+                home: { mode: "remote", remoteAddress: address, healthInterval: 0 },
+                appearance: { trayStyle: "pocket" },
+            },
+        }),
+    );
+    await start();
+    await expectPalette("Light");
+    await shot(page, "theme-light");
+    await gui("press", page, "Dark");
+    await expectPalette("Dark");
+    await shot(page, "theme-dark");
+    await gui("context", page, "Theme fixture composer", "Paste", photo("composer-context"), paste);
+    await wait("paste from the native composer menu", () => pasted);
+    await gui(
+        "context",
+        page,
+        windows ? "Ordinary page text" : "Theme fixture drag area",
+        windows ? "Desktop Settings…" : "Desktop Settings",
+        photo("page-context"),
+    );
+    await gui("expect-text", settings, "Connected · Another server");
+    await expectDarkSettings("settings-from-context");
+    await gui("press", settings, "← Back to Pi Pocket");
+    await gui("press", page, "High contrast");
+    await expectPalette("High contrast");
+    await shot(page, "theme-high-contrast");
+    await stop();
+
+    online = false;
+    const loaded = pages;
+
+    await start();
+    await gui("expect-text", settings, "No server open");
+    await expectDarkSettings("settings-restarted-offline");
+    assert.equal(pages, loaded, "offline Settings used the cache without a page load");
+
+    if (windows) {
+        await gui("tray-shot", "Desktop Settings…", photo("tray-offline-pocket"));
+        await gui("press", settings, "Appearance");
+        await gui("choose-tray-style", settings);
+        await wait(
+            "switch to the Windows tray style",
+            async () => (await saved()).preferences.appearance.trayStyle === "system",
+        );
+        await gui("tray-shot", "Desktop Settings…", photo("tray-offline-windows"));
+    } else {
+        await gui("tray-shot", "Desktop Settings…", photo("status-menu-offline"));
+    }
+
+    online = true;
+    await gui("press", settings, "Home");
+    await gui("press", settings, "Retry now");
+    await expectPalette("Light");
+    assert(pages > loaded, "the live theme replaced the cached palette after reconnect");
+    await shot(page, "theme-reconnected");
+    console.log(
+        "Installed light, dark and high contrast themes; native page and composer menus; offline Settings, tray, and reconnection passed.",
+    );
+} finally {
+    await stop().catch((error) => console.error(error.message));
+    await new Promise((done) => server.close(done));
+    await rm(state, { recursive: true, force: true, maxRetries: 4, retryDelay: 250 });
+}

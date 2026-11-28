@@ -21,13 +21,21 @@ import {
 } from "./connection/probe.mjs";
 import { retryDelay } from "./connection/retry.mjs";
 import { diagnostics } from "./diagnostics/log.mjs";
-import { patchPreferences, readPreferences, savePreferences } from "./preferences.mjs";
+import {
+    patchPreferences,
+    readPreferences,
+    readWindowThemes,
+    savePreferences,
+    saveWindowThemes,
+    validWindowTheme,
+    WINDOW_THEME_LIMIT,
+    windowThemeKey,
+} from "./preferences.mjs";
 import {
     importWindowPreferences,
     loginSetting,
     shortcutSetting,
     validWindowStatus,
-    validWindowTheme,
 } from "./window-preferences.mjs";
 
 const localStates = ["stopped", "starting", "running", "error"];
@@ -74,7 +82,9 @@ export class DesktopController {
     #write;
     #log;
     #legacyWindowFile;
+    #themeFile;
     #themes = new Map();
+    #savingThemes = null;
     #changingLogin = false;
     #subscribed = false;
     #pending = new Map();
@@ -98,6 +108,7 @@ export class DesktopController {
         this.#state = initialState(platform, version, existingInstall);
         this.#file = join(folder, "desktop.json");
         this.#legacyWindowFile = join(folder, "window.json");
+        this.#themeFile = join(folder, "window-themes.json");
         this.#rules.appearance.material = choice(...materials[platform]);
         this.#write = write;
         this.#log = diagnostics(folder);
@@ -168,6 +179,16 @@ export class DesktopController {
 
         this.#state.preferences = saved.preferences;
         this.#state.warnings = saved.warnings;
+        this.#themes = await readWindowThemes(this.#themeFile);
+
+        if (prefs.mode === "remote") {
+            this.#state.window.theme = this.#themeFor("remote", prefs.remoteAddress);
+        } else if (prefs.mode === "local") {
+            // The native host does not know the local address yet. Before it opens, use the
+            // last local palette, never the palette of the last remote connection.
+            this.#state.window.theme =
+                [...this.#themes].findLast(([key]) => key.startsWith("local:"))?.[1] ?? null;
+        }
 
         if (!saved.hasWindowPreferences && !saved.warnings.length) {
             await savePreferences(this.#file, this.#state.preferences).catch(() => {
@@ -331,7 +352,7 @@ export class DesktopController {
                         }
 
                         result = await report.run(value.data);
-                    } else if (!this.#report(value.event, value.data)) {
+                    } else if (!(await this.#report(value.event, value.data))) {
                         throw invalid();
                     }
 
@@ -406,7 +427,7 @@ export class DesktopController {
         return this.callHost(action, data);
     }
 
-    #report(event, data) {
+    async #report(event, data) {
         const page = this.#state.page;
         const window = this.#state.window;
 
@@ -464,16 +485,11 @@ export class DesktopController {
             this.#state.home.active.generation === data.generation &&
             validWindowTheme(data.palette)
         ) {
-            const { address } = this.#state.home.active;
+            const { address, mode } = this.#state.home.active;
 
-            this.#themes.delete(address);
+            await this.#rememberTheme(mode, address, data.palette);
 
-            if (this.#themes.size >= 8) {
-                this.#themes.delete(this.#themes.keys().next().value);
-            }
-
-            this.#themes.set(address, data.palette);
-            window.theme = data.palette;
+            return true;
         } else if (isRecord(data) && this.#state.home.active?.generation === data.generation) {
             if (
                 event === "page" &&
@@ -523,6 +539,51 @@ export class DesktopController {
         this.#publish();
 
         return true;
+    }
+
+    #themeFor(mode, address) {
+        return this.#themes.get(windowThemeKey(mode, serverAddress(address))) ?? null;
+    }
+
+    async #rememberTheme(mode, address, palette) {
+        const key = windowThemeKey(mode, serverAddress(address));
+        const same = (previous) =>
+            previous && Object.keys(palette).every((field) => palette[field] === previous[field]);
+
+        if (!same(this.#themes.get(key)) || [...this.#themes.keys()].at(-1) !== key) {
+            const next = new Map(this.#themes);
+
+            next.delete(key);
+
+            if (next.size >= WINDOW_THEME_LIMIT) {
+                next.delete(next.keys().next().value);
+            }
+
+            next.set(key, palette);
+            this.#themes = next;
+            this.#savingThemes ??= this.#writeThemes();
+        }
+
+        if (!same(this.#state.window.theme)) {
+            this.#state.window.theme = palette;
+            this.#publish();
+        }
+
+        await this.#savingThemes;
+    }
+
+    async #writeThemes() {
+        // The cache is best-effort. Coalesce bursts and do not touch the user's preferences file.
+        let writing;
+
+        do {
+            writing = this.#themes;
+            await saveWindowThemes(this.#themeFile, writing).catch(() =>
+                this.#log("window.theme.save"),
+            );
+        } while (!this.#closed && writing !== this.#themes);
+
+        this.#savingThemes = null;
     }
 
     #local(data) {
@@ -755,7 +816,7 @@ export class DesktopController {
             allowedOrigins:
                 mode === "remote" ? [...this.#state.preferences.home.allowedOrigins] : [],
         };
-        this.#state.window.theme = kind === "pocket" ? (this.#themes.get(address) ?? null) : null;
+        this.#state.window.theme = kind === "pocket" ? this.#themeFor(mode, address) : null;
         Object.assign(this.#state.page, {
             generation: this.#generation,
             committedOrigin: null,
@@ -824,7 +885,7 @@ export class DesktopController {
 
         if (this.#state.home.active?.mode === "local") {
             this.#state.home.active = null;
-            this.#state.window.theme = null;
+            // Leave the remembered local theme visible in offline Settings.
             Object.assign(this.#state.page, {
                 pins: [],
                 pinFeed: null,
@@ -966,6 +1027,7 @@ export class DesktopController {
                 const generation = ++this.#generation;
 
                 Object.assign(active, { kind: match.kind, bridge: match.bridge, generation });
+                this.#state.window.theme = this.#themeFor(active.mode, active.address);
                 Object.assign(this.#state.page, {
                     generation,
                     committedOrigin: null,
