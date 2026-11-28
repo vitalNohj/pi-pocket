@@ -1,6 +1,7 @@
 /** The DevTools protocol over a pipe, and the Chromium process at the other end of it. */
 import { type ChildProcess, spawn } from "node:child_process";
-import { mkdirSync } from "node:fs";
+import { lstatSync, mkdirSync, readdirSync, readlinkSync, rmSync } from "node:fs";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { brandName } from "./identity.ts";
 
@@ -173,6 +174,45 @@ const LAUNCH_ARGS = [
     "--force-color-profile=srgb",
 ];
 
+function singletonFolder(profile: string): string | undefined {
+    try {
+        const socket = readlinkSync(join(profile, "SingletonSocket"));
+        const target = isAbsolute(socket) ? socket : `${profile}/${socket}`;
+
+        // A trailing slash would make lstat follow a link in the last path component.
+        return dirname(target).replace(/\/+$/, "");
+    } catch {
+        return undefined;
+    }
+}
+
+/** Chromium can leave its singleton socket folder behind after a signal. */
+function removeSingletonFolder(folder: string | undefined): void {
+    try {
+        const uid = process.getuid?.();
+
+        if (
+            folder === undefined ||
+            uid === undefined ||
+            !/^org\.chromium\.Chromium\.[A-Za-z0-9]{6}$/.test(basename(folder))
+        ) {
+            return;
+        }
+
+        const info = lstatSync(folder);
+
+        if (!info.isDirectory() || info.uid !== uid) {
+            return;
+        }
+
+        if (readdirSync(folder).every((name) => name.startsWith("Singleton"))) {
+            rmSync(folder, { recursive: true, force: true });
+        }
+    } catch {
+        // The browser may already have removed the folder. Cleanup must not fail the session.
+    }
+}
+
 /** One Chromium process. It exits on its own when the pipe closes, so a crashed server leaves none behind. */
 export class Chromium {
     readonly connection: Connection;
@@ -209,7 +249,10 @@ export class Chromium {
             },
         );
         let stderr = "";
+        let socketFolder: string | undefined;
 
+        // Run before callers waiting for exited can remove the profile.
+        child.once("exit", () => removeSingletonFolder(socketFolder ?? singletonFolder(profile)));
         child.stderr?.setEncoding("utf8");
         child.stderr?.on("data", (chunk: string) => {
             stderr = (stderr + chunk).slice(-4000);
@@ -257,6 +300,8 @@ export class Chromium {
                 failed,
             ]);
 
+            // The browser is up, and the link may be gone by the time it exits.
+            socketFolder = singletonFolder(profile);
             chromium.userAgent = String(version.userAgent ?? "").replace(
                 "HeadlessChrome/",
                 "Chrome/",
@@ -266,6 +311,11 @@ export class Chromium {
             await connection.send("Target.setDiscoverTargets", { discover: true });
         } catch (error) {
             chromium.kill();
+
+            // A failed spawn has no pid or exit event. Otherwise let cleanup read the profile before callers remove it.
+            if (child.pid !== undefined) {
+                await chromium.exited;
+            }
 
             throw error;
         }

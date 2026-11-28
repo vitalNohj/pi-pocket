@@ -1,4 +1,4 @@
-import { root, say, until } from "./helpers.ts";
+import { cleanUp, root, say, until } from "./helpers.ts";
 import {
     changeRow,
     changesLab,
@@ -45,6 +45,7 @@ before(async () => {
 after(async () => {
     await browsers?.closeAll({ final: true });
     await lab?.close();
+    cleanUp();
 });
 
 const check = async (expression: string) => (await page.evaluate(expression)) === "true";
