@@ -32727,6 +32727,7 @@ function serveTts(modelId, load) {
         void markModelUsed(modelId);
         const { audio, rate } = await engine.say(text, voice, speed);
         if (gen < generation) continue;
+        if (hasNaN(audio)) throw new Error(`The voice made broken audio on ${engine.device ?? "this device"}. Pick another voice, or set its device to CPU.`);
         const at2 = now();
         postMessage({ type: "audio", id: id2, gen, text, audio, rate, ms: Math.round(at2 - start), at: at2 }, [audio.buffer]);
       } catch (err) {
@@ -32760,6 +32761,10 @@ function serveTts(modelId, load) {
     }
   };
 }
+function hasNaN(audio) {
+  for (let i = 0; i < audio.length; i += 97) if (Number.isNaN(audio[i])) return true;
+  return false;
+}
 
 // src/gpu.js
 async function gpuHasF16() {
@@ -32785,7 +32790,11 @@ var parts = (dtype, languageModel = dtype) => ({
   language_model: languageModel,
   conditional_decoder: dtype
 });
-var DTYPES = false ? { webgpu: parts("q4f16"), wasm: parts("fp16") } : { webgpu: parts("fp32", "fp16"), wasm: parts("fp32", "q4") };
+var DTYPES = false ? { webgpu: parts("q4f16"), wasm: parts("fp16") } : (
+  // The original's language model: q4f16 (305 MB) on WebGPU. Its fp16 file (1.04 GB) failed to download on
+  // Monolith's RTX 3080 Ti ("network error"), as the 2 GB fp32 one did here.
+  { webgpu: parts("fp32", "q4f16"), wasm: parts("fp32", "q4") }
+);
 var REFERENCE = "https://huggingface.co/onnx-community/chatterbox-ONNX/resolve/main/default_voice.wav";
 useTransformersCache(env2, id, [.../* @__PURE__ */ new Set([...Object.values(REPOS), "onnx-community/chatterbox-ONNX"])]);
 function readWav(buffer) {

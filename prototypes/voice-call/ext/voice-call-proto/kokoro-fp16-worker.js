@@ -65365,6 +65365,7 @@ function serveTts(modelId, load) {
         void markModelUsed(modelId);
         const { audio, rate } = await engine.say(text, voice, speed);
         if (gen < generation) continue;
+        if (hasNaN(audio)) throw new Error(`The voice made broken audio on ${engine.device ?? "this device"}. Pick another voice, or set its device to CPU.`);
         const at2 = now();
         postMessage({ type: "audio", id: id3, gen, text, audio, rate, ms: Math.round(at2 - start), at: at2 }, [audio.buffer]);
       } catch (err) {
@@ -65397,6 +65398,10 @@ function serveTts(modelId, load) {
       queue.length = 0;
     }
   };
+}
+function hasNaN(audio) {
+  for (let i3 = 0; i3 < audio.length; i3 += 97) if (Number.isNaN(audio[i3])) return true;
+  return false;
 }
 
 // src/gpu.js

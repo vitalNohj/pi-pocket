@@ -671,13 +671,16 @@ var TTS = {
   piper: { label: "Piper \xB7 light (CPU only)", short: "Piper", worker: "piper", size: "~63\u2013121 MB per voice", cpuOnly: true },
   supertonic: { label: "Supertonic 2", short: "Supertonic 2", worker: "supertonic", size: "~263 MB" },
   "kitten-nano": { label: "Kitten TTS Nano", short: "Kitten Nano", worker: "kitten-nano", size: "~60 MB" },
-  "kitten-mini": { label: "Kitten TTS Mini", short: "Kitten Mini", worker: "kitten-mini", size: "~82 MB" },
-  "kitten-micro": { label: "Kitten TTS Micro 0.8 (40M)", short: "Kitten Micro", worker: "kitten-micro", size: "~45 MB" },
+  // CPU only: on an RTX 3080 Ti (WebGPU) these made audio of NaN samples, which plays as silence.
+  "kitten-mini": { label: "Kitten TTS Mini (CPU only)", short: "Kitten Mini", worker: "kitten-mini", size: "~82 MB", cpuOnly: true },
+  "kitten-micro": { label: "Kitten TTS Micro 0.8 (40M, CPU only)", short: "Kitten Micro", worker: "kitten-micro", size: "~45 MB", cpuOnly: true },
   "supertonic-1": { label: "Supertonic 1 (66M, English)", short: "Supertonic 1", worker: "supertonic1", size: "~263 MB" },
   mms: { label: "MMS English (non-commercial)", short: "MMS English", worker: "mms", size: "~39 MB WASM \xB7 ~146 MB WebGPU" },
-  speecht5: { label: "SpeechT5", short: "SpeechT5", worker: "speecht5", size: "~215 MB WASM \xB7 ~680 MB WebGPU" },
+  // CPU only: on WebGPU its MatMul fails ("Can't use matmul on the given tensors").
+  speecht5: { label: "SpeechT5 (CPU only)", short: "SpeechT5", worker: "speecht5", size: "~215 MB", cpuOnly: true },
   "kokoro-fp32": { label: "Kokoro 82M v1.0 fp32", short: "Kokoro fp32", worker: "kokoro-fp32", size: "326 MB" },
-  "kokoro-fp16": { label: "Kokoro 82M v1.0 fp16", short: "Kokoro fp16", worker: "kokoro-fp16", size: "163 MB" },
+  // CPU only: on WebGPU fp16 Kokoro made NaN samples (silence). On a GPU, Kokoro and Kokoro fp32 work.
+  "kokoro-fp16": { label: "Kokoro 82M v1.0 fp16 (CPU only)", short: "Kokoro fp16", worker: "kokoro-fp16", size: "163 MB", cpuOnly: true },
   "supertonic-3": { label: "Supertonic 3 (31 languages)", short: "Supertonic 3", worker: "supertonic3", size: "~207 MB WASM \xB7 ~200 MB WebGPU" },
   "pocket-tts": { label: "Kyutai Pocket TTS 100M (CPU only)", short: "Pocket TTS", worker: "pocket-tts", size: "~400 MB", cpuOnly: true },
   "chatterbox-turbo": { label: "Chatterbox Turbo 350M", short: "Chatterbox Turbo", worker: "chatterbox-turbo", size: "~540 MB WebGPU \xB7 ~850 MB WASM" },

@@ -24,7 +24,9 @@ const parts = (dtype, languageModel = dtype) => ({
 // On WebGPU, q4f16 (about 540 MB) needs a GPU with shader-f16 (most desktop GPUs, Monolith's too); without it, q4.
 const DTYPES = CHATTERBOX_TURBO
     ? { webgpu: parts("q4f16"), wasm: parts("fp16") }
-    : { webgpu: parts("fp32", "fp16"), wasm: parts("fp32", "q4") };
+    : // The original's language model: q4f16 (305 MB) on WebGPU. Its fp16 file (1.04 GB) failed to download on
+      // Monolith's RTX 3080 Ti ("network error"), as the 2 GB fp32 one did here.
+      { webgpu: parts("fp32", "q4f16"), wasm: parts("fp32", "q4") };
 // Chatterbox clones the voice of a reference recording. Only the original repo has one; both models use it.
 const REFERENCE = "https://huggingface.co/onnx-community/chatterbox-ONNX/resolve/main/default_voice.wav";
 useTransformersCache(env, id, [...new Set([...Object.values(REPOS), "onnx-community/chatterbox-ONNX"])]);

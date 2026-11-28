@@ -38354,6 +38354,7 @@ function serveTts(modelId, load) {
         void markModelUsed(modelId);
         const { audio, rate } = await engine.say(text, voice, speed);
         if (gen < generation) continue;
+        if (hasNaN(audio)) throw new Error(`The voice made broken audio on ${engine.device ?? "this device"}. Pick another voice, or set its device to CPU.`);
         const at3 = now();
         postMessage({ type: "audio", id: id4, gen, text, audio, rate, ms: Math.round(at3 - start), at: at3 }, [audio.buffer]);
       } catch (err) {
@@ -38386,6 +38387,10 @@ function serveTts(modelId, load) {
       queue.length = 0;
     }
   };
+}
+function hasNaN(audio) {
+  for (let i2 = 0; i2 < audio.length; i2 += 97) if (Number.isNaN(audio[i2])) return true;
+  return false;
 }
 
 // src/kitten-worker.js

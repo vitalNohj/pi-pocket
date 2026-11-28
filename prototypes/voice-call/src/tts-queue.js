@@ -20,6 +20,8 @@ export function serveTts(modelId, load) {
                 void markModelUsed(modelId);
                 const { audio, rate } = await engine.say(text, voice, speed);
                 if (gen < generation) continue;
+                // Broken audio (NaN samples) plays as silence: say so, rather than a call that goes quiet.
+                if (hasNaN(audio)) throw new Error(`The voice made broken audio on ${engine.device ?? "this device"}. Pick another voice, or set its device to CPU.`);
                 const at = now();
                 postMessage({ type: "audio", id, gen, text, audio, rate, ms: Math.round(at - start), at }, [audio.buffer]);
             } catch (err) {
@@ -53,6 +55,11 @@ export function serveTts(modelId, load) {
             queue.length = 0;
         }
     };
+}
+
+function hasNaN(audio) {
+    for (let i = 0; i < audio.length; i += 97) if (Number.isNaN(audio[i])) return true;
+    return false;
 }
 
 // For models with no speed control, change PCM playback rate (this also changes pitch).
