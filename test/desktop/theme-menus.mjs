@@ -60,6 +60,9 @@ const server = createServer((request, response) => {
     } else if (request.url === "/pasted") {
         pasted = true;
         response.writeHead(204).end();
+    } else if (request.url === "/untrusted-frame") {
+        response.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+        response.end('<textarea aria-label="Untrusted framed composer">Frame draft</textarea>');
     } else if (request.url === "/") {
         pages++;
         response.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
@@ -71,6 +74,7 @@ const server = createServer((request, response) => {
                 main {padding:20px 40px}
                 button {font:inherit; padding:8px 12px}
                 textarea {display:block; margin-top:20px; width:370px; height:35px; font:inherit; text-align:center}
+                iframe {display:block; margin-top:12px; width:370px; height:72px; background:white}
             </style>
             <header>Theme fixture drag area</header>
             <main>
@@ -80,6 +84,7 @@ const server = createServer((request, response) => {
                     .map((name) => `<button>${name}</button>`)
                     .join(" ")}
                 <textarea aria-label="Theme fixture composer" spellcheck="true">mispell</textarea>
+                ${windows ? '<iframe src="/untrusted-frame" sandbox title="Untrusted editor"></iframe>' : ""}
             </main>
             <script>
                 const palettes = ${JSON.stringify(palettes)};
@@ -188,7 +193,7 @@ const photo = (name) => join(evidence, `${name}.png`);
 const shot = (title, name) => gui("shot", title, photo(name));
 const ocr = fileURLToPath(new URL("./windows-menu-ocr.ps1", import.meta.url));
 
-async function context(target, command, name, clipboard) {
+async function context(target, command, name, clipboard, excludedCommand) {
     const proof = photo(name);
     const clip = clipboard ? [clipboard] : [];
 
@@ -213,6 +218,7 @@ async function context(target, command, name, clipboard) {
                 command,
                 String(anchorX),
                 String(anchorY),
+                ...(excludedCommand ? [excludedCommand] : []),
             ],
             options,
         );
@@ -283,6 +289,13 @@ try {
         await context("Theme fixture composer", "Desktop Settings…", "composer-settings-context");
         await gui("expect-text", settings, "Connected · Another server");
         await gui("press", settings, "← Back to Pi Pocket");
+        await context(
+            "Untrusted framed composer",
+            "Paste",
+            "untrusted-frame-context",
+            paste,
+            "Desktop Settings…",
+        );
     }
 
     await context(

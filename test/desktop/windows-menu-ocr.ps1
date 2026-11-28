@@ -1,6 +1,6 @@
 # WebView2's popup does not always expose menu rows to UI Automation.
 # Read the captured menu with Windows OCR, not fixed coordinates or simulated shortcuts.
-param([string]$ImagePath, [string]$Label, [int]$X, [int]$Y)
+param([string]$ImagePath, [string]$Label, [int]$X, [int]$Y, [string]$ExcludedLabel)
 $ErrorActionPreference = 'Stop'
 
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
@@ -36,17 +36,24 @@ try {
     } finally { $bitmap.Dispose() }
 } finally { $stream.Dispose() }
 
-# Permit an accelerator after the label, but do not match a different command such as Paste as plain text.
-$labelText = $Label -replace '[.\u2026]+$', ''
-$pattern = '^' + [regex]::Escape($labelText) + '[.\u2026]*(?:\s+(?:Ctrl|Alt|Shift|Win)\s*\+\s*.+)?$'
-foreach ($line in $result.Lines) {
-    if ($line.Text.Trim() -notmatch $pattern) { continue }
-    $word = $line.Words[0].BoundingRect
-    $centerX = [int]($word.X + $word.Width / 2)
-    $centerY = [int]($word.Y + $word.Height / 2)
-    if ([Math]::Abs($centerX - $X) -lt 360 -and [Math]::Abs($centerY - $Y) -lt 450) {
-        "$centerX $centerY"
-        exit 0
+function Find-MenuCommand([string]$Command) {
+    # Permit an accelerator after the label, but do not match a different command such as Paste as plain text.
+    $labelText = $Command -replace '[.\u2026]+$', ''
+    $pattern = '^' + [regex]::Escape($labelText) + '[.\u2026]*(?:\s+(?:Ctrl|Alt|Shift|Win)\s*\+\s*.+)?$'
+    foreach ($line in $result.Lines) {
+        if ($line.Text.Trim() -notmatch $pattern) { continue }
+        $word = $line.Words[0].BoundingRect
+        $centerX = [int]($word.X + $word.Width / 2)
+        $centerY = [int]($word.Y + $word.Height / 2)
+        if ([Math]::Abs($centerX - $X) -lt 360 -and [Math]::Abs($centerY - $Y) -lt 450) {
+            return "$centerX $centerY"
+        }
     }
 }
-throw "The native menu did not display '$Label' in $ImagePath. Visible text: $($result.Text)"
+
+if ($ExcludedLabel -and (Find-MenuCommand $ExcludedLabel)) {
+    throw "The untrusted frame menu displayed '$ExcludedLabel' in $ImagePath."
+}
+$point = Find-MenuCommand $Label
+if (!$point) { throw "The native menu did not display '$Label' in $ImagePath. Visible text: $($result.Text)" }
+$point

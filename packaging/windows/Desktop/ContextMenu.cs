@@ -23,7 +23,6 @@ namespace PiPocket
         void AddPageContextMenu(CoreWebView2Environment environment)
         {
             host.StartContextMenuTrace();
-            CoreWebView2ContextMenuItem separator = null, settingsItem = null, windowOptions = null;
             Browser.ContextMenuRequested += delegate(object sender, CoreWebView2ContextMenuRequestedEventArgs args)
             {
                 try
@@ -33,28 +32,31 @@ namespace PiPocket
                     bool canAdd = CanAddPageContextItems();
                     bool activeGeneration = generation == host.PageGeneration;
                     bool usableView = Browser != null && !IsDisposed && !Disposing;
-                    bool sameOrigin = usableView && IsServerAddress(Browser.Source, origin);
+                    string current = usableView ? Browser.Source : null;
+                    bool sameOrigin = usableView && IsServerAddress(current, origin);
                     bool mainFrame = target.IsRequestedForMainFrame;
+                    bool currentPage = string.Equals(target.PageUri, current, System.StringComparison.Ordinal);
+                    bool currentFrame = string.Equals(target.FrameUri, current, System.StringComparison.Ordinal);
                     host.Log("WebView2 context menu: canAdd=" + canAdd + " bridgeEnabled=" + bridgeEnabled +
                         " committed=" + committed + " activeGeneration=" + activeGeneration + " usableView=" + usableView +
-                        " sameOrigin=" + sameOrigin + " mainFrame=" + mainFrame + " kind=" + target.Kind +
-                        " editable=" + target.IsEditable + " count=" + items.Count);
-                    if (!canAdd || !mainFrame) { return; }
+                        " sameOrigin=" + sameOrigin + " mainFrame=" + mainFrame + " currentPage=" + currentPage +
+                        " currentFrame=" + currentFrame + " kind=" + target.Kind + " editable=" + target.IsEditable +
+                        " count=" + items.Count);
+                    // Some runtimes report that a top-level right-click was in a subframe.
+                    // For that case, require the target frame's exact URL, not just the server origin.
+                    if (!canAdd || !currentPage || (!mainFrame && !currentFrame)) { return; }
 
                     // Keep the engine's editing and spelling commands in their original order.
-                    if (settingsItem == null) { settingsItem = ContextSettings(environment, "Desktop Settings…", null); }
+                    var settingsItem = ContextSettings(environment, "Desktop Settings…", null);
+                    var windowOptions = environment.CreateContextMenuItem("Window options", null, CoreWebView2ContextMenuItemKind.Submenu);
+                    windowOptions.Children.Insert(0, ContextSettings(environment, "Window Settings…", "window"));
+                    windowOptions.Children.Insert(1, ContextSettings(environment, "Appearance Settings…", "appearance"));
+                    bool hasNativeItems = items.Count > 0;
                     items.Insert(0, settingsItem);
-                    if (windowOptions == null)
-                    {
-                        var submenu = environment.CreateContextMenuItem("Window options", null, CoreWebView2ContextMenuItemKind.Submenu);
-                        submenu.Children.Insert(0, ContextSettings(environment, "Window Settings…", "window"));
-                        submenu.Children.Insert(1, ContextSettings(environment, "Appearance Settings…", "appearance"));
-                        windowOptions = submenu;
-                    }
                     items.Insert(1, windowOptions);
-                    if (items.Count > 2)
+                    if (hasNativeItems)
                     {
-                        if (separator == null) { separator = environment.CreateContextMenuItem("Pi Pocket", null, CoreWebView2ContextMenuItemKind.Separator); }
+                        var separator = environment.CreateContextMenuItem("Pi Pocket", null, CoreWebView2ContextMenuItemKind.Separator);
                         items.Insert(2, separator);
                     }
                 }
