@@ -895,7 +895,7 @@ test(
 );
 
 test(
-    "a lesson named by two calls shows at both by default, and at the newest alone with LESSON_CARDS.newestOnly",
+    "a lesson named by two calls shows at the newest alone by default (LESSON_CARDS.newestOnly), and at both with it off",
     real,
     async () => {
         const id = await newSession(app);
@@ -939,8 +939,7 @@ test(
             })()`);
 
         try {
-            await until(async () => (await cards()) === 2, "a card under each folded group");
-            await newestOnly(true);
+            // By default (on since the live trial), the newest call alone shows the card.
             await until(async () => (await cards()) === 1, "one card, at the newest call");
             assert.equal(
                 await inPage<string>(`
@@ -950,8 +949,10 @@ test(
                 `),
                 "newest",
             );
-        } finally {
             await newestOnly(false);
+            await until(async () => (await cards()) === 2, "a card under each folded group");
+        } finally {
+            await newestOnly(true);
             await app.memory
                 .change(
                     id,
@@ -2349,16 +2350,30 @@ test(
 
             return fetched(url, ...args);
         };
+        /** Wait until \`done\` holds: at most 10 s. */
+        const until = async (done, what) => {
+            for (const end = Date.now() + 10_000; !done(); ) {
+                if (Date.now() > end) {
+                    throw new Error("Timed out waiting for " + what);
+                }
+
+                await new Promise((resolve) => setTimeout(resolve, 20));
+            }
+        };
+
         document.body.append(box);
-        store.set({ conversationId: ${Number(first)} });
         render(h(DiffReview, { active: false }), box);
         store.subscribe(() => render(h(DiffReview, { active: false }), box));
-        await new Promise((resolve) => setTimeout(resolve, 1000));
+        // Changes are read for a session whose view is there, as in the app.
+        (await import("/store.js")).navigate(${Number(first)});
+        await until(() => box.querySelector('[aria-label="Refresh"]') !== null && diffs > 0, "the diff on screen");
+        await new Promise((resolve) => setTimeout(resolve, 300));
 
         const before = diffs;
 
         box.querySelector('[aria-label="Refresh"]').click();
-        await new Promise((resolve) => setTimeout(resolve, 700));
+        await until(() => diffs > before, "the diff read again");
+        await new Promise((resolve) => setTimeout(resolve, 300));
         window.fetch = fetched;
 
         return JSON.stringify({ before, after: diffs });
