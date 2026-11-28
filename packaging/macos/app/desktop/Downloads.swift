@@ -27,7 +27,7 @@ final class WindowDownloads: NSObject, WKDownloadDelegate {
         self.saved = saved
     }
 
-    static func link(_ url: URL, base: URL, epoch: Int, generation: Int) -> Link? {
+    static func fileLink(_ url: URL, base: URL, epoch: Int, generation: Int) -> Link? {
         let prefix = BridgeProtocol.basePath(base)
         guard let origin = pageOrigin(url), origin == pageOrigin(base),
             let parts = URLComponents(url: url, resolvingAgainstBaseURL: true), parts.fragment == nil,
@@ -120,9 +120,9 @@ final class WindowDownloads: NSObject, WKDownloadDelegate {
         else { return }
         defer { clean(request) }
 
-        if let link = request.link {
+        if let direct = request.link {
             // The same server can complete an authorized download after an ordinary reload or navigation.
-            guard activeGeneration() == link.generation else {
+            guard activeGeneration() == direct.generation else {
                 log("Download canceled because the server connection changed.")
                 return
             }

@@ -736,7 +736,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             let source = action.sourceFrame.request.url, sameOrigin(source),
             BridgeProtocol.page(source, basePath: BridgeProtocol.basePath(page.address)),
             let url = action.request.url else { return nil }
-        return WindowDownloads.link(url, base: page.address, epoch: recovery.epoch, generation: page.generation)
+        return WindowDownloads.fileLink(url, base: page.address, epoch: recovery.epoch, generation: page.generation)
     }
 
     private func attachDownload(_ download: WKDownload, from view: WKWebView, url: URL?, mainFrame: Bool, provisional: Bool) {
