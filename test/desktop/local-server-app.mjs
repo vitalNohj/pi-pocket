@@ -4,7 +4,7 @@ import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
 import { chmod, copyFile, mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
-import { networkInterfaces } from "node:os";
+import { homedir, networkInterfaces } from "node:os";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 
@@ -53,10 +53,14 @@ function installedLauncher() {
     return {
         script: join(dirname(process.env.MANIFEST), "bin", "pi-pocket.js"),
         node: join(process.env.APP, "node", ...(windows ? ["node.exe"] : ["bin", "node"])),
+        log: windows
+            ? join(process.env.APP, "launcher.log")
+            : join(homedir(), "Library", "Logs", "Pi Pocket", "launcher.log"),
     };
 }
 
 export async function testLocalServer({ gui, until, prefs, shot, stateFolder, data, relaunch }) {
+    const installed = installedLauncher();
     const root = await realpath(stateFolder);
     const workspace = join(root, "Project café");
     const newData = join(root, "Pi Pocket 日本語");
@@ -109,9 +113,17 @@ export async function testLocalServer({ gui, until, prefs, shot, stateFolder, da
         await gui("find", settings);
     };
 
-    const expectDefaultWorkspace = async () => {
+    const expectDefaultWorkspace = async (port) => {
         // The HTTP listener can answer before the native window signs in and loads the page.
-        await gui("expect-text", pocket, "New session");
+        await until("the local page subscribed to its desktop bridge", async () => {
+            const log = await readFile(installed.log, "utf8").catch(() => "");
+            const ready = log.lastIndexOf(`Pi Pocket is ready at ${endpoint(port)}.`);
+
+            return (
+                ready >= 0 &&
+                log.includes("A Pi Pocket page subscribed to the desktop bridge.", ready)
+            );
+        });
         await gui("new", pocket);
         await gui("expect-text", pocket, "Default workspace");
     };
@@ -186,7 +198,8 @@ export async function testLocalServer({ gui, until, prefs, shot, stateFolder, da
         false,
         "device-only excludes the runner's LAN address",
     );
-    await expectDefaultWorkspace();
+    await expectDefaultWorkspace(first.port);
+    await shot(pocket, "local-server-device-only-workspace");
     await reopen();
     await serverSettings();
 
@@ -248,7 +261,7 @@ export async function testLocalServer({ gui, until, prefs, shot, stateFolder, da
     ).json();
 
     assert.equal(await realpath(hello.server.defaultCwd), await realpath(workspace));
-    await expectDefaultWorkspace();
+    await expectDefaultWorkspace(port);
     await shot(pocket, "local-server-default-workspace");
     await relaunch();
     await ready(newData, port, replaced);
@@ -262,7 +275,6 @@ export async function testLocalServer({ gui, until, prefs, shot, stateFolder, da
         async () => (await running(newData)) === null,
     );
 
-    const installed = installedLauncher();
     const borrowed = spawn(
         installed.node,
         [
@@ -302,6 +314,10 @@ export async function testLocalServer({ gui, until, prefs, shot, stateFolder, da
             "saving settings does not restart a borrowed launcher",
         );
         await relaunch();
+        // Keep the borrowed listener alive until the relaunched app has attached to it.
+        await reopen();
+        await serverSettings();
+        await prefix("Another launcher owns this server.");
         assert.equal((await running(newData)).pid, pid);
         assert(
             await answers(endpoint(port)),
@@ -312,8 +328,6 @@ export async function testLocalServer({ gui, until, prefs, shot, stateFolder, da
         await borrowedExit;
     }
 
-    await reopen();
-    await serverSettings();
     await testExposure({
         installed,
         stateFolder,

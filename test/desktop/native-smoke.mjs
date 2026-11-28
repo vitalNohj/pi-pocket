@@ -687,7 +687,9 @@ try {
             },
         });
     } catch (error) {
-        await shot(settingsTitle, "local-server-check-failed").catch(() => {});
+        await shot(settingsTitle, "local-server-check-failed").catch(() =>
+            shot("Pi Pocket", "local-server-page-check-failed").catch(() => {}),
+        );
 
         throw error;
     }
