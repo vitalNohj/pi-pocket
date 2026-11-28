@@ -341,7 +341,7 @@ try {
     let code;
     let failedCheck = false;
     let browserNavigations = 0;
-    let scopeReply;
+    const folderReplies = new Map();
 
     app.config.updateUser(owner.id, { setupDismissed: true });
     const handler = createHandler({
@@ -397,9 +397,9 @@ try {
             /\/api\/runners\/[^/]+\/fs\?/.test(url ?? "") &&
             request.headers.cookie
         ) {
-            observeReply(response, (reply) => {
-                scopeReply = reply;
-            });
+            const requested = new URL(url, "http://127.0.0.1").searchParams.get("path");
+
+            observeReply(response, (reply) => folderReplies.set(requested, reply));
         }
 
         void handler(request, response);
@@ -411,6 +411,18 @@ try {
     });
     await new Promise((resolve) => http.listen(0, "127.0.0.1", resolve));
     const address = `http://127.0.0.1:${http.address().port}`;
+    const request = (token, path, body, method = body === undefined ? "GET" : "POST") =>
+        fetch(`${address}/api/${path}`, {
+            method,
+            headers: {
+                Authorization: `Bearer ${token}`,
+                "Content-Type": "application/json",
+                "X-Pocket": "1",
+            },
+            body: body === undefined ? undefined : JSON.stringify(body),
+            redirect: "error",
+            signal: AbortSignal.timeout(15_000),
+        });
     const online = (id) => app.runners.link(id).online;
     const runnerId = () => app.config.runners.find((runner) => runner.name === name)?.id;
 
@@ -519,21 +531,19 @@ try {
         "A session made in the normal folder picker ran work in the selected folder and showed native activity.",
     );
 
-    // The picker shortcut opens Access directly on the computer tab.
-    await input("new", serverWindow);
-    await page("Manage runners…");
-    await page(name);
-    await page(`${guestName} may use ${name}: off`);
+    // Prepare the scoped account through the same API as Menu → Access → By computer.
+    const runnerPath = `runners/${encodeURIComponent(id)}`;
     const realWork = app.cwdOf(session);
+    const choice = await request(ownerToken, `${runnerPath}/users`, { person: guest.id, on: true });
 
-    await page(`Access of ${guestName} to ${realWork} on ${name}: No access`);
-    await page("Start sessions");
-    await until(
-        "the web UI grant one folder to the guest",
-        () =>
-            app.config.runners.find((runner) => runner.id === id)?.given?.[guest.id]?.length === 1,
-    );
-    await closeSheet();
+    assert.equal(choice.status, 200, "the fixture owner can allow the guest to use the runner");
+    const grant = await request(ownerToken, `${runnerPath}/level`, {
+        person: guest.id,
+        folder: realWork,
+        level: "start",
+    });
+
+    assert.equal(grant.status, 200, "the fixture owner can grant exactly one folder");
 
     // Relaunch on the same remote server. Normal sign-in asks before switching to the guest account.
     await quit();
@@ -544,7 +554,7 @@ try {
         true,
     );
     signIn = `/login?${new URLSearchParams({ token: guestToken })}`;
-    scopeReply = undefined;
+    folderReplies.clear();
     pid = await launch();
     await page(`Sign in as ${guestName}`);
     await until("the same enabled runner reconnect after relaunch", () => online(id));
@@ -553,33 +563,38 @@ try {
     await input("new", serverWindow);
     await page(name);
     // Outside a grant, the guest's folder listing is the virtual root: only the granted path, not its siblings.
-    await expect(realWork, serverWindow);
-    assert.equal(scopeReply?.path, "");
-    assert.equal(scopeReply?.dirs.length, 1);
-    await sameFolder(scopeReply.dirs[0].path, work);
+    const onlyGranted = async (path) => {
+        const listing = await until("the guest picker result from the server", () =>
+            folderReplies.get(path),
+        );
+
+        assert.equal(listing.path, "");
+        assert.equal(listing.dirs.length, 1);
+        await sameFolder(listing.dirs[0].path, work);
+        await expect(realWork, serverWindow);
+    };
+
+    await onlyGranted("~");
+    await choosePath("/", outside);
+    await onlyGranted(outside);
     await shot("runner-scoped-guest-picker", serverWindow);
-    const deny = await fetch(`${address}/api/sessions`, {
-        method: "POST",
-        headers: {
-            Authorization: `Bearer ${guestToken}`,
-            "Content-Type": "application/json",
-            "X-Pocket": "1",
-        },
-        body: JSON.stringify({ cwd: outside, runner: id }),
-    });
+    const deny = await request(guestToken, "sessions", { cwd: outside, runner: id });
 
     assert.equal(deny.status, 403, "the server refuses a guest start outside the grant");
     await page("Cancel");
     await openSettings();
     await press("Runner");
     await expect("Connected");
-    const revoked = await fetch(`${address}/api/runners/${encodeURIComponent(id)}`, {
-        method: "DELETE",
-        headers: { Authorization: `Bearer ${ownerToken}`, "X-Pocket": "1" },
-    });
+    const revoked = await request(ownerToken, runnerPath, undefined, "DELETE");
 
     assert.equal(revoked.status, 200);
     await expect("Link ended");
+    const lost = await request(
+        guestToken,
+        `${runnerPath}/fs?${new URLSearchParams({ path: realWork })}`,
+    );
+
+    assert.equal(lost.status, 403, "the guest cannot browse its former grant after revocation");
     await shot("runner-link-ended", settings);
     console.log(
         "The scoped guest saw only the allowed folder. Relaunch kept the runner link; revocation ended it.",
