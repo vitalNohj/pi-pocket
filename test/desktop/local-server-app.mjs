@@ -113,7 +113,17 @@ export async function testLocalServer({ gui, until, prefs, shot, stateFolder, da
         await gui("find", settings);
     };
 
-    const expectDefaultWorkspace = async (port) => {
+    const expectDefaultWorkspace = async (dataRoot, port) => {
+        const config = JSON.parse(await readFile(join(dataRoot, "config.json"), "utf8"));
+        const response = await request(`${endpoint(port)}/api/me`, {
+            headers: { Authorization: `Bearer ${config.ownerToken}` },
+        });
+
+        assert.equal(response.status, 200);
+        assert.equal(
+            await realpath((await response.json()).server.defaultCwd),
+            await realpath(workspace),
+        );
         // The HTTP listener can answer before the native window signs in and loads the page.
         await until("the local page subscribed to its desktop bridge", async () => {
             const log = await readFile(installed.log, "utf8").catch(() => "");
@@ -125,7 +135,9 @@ export async function testLocalServer({ gui, until, prefs, shot, stateFolder, da
             );
         });
         await gui("new", pocket);
-        await gui("expect-text", pocket, "Default workspace");
+        // Check the selected folder, not the shortcut's display text, which can be truncated.
+        // Leave off the accented letter because the picker can return either Unicode form.
+        await gui("expect-prefix", pocket, "Project caf");
     };
 
     const ready = async (root, port, previous) => {
@@ -198,7 +210,7 @@ export async function testLocalServer({ gui, until, prefs, shot, stateFolder, da
         false,
         "device-only excludes the runner's LAN address",
     );
-    await expectDefaultWorkspace(first.port);
+    await expectDefaultWorkspace(data, first.port);
     await shot(pocket, "local-server-device-only-workspace");
     await reopen();
     await serverSettings();
@@ -253,15 +265,7 @@ export async function testLocalServer({ gui, until, prefs, shot, stateFolder, da
     assert.equal(await answers(endpoint(first.port)), false);
     assert.equal(await readFile(marker, "utf8"), "Do not move this test data.\n");
     await assert.rejects(stat(join(newData, "keep-here.txt")), { code: "ENOENT" });
-    const config = JSON.parse(await readFile(join(newData, "config.json"), "utf8"));
-    const hello = await (
-        await request(`${endpoint(port)}/api/me`, {
-            headers: { Authorization: `Bearer ${config.ownerToken}` },
-        })
-    ).json();
-
-    assert.equal(await realpath(hello.server.defaultCwd), await realpath(workspace));
-    await expectDefaultWorkspace(port);
+    await expectDefaultWorkspace(newData, port);
     await shot(pocket, "local-server-default-workspace");
     await relaunch();
     await ready(newData, port, replaced);
