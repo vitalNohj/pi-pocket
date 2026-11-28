@@ -280,8 +280,6 @@ export interface ComputerAccess {
      * charge always may.
      */
     rights?: Partial<Record<ComputerRight, string[]>>;
-    /** For each giver, who their new sessions here are shared with (`access.ts` `initialShares`). */
-    sharesNew?: Record<string, string[]>;
 }
 
 /**
@@ -588,7 +586,7 @@ function dropGiver(target: ComputerAccess, giver: string): void {
  */
 function setList(
     target: ComputerAccess,
-    key: "given" | "sees" | "sharesNew",
+    key: "given" | "sees",
     person: string,
     list: readonly string[],
 ): void {
@@ -672,7 +670,7 @@ function knowsAccess(config: PocketConfig): boolean {
  * a viewer read every session. So each of them is chosen for this server, and a guest is given every folder (`/`
  * holds them all, `access.ts` `inFolder`) and may invite. The sessions that are here are shared with them once the
  * app starts (`app.ts` `#finishUpgrade`), which takes the people returned here. It is what they had, not a rule for
- * what comes: a later session starts private unless its starter shares their new sessions (`ComputerAccess.sharesNew`).
+ * what comes: a later session starts private until it is shared, or a folder's level shows it (`access.ts` `seesFolder`).
  * A person held to sessions has those as before, and nothing changes for them.
  */
 function keepAccess(config: PocketConfig): string[] {
@@ -773,58 +771,26 @@ function gatherRights(config: PocketConfig): boolean {
     return changed;
 }
 
-/** Keep only people who still have a record when turning the computer's switch into each giver's list. */
-function migrateSharesNew(
-    target: ComputerAccess | undefined,
-    linker: string | undefined,
-    people: ReadonlySet<string>,
-): boolean {
-    if (target === undefined || !("shareNew" in target)) {
+/**
+ * Drop what a computer kept of sharing new sessions, which is no more: its old switch (`shareNew`) and each giver's
+ * list (`sharesNew`). The sessions that were shared by them stay shared. Whether anything changed.
+ */
+function dropNewSessionShares(target: ComputerAccess | undefined): boolean {
+    if (target === undefined) {
         return false;
     }
 
-    if (target.shareNew === true) {
-        const users = [...new Set(target.users)].filter((each) => people.has(each));
-        const givers = new Set(users);
+    const old = target as unknown as Record<string, unknown>;
+    let changed = false;
 
-        if (linker !== undefined && people.has(linker)) {
-            givers.add(linker);
-        }
-
-        delete target.sharesNew;
-
-        for (const giver of givers) {
-            setList(
-                target,
-                "sharesNew",
-                giver,
-                users.filter((each) => each !== giver),
-            );
+    for (const key of ["shareNew", "sharesNew"]) {
+        if (key in old) {
+            delete old[key];
+            changed = true;
         }
     }
 
-    delete target.shareNew;
-
-    return true;
-}
-
-/** Drop `people` as both givers and receivers of new sessions here. */
-function dropSharesNew(target: ComputerAccess, people: readonly string[]): void {
-    if (target.sharesNew === undefined) {
-        return;
-    }
-
-    const dropped = new Set(people);
-    const kept = Object.entries(target.sharesNew)
-        .filter(([giver]) => !dropped.has(giver))
-        .map(([giver, list]) => [giver, list.filter((each) => !dropped.has(each))] as const)
-        .filter(([, list]) => list.length > 0);
-
-    if (kept.length === 0) {
-        delete target.sharesNew;
-    } else {
-        target.sharesNew = Object.fromEntries(kept);
-    }
+    return changed;
 }
 
 /** The people `chosen` no longer names are leaving `target`: marked before its list changes, for the same save. */
@@ -833,7 +799,6 @@ function markLeaving(target: ComputerAccess, chosen: readonly string[]): void {
 
     if (dropped.length > 0) {
         target.leaving = [...new Set([...(target.leaving ?? []), ...dropped])];
-        dropSharesNew(target, dropped);
     }
 }
 
@@ -1059,14 +1024,12 @@ export class ConfigStore {
             changed = true;
         }
 
-        const people = new Set(old.users.map((each) => each.id));
-
-        if (migrateSharesNew(old.server, this.linkerOf(THIS_SERVER), people)) {
+        if (dropNewSessionShares(old.server)) {
             changed = true;
         }
 
         for (const runner of old.runners ?? []) {
-            if (migrateSharesNew(runner, runner.createdBy, people)) {
+            if (dropNewSessionShares(runner)) {
                 changed = true;
             }
 
@@ -1624,7 +1587,6 @@ export class ConfigStore {
                     setGivers(computer, id, {});
                     dropGiver(computer, id);
                     trimRights(computer, (each) => each !== id);
-                    dropSharesNew(computer, [id]);
                     dropLeaving(computer, [id]);
                     dropOwed(computer, [id]);
                 }
@@ -2194,31 +2156,6 @@ export class ConfigStore {
 
             return true;
         });
-    }
-
-    /** Who receives new sessions that `giver` starts on computer `id`. */
-    sharesNew(id: string, giver: string): readonly string[] {
-        const all = this.computer(id)?.sharesNew;
-
-        return all !== undefined && Object.hasOwn(all, giver) ? (all[giver] ?? []) : [];
-    }
-
-    /** Share new sessions `giver` starts on computer `id` with `person`, or stop sharing them. */
-    setSharesNew(id: string, giver: string, person: string, on: boolean): void {
-        const list = this.sharesNew(id, giver);
-
-        if (list.includes(person) !== on) {
-            this.#change(id, (computer) => {
-                setList(
-                    computer,
-                    "sharesNew",
-                    giver,
-                    on ? [...list, person] : list.filter((each) => each !== person),
-                );
-
-                return true;
-            });
-        }
     }
 
     /** This server's folder for its sessions' browser downloads, when who is in charge named one. */

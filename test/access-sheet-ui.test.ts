@@ -1602,6 +1602,8 @@ test("a sharing answer that left before a share does not undo the newer answer",
     const folder = realpathSync(mkdtempSync(join(root, "recent-")));
 
     try {
+        // The recipient must have no access before the share, including through the test folder.
+        app.config.setSeenFolder(THIS_SERVER, to.id, root, false);
         await app.choosePerson(THIS_SERVER, giver.user.id, true);
         await app.giveFolders(owner(app), THIS_SERVER, giver.user.id, [folder]);
         const { id } = await app.commands.createSession(giver.user, {
@@ -1654,6 +1656,7 @@ test("a sharing answer that left before a share does not undo the newer answer",
             assert.equal(app.sessionMeta(id)?.sharedWith?.includes(to.id), true);
         });
     } finally {
+        app.config.setSeenFolder(THIS_SERVER, to.id, root, true);
         stop();
         await app.removeUser(owner(app), giver.user.id);
     }
@@ -2048,10 +2051,11 @@ test(
             return id;
         };
 
-        await make("Made before");
-        await new Promise((resolve) => setTimeout(resolve, 5));
-
         try {
+            // New sessions must be the viewer's only folder access, not an inherited All sessions grant.
+            app.config.setSeenFolder(THIS_SERVER, viewer.id, root, false);
+            await make("Made before");
+            await new Promise((resolve) => setTimeout(resolve, 5));
             await load(DESKTOP);
             await openAt("computer", THIS_SERVER);
             await grid();
@@ -2134,7 +2138,7 @@ test(
                 Buffer.from((await page.screenshot()).data, "base64"),
             );
 
-            // Current sessions: its checked item says up to when; the later session leaves their column.
+            // Current sessions: its checked item says up to when.
             await pickItem("Current sessions");
             await until(
                 () => app.config.folderLevel(THIS_SERVER, viewer.id, real_) === "past",
@@ -2197,6 +2201,7 @@ test(
                 Buffer.from((await page.screenshot()).data, "base64"),
             );
         } finally {
+            app.config.setSeenFolder(THIS_SERVER, viewer.id, root, true);
             await app.setFolderLevel(owner(app), THIS_SERVER, viewer.id, real_, "none");
         }
     },

@@ -1043,8 +1043,7 @@ export class LinkedSessions implements LinkedSessionsApi {
                         createdAt: now,
                         updatedAt: now,
                         createdBy: user.id,
-                        // Linking does not share: the new session starts shared as its computer says.
-                        ...app.initialShares(runner, user),
+                        // Linking does not share: the new session starts private.
                         linkedFrom: {
                             id: Number(source),
                             ...(request.report === undefined ? {} : { report: request.report }),

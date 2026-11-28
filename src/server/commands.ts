@@ -713,7 +713,6 @@ export class Commands {
                                 createdAt: now,
                                 updatedAt: now,
                                 createdBy: user.id,
-                                ...app.initialShares(runner, user),
                                 runner,
                                 runnerPermission,
                                 title: label,
@@ -822,7 +821,6 @@ export class Commands {
                                 createdAt: now,
                                 updatedAt: now,
                                 createdBy: user.id,
-                                ...app.initialShares(undefined, user),
                                 ...(title === undefined ? {} : { title }),
                                 ...(worktree === undefined ? {} : { worktree }),
                             };
@@ -994,7 +992,6 @@ export class Commands {
                         createdAt: now,
                         updatedAt: now,
                         createdBy: user.id,
-                        ...app.initialShares(runner, user),
                         fromPi: { session: session.id, count: session.count },
                         ...(runner === undefined ? {} : { runner, runnerPermission }),
                     };
@@ -1741,8 +1738,6 @@ export class Commands {
      *
      * `computers`: where `user` is not in charge, the folders they can give that person, and the ones they gave them
      * (`#sharingFolders`).
-     *
-     * `shareNew`: where `user` can share the sessions they start from now on, and whether they do.
      */
     sharingWith(
         user: User,
@@ -1752,7 +1747,6 @@ export class Commands {
         sessions: SharingRow[];
         charge: { id: string; name: string }[];
         computers: SharingComputer[];
-        shareNew: { id: string; name: string; on: boolean }[];
     } {
         const app = this.#app;
         const person = this.#sharee(user, personId);
@@ -1765,13 +1759,6 @@ export class Commands {
             sessions,
             charge: [...charge].map(([id, name]) => ({ id, name })),
             computers: places.flatMap((id) => this.#sharingFolders(user, person, id) ?? []),
-            shareNew: places
-                .filter((id) => app.policy.mayShareNew(user, id, person))
-                .map((id) => ({
-                    id,
-                    name: this.#placed(id),
-                    on: app.config.sharesNew(id, user.id).includes(person.id),
-                })),
         };
     }
 
@@ -1861,7 +1848,6 @@ export class Commands {
         sessions: SharingRow[];
         charge: { id: string; name: string }[];
         computers: SharingComputer[];
-        shareNew: { id: string; name: string; on: boolean }[];
         refused: { id: number; reason: string }[];
     }> {
         const app = this.#app;
@@ -5086,8 +5072,7 @@ export class Commands {
                 title,
                 cwd: place.cwd,
                 worktree: place.worktree,
-                // A copy is a new session: it takes its starter's shares, not the shares of the original.
-                ...app.initialShares(runner, user),
+                // A copy is a new session: it starts private, without the shares of the original.
                 ...(runner === undefined ? {} : { runner, runnerPermission }),
                 fromRunner,
                 ...(moved === undefined ? {} : { moved }),
