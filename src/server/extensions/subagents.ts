@@ -1761,8 +1761,14 @@ export default function createSubagents(host: PocketHost, web?: ExtensionWeb) {
                 (await api.snapshot(LiveDoc, agent!.conversationId, context))?.run !== undefined;
             const result = await api.commit(async (tx) => {
                 const state = await tx.doc(SubagentsDoc, api.conversationId);
+                // A sleeping watch will look again: do not start another when a message comes in between looks.
                 // Reads first: a commit reads the tables only before it writes one.
-                const watched = await working(tx, state.stallWatch);
+                const watch =
+                    state.stallWatch === undefined ? undefined : await tx.task(state.stallWatch);
+                const watched =
+                    watch !== undefined &&
+                    watch.state.status !== "completing" &&
+                    watch.state.status !== "terminal";
 
                 if (action === "spawn") {
                     if (Object.hasOwn(state.agents, name)) {
