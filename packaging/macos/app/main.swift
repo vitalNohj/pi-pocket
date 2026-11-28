@@ -283,7 +283,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     var windowHotkey: WindowHotkey?
     var windowEffect: String?
     var readingWindowLogin = false
-    lazy var windowDownloads = WindowDownloads { [weak self] in
+    lazy var windowDownloads = WindowDownloads(activeGeneration: { [weak self] in self?.page?.generation }) { [weak self] in
         self?.sessionBridge.notices.local("Download complete.")
     }
     let windowKey = UUID().uuidString
@@ -736,7 +736,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             let source = action.sourceFrame.request.url, sameOrigin(source),
             BridgeProtocol.page(source, basePath: BridgeProtocol.basePath(page.address)),
             let url = action.request.url else { return nil }
-        return WindowDownloads.link(url, base: page.address, epoch: recovery.epoch)
+        return WindowDownloads.link(url, base: page.address, epoch: recovery.epoch, generation: page.generation)
     }
 
     private func attachDownload(_ download: WKDownload, from view: WKWebView, url: URL?, mainFrame: Bool, provisional: Bool) {

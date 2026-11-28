@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -197,6 +197,26 @@ async function verifyDownloads(exe, input, out, panelDriver) {
         assert(Number.isSafeInteger(app) && app > 0, "the installed app started");
         await gui("expect-text", page, "Download fixture current");
         const completed = await direct("current");
+        const staged = async () =>
+            (await readdir(folder)).filter((name) => name.startsWith(".pi-pocket-download-"));
+        const olderStages = new Set(await staged());
+        const reloaded = filePath("reload");
+
+        files.add(reloaded);
+        await press("File during reload");
+        await until("select a destination for the slow attachment", async () =>
+            (await staged()).some((name) => !olderStages.has(name)),
+        );
+        const loads = fixture.currentPageLoads();
+
+        await gui("reload", page);
+        await until(
+            "reload the same page while the file is still downloading",
+            () => fixture.currentPageLoads() > loads,
+        );
+        fixture.release("reload");
+        await until("finish a download that was authorized before reload", () => exists(reloaded));
+        assert.equal(await read(reloaded), fixture.contents);
 
         await dialog("Ordinary file", "ordinary");
         await dialog("Lookalike file", "lookalike");
@@ -227,7 +247,7 @@ async function verifyDownloads(exe, input, out, panelDriver) {
         await until("start the old server's delayed request", () => fixture.seen.has("stale"));
         await connect(fixture.preview, true);
         await gui("expect-text", page, "Download fixture preview");
-        fixture.release();
+        fixture.release("stale");
         await dialog("Session file preview", "preview");
         assert(fixture.seen.has("preview"));
         assert(
@@ -240,7 +260,8 @@ async function verifyDownloads(exe, input, out, panelDriver) {
                 "The current and verified legacy pages saved the exact authenticated route under the configured base path.",
                 "The existing files and the completed files had their expected names and bytes. See the Reveal captures.",
                 "The installed app showed Save dialogs for ordinary, lookalike, redirected, signed-out, cross-origin and preview downloads.",
-                "The old page did not save after a server switch. The system Open picker uploaded the selected file's bytes.",
+                "The old page did not save after a server switch. An authorized download finished after an ordinary reload.",
+                "The system Open picker uploaded the selected file's bytes.",
             ].join("\n") + "\n",
         );
     } catch (error) {

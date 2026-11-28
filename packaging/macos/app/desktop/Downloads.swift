@@ -6,6 +6,7 @@ final class WindowDownloads: NSObject, WKDownloadDelegate {
         let url: URL
         let name: String
         let epoch: Int
+        let generation: Int
     }
 
     private struct Request {
@@ -18,11 +19,15 @@ final class WindowDownloads: NSObject, WKDownloadDelegate {
     }
 
     private var requests: [WKDownload: Request] = [:]
+    private let activeGeneration: () -> Int?
     private let saved: () -> Void
 
-    init(saved: @escaping () -> Void) { self.saved = saved }
+    init(activeGeneration: @escaping () -> Int?, saved: @escaping () -> Void) {
+        self.activeGeneration = activeGeneration
+        self.saved = saved
+    }
 
-    static func link(_ url: URL, base: URL, epoch: Int) -> Link? {
+    static func link(_ url: URL, base: URL, epoch: Int, generation: Int) -> Link? {
         let prefix = BridgeProtocol.basePath(base)
         guard let origin = pageOrigin(url), origin == pageOrigin(base),
             let parts = URLComponents(url: url, resolvingAgainstBaseURL: true), parts.fragment == nil,
@@ -31,7 +36,7 @@ final class WindowDownloads: NSObject, WKDownloadDelegate {
             let items = parts.queryItems, items.count == 1, items[0].name == "path",
             let path = items[0].value, !path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         else { return nil }
-        return Link(url: url, name: safeName(path), epoch: epoch)
+        return Link(url: url, name: safeName(path), epoch: epoch, generation: generation)
     }
 
     private static func safeName(_ path: String) -> String {
@@ -115,8 +120,12 @@ final class WindowDownloads: NSObject, WKDownloadDelegate {
         else { return }
         defer { clean(request) }
 
-        if request.link != nil {
-            guard request.current() else { return }
+        if let link = request.link {
+            // The same server can complete an authorized download after an ordinary reload or navigation.
+            guard activeGeneration() == link.generation else {
+                log("Download canceled because the server connection changed.")
+                return
+            }
             let directory = destination.deletingLastPathComponent()
             let stem = destination.deletingPathExtension().lastPathComponent
             let suffix = destination.pathExtension.isEmpty ? "" : "." + destination.pathExtension

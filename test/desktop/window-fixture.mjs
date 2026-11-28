@@ -19,6 +19,8 @@ if (import.meta.main) {
 // unverified pages, and records what the browser actually sent, not what the DOM claimed it sent.
 export async function downloadFixture(id) {
     const seen = new Set();
+    const delayed = new Map();
+    let currentPageLoads = 0;
     const filename = (tag) => `d4-${id}-${tag}.txt`;
     const contents = "Pi Pocket session download fixture\n";
     const route = (tag = "session") => `/api/c/17/download?path=folder%2F${filename(tag)}`;
@@ -30,14 +32,16 @@ export async function downloadFixture(id) {
         res
             .writeHead(200, { "Content-Type": type, "Cache-Control": "no-store", ...headers })
             .end(body);
-    const attachment = (res, tag) =>
-        send(res, contents, "application/octet-stream", {
-            "Content-Disposition": `attachment; filename="${filename(tag)}"`,
-        });
+    const headers = (tag) => ({
+        "Content-Type": "application/octet-stream",
+        "Cache-Control": "no-store",
+        "Content-Disposition": `attachment; filename="${filename(tag)}"`,
+        "Content-Length": Buffer.byteLength(contents),
+    });
+    const attachment = (res, tag) => res.writeHead(200, headers(tag)).end(contents);
 
     let address;
     let alternate;
-    let delayed;
     const server = createServer(async (req, res) => {
         const url = new URL(req.url, address);
         const prefix = `/pocket/${url.pathname.split("/")[2]}`;
@@ -63,7 +67,7 @@ export async function downloadFixture(id) {
                 );
             }
         } else if (path === "/api/c/17/download") {
-            const tag = [kind, "stale", "cross"].find(
+            const tag = [kind, "stale", "cross", "reload"].find(
                 (key) => url.searchParams.get("path") === `folder/${filename(key)}`,
             );
 
@@ -73,7 +77,19 @@ export async function downloadFixture(id) {
                 seen.add(tag);
 
                 if (tag === "stale") {
-                    delayed = res;
+                    delayed.set(tag, () => {
+                        if (!res.destroyed) {
+                            attachment(res, tag);
+                        }
+                    });
+                } else if (tag === "reload") {
+                    // Select a destination before the same-server reload. Release the remaining bytes after it.
+                    res.writeHead(200, headers(tag)).write(contents.slice(0, 4));
+                    delayed.set(tag, () => {
+                        if (!res.destroyed) {
+                            res.end(contents.slice(4));
+                        }
+                    });
                 } else {
                     attachment(res, tag);
                 }
@@ -108,6 +124,10 @@ export async function downloadFixture(id) {
                 return;
             }
 
+            if (kind === "current") {
+                currentPageLoads++;
+            }
+
             const session = anchor(prefix + route(kind), `Session file ${kind}`);
             const controls =
                 kind === "current"
@@ -115,6 +135,7 @@ export async function downloadFixture(id) {
                 ${anchor(`${prefix}/ordinary`, "Ordinary file")}
                 ${anchor(`${prefix}/api/c/17/download/more?path=${filename("lookalike")}`, "Lookalike file")}
                 ${anchor(`${prefix}/jump`, "Redirected file")}
+                ${anchor(prefix + route("reload"), "File during reload")}
                 <p><button id="out">Sign out fixture</button></p>
                 <p><input type="file" id="file" hidden><button id="pick">Choose upload file</button></p>
                 <script>
@@ -177,10 +198,10 @@ export async function downloadFixture(id) {
         filename,
         contents,
         seen,
-        release() {
-            if (delayed && !delayed.destroyed) {
-                attachment(delayed, "stale");
-            }
+        currentPageLoads: () => currentPageLoads,
+        release(tag) {
+            delayed.get(tag)?.();
+            delayed.delete(tag);
         },
         close() {
             for (const socket of [server, signIn]) {
