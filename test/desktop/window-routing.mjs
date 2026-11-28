@@ -209,6 +209,20 @@ async function settingsHistory() {
     await gui("back", settingsTitle);
     await front(first);
     await windowsShown(0, settingsTitle);
+
+    // Clicking the same URL after Back creates a new history entry, not the old anchor.
+    await gui("back", appTitle);
+    await front(list);
+    await press("Session four link");
+    await front(first);
+    await gui("forward", appTitle);
+    await delay(700);
+    await front(first);
+    assert.equal(
+        await count(settingsTitle),
+        0,
+        "a new entry at the same URL did not inherit Settings",
+    );
 }
 
 async function modifiedSession(links) {

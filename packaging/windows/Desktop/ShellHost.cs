@@ -13,7 +13,7 @@ namespace PiPocket
         ShellController controller;
         ShellSettings settings;
         PocketWindow settingsPage;
-        string settingsReturnAddress;
+        Task<int[]> settingsReturnHistory;
         object snapshot;
         string stateFolder;
         string pageAddress;
@@ -269,7 +269,7 @@ namespace PiPocket
             if (source != null && source.IsCurrent)
             {
                 settingsPage = source;
-                settingsReturnAddress = null;
+                settingsReturnHistory = null;
             }
             if (settings != null)
             {
@@ -309,7 +309,7 @@ namespace PiPocket
             {
                 // Keep the bundled view, including the section the user picked in it. The server
                 // never sees a Settings URL in its history, nor does it reload when we return.
-                settingsReturnAddress = settingsPage.Browser == null ? null : settingsPage.Browser.Source;
+                settingsReturnHistory = settingsPage.HistoryEntries();
                 settings.Hide();
                 settingsPage.ShowWindow();
                 return;
@@ -321,22 +321,28 @@ namespace PiPocket
         void ClearSettingsHistory()
         {
             settingsPage = null;
-            settingsReturnAddress = null;
+            settingsReturnHistory = null;
             if (settings != null && !settings.Visible) { settings.Close(); }
         }
 
-        internal void PageHistoryChanged(PocketWindow page)
+        Task<int[]> PendingSettingsStep(PocketWindow page)
         {
-            // A traversal back from the anchor has a page Forward entry. Navigating down a new
-            // branch with a different address leaves neither that entry nor the Settings step.
-            if (page == settingsPage && settings != null && !settings.Visible &&
-                !page.Browser.CanGoForward && page.Browser.Source != settingsReturnAddress)
-            {
-                ClearSettingsHistory();
-            }
+            return page == settingsPage && settings != null && !settings.Visible ? settingsReturnHistory : null;
         }
 
-        internal void NavigateHistory(Form source, bool forward)
+        internal async void PageHistoryChanged(PocketWindow page)
+        {
+            Task<int[]> anchor = PendingSettingsStep(page);
+            if (anchor == null) { return; }
+            Task<int[]> observed = page.HistoryEntries();
+            int[] saved = await anchor;
+            int[] current = await observed;
+            // The IDs include the current entry and the reachable forward branch only.
+            if (anchor == PendingSettingsStep(page) && current.Length > 0 &&
+                (saved.Length == 0 || Array.IndexOf(current, saved[0]) < 0)) { ClearSettingsHistory(); }
+        }
+
+        internal async void NavigateHistory(Form source, bool forward)
         {
             if (quitting || source == null || !source.Visible) { return; }
             if (source == settings)
@@ -346,12 +352,20 @@ namespace PiPocket
             }
             PocketWindow page = source as PocketWindow;
             if (page == null || !page.IsCurrent || page.Browser == null) { return; }
-            if (forward && page == settingsPage && settings != null && !settings.Visible && page.Browser.Source == settingsReturnAddress)
+            Task<int[]> anchor = forward ? PendingSettingsStep(page) : null;
+            if (anchor != null)
             {
-                settings.Show();
-                settings.Activate();
+                int[] saved = await anchor;
+                int[] current = await page.HistoryEntries();
+                if (!page.IsCurrent || Form.ActiveForm != page) { return; }
+                if (anchor == PendingSettingsStep(page) && saved.Length > 0 && current.Length > 0 && saved[0] == current[0])
+                {
+                    settings.Show();
+                    settings.Activate();
+                    return;
+                }
             }
-            else if (forward && page.Browser.CanGoForward) { page.Browser.GoForward(); }
+            if (forward && page.Browser.CanGoForward) { page.Browser.GoForward(); }
             else if (!forward && page.Browser.CanGoBack) { page.Browser.GoBack(); }
         }
 

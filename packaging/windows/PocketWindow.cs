@@ -1,5 +1,6 @@
 // The Windows web view and version 1 app bridge (docs/embedders.md). The tray owns the window, not the other way round.
 using System;
+using System.Collections;
 using System.Diagnostics;
 using System.Drawing;
 using System.Globalization;
@@ -187,6 +188,36 @@ namespace PiPocket
             if (!bridgeEnabled || !IsServerAddress(address, origin)) { return false; }
             string path = new Uri(address).AbsolutePath;
             return path.StartsWith(basePath + "/s/", StringComparison.Ordinal) && BridgeProtocol.IsTarget(path.Substring(basePath.Length));
+        }
+
+        internal async Task<int[]> HistoryEntries()
+        {
+            // WebView2's history event exposes no entry ID. Take the browser's read-only
+            // snapshot, and keep only IDs so duplicate URLs do not share a Settings step.
+            if (!IsCurrent || Browser == null) { return new int[0]; }
+            try
+            {
+                Task<string> read = Browser.CallDevToolsProtocolMethodAsync("Page.getNavigationHistory", "{}");
+                if (await Task.WhenAny(read, Task.Delay(2000)) != read) { return new int[0]; }
+                object state = ShellWire.Serializer().DeserializeObject(await read);
+                IList entries = ShellWire.Get(state, "entries") as IList;
+                object index = ShellWire.Get(state, "currentIndex");
+                if (entries == null || !(index is int)) { return new int[0]; }
+                int current = (int)index;
+                if (current < 0 || current >= entries.Count) { return new int[0]; }
+                var ids = new int[entries.Count - current];
+                for (int i = 0; i < ids.Length; i++)
+                {
+                    object id = ShellWire.Get(entries[current + i], "id");
+                    if (!(id is int)) { return new int[0]; }
+                    ids[i] = (int)id;
+                }
+                return ids;
+            }
+            catch (ArgumentException) { }
+            catch (InvalidOperationException) { }
+            catch (COMException) { }
+            return new int[0];
         }
 
         ulong navigation;

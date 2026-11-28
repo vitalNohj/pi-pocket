@@ -843,7 +843,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         for action: WKNavigationAction, windowFeatures: WKWindowFeatures
     ) -> WKWebView? {
         guard recovery(for: webView) != nil, let page = page, let url = action.request.url else { return nil }
-        if inApp(url, from: webView.url), sameOrigin(url), !windowPrefs.externalPages || isSessionLink(url, on: page) {
+        if inApp(url, from: webView.url), !sameOrigin(url) || !windowPrefs.externalPages || isSessionLink(url, on: page) {
             let view = popup(configuration, page: page)
             if let recovery = recovery(for: view) { recovery.address = safeRecoveryAddress(url, recovery) ?? page.address }
             return view

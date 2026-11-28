@@ -603,7 +603,7 @@ case "modified":
     guard AXIsProcessTrusted() else { fail("The app's input driver needs Accessibility permission.") }
     let app = AXUIElementCreateApplication(pid)
     guard let front = elementAttribute(app, kAXFocusedWindowAttribute),
-        let link = bounds(waitForNamed([front], args[4], role: kAXLinkRole)) else { fail("The link has no screen bounds.") }
+        let link = bounds(waitForNamed([front], args[4], role: "AXLink")) else { fail("The link has no screen bounds.") }
     pointAt(CGPoint(x: link.midX, y: link.midY), click: true, flags: args[5] == "shift" ? .maskShift : .maskCommand)
 case "new-window", "back", "forward", "zoom-out", "full-screen":
     prepareInput()
