@@ -56,6 +56,9 @@ const context = await chromium.launchPersistentContext(profile, {
     args: ["--enable-unsafe-webgpu", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist", "--use-webgpu-adapter=swiftshader", "--enable-features=Vulkan"],
 });
 const page = context.pages()[0] ?? (await context.newPage());
+// Failed downloads (workers' too), with the reason, so a "network error" names its file.
+context.on("requestfailed", (r) => console.log(`  request failed: ${r.url().slice(0, 160)} (${r.failure()?.errorText})`));
+context.on("response", (r) => { if (r.status() >= 400) console.log(`  HTTP ${r.status()}: ${r.url().slice(0, 160)}`); });
 await page.goto(origin);
 const adapter = await page.evaluate(async () => {
     const a = await navigator.gpu?.requestAdapter();

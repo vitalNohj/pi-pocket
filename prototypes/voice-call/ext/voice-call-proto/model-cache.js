@@ -925,7 +925,7 @@ async function lastModelUse(id) {
     request.onerror = () => reject(request.error);
   });
 }
-var networkFetch = globalThis.fetch.bind(globalThis);
+var plainFetch = globalThis.fetch.bind(globalThis);
 
 // src/model-cache.js
 var DAY_MS = 24 * 60 * 60 * 1e3;

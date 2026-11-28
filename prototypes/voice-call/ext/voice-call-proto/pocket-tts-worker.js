@@ -10184,7 +10184,7 @@ async function markModelUsed(id3, firstSeen = false) {
     console.warn("Cannot record model use:", error);
   }
 }
-var networkFetch = globalThis.fetch.bind(globalThis);
+var plainFetch = globalThis.fetch.bind(globalThis);
 
 // src/tts-queue.js
 function serveTts(modelId, load) {

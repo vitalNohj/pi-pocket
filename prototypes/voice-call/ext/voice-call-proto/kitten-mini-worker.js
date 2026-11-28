@@ -38314,7 +38314,7 @@ async function markModelUsed(id4, firstSeen = false) {
     console.warn("Cannot record model use:", error);
   }
 }
-var networkFetch = globalThis.fetch.bind(globalThis);
+var plainFetch = globalThis.fetch.bind(globalThis);
 function watchDownload(response, file, report) {
   if (!report || !response.ok || !response.body) return response;
   const total = Number(response.headers.get("content-length")) || 0;

@@ -72,7 +72,7 @@ serveTts(id, async ({ device, testRepo, testDtype }, report) => {
     const progress_callback = await transformersProgress(report);
     // testRepo and testDtype: only the model check sends them, to try other builds.
     if (testRepo) REPOS[device] = testRepo;
-    if (testDtype) DTYPES[device] = parts(testDtype);
+    if (testDtype) DTYPES[device] = typeof testDtype === "object" ? testDtype : parts(testDtype);
     // Without shader-f16: Turbo takes q4; the original takes its q4 language model (354 MB), as on WASM. Its fp32 one is
     // a single 2 GB file, which the browser's download fails on ("network error").
     else if (device === "webgpu" && !(await gpuHasF16())) DTYPES.webgpu = CHATTERBOX_TURBO ? parts("q4") : parts("fp32", "q4");

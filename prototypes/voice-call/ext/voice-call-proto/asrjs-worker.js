@@ -45480,7 +45480,7 @@ async function markModelUsed(id2, firstSeen = false) {
     console.warn("Cannot record model use:", error);
   }
 }
-var networkFetch = globalThis.fetch.bind(globalThis);
+var plainFetch = globalThis.fetch.bind(globalThis);
 
 // src/asrjs-worker.js
 var fetchNetwork = globalThis.fetch.bind(globalThis);

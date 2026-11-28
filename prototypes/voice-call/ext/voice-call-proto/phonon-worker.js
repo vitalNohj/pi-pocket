@@ -5111,7 +5111,7 @@ async function markModelUsed(id, firstSeen = false) {
     console.warn("Cannot record model use:", error);
   }
 }
-var networkFetch = globalThis.fetch.bind(globalThis);
+var plainFetch = globalThis.fetch.bind(globalThis);
 
 // src/phonon-worker.js
 var wasm3 = "https://cdn.jsdelivr.net/npm/phonon-tts@0.7.1/wasm";

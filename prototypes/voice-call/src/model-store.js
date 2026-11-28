@@ -63,7 +63,56 @@ export async function lastModelUse(id) {
     });
 }
 
-const networkFetch = globalThis.fetch.bind(globalThis);
+const plainFetch = globalThis.fetch.bind(globalThis);
+
+/**
+ * A fetch whose body resumes when the connection breaks partway: a large model file (500 MB and more) that stops
+ * halfway goes on from the byte it reached, with a Range request (up to `tries` times), instead of failing the whole
+ * load with Chrome's bare "network error". A body that still cannot finish fails with the file's name.
+ */
+export async function resumableFetch(url, init, { tries = 4, fetchFn = plainFetch } = {}) {
+    const response = await fetchFn(url, init);
+    const total = Number(response.headers.get("content-length")) || 0;
+    if (!response.ok || response.status === 206 || !response.body || !total || (init?.method && init.method !== "GET")) return response;
+    const name = String(url).split("?")[0].split("/").slice(-2).join("/");
+    let reader = response.body.getReader();
+    let loaded = 0;
+    let left = tries;
+    const body = new ReadableStream({
+        async pull(controller) {
+            for (;;) {
+                try {
+                    const { done, value } = await reader.read();
+                    if (done) {
+                        if (loaded < total) throw new Error(`ended at ${loaded} of ${total} bytes`);
+                        return controller.close();
+                    }
+                    loaded += value.byteLength;
+                    return controller.enqueue(value);
+                } catch (error) {
+                    if (left-- <= 0) return controller.error(new Error(`Download of ${name} broke off at ${Math.round(loaded / 1e6)} of ${Math.round(total / 1e6)} MB: ${error?.message ?? error}`));
+                    await new Promise((ok) => setTimeout(ok, 1000 * (tries - left)));
+                    const headers = new Headers(init?.headers);
+                    headers.set("range", `bytes=${loaded}-`);
+                    try {
+                        const next = await fetchFn(url, { ...init, headers });
+                        // 206 goes on where it stopped; 200 means the server ignored the range: give up on it.
+                        if (next.status !== 206 || !next.body) throw new Error(`resume answered HTTP ${next.status}`);
+                        reader = next.body.getReader();
+                    } catch (again) {
+                        if (left <= 0) return controller.error(new Error(`Download of ${name} broke off at ${Math.round(loaded / 1e6)} of ${Math.round(total / 1e6)} MB: ${again?.message ?? again}`));
+                    }
+                }
+            }
+        },
+        cancel(reason) {
+            return reader.cancel(reason);
+        },
+    });
+    return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
+}
+
+const networkFetch = (url, init) => resumableFetch(url, init);
 
 // A loader such as Kitten may cache its own files, but not expose download progress.
 export function watchDownload(response, file, report) {

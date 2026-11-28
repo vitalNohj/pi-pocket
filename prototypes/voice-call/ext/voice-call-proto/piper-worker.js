@@ -5273,7 +5273,7 @@ async function markModelUsed(id, firstSeen = false) {
     console.warn("Cannot record model use:", error);
   }
 }
-var networkFetch = globalThis.fetch.bind(globalThis);
+var plainFetch = globalThis.fetch.bind(globalThis);
 
 // src/piper-worker.js
 var { defaultVoice, voices } = TTS_ENGINES.piper;

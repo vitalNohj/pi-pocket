@@ -46759,7 +46759,48 @@ async function markModelUsed(id2, firstSeen = false) {
     console.warn("Cannot record model use:", error);
   }
 }
-var networkFetch = globalThis.fetch.bind(globalThis);
+var plainFetch = globalThis.fetch.bind(globalThis);
+async function resumableFetch(url, init, { tries = 4, fetchFn = plainFetch } = {}) {
+  const response = await fetchFn(url, init);
+  const total = Number(response.headers.get("content-length")) || 0;
+  if (!response.ok || response.status === 206 || !response.body || !total || init?.method && init.method !== "GET") return response;
+  const name = String(url).split("?")[0].split("/").slice(-2).join("/");
+  let reader = response.body.getReader();
+  let loaded = 0;
+  let left = tries;
+  const body = new ReadableStream({
+    async pull(controller) {
+      for (; ; ) {
+        try {
+          const { done, value } = await reader.read();
+          if (done) {
+            if (loaded < total) throw new Error(`ended at ${loaded} of ${total} bytes`);
+            return controller.close();
+          }
+          loaded += value.byteLength;
+          return controller.enqueue(value);
+        } catch (error) {
+          if (left-- <= 0) return controller.error(new Error(`Download of ${name} broke off at ${Math.round(loaded / 1e6)} of ${Math.round(total / 1e6)} MB: ${error?.message ?? error}`));
+          await new Promise((ok) => setTimeout(ok, 1e3 * (tries - left)));
+          const headers = new Headers(init?.headers);
+          headers.set("range", `bytes=${loaded}-`);
+          try {
+            const next2 = await fetchFn(url, { ...init, headers });
+            if (next2.status !== 206 || !next2.body) throw new Error(`resume answered HTTP ${next2.status}`);
+            reader = next2.body.getReader();
+          } catch (again) {
+            if (left <= 0) return controller.error(new Error(`Download of ${name} broke off at ${Math.round(loaded / 1e6)} of ${Math.round(total / 1e6)} MB: ${again?.message ?? again}`));
+          }
+        }
+      }
+    },
+    cancel(reason) {
+      return reader.cancel(reason);
+    }
+  });
+  return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
+}
+var networkFetch = (url, init) => resumableFetch(url, init);
 function watchDownload(response, file, report) {
   if (!report || !response.ok || !response.body) return response;
   const total = Number(response.headers.get("content-length")) || 0;
