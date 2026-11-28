@@ -34,6 +34,12 @@ const pocket = {
     panel: (spec) => { panelSpec = spec; },
     sheet: (spec) => { sheetSpec = spec; },
     launcher() {},
+    arrange() {},
+    // One session, "demo": the call belongs to it.
+    conversationId: () => "demo",
+    openConversation() {},
+    openPanel() { panelOpen = true; showPanel(); },
+    closePanel() { panelOpen = false; showPanel(); },
     notify(level, message) { console[level](message); },
     menu(spec) {
         function open() {
@@ -63,7 +69,9 @@ const pocket = {
         </div>`, $("demo-sheet"));
         $("demo-sheet").querySelector("[role=dialog]").focus();
     },
+    // Only "delta" (the talker's words) is used by this check; other events (task-ready, thinker) never come.
     on(type, listener) {
+        if (type !== "delta") return () => {};
         eventListener = listener;
         return () => { eventListener = null; };
     },
@@ -78,6 +86,9 @@ const pocket = {
             eventListener?.({ id: body.id, text });
             return { text, server: { firstDelta: 10, headers: 5 } };
         }
+        if (path === "task-ready") return { ids: [] };
+        if (path === "notes") return { text: "" };
+        if (path === "call") return { active: Boolean(body?.active) };
         return {};
     },
 };

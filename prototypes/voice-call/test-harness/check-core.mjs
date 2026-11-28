@@ -15,16 +15,24 @@ const redirected = (path) => {
 const files = Object.fromEntries(["mkdir", "readFile", "rm", "writeFile"].map((name) =>
     [name, (path, ...args) => fs[name](redirected(path), ...args)]));
 try {
+    // Every real function first (merge-gate.ts imports mkdtemp, stat, symlink and unlink), then the redirected ones.
     mock.module("node:fs/promises", { exports: {
+        ...fs,
         ...files,
         appendFile() { throw new Error("This test must not write timings"); },
         rename: (from, to) => fs.rename(redirected(from), redirected(to)),
     } });
     const { default: setup } = await import("../ext/voice-call-proto.ts");
     const routes = new Map();
-    setup({}, {
+    // A stub of every Web function the extension uses at setup; only the routes matter here.
+    const disposers = [];
+    const off = () => () => {};
+    setup({ on: off, pendingApprovals: { on: off }, cwdOf: () => undefined }, {
         client() {},
         route: (method, path, handle) => routes.set(`${method} ${path}`, handle),
+        conversationRoute() {},
+        send() {},
+        onDispose: (fn) => disposers.push(fn),
         error: (status, message) => Object.assign(new Error(message), { status }),
     });
     const get = (id) => routes.get("GET prefs")({ user: { id } });
@@ -41,6 +49,7 @@ try {
     assert.deepEqual(await get("first"), { smartTurn: false });
     assert.deepEqual((await fs.readdir(join(scratch, "prefs"))).sort(), ["first.json", "second.json"]);
     console.log("Prefs routes: missing file, separate people, limits, and atomic replacement passed");
+    for (const dispose of disposers) await dispose();
 } finally {
     mock.restoreAll();
     await fs.rm(scratch, { recursive: true, force: true });

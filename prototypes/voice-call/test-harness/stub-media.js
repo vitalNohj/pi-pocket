@@ -21,10 +21,16 @@ export function stubMedia() {
         state = "running";
         currentTime = 1;
         audioWorklet = { addModule: async () => {} };
+        destination = {};
         createMediaStreamSource() { return { connect() {} }; }
+        // Pi's voice goes through a gain and an analyser (the orb reads its level).
+        createGain() { return { gain: { value: 1 }, connect() {}, disconnect() {} }; }
+        createAnalyser() {
+            return { fftSize: 512, frequencyBinCount: 256, connect() {}, disconnect() {}, getByteTimeDomainData(a) { a.fill(128); }, getFloatTimeDomainData(a) { a.fill(0); } };
+        }
         createBuffer(_channel, length, rate) { return { duration: length / rate, copyToChannel() {} }; }
         createBufferSource() {
-            return { playbackRate: {}, connect() {}, start() { media.played++; }, stop() {} };
+            return { playbackRate: {}, connect() {}, disconnect() {}, start() { media.played++; }, stop() {} };
         }
         async close() { this.state = "closed"; media.closed++; }
     };

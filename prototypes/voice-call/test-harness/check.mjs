@@ -42,7 +42,8 @@ async function viewChecks(page, size) {
     await phase.waitFor();
     await page.evaluate(async () => { await document.fonts.ready; });
     assert.equal(await phase.textContent(), "Ready to call");
-    assert.equal(await page.locator("#orb").evaluate((elem) => getComputedStyle(elem).width), "120px");
+    // Before a call with no conversation, the orb is at full size (look.css: 200px; 120px once a conversation shows).
+    assert.equal(await page.locator("#orb").evaluate((elem) => getComputedStyle(elem).width), "200px");
     assert.equal(await page.locator("#diagnostics").evaluate((elem) => elem.open), false);
     await fit(page);
     await shot("panel");
@@ -50,7 +51,8 @@ async function viewChecks(page, size) {
     await page.getByRole("button", { name: "Voice call settings", exact: true }).click();
     await dialog.waitFor();
     await dialog.getByLabel("Talker model", { exact: true }).locator("option").nth(2).waitFor({ state: "attached" });
-    assert.equal(await dialog.getByRole("button", { name: "Play sample" }).isDisabled(), true);
+    // Every engine has its own sample now, also outside a call: the button is ready to use.
+    assert.equal(await dialog.getByRole("button", { name: "Play sample" }).isDisabled(), false);
     const where = (name) => dialog.getByRole("radiogroup", { name: "Where speech runs" }).getByRole("radio", { name: new RegExp(`^${name}\\b`) });
     assert.equal(await where("This browser").isChecked(), true);
     await where("Monolith").waitFor();
@@ -62,13 +64,19 @@ async function viewChecks(page, size) {
     await dialog.getByRole("heading", { name: "Advanced" }).waitFor();
     await fit(page);
     await shot("advanced");
-    for (const name of ["Hosts", "Models", "API keys"]) {
+    // Hosts and API keys wait for the speech host: nothing in them works yet.
+    for (const name of ["Hosts", "API keys"]) {
         await dialog.getByRole("tab", { name, exact: true }).click();
         const tab = dialog.getByRole("tabpanel", { name, exact: true });
         await tab.getByText("Coming with the speech host.").waitFor();
         assert.equal(await tab.locator("button:enabled, input:enabled, select:enabled").count(), 0);
         await fit(page);
     }
+    // Models lists this browser's cached models, each with Remove (none in the test browser).
+    await dialog.getByRole("tab", { name: "Models", exact: true }).click();
+    const modelsTab = dialog.getByRole("tabpanel", { name: "Models", exact: true });
+    await modelsTab.getByText("Models download when you first use them.", { exact: false }).waitFor();
+    await fit(page);
     const timings = dialog.getByRole("tab", { name: "Timings" });
     await timings.click();
     await timings.press("ArrowRight");
@@ -102,7 +110,7 @@ async function callChecks(page) {
     const read = (func) => page.evaluate(func);
     const media = (body) => page.evaluate(body);
     const start = () => page.getByRole("button", { name: "Start call", exact: true }).click();
-    const end = () => page.getByRole("button", { name: "End call", exact: true }).click();
+    const end = () => page.locator("#end").click();
     const ready = async () => {
         await waitPhase("Loading models · 120 / 380 MB");
         await media(() => voiceMediaStub.finishLoad());
@@ -117,7 +125,7 @@ async function callChecks(page) {
     await slide("Speech starts after", 256);
     await slide("Speech stops after", 224);
     await slide("Done when sure above", 0.75);
-    await pick("Speech to text model", "moonshine-tiny");
+    await pick("Speech to text", "moonshine-tiny");
     await pick("Speech to text device", "wasm");
     await pick("First phrase cut", "sentence");
     await pick("Longest answer", "600");
@@ -131,14 +139,14 @@ async function callChecks(page) {
     assert.equal(await page.locator("#diagnostics").evaluate((el) => el.open), true);
     await start();
     await ready();
-    assert.match(await page.locator("#engineText").textContent(), /WASM STT \/ WebGPU voice · Moonshine tiny/);
+    assert.match(await page.locator("#engineText").textContent(), /WASM \+ WebGPU · Moonshine tiny/);
     assert.deepEqual(await read(() => voiceMediaStub.workers.vad.sent.find((m) => m.type === "settings").settings), {
         smartTurn: true, threshold: 0.6, startFrames: 8, stopFrames: 7, turnProbability: 0.75, fallbackMs: 1500, silenceMs: 800,
     });
     assert.equal(await read(() => voiceMediaStub.workers.stt.load.model), "onnx-community/moonshine-tiny-ONNX");
-    assert.equal(await page.locator("#orb").evaluate((el) => getComputedStyle(el).animationName), "none");
-    await page.emulateMedia({ reducedMotion: "no-preference" });
-    assert.equal(await page.locator("#orb").evaluate((el) => getComputedStyle(el).animationName), "vcp-breathe");
+    // The orb draws in WebGL (a canvas), or a CSS sphere where WebGL is missing; the panel carries its phase.
+    assert.equal(await page.locator("#orb").evaluate((el) => el.children.length > 0), true);
+    assert.equal(await page.locator(".vcp-call").getAttribute("data-phase"), "listening");
 
     const mute = page.getByRole("button", { name: "Mute", exact: true });
     await mute.click();
@@ -166,7 +174,7 @@ async function callChecks(page) {
         voiceMediaStub.workers.vad.emit({ type: "level", inputEpoch: 2, level: 0.12, p: 0.8 });
     });
     await waitPhase("You're talking");
-    assert.ok(await page.locator("#orb").evaluate((el) => Number(el.style.getPropertyValue("--vcp-level")) > 1));
+    assert.equal(await page.locator(".vcp-call").getAttribute("data-phase"), "user");
     await media(() => {
         const at = performance.timeOrigin + performance.now();
         voiceMediaStub.workers.vad.emit({ type: "vad-stop", inputEpoch: 2, audio: new Float32Array(16000), at, speechEndAt: at - 200 });
@@ -199,7 +207,7 @@ async function callChecks(page) {
     assert.equal(await read(() => voiceMediaStub.terminated), 3);
 
     await open();
-    assert.equal(await dialog.getByRole("button", { name: "Play sample" }).isDisabled(), true);
+    assert.equal(await dialog.getByRole("button", { name: "Play sample" }).isDisabled(), false);
     await dialog.getByRole("button", { name: /^Advanced/ }).click();
     await dialog.getByRole("button", { name: "Reset to defaults", exact: true }).click();
     await dialog.getByRole("button", { name: "Back to Voice calls" }).click();
@@ -208,8 +216,14 @@ async function callChecks(page) {
     await page.waitForFunction(() => voiceHarness.saved.fallbackMs === 3000);
     await start();
     await ready();
-    assert.equal(await read(() => voiceHarness.reports.at(-1)?.kind), "load");
+    assert.equal(await read(() => voiceHarness.reports.filter((r) => r.kind === "load").length > 0), true);
+    // Closing the panel keeps the call (the bubble shows it); opening it again shows the same call; End ends it.
     await page.locator("#panel-toggle").click();
+    await page.waitForTimeout(300);
+    assert.deepEqual(await read(() => [voiceMediaStub.terminated, voiceMediaStub.stopped]), [3, 2]);
+    await page.locator("#panel-toggle").click();
+    await waitPhase("Listening");
+    await end();
     await page.waitForFunction(() => voiceMediaStub.terminated === 6);
     assert.deepEqual(await read(() => [voiceMediaStub.stopped, voiceMediaStub.closed]), [3, 3]);
 }
