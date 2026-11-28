@@ -64,12 +64,14 @@ const tap = (page: BrowserPage, selector: string, label: string) =>
 /** Go to `path` and wait for the app. */
 async function go(page: BrowserPage, path: string): Promise<void> {
     await page.setViewport(DESKTOP);
-    await page.navigate(`${base}${path}`);
+    const result = await page.navigate(`${base}${path}`);
+
+    assert.equal(result.error, undefined, `navigation to ${path}`);
     await until(
         async () =>
             await inPage<boolean>(
                 page,
-                `return JSON.stringify(document.querySelector('[data-part="app"]') !== null)`,
+                `return JSON.stringify(location.pathname === ${JSON.stringify(path)} && document.querySelector('[data-part="app"]') !== null)`,
             ),
         "the app",
         20_000,
@@ -309,6 +311,15 @@ test("a user who manages this server gets the trust question and can answer", re
                 ) === true,
             "the trust sheet",
         );
+        // Closing this sheet traverses its history entry. Let it arrive before choosing.
+        await until(
+            () =>
+                inPage<boolean>(
+                    page,
+                    `return JSON.stringify((history.state?.pocket?.layers ?? 0) > 0)`,
+                ),
+            "the trust sheet history",
+        );
         await inPage(
             page,
             `
@@ -324,6 +335,15 @@ test("a user who manages this server gets the trust question and can answer", re
             "the project to be trusted",
         );
         await until(async () => (await labels(page)).length === 0, "the bar to go");
+        // A full navigation before the traversal finishes can be cancelled by that traversal.
+        await until(
+            () =>
+                inPage<boolean>(
+                    page,
+                    `const { store } = await import('/store.js'); return JSON.stringify(store.state.sheet === null && (history.state?.pocket?.layers ?? 0) === 0)`,
+                ),
+            "the trust sheet's history entry to close",
+        );
 
         // Another project, in a session she starts herself, so it stays hers. She is asked about it. Then the
         // owner takes the permission back: nobody asked on her behalf while the answer was hers, so no request
