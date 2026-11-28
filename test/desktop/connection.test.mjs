@@ -747,9 +747,15 @@ test("short-lived owned launchers get one warning and exactly five retries, even
     let generation = state().home.active.generation;
 
     await reportTheme(call, generation, lightTheme);
+    await call("host.report", {
+        event: "page",
+        data: { generation, committedOrigin: null, recovery: "hung" },
+    });
+    assert.equal(state().page.recovery, "hung");
     assert.equal(await exit(), true, "warn once");
     assert.equal(await exit(), false, "ignore a duplicate exit");
     assert.equal(state().home.active, null);
+    assert.equal(state().page.recovery, "none", "retire the old window's recovery state");
     assert.deepEqual(state().window.theme, lightTheme, "offline Settings keeps the local theme");
     assert.match(state().home.local.message, /stopped unexpectedly/);
 

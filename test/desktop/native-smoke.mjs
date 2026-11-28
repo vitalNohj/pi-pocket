@@ -1,7 +1,7 @@
 // Run the installed app, not a copy of the Settings page. Input and screenshots come from the OS.
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
-import { cp, mkdtemp, mkdir, readFile, readdir, rename, stat, writeFile } from "node:fs/promises";
+import { cp, mkdtemp, mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -359,27 +359,8 @@ async function testOwnedLauncherRecovery() {
         );
     }
 
-    async function openHome(remotePage = false) {
-        if (windows) {
-            if (remotePage) {
-                await pageStep({ badge: 2 });
-            }
-
-            await gui("close-to-tray", page);
-
-            if (remotePage) {
-                await gui("tray", "2 need you", "-", "Desktop Settings", "-", "-");
-            } else {
-                await gui("tray-shot", "Desktop Settings…", join(out, "launcher-local-menu.png"));
-            }
-        } else {
-            // Use the installed AppKit menu fixture already used by the bridge smoke.
-            const next = join(stateFolder, "status-menu-action.next");
-
-            await writeFile(next, "settings");
-            await rename(next, join(stateFolder, "status-menu-action.txt"));
-        }
-
+    async function openHome() {
+        await gui("settings", page);
         await press("Home");
     }
 
@@ -452,7 +433,7 @@ async function testOwnedLauncherRecovery() {
     const current = pages();
     const localSignIns = await signIns();
 
-    await openHome(true);
+    await openHome();
     await press("This computer");
     await expect("Running on this computer");
     await crash(pid);
