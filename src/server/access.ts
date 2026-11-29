@@ -1215,6 +1215,16 @@ export class AccessPolicy {
     }
 
     /**
+     * The people a session on `computer` saved as shared with `saved` is shared with by this rule (`#sharedWith`): not
+     * who is leaving that computer. What a page is told, so that no page decides a share from the saved list alone.
+     */
+    sharedNow(computer: string, saved: readonly string[]): string[] {
+        const leaving = this.#facts.computer(computer)?.leaving ?? [];
+
+        return saved.filter((each) => !leaving.includes(each));
+    }
+
+    /**
      * Does `person` see session `facts` by its folder alone (`seesFolder`). The session's folder is read only for
      * someone who has such a folder on its computer: finding it costs a look at every session there (a worktree).
      */

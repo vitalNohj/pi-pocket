@@ -1305,7 +1305,8 @@ export class Commands {
         const computer = meta.runner ?? THIS_SERVER;
         const starter = app.policy.starter({ id: String(root), computer, ...meta });
 
-        const shared = meta.sharedWith ?? [];
+        // As the policy counts it: a share still saved for someone who is leaving the computer is not theirs.
+        const shared = app.policy.sharedNow(computer, meta.sharedWith ?? []);
         const people = app.config.users
             .filter(
                 (person) =>

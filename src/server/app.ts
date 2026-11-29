@@ -6029,10 +6029,17 @@ export class PocketApp {
                     fromPi: _fromPi,
                     sharedBy: _sharedBy,
                     usedBy: _usedBy,
+                    sharedWith: saved,
                     forkedFrom,
                     linkedFrom,
                     ...shown
                 } = meta;
+                // Whom it is shared with as the policy counts it (`access.ts` `sharedNow`): someone who is leaving its
+                // computer still has a saved share for a moment, which gives them nothing, and no page shows it.
+                const shared =
+                    saved === undefined
+                        ? []
+                        : this.policy.sharedNow(meta.runner ?? THIS_SERVER, saved);
                 const used = user === undefined ? undefined : this.usedAt(id, user.id);
                 // Linking does not share the origin: do not leak its id to someone who only sees the new chat.
                 const origin =
@@ -6053,6 +6060,7 @@ export class PocketApp {
                 return {
                     id: Number(id),
                     ...shown,
+                    ...(shared.length === 0 ? {} : { sharedWith: shared }),
                     // As in the room view: a copy does not give access to its source.
                     ...(forkedFrom === undefined
                         ? {}

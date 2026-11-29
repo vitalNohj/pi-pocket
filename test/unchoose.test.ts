@@ -150,7 +150,15 @@ test("a share still saved for someone who is leaving this server is not theirs: 
             .sharingWith(owner(app), quin.id)
             .sessions.find((each) => each.id === Number(id));
 
+    const listed = () => app.sessions(owner(app)).find((each) => each.id === Number(id));
+    const zed = app.config.addUser("Zed", "guest").user;
+
+    await app.choosePerson(THIS_SERVER, zed.id, true);
+    await app.commands.shareSession(id, owner(app), [quin.id, zed.id]);
     assert.equal(row()?.state, "shared");
+    assert.deepEqual([...(listed()?.sharedWith ?? [])].sort(), [quin.id, zed.id].sort());
+    await app.commands.shareSession(id, owner(app), [quin.id]);
+    assert.deepEqual(listed()?.sharedWith, [quin.id], "who has it is listed");
 
     // Cut short, with no restart: the settings alone. The share is still saved.
     app.config.setUsers(
@@ -159,6 +167,17 @@ test("a share still saved for someone who is leaving this server is not theirs: 
     );
     assert.deepEqual(app.sessionMeta(id)?.sharedWith, [quin.id]);
     assert.equal(row()?.state, "blocked");
+    // The session list, which the Computer grid and each page read a share from, does not name him either.
+    assert.equal(listed()?.sharedWith, undefined, "no page is told of a share that gives nothing");
+
+    // Nor the Share sheet: he is not listed as someone who has it.
+    const sheet = app.commands.sharing(id, owner(app));
+
+    assert.deepEqual(sheet.sharedWith, []);
+    assert.equal(
+        sheet.people.some((each) => each.id === quin.id),
+        false,
+    );
 
     const again = await app.commands.shareWith(owner(app), quin.id, { share: [Number(id)] });
 
