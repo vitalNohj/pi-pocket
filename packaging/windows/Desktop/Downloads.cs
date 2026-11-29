@@ -13,7 +13,7 @@ namespace PiPocket
     {
         readonly PocketWindow owner;
         readonly string origin, basePath;
-        readonly Action<string> report;
+        readonly Action<string> report, trace;
         readonly List<Transfer> active = new List<Transfer>();
         readonly Stopwatch clock = Stopwatch.StartNew();
         string nextLink;
@@ -28,12 +28,18 @@ namespace PiPocket
             public bool Direct;
         }
 
-        public WindowDownloads(PocketWindow owner, string origin, string basePath, Action<string> report)
+        public WindowDownloads(PocketWindow owner, string origin, string basePath, Action<string> report, Action<string> trace)
         {
             this.owner = owner;
             this.origin = origin;
             this.basePath = basePath;
             this.report = report;
+            this.trace = trace;
+        }
+
+        void Trace(string decision)
+        {
+            if (trace != null) { trace("[Windows Download] " + decision); }
         }
 
         string FileRouteName(string url)
@@ -57,13 +63,23 @@ namespace PiPocket
         {
             nextLink = address != null && FileRouteName(address) != null ? address : null;
             expires = clock.ElapsedMilliseconds + 5000;
+            Trace("Link activated: session hint=" + (nextLink != null));
         }
 
         public void ResetLink() { nextLink = null; }
 
         public void Navigating(CoreWebView2NavigationStartingEventArgs args)
         {
+            if (trace != null && IsBlob(args.Uri))
+            {
+                Trace("NavigationStarting: blob, user initiated=" + args.IsUserInitiated + ", redirected=" + args.IsRedirected);
+            }
             if (!args.IsUserInitiated || args.IsRedirected || args.Uri != nextLink) { ResetLink(); }
+        }
+
+        static bool IsBlob(string address)
+        {
+            return address != null && address.StartsWith("blob:", StringComparison.OrdinalIgnoreCase);
         }
 
         public void ReceivedResponse(object sender, CoreWebView2WebResourceResponseReceivedEventArgs args)
@@ -73,6 +89,7 @@ namespace PiPocket
 
         public void Start(object sender, CoreWebView2DownloadStartingEventArgs args)
         {
+            Trace("DownloadStarting");
             var deferral = args.GetDeferral();
 
             // Do not run the dialog's nested message loop in a WebView2 callback.
@@ -81,14 +98,25 @@ namespace PiPocket
                 args.Handled = true;
                 try
                 {
-                    if (disposed || !owner.IsCurrent) { args.Cancel = true; return; }
+                    if (disposed || !owner.IsCurrent)
+                    {
+                        Trace("Cancelled: the download window is no longer current");
+                        args.Cancel = true;
+                        return;
+                    }
                     var download = args.DownloadOperation;
                     string address = download.Uri;
                     // On a verified Pi Pocket server, this route returns an attachment only after it grants
                     // access to the file. An anchor's download attribute alone does not prove that.
                     string disposition = download.ContentDisposition ?? "";
                     bool attachment = disposition.Split(';')[0].Trim().Equals("attachment", StringComparison.OrdinalIgnoreCase);
-                    string name = nextLink == address && clock.ElapsedMilliseconds <= expires && attachment ? FileRouteName(address) : null;
+                    bool matchesLink = nextLink == address, fresh = clock.ElapsedMilliseconds <= expires;
+                    string name = matchesLink && fresh && attachment ? FileRouteName(address) : null;
+                    if (trace != null)
+                    {
+                        Trace("Destination=" + (name != null ? "direct" : "Save dialog") + ", blob=" + IsBlob(address) +
+                            ", hint=" + (nextLink != null) + ", match=" + matchesLink + ", fresh=" + fresh + ", attachment=" + attachment);
+                    }
                     ResetLink();
                     ChooseDestination(args, name);
                 }
@@ -118,7 +146,10 @@ namespace PiPocket
             {
                 using (var dialog = new SaveFileDialog { FileName = name, InitialDirectory = folder, OverwritePrompt = true })
                 {
-                    if (dialog.ShowDialog(owner) != DialogResult.OK) { args.Cancel = true; return; }
+                    Trace("Show Save dialog");
+                    DialogResult result = dialog.ShowDialog(owner);
+                    Trace("Save dialog returned " + result);
+                    if (result != DialogResult.OK) { args.Cancel = true; return; }
                     path = dialog.FileName;
                     folder = Path.GetDirectoryName(path);
                 }

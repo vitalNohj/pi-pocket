@@ -25,7 +25,9 @@ namespace PiPocket
 
         async System.Threading.Tasks.Task InitializeChrome(CoreWebView2Environment environment)
         {
-            downloads = new WindowDownloads(this, origin, basePath, host.DownloadNotice);
+            Action<string> trace = Environment.GetEnvironmentVariable("PI_POCKET_TRACE_WIN_DOWNLOAD") == "1"
+                ? (Action<string>)host.Log : null;
+            downloads = new WindowDownloads(this, origin, basePath, host.DownloadNotice, trace);
             Browser.DownloadStarting += downloads.Start;
             Browser.WebResourceResponseReceived += downloads.ReceivedResponse;
             AddPageContextMenu(environment);

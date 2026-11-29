@@ -266,6 +266,7 @@ try {
                 }
                 Wait-For 'return focus from Explorer to Pi Pocket' { [NativeWindowFixture]::GetForegroundWindow() -eq $window }
             }
+            Write-Host "Activate the ordinary download (foreground is Pi Pocket: $([NativeWindowFixture]::GetForegroundWindow() -eq $window))."
             [NativeWindowFixture]::Click($window, 752, 212)
             Wait-For 'open the Save dialog' { [NativeWindowFixture]::Windows($app.Id).Length -ge 2 }
             Screenshot 'save-dialog'
@@ -287,6 +288,10 @@ try {
         Screenshot "$chrome-two-windows"
         Request-Quit
         Wait-For 'quit' { $app.Refresh(); $app.HasExited }
+        if ($chrome -eq 'seamless' -and (Test-Path $log)) {
+            Select-String -SimpleMatch '[Windows Download] ' $log | ForEach-Object Line |
+                Set-Content (Join-Path $out 'download-trace.txt')
+        }
     }
     Move-Item -Force "$page.saved" $page
     $fixtureState.phase = 'settings'
