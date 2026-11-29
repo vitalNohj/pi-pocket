@@ -109,7 +109,9 @@ const menuModel = async () =>
 
 async function menu(action, title, screenshot = "-") {
     if (windows) {
-        await input(app, "dictation-tray", "-", "-", title, screenshot, "-");
+        const { stderr } = await input(app, "dictation-tray", "-", "-", title, screenshot, "-");
+
+        process.stdout.write(stderr);
 
         return;
     }
@@ -355,6 +357,9 @@ try {
         await settings("focus-choice", "Words go");
         await settings("chooseNext");
     } else {
+        // Escape also closes Settings. Reopen it through the native menu before editing.
+        await menu("settings", "Desktop Settings…");
+        await settings("press-button", "Dictation");
         await settings("choose-option", "Words go", "Copy only");
     }
 
