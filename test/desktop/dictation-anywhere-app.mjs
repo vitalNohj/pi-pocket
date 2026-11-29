@@ -94,6 +94,7 @@ async function settings(op, ...args) {
 async function field(name) {
     if (!windows) {
         await requestEditor("raise");
+        await statusAction(`activate-editor:${editor.pid}`);
         await input(editor.pid, "activate-fixture-editor", editorTitle);
     }
 
@@ -116,12 +117,16 @@ async function menu(action, title, screenshot = "-") {
     await until(`${title} is enabled in the native π menu`, async () =>
         (await menuModel()).tray?.some((row) => row.title === title && row.enabled),
     );
+    await statusAction(action);
+}
+
+async function statusAction(action) {
     const request = join(state, "status-menu-action.txt");
 
     await writeFile(`${request}.next`, action);
     await rename(`${request}.next`, request);
     await until(
-        "the native menu dispatched the action",
+        `the installed macOS fixture handled ${action}`,
         async () => !(await stat(request).catch(() => null)),
     );
 }

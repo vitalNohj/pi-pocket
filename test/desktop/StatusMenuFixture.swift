@@ -2,7 +2,7 @@ import ApplicationServices
 import Cocoa
 
 // Compiled only into the macOS smoke installer. Test input and output stay in the
-// disposable state directory, and only the loopback fixture can enable menu actions.
+// disposable state directory. Only the loopback and offline dictation fixtures enable these commands.
 @MainActor
 final class StatusMenuFixture: NSObject {
     private enum Action: String {
@@ -74,8 +74,22 @@ final class StatusMenuFixture: NSObject {
         }
 
         guard let value = try? String(contentsOf: request, encoding: .utf8),
-            (try? FileManager.default.removeItem(at: request)) != nil, let action = Action(rawValue: value),
-            let (owner, index) = find(action, in: menu) else { return }
+            (try? FileManager.default.removeItem(at: request)) != nil else { return }
+        let editorCommand = "activate-editor:"
+        if offlineDictation && value.hasPrefix(editorCommand) {
+            let pid = Int32(value.dropFirst(editorCommand.count))
+            if NSApp.isActive, let pid = pid, let target = NSRunningApplication(processIdentifier: pid),
+                target.executableURL?.lastPathComponent == "desktop-input" {
+                if #available(macOS 14.0, *) {
+                    NSApp.yieldActivation(to: target)
+                    _ = target.activate()
+                } else {
+                    _ = target.activate(options: [.activateIgnoringOtherApps])
+                }
+            }
+            return
+        }
+        guard let action = Action(rawValue: value), let (owner, index) = find(action, in: menu) else { return }
         owner.performActionForItem(at: index)
     }
 
