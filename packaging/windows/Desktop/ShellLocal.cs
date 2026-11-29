@@ -232,7 +232,8 @@ namespace PiPocket
                 if (ended != launcher) { return; }
                 bool expected = quitting || ended == stoppingLauncher;
                 code = ended.ExitCode;
-                startup = local?.Pid == ended.Id ? null : launcherStartup;
+                LocalListener listener = local;
+                startup = listener != null && listener.Pid == ended.Id ? null : launcherStartup;
                 ClearLauncher();
                 if (expected) { return; }
                 pendingLocalExit = launch;
