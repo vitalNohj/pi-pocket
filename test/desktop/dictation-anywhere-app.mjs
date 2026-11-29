@@ -1,0 +1,279 @@
+// Exercise the installed controller, native PCM capture, pill, OS clipboard and a separate editor.
+import assert from "node:assert/strict";
+import { execFile, spawn } from "node:child_process";
+import {
+    cp,
+    mkdir,
+    mkdtemp,
+    readFile,
+    readdir,
+    rename,
+    rm,
+    stat,
+    writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { promisify } from "node:util";
+
+const [exe, driver, artifacts, model] = process.argv.slice(2).map((value) => resolve(value));
+assert(
+    exe && driver && artifacts && model,
+    "Pass the installed app, UI driver, artifacts and speech cache.",
+);
+const windows = process.platform === "win32";
+const exec = promisify(execFile);
+const state = await mkdtemp(join(tmpdir(), "pocket-dictation-anywhere-"));
+const prefsFile = join(state, "desktop.json");
+const data = join(state, "server-data");
+const pcm = join(state, "speech.pcm");
+const settingsTitle = "Desktop Settings — Pi Pocket";
+const editorTitle = "Offline dictation test editor";
+const pillTitle = "Pi Pocket Dictation";
+const recognized = /ask not what your country can do for you/i;
+const sentinel = "Clipboard before dictation";
+const userCopy = "Newer copy by the user";
+const env = {
+    ...process.env,
+    PI_POCKET_DESKTOP_STATE: state,
+    PI_POCKET_DIR: data,
+    PI_POCKET_DICTATION_ANYWHERE_PCM: pcm,
+    PI_POCKET_TEST_STATUS_MENU: "1",
+};
+let app;
+let editor;
+
+async function until(description, check, timeout = 35_000) {
+    const deadline = Date.now() + timeout;
+
+    do {
+        if (await check()) return;
+        await sleep(200);
+    } while (Date.now() < deadline);
+
+    throw new Error(`Timed out: ${description}`);
+}
+
+function input(...args) {
+    return exec(driver, args.map(String), { windowsHide: true, timeout: 35_000 });
+}
+
+const prefs = async () => JSON.parse(await readFile(prefsFile, "utf8")).preferences.dictation;
+const settings = (op, ...args) => input(app, op, settingsTitle, ...args);
+const field = (name) => input(editor.pid, "focus-field", editorTitle, name);
+const fieldValue = async (name) =>
+    (await input(editor.pid, "read-field", editorTitle, name)).stdout;
+const clipboard = async () => (await input("clipboard-get")).stdout;
+const menuModel = async () =>
+    JSON.parse(await readFile(join(state, "status-menu-model.json"), "utf8").catch(() => "{}"));
+
+async function menu(action, title, screenshot = "-") {
+    if (windows) {
+        await input(app, "tray", "-", "-", title, screenshot, "-");
+        return;
+    }
+    await until(`${title} is enabled in the native π menu`, async () =>
+        (await menuModel()).tray?.some((row) => row.title === title && row.enabled),
+    );
+    const request = join(state, "status-menu-action.txt");
+    await writeFile(`${request}.next`, action);
+    await rename(`${request}.next`, request);
+    await until(
+        "the native menu dispatched the action",
+        async () => !(await stat(request).catch(() => null)),
+    );
+}
+
+function toggle(stop = false) {
+    return windows ? input("dictation-tap") : menu("dictate", stop ? "Stop Dictation" : "Dictate");
+}
+
+async function start() {
+    if (windows) {
+        app = Number((await exec(driver, ["launch", exe], { env, timeout: 15_000 })).stdout.trim());
+    } else {
+        const child = spawn(exe, { env, stdio: ["ignore", "ignore", "inherit"] });
+        await new Promise((done, error) => {
+            child.once("spawn", done);
+            child.once("error", error);
+        });
+        app = child.pid;
+    }
+    await settings("find");
+    await sleep(1500);
+    await settings("click", 95, 217); // Dictation sidebar link in the installed Settings page.
+    await settings("expect-text", "Enable Dictate anywhere");
+}
+
+async function quit() {
+    if (!app) return;
+    await exec(exe, ["--quit"], { env, timeout: 15_000 });
+    await until("the installed app quit", () => {
+        try {
+            process.kill(app, 0);
+            return false;
+        } catch (error) {
+            if (error.code !== "ESRCH") throw error;
+            return true;
+        }
+    });
+    app = undefined;
+}
+
+async function listening() {
+    await input(app, "peek-text", pillTitle, "●  Listening");
+    await input(editor.pid, "foreground", editorTitle);
+    if (!windows) {
+        await until(
+            "the status item reports recording",
+            async () => (await menuModel()).microphoneOn === true,
+        );
+    }
+}
+
+async function picture(name) {
+    const path = join(artifacts, `${name}.png`);
+    await input(app, "shot-without-focus", pillTitle, path);
+    assert(
+        (await stat(path)).size > 2500,
+        "The floating dictation pill is visible in the OS capture.",
+    );
+}
+
+try {
+    await mkdir(artifacts, { recursive: true });
+    const models = join(state, "speech-models-v1");
+    await mkdir(models);
+    await cp(model, join(models, "whisper-tiny"), { recursive: true });
+    await writeFile(join(models, "selected"), "whisper-tiny");
+    const speech = await readFile(new URL("../fixtures/dictation-jfk.pcm", import.meta.url));
+    // Enough trailing silence to show live words and test Stop before the fixture reaches EOF.
+    await writeFile(pcm, Buffer.concat([speech, Buffer.alloc(32_000 * 12)]));
+    await writeFile(
+        prefsFile,
+        JSON.stringify({ schemaVersion: 1, preferences: { dictation: { key: "F9" } } }),
+    );
+
+    await start();
+    assert.equal((await prefs()).anywhere ?? false, false);
+    editor = spawn(driver, ["dictation-editor"], { stdio: ["ignore", "ignore", "inherit"] });
+    await field("Original field");
+    await input("clipboard-set", sentinel);
+    if (windows) {
+        await toggle();
+        await sleep(700);
+        await input(app, "wait-closed", pillTitle);
+    } else {
+        await until("Dictate is unavailable before opt-in", async () =>
+            (await menuModel()).tray?.some((row) => row.title === "Dictate" && !row.enabled),
+        );
+    }
+    assert.equal(await clipboard(), sentinel);
+    await settings("press", "Enable Dictate anywhere");
+    await until(
+        "Dictate anywhere opt-in became persistent",
+        async () => (await prefs()).anywhere === true,
+    );
+    assert.equal((await prefs()).sound ?? true, true);
+    const settingsProof = join(artifacts, "anywhere-settings.png");
+    await settings("shot", settingsProof);
+
+    await field("Original field");
+    await toggle();
+    await listening();
+    await picture("anywhere-listening");
+    await input(app, "peek-text", pillTitle, "And so");
+    await picture("anywhere-live-words");
+    await toggle(true);
+
+    const keyPermission = windows ? "ready" : (await menuModel()).permissions?.key;
+    if (windows || keyPermission === "ready") {
+        await until("the transcript was inserted into the original editor", async () =>
+            recognized.test(await fieldValue("Original field")),
+        );
+        assert.equal(await clipboard(), sentinel, "Insertion never changes the clipboard.");
+    } else {
+        // Hosted macOS can deny Accessibility to the unsigned installed app. A record can still be copied.
+        await until("words safely copied without macOS Accessibility", async () =>
+            recognized.test(await clipboard()),
+        );
+        assert.equal(await fieldValue("Original field"), "Original: ");
+    }
+    assert.equal(await fieldValue("Other field"), "Unchanged");
+
+    await field("Original field");
+    await toggle();
+    await listening();
+    await field("Other field");
+    await input("clipboard-set", userCopy);
+    await input(app, "peek-text", pillTitle, "And so");
+    await toggle(true);
+    await input(app, "peek-text", pillTitle, "Clipboard unchanged.");
+    assert.equal(await fieldValue("Other field"), "Unchanged");
+    assert.equal(await clipboard(), userCopy, "A newer user copy must stay on the clipboard.");
+    await menu("copyDictation", "Copy Last Dictation");
+    assert.match(await clipboard(), recognized);
+
+    await field("Original field");
+    await input("clipboard-set", sentinel);
+    await toggle();
+    await listening();
+    if (windows) await input("escape");
+    else await settings("escape"); // A local Esc works even if the hosted app cannot listen globally.
+    await input(app, "wait-closed", pillTitle);
+    assert.equal(await clipboard(), sentinel);
+    assert.equal(await fieldValue("Other field"), "Unchanged");
+
+    // The second choice in the destination selector is Copy only. Do not alter the editor's field.
+    if (windows) {
+        await settings("focus-choice", "Words go");
+        await settings("chooseNext");
+    } else await settings("choose-option", "Words go", "Copy only");
+    await until("Copy only became persistent", async () => (await prefs()).destination === "copy");
+    const original = await fieldValue("Original field");
+    await field("Original field");
+    await input("clipboard-set", sentinel);
+    await menu("dictate", "Dictate");
+    await input(app, "peek-text", pillTitle, "And so");
+    await toggle(true);
+    await until("explicit Copy only put the words on the clipboard", async () =>
+        recognized.test(await clipboard()),
+    );
+    assert.equal(await fieldValue("Original field"), original);
+    await quit();
+
+    // Block the test input device before the installed app requests any audio. Do not change shared OS privacy settings.
+    env.PI_POCKET_DICTATION_ANYWHERE_MIC = "blocked";
+    await start();
+    await settings(
+        "expect-text",
+        "Microphone access is off. Allow Pi Pocket to use the microphone in System Settings.",
+    );
+    await field("Original field");
+    await input("clipboard-set", sentinel);
+    await toggle();
+    await input(app, "peek-text", pillTitle, "Microphone unavailable.");
+    await picture("anywhere-microphone-blocked");
+    assert.equal(await clipboard(), sentinel);
+    assert.equal(await fieldValue("Original field"), original);
+    assert.deepEqual(
+        await readdir(data).catch((error) => {
+            if (error.code === "ENOENT") return [];
+            throw error;
+        }),
+        [],
+        "The feature needs no running server or server data.",
+    );
+    assert(
+        !recognized.test(await readFile(prefsFile, "utf8")),
+        "Preferences contain no transcript.",
+    );
+    console.log(
+        "Installed Dictate anywhere: opt-in, native indicator, live text, target guard, copy, Escape and microphone denial passed.",
+    );
+} finally {
+    if (app) await quit().catch(() => {});
+    if (editor) editor.kill();
+    await rm(state, { recursive: true, force: true, maxRetries: 3, retryDelay: 300 });
+}

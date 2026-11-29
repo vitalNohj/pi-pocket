@@ -29,11 +29,50 @@ namespace PiPocket
 
         void StartDictationKey()
         {
-            dictationKey = new DictationKey(() => Form.ActiveForm as PocketWindow, () =>
-            {
-                object prefs = ShellWire.Get(ShellWire.Get(snapshot, "preferences"), "dictation");
-                return new[] { ShellWire.Text(prefs, "key"), ShellWire.Text(prefs, "keyMode") };
-            });
+            anywhere = new DictationAnywhere(this);
+            dictationKey = new DictationKey(DictationKeyTarget, () =>
+                new[] { ShellWire.Text(SpeechPrefs, "key"), ShellWire.Text(SpeechPrefs, "keyMode") },
+                (target, op) =>
+                {
+                    var page = target as PocketWindow;
+                    string scope = page == null ? null : page.DictationKeyScope;
+                    IntPtr original = DictationTarget.Foreground;
+                    OnUi(delegate
+                    {
+                        if (quitting || ((op == "toggle" || op == "hold") && DictationTarget.Foreground != original)) { return; }
+                        if (anywhere != null && (anywhere.Active || ReferenceEquals(target, anywhere)))
+                        {
+                            anywhere.Key(op == "escape" || op == "interrupt" ? "cancel" : op);
+                        }
+                        else if (page != null && page.DictationKeyScope == scope) { page.SendDictationKey(op); }
+                    });
+                }, () => anywhere != null && anywhere.AllowFixtureKeys);
+        }
+
+        object DictationKeyTarget()
+        {
+            var page = Form.ActiveForm as PocketWindow;
+            if (page != null && page.HasDictation && page.Handle == DictationTarget.Foreground) { return page; }
+            return AnywhereEnabled ? anywhere : null;
+        }
+
+        internal bool CanDictateAnywhere { get { return AnywhereEnabled && anywhere != null; } }
+        internal void UnhandledDictationKey(string op) { if (CanDictateAnywhere) { anywhere.Key(op); } }
+        void CancelAnywhere() { if (anywhere != null) { anywhere.Cancel(); } }
+
+        void ApplyDictationPreferences()
+        {
+            if (anywhere != null) { anywhere.Apply(AnywhereEnabled); }
+        }
+
+        object AnywhereOperation(string op, object data)
+        {
+            if (anywhere == null) { return null; }
+            if (op == "event") { anywhere.Event(data); }
+            else if (op == "copy") { anywhere.Copy(ShellWire.Text(data, "text")); }
+            else if (op == "cancel") { anywhere.Cancel(); }
+            else if (op == "systemSettings") { anywhere.OpenSettings(); }
+            return null;
         }
 
         internal void RememberDictationView(PocketWindow page) { lastDictationView = page; }
@@ -70,6 +109,12 @@ namespace PiPocket
 
             if (op == "toggle")
             {
+                if (CanDictateAnywhere)
+                {
+                    var focused = DictationKeyTarget() as PocketWindow;
+                    if (anywhere.Active || focused == null || !focused.SendDictationKey("toggle")) { anywhere.Key("toggle", fromMenu: true); }
+                    return null;
+                }
                 if (target == null || target.IsDisposed || !target.Visible || !target.HasDictation)
                 {
                     throw new InvalidOperationException("Focus an editable Pi Pocket composer first.");
@@ -113,6 +158,7 @@ namespace PiPocket
         void StopDictation()
         {
             if (dictationKey != null) { dictationKey.Dispose(); dictationKey = null; }
+            if (anywhere != null) { anywhere.Dispose(); anywhere = null; }
             if (window != null) { window.DetachDictation(); }
             foreach (PocketWindow extra in popups.ToArray()) { extra.DetachDictation(); }
             lastDictationView = null;
@@ -126,6 +172,8 @@ namespace PiPocket
         DictationSession speech;
         Label dictationIndicator;
         bool askingForMic;
+        string pendingDictationKey, pendingDictationOp;
+        DateTime pendingDictationUntil;
 
         bool DictationOrigin { get { return new Uri(origin).Scheme == "https" || new Uri(origin).IsLoopback; } }
         bool DictationPage
@@ -200,7 +248,19 @@ namespace PiPocket
                 else if (scope == dictationScope)
                 {
                     if (op == "detach") { DetachDictation(); }
-                    else if (op == "start" && SpeechId(id) && speech == null) { await StartDictation(scope, id); }
+                    else if (op == "key-unhandled" && pendingDictationKey != null && id == pendingDictationKey)
+                    {
+                        pendingDictationKey = null;
+                        if (speech == null && DictationFocus && DateTime.UtcNow <= pendingDictationUntil)
+                        {
+                            host.UnhandledDictationKey(pendingDictationOp);
+                        }
+                    }
+                    else if (op == "start" && SpeechId(id) && speech == null)
+                    {
+                        pendingDictationKey = null;
+                        await StartDictation(scope, id);
+                    }
                     else if (speech != null && speech.Id == id)
                     {
                         if (op == "stop") { await FinishDictation(speech); }
@@ -283,6 +343,7 @@ namespace PiPocket
 
         internal void CancelDictation(bool notify = true)
         {
+            pendingDictationKey = null;
             var session = speech;
             if (session == null) { return; }
             speech = null;
@@ -322,8 +383,15 @@ namespace PiPocket
 
         internal bool SendDictationKey(string op)
         {
+            pendingDictationKey = null;
             if (!DictationFocus || !HasDictation) { return false; }
-            return SendSpeech(op, dictationScope);
+            if (host.CanDictateAnywhere && speech == null && (op == "toggle" || op == "hold"))
+            {
+                pendingDictationKey = Guid.NewGuid().ToString("N");
+                pendingDictationOp = op;
+                pendingDictationUntil = DateTime.UtcNow.AddSeconds(1);
+            }
+            return SendSpeech(op, dictationScope, pendingDictationKey);
         }
 
         internal async Task DictationResult(object data)

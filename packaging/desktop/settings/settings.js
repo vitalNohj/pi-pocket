@@ -1664,6 +1664,24 @@
             placeholder: "Names or terms, one per line",
         });
 
+        const permission = element("p", "", { className: "muted", role: "status" });
+        const ask = action("Ask again", () => run("dictation.anywhere.ask"));
+        const system = action("Open System Settings", () =>
+            run("dictation.anywhere.systemSettings"),
+        );
+        const anywhereOptions = element("div");
+        const permissionActions = element("div", "", { className: "actions" });
+
+        permissionActions.append(...(mac ? [ask, system] : [system]));
+        anywhereOptions.append(
+            selectField("Words go", "dictation", "destination", [
+                ["paste", "Paste at cursor"],
+                ["copy", "Copy only"],
+            ]),
+            checkbox("Play start and stop tones", "dictation", "sound"),
+            permission,
+            permissionActions,
+        );
         words.onchange = () => patch("dictation", "words", words.value);
         let modelKey;
 
@@ -1686,6 +1704,20 @@
                         ? "Dictation is in progress…"
                         : "";
             cancel.hidden = task?.kind !== "download";
+            anywhereOptions.hidden = !state.preferences.dictation.anywhere;
+            const access = speech.permissions;
+
+            permission.textContent =
+                access?.microphone === "blocked"
+                    ? "Microphone access is off. Allow Pi Pocket to use the microphone in System Settings."
+                    : access?.key === "permission"
+                      ? "Allow Accessibility and Input Monitoring for the global key. Until then, use Dictate and Cancel Dictation from the π menu. Without Accessibility, Pi Pocket can only copy the words."
+                      : access?.key === "unavailable"
+                        ? "The global key is not available. Use Dictate from the tray or π menu."
+                        : access?.microphone === "prompt"
+                          ? "macOS may ask for microphone access when you first start dictation."
+                          : "Use the dictation key or choose Dictate from the tray or π menu.";
+            ask.hidden = access?.key !== "permission";
             const next = JSON.stringify([speech.models, speech.selected, speech.busy]);
 
             if (next === modelKey) {
@@ -1747,6 +1779,16 @@
                 ...keys.controls,
                 checkbox("Show words as you speak", "dictation", "live", unavailable),
                 field("Custom words (Parakeet models)", words),
+            ),
+            panel(
+                "Dictate anywhere",
+                checkbox("Enable Dictate anywhere", "dictation", "anywhere", unavailable),
+                element(
+                    "p",
+                    "Use offline dictation in other apps, even with no server open. Pi Pocket inserts words only in the original focused text field if it can check it is safe. Otherwise it can copy them. If you copy something else during dictation, use Copy Last Dictation in the tray or π menu.",
+                    { className: "hint" },
+                ),
+                anywhereOptions,
             ),
             models,
         );

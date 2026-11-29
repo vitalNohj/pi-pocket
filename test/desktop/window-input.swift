@@ -12,6 +12,37 @@ if args[1] == "image-color" {
     print([color.redComponent, color.greenComponent, color.blueComponent].map { String(Int(($0 * 255).rounded())) }.joined(separator: " "))
     exit(0)
 }
+if args[1] == "dictation-editor" {
+    let app = NSApplication.shared
+    app.setActivationPolicy(.regular)
+    let editor = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 215),
+        styleMask: [.titled, .closable], backing: .buffered, defer: false)
+    editor.title = "Offline dictation test editor"
+    let first = NSTextField(string: "Original: ")
+    let second = NSTextField(string: "Unchanged")
+    let password = NSSecureTextField(frame: .zero)
+    for (i, pair) in [(first, "Original field"), (second, "Other field"), (password as NSTextField, "Password field")].enumerated() {
+        pair.0.frame = CGRect(x: 24, y: CGFloat(148 - i * 40), width: 430, height: 27)
+        pair.0.setAccessibilityLabel(pair.1)
+        editor.contentView?.addSubview(pair.0)
+    }
+    editor.center()
+    editor.makeKeyAndOrderFront(nil)
+    editor.makeFirstResponder(first)
+    (first.currentEditor() as? NSTextView)?.moveToEndOfLine(nil)
+    app.activate(ignoringOtherApps: true)
+    app.run()
+    exit(0)
+}
+if args[1] == "clipboard-get" {
+    print(NSPasteboard.general.string(forType: .string) ?? "", terminator: "")
+    exit(0)
+}
+if args[1] == "clipboard-set" {
+    NSPasteboard.general.clearContents()
+    guard NSPasteboard.general.setString(args[2], forType: .string) else { exit(1) }
+    exit(0)
+}
 let pid = Int32(args[1])!
 let operation = args[2]
 let title = args[3]
@@ -47,7 +78,7 @@ func elementAttribute(_ item: AXUIElement, _ name: String) -> AXUIElement? {
 }
 
 func hasName(_ item: AXUIElement, _ name: String, prefix: Bool = false) -> Bool {
-    [kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute].contains {
+    [kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute, "AXLabel"].contains {
         guard let text = attribute(item, $0) as? String else { return false }
         return prefix ? text.hasPrefix(name) : text == name
     }
@@ -371,6 +402,24 @@ if operation == "tray" {
     exit(0)
 }
 
+if operation == "foreground" {
+    guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { fail("The dictation pill took focus from the test editor.") }
+    exit(0)
+}
+if operation == "peek-text" || operation == "shot-without-focus" {
+    let app = AXUIElementCreateApplication(pid)
+    let panel = waitForElement("the floating dictation pill", timeout: 20) {
+        (attribute(app, kAXWindowsAttribute) as? [AXUIElement])?.first { hasName($0, title) }
+    }
+    if operation == "peek-text" {
+        _ = waitForNamed([panel], args[4], prefix: true)
+    } else {
+        guard let area = bounds(panel)?.insetBy(dx: -4, dy: -4).integral else { fail("The pill has no screen bounds.") }
+        try capture(["-R", "\(Int(area.minX)),\(Int(area.minY)),\(Int(area.width)),\(Int(area.height))", args[4]])
+    }
+    exit(0)
+}
+
 if operation == "wait-closed" {
     guard AXIsProcessTrusted() else { fail("The app's input driver needs Accessibility permission.") }
     let app = AXUIElementCreateApplication(pid)
@@ -506,6 +555,9 @@ case "type-private":
 case "expect-field":
     prepareInput()
     waitForFocusedField(args[4])
+case "read-field":
+    let view = waitForNamed([AXUIElementCreateApplication(pid)], args[4], role: kAXTextFieldRole)
+    print(attribute(view, kAXValueAttribute) as? String ?? "", terminator: "")
 case "select-file":
     selectFile(args[4])
 case "close":

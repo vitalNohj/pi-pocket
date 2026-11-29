@@ -116,6 +116,7 @@ extension AppDelegate {
                 guard let self = self else { return }
                 if pause { self.heartbeatPauses.insert(reason) }
                 else { self.heartbeatPauses.remove(reason) }
+                if pause { self.dictation.cancelAnywhere() }
                 self.report("diagnostics.beat", false)
             }
             heartbeatObservers.append((center, token))
@@ -156,7 +157,7 @@ extension AppDelegate {
     func controllerFailed() {
         guard !quitting else { return }
         stopUiHeartbeat()
-        dictation.cancel()
+        dictation.close()
         log("Desktop controller stopped.")
         if openWhenReady { openSettings("home") }
     }
@@ -180,6 +181,7 @@ extension AppDelegate {
         let first = snapshot.isEmpty
         let oldPalette = savedWindowPalette
         snapshot = next
+        dictation.applyPreferences()
         if oldPalette != savedWindowPalette { applyStatusTheme() }
         let notices = prefs["notifications"] as? [String: Any] ?? [:]
         sessionBridge.notices.configure(enabled: notices["enabled"] as? Bool ?? true,
@@ -300,7 +302,9 @@ extension AppDelegate {
 
     func handleOperation(_ action: String, _ data: [String: Any], reply: @escaping ShellController.Reply) {
         switch action {
-        case "dictation.toggle", "dictation.copy", "dictation.event", "dictation.showFolder":
+        case "dictation.toggle", "dictation.copy", "dictation.event", "dictation.showFolder",
+            "dictation.anywhere.event", "dictation.anywhere.cancel", "dictation.anywhere.ask",
+            "dictation.anywhere.systemSettings", "dictation.anywhere.copy":
             do { try dictation.operation(String(action.dropFirst("dictation.".count)), data) }
             catch { reply(.failure(error)); return }
         case "settings.open": openSettings(data["section"] as? String)

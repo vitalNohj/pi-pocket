@@ -896,7 +896,8 @@ namespace PiPocket
         void UpdateTrayText()
         {
             ApplyTrayIcon();
-            string name = localPage && launcher == null ? "Pi Pocket (started by another launcher)" : "Pi Pocket";
+            string name = DictationMicOn ? "Pi Pocket (Microphone on)" :
+                localPage && launcher == null ? "Pi Pocket (started by another launcher)" : "Pi Pocket";
             tray.Text = badge > 0 ? name + " (" + badge + " need you)" : name;
         }
 

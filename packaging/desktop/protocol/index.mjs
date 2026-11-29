@@ -205,8 +205,13 @@ export function menuModel(state) {
         item(
             "dictation.toggle",
             state.dictation.recording ? "Stop Dictation" : "Dictate",
-            state.dictation.canDictate,
+            state.dictation.canDictate ||
+                (state.preferences.dictation.anywhere && state.dictation.anywhereReady) ||
+                (state.dictation.anywhereActive === true && state.dictation.recording),
         ),
+        ...(state.dictation.anywhereActive
+            ? [item("dictation.anywhere.cancel", "Cancel Dictation")]
+            : []),
         item("dictation.copyLast", "Copy Last Dictation", state.dictation.canCopy),
         ...(active?.mode === "local" && local?.verified
             ? [item("home.local.restart", "Restart Server")]

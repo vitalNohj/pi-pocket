@@ -212,6 +212,21 @@ jobs:
                   if-no-files-found: ignore
                   retention-days: 7
 
+            - name: Test Dictate anywhere in the installed app
+              timeout-minutes: 6
+              run: |
+                  node --test --test-concurrency=2 test/desktop/dictation.test.mjs
+                  node test/desktop/dictation-anywhere-app.mjs "$BUNDLE/Contents/MacOS/Pi Pocket" \
+                      "$RUNNER_TEMP/desktop-input" "$RUNNER_TEMP/dictation-anywhere" "$RUNNER_TEMP/dictation-models"
+
+            - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+              if: always()
+              with:
+                  name: macos-dictation-anywhere-${{ matrix.arch }}
+                  path: ${{ runner.temp }}/dictation-anywhere/*.png
+                  if-no-files-found: ignore
+                  retention-days: 14
+
             - name: Test embedded view recovery in the installed app
               timeout-minutes: 5
               run: |

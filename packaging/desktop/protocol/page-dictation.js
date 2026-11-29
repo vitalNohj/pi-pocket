@@ -121,6 +121,12 @@
 
                     keyRequest = null;
                 }
+
+                // A native gesture may fall back to Dictate anywhere in a non-composer field.
+                // This is a reply to that gesture, not a new page capability.
+                if (handled === false && event.id && !releasing) {
+                    send("key-unhandled", attached.scope, event.id);
+                }
             } finally {
                 gesture = false;
             }

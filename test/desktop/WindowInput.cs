@@ -71,9 +71,30 @@ static class WindowInput
                 mouse_event(4, 0, 0, 0, UIntPtr.Zero);
                 return 0;
             }
-            if (args[0] == "escape")
+            if (args[0] == "escape" || args[0] == "dictation-tap")
             {
-                SendKeys.SendWait("{ESC}");
+                SendKeys.SendWait(args[0] == "escape" ? "{ESC}" : "{F9}");
+                return 0;
+            }
+            if (args[0] == "dictation-editor")
+            {
+                var form = new Form { Text = "Offline dictation test editor", Width = 480, Height = 240, StartPosition = FormStartPosition.CenterScreen };
+                var first = new TextBox { AccessibleName = "Original field", Top = 24, Left = 24, Width = 400, Text = "Original: " };
+                var second = new TextBox { AccessibleName = "Other field", Top = 64, Left = 24, Width = 400, Text = "Unchanged" };
+                var secret = new TextBox { AccessibleName = "Password field", Top = 104, Left = 24, Width = 400, UseSystemPasswordChar = true };
+                form.Controls.AddRange(new Control[] { first, second, secret });
+                form.Shown += delegate { first.Focus(); first.SelectionStart = first.TextLength; form.Activate(); };
+                Application.Run(form);
+                return 0;
+            }
+            if (args[0] == "clipboard-get")
+            {
+                Console.Write(Clipboard.GetText());
+                return 0;
+            }
+            if (args[0] == "clipboard-set")
+            {
+                Clipboard.SetText(args[1]);
                 return 0;
             }
 
@@ -96,6 +117,17 @@ static class WindowInput
             }
             IntPtr window = WaitForWindow(pid, args[2]);
             if (operation == "find") { return 0; }
+            if (operation == "peek-text")
+            {
+                WaitForNamed(() => WithPrefix(AutomationElement.FromHandle(window), args[3]), args[3]);
+                return 0;
+            }
+            if (operation == "foreground")
+            {
+                if (GetForegroundWindow() != window) { throw new InvalidOperationException("The dictation pill took focus from the test editor."); }
+                return 0;
+            }
+            if (operation == "shot-without-focus") { Screenshot(window, args[3]); return 0; }
             if (operation == "close" || operation == "close-to-tray")
             {
                 if (!PostMessage(window, 0x0112, new IntPtr(0xF060), IntPtr.Zero))
@@ -120,6 +152,7 @@ static class WindowInput
                 case "expect-text": WaitForNamed(() => Named(AutomationElement.FromHandle(window), args[3]), args[3]); break;
                 case "expect-prefix": WaitForNamed(() => WithPrefix(AutomationElement.FromHandle(window), args[3]), args[3]); break;
                 case "focus-field": FocusField(window, args[3]); break;
+                case "read-field": Console.Write(FieldValue(WaitForNamed(() => NamedEdit(window, args[3]), args[3]))); break;
                 case "press": ClickElement(WaitForNamed(() => Named(AutomationElement.FromHandle(window), args[3]), args[3])); break;
                 case "press-local": PressNamed(window, args[3]); break;
                 case "focus-choice": ClickElement(WaitForNamed(() => Named(AutomationElement.FromHandle(window), args[3], ControlType.ComboBox), args[3])); break;
@@ -494,7 +527,7 @@ static class WindowInput
     static void Tray(int pid, string badge, string submenu, string select, string proof, string other)
     {
         // Use Explorer's real icon (which may be under the overflow chevron), not app IPC.
-        string label = "Pi Pocket (" + badge + ")";
+        string label = badge == "-" ? "Pi Pocket" : "Pi Pocket (" + badge + ")";
         AutomationElement icon = FindUI(0, label, false);
         if (icon == null)
         {

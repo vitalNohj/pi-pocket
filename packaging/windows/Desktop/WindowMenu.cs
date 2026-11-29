@@ -61,6 +61,11 @@ namespace PiPocket
             Color? panel = PocketWindow.ReadColor(ShellWire.Text(palette, "panel"));
             Color? ink = ThemeMark.Ink(panel, PocketWindow.ReadColor(ShellWire.Text(palette, "accent")),
                 PocketWindow.ReadColor(ShellWire.Text(palette, "text")));
+            if (DictationMicOn)
+            {
+                panel = Color.White;
+                ink = Color.Firebrick;
+            }
             bool badged = badge > 0;
             if (panel == trayPanel && ink == trayInk && badged == trayBadged) { return; }
 

@@ -4,7 +4,7 @@ using System.Windows.Forms;
 
 namespace PiPocket
 {
-    // The hook does not consume input. It only inspects it while an eligible Pi Pocket window is in front.
+    // Do not consume or keep input. Match one binding in an eligible view or with the global opt-in.
     sealed class DictationKey : IDisposable
     {
         const int TapMs = 300;
@@ -14,36 +14,52 @@ namespace PiPocket
             "MetaLeft", "MetaRight", "ShiftLeft", "ShiftRight" };
         const int Ctrl = 3, Shift = 0xC0;
 
-        readonly Func<PocketWindow> front;
+        readonly Func<object> front;
         readonly Func<string[]> preference;
+        readonly Action<object, string> send;
+        readonly Func<bool> fixture;
         readonly Hook handler;
         readonly IntPtr hook;
         readonly Timer hold = new Timer { Interval = TapMs };
-        PocketWindow target;
+        object target;
+        IntPtr foreground;
         string scope, keySetting, mode;
         int key, modifiers, activeModifiers;
         uint pressedAt;
         bool held, legacy;
 
-        public DictationKey(Func<PocketWindow> front, Func<string[]> preference)
+        public DictationKey(Func<object> front, Func<string[]> preference, Action<object, string> send, Func<bool> fixture)
         {
             this.front = front;
             this.preference = preference;
+            this.send = send;
+            this.fixture = fixture;
             hold.Tick += delegate
             {
                 hold.Stop();
-                if (target != Foreground() || target == null || target.DictationKeyScope != scope) { Reset(); return; }
+                if (target == null || !SameTarget(front())) { Reset(); return; }
                 var prefs = preference();
-                if (keySetting == prefs[0] && mode == prefs[1]) { held = target.SendDictationKey("hold"); }
+                if (keySetting == prefs[0] && mode == prefs[1])
+                {
+                    held = true;
+                    send(target, "hold");
+                }
             };
             handler = OnKey;
             hook = SetWindowsHookEx(13, handler, GetModuleHandle(null), 0);
         }
 
-        PocketWindow Foreground()
+        public bool Installed { get { return hook != IntPtr.Zero; } }
+
+        static string Scope(object route)
         {
-            PocketWindow page = front();
-            return page != null && page.HasDictation && page.Handle == GetForegroundWindow() ? page : null;
+            var page = route as PocketWindow;
+            return page == null ? null : page.DictationKeyScope;
+        }
+
+        bool SameTarget(object route)
+        {
+            return ReferenceEquals(target, route) && scope == Scope(route) && foreground == DictationTarget.Foreground;
         }
 
         static bool Pressed(int key) { return GetAsyncKeyState(key) < 0; }
@@ -93,12 +109,13 @@ namespace PiPocket
 
         void Update(int message, IntPtr data)
         {
-            PocketWindow page = Foreground();
-            if (page == null) { Reset(); return; }
+            object route = front();
+            if (route == null) { Interrupt(); return; }
             bool press = message == 0x100 || message == 0x104;
             bool release = message == 0x101 || message == 0x105;
             if (!press && !release) { return; }
-            if ((Marshal.ReadInt32(data, 8) & 0x10) != 0 && !page.DictationUsesFixture)
+            var page = route as PocketWindow;
+            if ((Marshal.ReadInt32(data, 8) & 0x10) != 0 && !(page == null ? fixture() : page.DictationUsesFixture))
             {
                 // An injected event must not turn a pending real press into a dictation.
                 Interrupt();
@@ -106,9 +123,15 @@ namespace PiPocket
             }
 
             int vk = Marshal.ReadInt32(data);
+            if (release && vk == 0x1B && !Pressed(0x10) && !Pressed(0x11) && !Pressed(0x12) && !Pressed(0x5B) && !Pressed(0x5C))
+            {
+                send(route, "escape");
+                Reset();
+                return;
+            }
             uint at = unchecked((uint)Marshal.ReadInt32(data, 12));
             var prefs = preference();
-            if (target != null && (target != page || scope != page.DictationKeyScope || keySetting != prefs[0] || mode != prefs[1])) { Interrupt(); }
+            if (target != null && (!SameTarget(route) || keySetting != prefs[0] || mode != prefs[1])) { Interrupt(); }
             if (keySetting != prefs[0]) { SetBinding(prefs[0]); }
             if (key == 0 && modifiers == 0) { return; }
 
@@ -122,8 +145,8 @@ namespace PiPocket
                 if (newPress) { Interrupt(); }
                 else if (release && ((key != 0 && vk == key) || (activeModifiers & bit) != 0))
                 {
-                    if (held) { target.SendDictationKey("release"); }
-                    else if (mode == "tap" || (mode == "both" && unchecked(at - pressedAt) < TapMs)) { target.SendDictationKey("toggle"); }
+                    if (held) { send(target, "release"); }
+                    else if (mode == "tap" || (mode == "both" && unchecked(at - pressedAt) < TapMs)) { send(target, "toggle"); }
                     Reset();
                 }
                 return;
@@ -137,29 +160,32 @@ namespace PiPocket
                 : actual == modifiers;
             if (!match || AnotherKeyDown(vk)) { return; }
 
-            target = page;
-            scope = page.DictationKeyScope;
-            target.Deactivate += LostFocus;
+            target = route;
+            scope = Scope(route);
+            foreground = DictationTarget.Foreground;
+            if (page != null) { page.Deactivate += LostFocus; }
             activeModifiers = actual;
             pressedAt = at;
             mode = prefs[1];
             if (mode != "tap") { hold.Start(); }
         }
 
-        void LostFocus(object sender, EventArgs args) { Reset(); }
+        void LostFocus(object sender, EventArgs args) { Interrupt(); }
 
         void Interrupt()
         {
-            if (held && target != null && target.DictationKeyScope == scope) { target.SendDictationKey("interrupt"); }
+            if (held && target != null && Scope(target) == scope) { send(target, "interrupt"); }
             Reset();
         }
 
         void Reset()
         {
             hold.Stop();
-            if (target != null) { target.Deactivate -= LostFocus; }
+            var page = target as PocketWindow;
+            if (page != null) { page.Deactivate -= LostFocus; }
             target = null;
             scope = null;
+            foreground = IntPtr.Zero;
             held = false;
         }
 
@@ -174,7 +200,6 @@ namespace PiPocket
         [DllImport("user32.dll")] static extern IntPtr SetWindowsHookEx(int id, Hook handler, IntPtr module, uint thread);
         [DllImport("user32.dll")] static extern bool UnhookWindowsHookEx(IntPtr hook);
         [DllImport("user32.dll")] static extern IntPtr CallNextHookEx(IntPtr hook, int code, IntPtr message, IntPtr data);
-        [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern IntPtr GetModuleHandle(string name);
     }

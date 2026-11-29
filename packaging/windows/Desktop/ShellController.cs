@@ -85,6 +85,7 @@ namespace PiPocket
                     case SessionSwitchReason.RemoteConnect: sessionLocked = false; break;
                     default: return;
                 }
+                if (sessionLocked) { CancelAnywhere(); }
                 Report("diagnostics.beat", false); // Wait for a new beat, not the time before the lock.
             });
         }
@@ -95,6 +96,7 @@ namespace PiPocket
             OnUi(delegate
             {
                 powerSuspended = args.Mode == PowerModes.Suspend;
+                if (powerSuspended) { CancelAnywhere(); }
                 Report("diagnostics.beat", false);
             });
         }
