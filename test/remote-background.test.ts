@@ -19,6 +19,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
+import { awaitWithContext, withAbortSignal } from "@earendil-works/chord/context";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import { Runner, type RunnerOptions } from "../packages/runner/src/runner.ts";
@@ -376,4 +377,60 @@ test("log segments are trimmed on the computer and reads have the same bounds", 
     } finally {
         Object.assign(app.background.sizes, saved);
     }
+});
+
+test("the server can close when a runner stops answering a background stop check", async (t) => {
+    const id = await session();
+    const item = await app.background.start(id, {
+        command: "trap '' TERM; printf ready; sleep 30",
+        requestedBy: owner(app).id,
+        notify: false,
+    });
+
+    await until(
+        async () => (await app.background.output(id, item.id))?.text === "ready",
+        "task ready",
+    );
+    const permission = app.runnerScope(id).id;
+    const link = app.runners.link(computer);
+    const taskSignal = link.taskSignal.bind(link);
+    const taskList = link.taskList.bind(link);
+    const release = Promise.withResolvers<void>();
+    let killed = false;
+    let checking = false;
+
+    t.mock.method(link, "taskSignal", async (...args: Parameters<typeof taskSignal>) => {
+        await taskSignal(...args);
+
+        if (args[0].id === permission && args[1] === item.id && args[2] === "KILL") {
+            killed = true;
+        }
+    });
+    t.mock.method(link, "taskList", async (...args: Parameters<typeof taskList>) => {
+        // Simulate a link that goes silent after the runner processes the force stop.
+        if (killed && args[0].id === permission) {
+            checking = true;
+            await release.promise;
+        }
+
+        return taskList(...args);
+    });
+
+    let closing: Promise<void> | undefined;
+
+    try {
+        await app.harness.abortTask(item.taskId, context);
+        await until(() => checking, "the runner's process check after the stop signal");
+        closing = app.close();
+        await awaitWithContext(closing, withAbortSignal(AbortSignal.timeout(10_000), context));
+    } finally {
+        release.resolve();
+        await closing;
+    }
+
+    app = await openApp(model);
+    await until(() => app.runners.list()[0]?.online === true, "runner after server reopen");
+    await until(async () => (await one(id)).status === "stopped", "stop recorded after reopening");
+    assert.equal((await one(id)).pid, item.pid);
+    assert.equal((await items(id)).length, 1);
 });

@@ -423,10 +423,16 @@ export class BackgroundTasks {
                     );
                 }
 
+                // A runner can disconnect during the stop check. Let shutdown cancel the wait so it can resume
+                // on reopen.
                 const observation =
                     item === undefined
                         ? undefined
-                        : await this.#processEvidence(conversationId, item);
+                        : await this.#retryRemote(
+                              conversationId,
+                              () => this.#processEvidence(conversationId, item),
+                              context,
+                          );
                 let pruned: string[] = [];
 
                 await runtime.commit(async (tx) => {
@@ -802,11 +808,11 @@ export class BackgroundTasks {
     }
 
     /** A daemon restart loses requests, not detached tasks. Repeat an observation, never record it as an end. */
-    async #retryRemote(
+    async #retryRemote<T>(
         conversationId: ConversationId,
-        run: () => Promise<void>,
+        run: () => Promise<T>,
         context: Context,
-    ): Promise<void> {
+    ): Promise<T> {
         for (;;) {
             context.abortSignal?.throwIfAborted();
 
