@@ -354,7 +354,9 @@ extension AppDelegate {
         case "window.zoomOut": zoomOut()
         case "window.minimize": NSApp.keyWindow?.miniaturize(nil)
         case "window.fullScreen": report("diagnostics.action", action); NSApp.keyWindow?.toggleFullScreen(nil)
-        case "window.close": NSApp.keyWindow?.performClose(nil)
+        case "window.close":
+            traceWindowClose("shellAction")
+            NSApp.keyWindow?.performClose(nil)
         case "window.shortcut":
             do { try setWindowHotkey(data["enabled"] as? Bool == true, data["shortcut"] as? String ?? "") }
             catch { reply(.failure(error)); return }

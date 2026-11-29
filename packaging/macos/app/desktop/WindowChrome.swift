@@ -1,10 +1,36 @@
 import Cocoa
 import WebKit
 
+let windowCloseTraceEnabled = ProcessInfo.processInfo.environment["PI_POCKET_TRACE_MAC_CLOSE"] == "1"
+
+func isWindowCloseShortcut(_ event: NSEvent) -> Bool {
+    let modifiers = event.modifierFlags.intersection([.command, .shift, .control, .option])
+    return event.type == .keyDown && modifiers == .command && event.charactersIgnoringModifiers?.lowercased() == "w"
+}
+
+func traceWindowClose(_ stage: String, target: NSWindow? = nil) {
+    guard windowCloseTraceEnabled else { return }
+    func describe(_ window: NSWindow?) -> String {
+        guard let window = window else { return "none" }
+        let mask = String(window.styleMask.rawValue, radix: 16)
+        return "number=\(window.windowNumber),styleMask=0x\(mask),visible=\(window.isVisible)"
+    }
+    let process = ProcessInfo.processInfo
+    log("[Mac Close] \(process.processIdentifier) \(process.systemUptime) \(stage) key={\(describe(NSApp.keyWindow))} target={\(describe(target))}")
+}
+
 final class PocketNativeWindow: NSWindow {
     private var leftDown: NSEvent?
     var showTitlebarOptions: (() -> Void)?
     var chrome: WindowChrome? { contentView as? WindowChrome }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let tracing = windowCloseTraceEnabled && isWindowCloseShortcut(event)
+        if tracing { traceWindowClose("performKeyEquivalent", target: self) }
+        let handled = super.performKeyEquivalent(with: event)
+        if tracing { traceWindowClose("performKeyEquivalent super=\(handled)", target: self) }
+        return handled
+    }
 
     override func sendEvent(_ event: NSEvent) {
         if event.type == .leftMouseDown { leftDown = event }
