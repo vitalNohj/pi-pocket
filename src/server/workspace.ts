@@ -509,7 +509,9 @@ export class Workspace {
         const runner = this.#app.runnerOf(id);
 
         if (runner === undefined) {
-            await reveal(this.conversationPath(id, path));
+            // The same bound as every file read through a session (`conversationFile`): today only the owner comes
+            // here, who reads what Pi can, so it refuses nothing; it is asked so that this path has no rule of its own.
+            await reveal(this.conversationFile(user, id, path));
 
             return;
         }

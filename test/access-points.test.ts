@@ -799,6 +799,23 @@ describe("the Files panel", () => {
         }
     });
 
+    it("show in the file manager keeps to what the person reads through the session", async () => {
+        // A path that is not there, so that no window opens whatever the answer: the two refusals differ.
+        const missing = "/no-such-folder-for-reveal/file.txt";
+
+        // Allowed: the owner reads what Pi can, so the path reaches the file manager, which finds nothing there.
+        await assert.rejects(app.workspace.reveal(owner(app), shared, missing), {
+            status: 404,
+            message: `${missing} is not there`,
+        });
+        // Refused before that: outside the session's folder and the folders given to the guest. The route lets only
+        // the owner come here; this is the bound under it.
+        await assert.rejects(app.workspace.reveal(now(guest), shared, missing), {
+            status: 404,
+            message: "Image not found",
+        });
+    });
+
     it("is refused on a session not shared, and outside the folder to a person invited to one session", async () => {
         assert.equal((await call(guest, `c/${hidden}/files`)).status, 404);
         assert.equal((await call(stranger, `c/${shared}/files`)).status, 404);
