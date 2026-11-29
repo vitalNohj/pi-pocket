@@ -1,9 +1,9 @@
 // Installed-app acceptance. The HTTP outage and test-build renderer exit affect only these fixtures.
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
-import { mkdtemp, mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
@@ -21,10 +21,10 @@ const env = {
     PI_POCKET_DESKTOP_STATE: state,
     PI_POCKET_DIR: data,
     PI_POCKET_RECOVERY_SMOKE: "1",
+    PI_POCKET_DIAGNOSTICS_SMOKE: "1",
 };
-const logFile = windows
-    ? join(state, "webview2.log")
-    : join(homedir(), "Library", "Logs", "Pi Pocket", "launcher.log");
+const logFile = join(state, windows ? "webview2.log" : "launcher.log");
+const diagnosticsFile = join(state, "diagnostics.log");
 const read = (file) => readFile(file, "utf8").catch(() => "");
 const previousLog = (await read(logFile)).length;
 const log = async () => (await read(logFile)).slice(previousLog);
@@ -170,7 +170,10 @@ try {
         JSON.stringify({
             schemaVersion: 1,
             windowPreferencesVersion: 1,
-            preferences: { home: { healthInterval: 1, failureThreshold: 1, maxBackoff: 1 } },
+            preferences: {
+                home: { healthInterval: 1, failureThreshold: 1, maxBackoff: 1 },
+                window: { showMenuBar: true },
+            },
         }),
     );
     pid = await start();
@@ -229,6 +232,9 @@ try {
     await until("the extra view received the real renderer exit callback", async () =>
         (await log()).includes("Page recovery (extra): renderer exited."),
     );
+    await until("diagnostics recorded the renderer exit without a page address", async () =>
+        (await read(diagnosticsFile)).includes("view.exit: extra"),
+    );
     await until(
         "the extra view reloaded its own session with the same sign-in",
         () => visits(`${base}/s/7`).length === 2 && visits(`${base}/s/7`)[1].cookie,
@@ -278,6 +284,23 @@ try {
     assert.equal(visits(`${base}/s/9`).length, 1, "the old generation never made a stale retry");
     assert.equal(visits(base).length, mainVisits);
     await gui("expect-text", pageTitle, "Replacement fixture view");
+    const records = await read(diagnosticsFile);
+
+    assert(!records.includes(origin));
+    await writeFile(join(out, "diagnostics.txt"), records);
+    await gui("menu", pageTitle, "Help", "Open Diagnostics Log");
+    const selected = join(state, "opened-file");
+
+    // The native app can expand the short Windows temp path that the test inherited.
+    await until("the Help action handed a file to the OS", async () => !!(await read(selected)));
+    assert.equal(
+        await realpath(await read(selected)),
+        await realpath(diagnosticsFile),
+        "Help selected diagnostics.log",
+    );
+    console.log(
+        "Diagnostics recorded the extra renderer exit, and the Help menu selected diagnostics.log.",
+    );
     await exec(exe, ["--quit"], { env, timeout: 15_000 });
     await until("Quit ended the installed app", exited, 15_000);
     console.log("Switching cancelled the old view's retry. Reload on fresh Home opened no server.");

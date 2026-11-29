@@ -194,7 +194,22 @@ jobs:
               if: always()
               with:
                   name: windows-desktop-recovery
-                  path: ${{ runner.temp }}/windows-recovery/*.png
+                  path: ${{ runner.temp }}/windows-recovery/
+                  if-no-files-found: ignore
+                  retention-days: 7
+
+            - name: Test desktop diagnostics and log bounds in the installed app
+              timeout-minutes: 4
+              run: |
+                  node --test --test-concurrency=2 test/desktop/diagnostics.test.mjs
+                  node test/desktop/diagnostics-smoke.mjs (Join-Path $env:APP 'Pi Pocket.exe') `
+                      (Join-Path $env:RUNNER_TEMP 'window-input.exe') (Join-Path $env:RUNNER_TEMP 'windows-diagnostics')
+
+            - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+              if: always()
+              with:
+                  name: windows-desktop-diagnostics
+                  path: ${{ runner.temp }}/windows-diagnostics/
                   if-no-files-found: ignore
                   retention-days: 7
 
@@ -260,6 +275,9 @@ jobs:
                   $shortcut = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\Pi Pocket.lnk"
                   # Setup creates this migration marker before replacing the previous native app.
                   Set-Content (Join-Path $env:APP 'desktop-upgrade.txt') 'Previous desktop install.'
+                  # Keep earlier fixture output separate from this launch's bridge assertions.
+                  $logPath = Join-Path $env:APP 'launcher.log'
+                  if (Test-Path $logPath) { Move-Item $logPath (Join-Path $env:RUNNER_TEMP 'launcher-previous-tests.log') }
                   Start-Process -FilePath $shortcut
                   $info = $null
                   for ($try = 0; $try -lt 180 -and $null -eq $info; $try++) {
@@ -286,9 +304,8 @@ jobs:
                   if ($consoles.Count -gt 0) { throw "A console window shows for Pi Pocket" }
                   # Only a fresh WebView2 profile can prove a new one-time sign-in. The desktop app logs the status
                   # of the /api/me request made by that window, not the result of a sign-in by this script.
-                  $logPath = Join-Path $env:APP "launcher.log"
                   $expected = "The WebView2 window's /api/me answered 200."
-                  for ($try = 0; $try -lt 60 -and -not (Select-String -Path $logPath -SimpleMatch $expected -Quiet); $try++) {
+                  for ($try = 0; $try -lt 60 -and -not ((Test-Path $logPath) -and (Select-String -Path $logPath -SimpleMatch $expected -Quiet)); $try++) {
                       Start-Sleep -Seconds 1
                   }
                   $token = (Get-Content -Raw (Join-Path $data "config.json") | ConvertFrom-Json).ownerToken
@@ -446,7 +463,7 @@ jobs:
                   [IO.File]::WriteAllText($env:MANIFEST, $older)
                   $app = Start-Process -FilePath (Join-Path $env:APP "Pi Pocket.exe") -PassThru
                   $log = Join-Path $env:APP "launcher.log"
-                  $expected = "The pi-pocket package of Pi Pocket is version 0.0.1, older than this app ($env:VERSION)."
+                  $expected = 'The installed pi-pocket package is older than this app.'
                   $said = $false
                   for ($try = 0; $try -lt 60 -and -not $said; $try++) {
                       Start-Sleep -Seconds 1

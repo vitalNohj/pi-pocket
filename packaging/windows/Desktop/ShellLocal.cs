@@ -50,9 +50,9 @@ namespace PiPocket
             if (address != null) { return InspectLocal(); }
             try
             {
-                OpenLog();
-                string[] problem = PackageProblem();
-                if (problem != null) { return LocalProblem(problem[0] + " " + problem[1]); }
+                string reason;
+                string[] problem = PackageProblem(out reason);
+                if (problem != null) { return LocalProblem(problem[0] + " " + problem[1], reason); }
                 Process started;
                 lock (launcherGate)
                 {
@@ -77,9 +77,9 @@ namespace PiPocket
             catch (Exception) { return LocalProblem("Pi Pocket could not start. Check the server log or run Setup again."); }
         }
 
-        object LocalProblem(string message)
+        object LocalProblem(string message, string reason = null)
         {
-            Log("Error: " + message);
+            Log("Error: " + (reason ?? message));
             return Local("error", launcher != null && !launcher.HasExited, false, null, message);
         }
 

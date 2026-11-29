@@ -8,6 +8,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
+using Microsoft.Win32;
 
 namespace PiPocket
 {
@@ -40,6 +41,76 @@ namespace PiPocket
             IList items = value as IList;
             if (items == null) { yield break; }
             foreach (object item in items) { yield return item; }
+        }
+    }
+
+    sealed partial class TrayApp
+    {
+        System.Windows.Forms.Timer uiHeartbeat;
+        bool sessionLocked, powerSuspended;
+
+#if DESKTOP_RECOVERY_SMOKE
+        bool DiagnosticFixture { get { return Environment.GetEnvironmentVariable("PI_POCKET_DIAGNOSTICS_SMOKE") == "1" &&
+            !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("PI_POCKET_DESKTOP_STATE")); } }
+#endif
+
+        void StartUiHeartbeat()
+        {
+            Report("diagnostics.action", "ui.start");
+            Report("diagnostics.beat", true);
+            uiHeartbeat = new System.Windows.Forms.Timer { Interval = 500 };
+            uiHeartbeat.Tick += delegate
+            {
+#if DESKTOP_RECOVERY_SMOKE
+                if (DiagnosticFixture && File.Exists(Path.Combine(stateFolder, "pause-heartbeat"))) { return; }
+#endif
+                if (!sessionLocked && !powerSuspended) { Report("diagnostics.beat", true); }
+            };
+            SystemEvents.SessionSwitch += HeartbeatSessionChanged;
+            SystemEvents.PowerModeChanged += HeartbeatPowerChanged;
+            uiHeartbeat.Start();
+        }
+
+        void HeartbeatSessionChanged(object sender, SessionSwitchEventArgs args)
+        {
+            OnUi(delegate
+            {
+                switch (args.Reason)
+                {
+                    case SessionSwitchReason.SessionLock:
+                    case SessionSwitchReason.ConsoleDisconnect:
+                    case SessionSwitchReason.RemoteDisconnect: sessionLocked = true; break;
+                    case SessionSwitchReason.SessionUnlock:
+                    case SessionSwitchReason.ConsoleConnect:
+                    case SessionSwitchReason.RemoteConnect: sessionLocked = false; break;
+                    default: return;
+                }
+                Report("diagnostics.beat", false); // Wait for a new beat, not the time before the lock.
+            });
+        }
+
+        void HeartbeatPowerChanged(object sender, PowerModeChangedEventArgs args)
+        {
+            if (args.Mode != PowerModes.Suspend && args.Mode != PowerModes.Resume) { return; }
+            OnUi(delegate
+            {
+                powerSuspended = args.Mode == PowerModes.Suspend;
+                Report("diagnostics.beat", false);
+            });
+        }
+
+        void StopUiHeartbeat()
+        {
+            if (uiHeartbeat == null) { return; }
+            uiHeartbeat.Dispose();
+            uiHeartbeat = null;
+            SystemEvents.SessionSwitch -= HeartbeatSessionChanged;
+            SystemEvents.PowerModeChanged -= HeartbeatPowerChanged;
+        }
+
+        internal void RecordView(string kind, string role)
+        {
+            Report("diagnostics.view", new[] { kind, role });
         }
     }
 

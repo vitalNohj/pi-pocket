@@ -125,6 +125,14 @@ static class WindowInput
                     ClickElement(WaitForNamed(() => Named(AutomationElement.FromHandle(window), "Tray menu style"), "Tray menu style"));
                     SendKeys.SendWait("{HOME}{ENTER}"); // Windows (the first option).
                     break;
+                case "menu":
+                    // WinForms ToolStrip items expose bounds, but not always a UIA clickable point.
+                    var group = WaitForNamed(() => Named(AutomationElement.FromHandle(window), args[3], ControlType.MenuItem) ??
+                        Named(AutomationElement.FromHandle(window), "&" + args[3], ControlType.MenuItem), args[3]);
+                    if (group.Current.BoundingRectangle.IsEmpty) { throw new InvalidOperationException("The menu has no screen bounds."); }
+                    PointAt(group, 2);
+                    PointAt(WaitForUI(pid, args[4], true), 2);
+                    break;
                 case "dictation-menu": DictationMenu(pid, window, args[3]); break;
                 case "click": Click(window, int.Parse(args[3], CultureInfo.InvariantCulture), int.Parse(args[4], CultureInfo.InvariantCulture)); break;
                 case "type": SendKeys.SendWait(args[3]); break;

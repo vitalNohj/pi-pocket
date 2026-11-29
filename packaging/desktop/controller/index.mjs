@@ -20,7 +20,7 @@ import {
     signInOrigin,
 } from "./connection/probe.mjs";
 import { retryDelay } from "./connection/retry.mjs";
-import { diagnostics } from "./diagnostics/log.mjs";
+import { diagnostics, observeDiagnostics } from "./diagnostics/log.mjs";
 import {
     patchPreferences,
     readPreferences,
@@ -81,6 +81,8 @@ export class DesktopController {
     #file;
     #write;
     #log;
+    #flushLog;
+    #stopDiagnostics;
     #legacyWindowFile;
     #themeFile;
     #themes = new Map();
@@ -111,7 +113,11 @@ export class DesktopController {
         this.#themeFile = join(folder, "window-themes.json");
         this.#rules.appearance.material = choice(...materials[platform]);
         this.#write = write;
-        this.#log = diagnostics(folder);
+        const log = diagnostics(folder);
+
+        this.#log = log.write;
+        this.#flushLog = log.flush;
+        this.#stopDiagnostics = observeDiagnostics(this, log.write);
 
         for (const action of HOST_COMMANDS) {
             this.registerHostCommand(action, noData);
@@ -432,7 +438,13 @@ export class DesktopController {
         const window = this.#state.window;
 
         if (event === "local") {
-            return this.#local(data);
+            const accepted = this.#local(data);
+
+            if (accepted && data.status === "error") {
+                this.#log("local.exit", "unexpected");
+            }
+
+            return accepted;
         }
 
         if (event === "visibility" && typeof data === "boolean") {
@@ -615,7 +627,7 @@ export class DesktopController {
             try {
                 await savePreferences(this.#file, next);
             } catch (error) {
-                this.#log("preferences.save", error.code || "error");
+                this.#log("preferences.save", "error");
                 await rollback?.().catch(() => {});
 
                 throw connectionError("save", "Desktop settings could not be saved.");
@@ -857,6 +869,10 @@ export class DesktopController {
                 bridge: 1,
             });
         } catch (error) {
+            if (!this.#closed && error.code !== "canceled") {
+                this.#log("local.start", "failed");
+            }
+
             if (this.#state.home.local.status === "starting") {
                 this.#local({
                     status: "error",
@@ -1079,6 +1095,7 @@ export class DesktopController {
 
     close() {
         this.#closed = true;
+        this.#stopDiagnostics();
         this.#cancelStartup();
         this.#checks?.abort();
         this.#switched?.abort();
@@ -1090,6 +1107,8 @@ export class DesktopController {
         }
 
         this.#pending.clear();
+
+        return this.#flushLog();
     }
 }
 

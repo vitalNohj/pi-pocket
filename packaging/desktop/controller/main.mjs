@@ -77,10 +77,10 @@ async function close() {
     }
 
     closing = true;
-    desktop.close();
+    const flushed = desktop.close();
 
     try {
-        await runner.close();
+        await Promise.all([runner.close(), flushed]);
     } finally {
         process.exit(0);
     }

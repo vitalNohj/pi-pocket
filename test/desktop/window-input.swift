@@ -364,6 +364,13 @@ case "shot":
     try capture(args[4], window: number)
 case "context":
     try usePageContext(target: args[4], command: args[5], proof: args[6], paste: args.count > 7 ? args[7] : nil)
+case "menu":
+    prepareInput()
+    let app = AXUIElementCreateApplication(pid)
+    guard let bar = elementAttribute(app, kAXMenuBarAttribute) else { fail("The app has no accessible menu bar.") }
+    let group = waitForNamed([bar], args[4], role: kAXMenuBarItemRole)
+    press(group)
+    press(waitForNamed([group], args[5], role: kAXMenuItemRole))
 case "dictation-menu":
     prepareInput()
     key(109, flags: [.maskControl, .maskShift]) // Ctrl+Shift+F10 in the isolated fixture profile.
