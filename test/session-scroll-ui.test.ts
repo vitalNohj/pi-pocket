@@ -211,6 +211,29 @@ async function expectPlace(page: BrowserPage, row: number): Promise<void> {
 
 /** Wait for the exit save so a new tab has a real fallback on the device. */
 async function leaveAt(page: BrowserPage, row: number): Promise<void> {
+    // Open IndexedDB before the exit save. Its short open deadline can expire on a busy test runner.
+    await until(
+        () =>
+            inPage<boolean>(
+                page,
+                `
+                const { list } = await import('/session-cache.js');
+
+                try {
+                    await list();
+
+                    return 'true';
+                } catch (error) {
+                    if (error.message === 'The session cache did not open') {
+                        return 'false';
+                    }
+
+                    throw error;
+                }
+            `,
+            ),
+        "the session cache to open",
+    );
     const keep = await scroll(page, row, true);
 
     await until(

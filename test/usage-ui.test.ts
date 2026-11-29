@@ -140,6 +140,9 @@ before(async () => {
     app.config.lastModel ??= { provider: "faux", modelId: "faux-1", thinkingLevel: "off" };
 
     const me = app.config.users.find((user) => user.role === "owner")!;
+
+    // This fixture opens its own app instead of using openApp, which dismisses first-start setup.
+    app.config.updateUser(me.id, { setupDismissed: true });
     const { id } = await app.commands.createSession(me, { cwd: work });
 
     await app.commands.configure(id, me, {
