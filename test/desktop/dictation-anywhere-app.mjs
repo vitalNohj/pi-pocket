@@ -109,7 +109,7 @@ const menuModel = async () =>
 
 async function menu(action, title, screenshot = "-") {
     if (windows) {
-        await input(app, "tray", "-", "-", title, screenshot, "-");
+        await input(app, "dictation-tray", "-", "-", title, screenshot, "-");
 
         return;
     }
@@ -320,7 +320,7 @@ try {
     await input(app, "peek-text", pillTitle, "Clipboard unchanged.");
     assert.equal(await fieldValue("Other field"), "Unchanged");
     assert.equal(await clipboard(), userCopy, "A newer user copy must stay on the clipboard.");
-    await menu("copyDictation", "Copy Last Dictation");
+    await menu("copyDictation", "Copy Last Dictation", join(artifacts, "anywhere-copy-menu.png"));
     assert.match(await clipboard(), recognized);
 
     await field("Original field");
@@ -351,7 +351,7 @@ try {
 
     await field("Original field");
     await input("clipboard-set", sentinel);
-    await menu("dictate", "Dictate");
+    await menu("dictate", "Dictate", join(artifacts, "anywhere-dictate-menu.png"));
     await wordsHeard();
     await toggle(true);
     await input(app, "peek-text", pillTitle, "Dictation copied.");

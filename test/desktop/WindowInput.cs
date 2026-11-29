@@ -114,9 +114,9 @@ static class WindowInput
                 RunnerTray(pid, args[2], args[3]);
                 return 0;
             }
-            if (operation == "tray")
+            if (operation == "tray" || operation == "dictation-tray")
             {
-                Tray(pid, args[2], args[3], args[4], args[5], args[6]);
+                Tray(pid, args[2], args[3], args[4], args[5], args[6], operation == "dictation-tray");
                 return 0;
             }
             if (operation == "wait-closed")
@@ -536,19 +536,21 @@ static class WindowInput
         throw new InvalidOperationException("The installed app did not show the dictation tray menu.");
     }
 
-    static void Tray(int pid, string badge, string submenu, string select, string proof, string other)
+    static void Tray(int pid, string badge, string submenu, string select, string proof, string other, bool exactIcon)
     {
         // Use Explorer's real icon (which may be under the overflow chevron), not app IPC.
         string label = badge == "-" ? "Pi Pocket" : "Pi Pocket (" + badge + ")";
-        AutomationElement icon = FindUI(0, label, false);
-        if (icon == null)
-        {
-            PointAt(WaitForUI(0, "Show hidden icons"), 2);
-            icon = WaitForUI(0, label);
-        }
-        PointAt(icon, 8);
         try
         {
+            // The Dictate anywhere test leaves Settings open behind the editor. Do not match
+            // its taskbar button ("Desktop Settings — Pi Pocket") as the notification icon.
+            AutomationElement icon = FindUI(0, label, exactIcon);
+            if (icon == null)
+            {
+                PointAt(WaitForUI(0, "Show hidden icons"), 2);
+                icon = WaitForUI(0, label, exactIcon);
+            }
+            PointAt(icon, 8);
             WaitForUI(pid, "Open " + label);
             if (submenu != "-") { PointAt(WaitForUI(pid, submenu)); }
             if (other != "-") { WaitForUI(pid, other); }
