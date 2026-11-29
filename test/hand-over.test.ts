@@ -341,3 +341,64 @@ test("a session no longer shared with a person: the tasks they set up on it go t
     assert.equal(await hookBy("ana-there"), lin.id, "to who linked it");
     assert.equal(await scheduleBy(there, "ana-there-schedule"), lin.id);
 });
+
+test("a person limited to sessions hands over the other sessions they started, and their tasks on what they no longer see", async () => {
+    const boss = owner(app);
+    const rae = app.config.addUser("Rae", "guest").user;
+    const now = () => app.config.userById(rae.id)!;
+    const startedBy = (id: ConversationId) => app.sessionMeta(id)?.createdBy;
+
+    await app.choosePerson(THIS_SERVER, rae.id, true);
+
+    // Two sessions she started, and one of the owner's that is shared with her; a task of hers on each.
+    const hers = await newSession(app);
+    const kept = await newSession(app);
+    const shared = await newSession(app);
+    const added = await newSession(app);
+
+    await sessionOf(hers, rae.id);
+    await sessionOf(kept, rae.id);
+    await sessionOf(shared, boss.id, [rae.id]);
+    await hookOf("rae-hers", rae.id, hers);
+    await hookOf("rae-kept", rae.id, kept);
+    await hookOf("rae-shared", rae.id, shared);
+    await scheduleOf("rae-hers-schedule", rae.id, hers);
+
+    // Limited to one of them: she uses no computer now, and sees that session alone.
+    app.setAccess(boss, rae.id, { sessions: [String(kept)] });
+    assert.deepEqual(app.config.handOvers(THIS_SERVER), [rae.id], "owed in the save of the limit");
+    await app.settle();
+    assert.deepEqual(app.config.handOvers(THIS_SERVER), []);
+    assert.equal(app.policy.maySee(now(), String(kept)), true);
+    assert.equal(startedBy(kept), rae.id, "the one she is limited to stays hers");
+    assert.equal(await hookBy("rae-kept"), rae.id, "with her task on it");
+    assert.equal(app.policy.maySee(now(), String(hers)), false);
+    assert.equal(startedBy(hers), boss.id, "the other goes to who is in charge");
+    assert.equal(await hookBy("rae-hers"), boss.id);
+    assert.equal(await scheduleBy(hers, "rae-hers-schedule"), boss.id);
+    assert.equal(
+        await hookBy("rae-shared"),
+        boss.id,
+        "and her task on a session she no longer sees",
+    );
+
+    // One more session in her limit takes nothing from her: nothing is owed.
+    app.setAccess(boss, rae.id, { sessions: [String(kept), String(added)] });
+    assert.deepEqual(app.config.handOvers(THIS_SERVER), []);
+    await hookOf("rae-added", rae.id, added);
+
+    // One fewer: her task on the one she lost is owed, and handed over.
+    app.setAccess(boss, rae.id, { sessions: [String(kept)] });
+    assert.deepEqual(app.config.handOvers(THIS_SERVER), [rae.id]);
+    await app.settle();
+    assert.equal(await hookBy("rae-added"), boss.id);
+    assert.equal(await hookBy("rae-kept"), rae.id);
+
+    // The limit lifted: what was handed over stays where it went.
+    app.setAccess(boss, rae.id, { sessions: null });
+    await app.settle();
+    assert.equal(startedBy(hers), boss.id);
+    assert.equal(app.policy.maySee(now(), String(hers)), false);
+    assert.equal(startedBy(kept), rae.id);
+    assert.equal(app.policy.maySee(now(), String(kept)), true);
+});

@@ -1457,6 +1457,7 @@ export class ConfigStore {
         }
 
         const couldManage = user.role !== "viewer" && user.sessions === undefined;
+        const limit = user.sessions;
 
         Object.assign(user, patch);
 
@@ -1537,6 +1538,22 @@ export class ConfigStore {
                 }
 
                 if (couldManage || !keep) {
+                    this.#owe(computer, id);
+                }
+            }
+        }
+
+        // Limited to sessions, or to fewer of them: they use no computer now (`access.ts` `mayUse`), and see those
+        // sessions alone. The others they started, and the tasks they set up on the ones they no longer see, are owed
+        // a hand-over on each computer they were chosen for, in this same save, as when a folder is taken back.
+        const now = user.sessions;
+
+        if (
+            now !== undefined &&
+            (limit === undefined || limit.some((each) => !now.includes(each)))
+        ) {
+            for (const computer of [this.#config.server, ...(this.#config.runners ?? [])]) {
+                if (computer?.users?.includes(id) === true) {
                     this.#owe(computer, id);
                 }
             }

@@ -4706,8 +4706,8 @@ export class PocketApp {
     }
 
     /**
-     * `person` leaves computer `computer` (undefined: every one): removed, no longer chosen there, or no longer given a
-     * folder. Their sessions there that they may no longer use move to who is in charge of it, and so does each task they
+     * `person` leaves computer `computer` (undefined: every one): removed, no longer chosen there, no longer given a
+     * folder, or limited to sessions. Their sessions there that they may no longer use move to who is in charge of it, and so does each task they
      * set up on a session there that they may no longer steer: on their own sessions and on sessions shared with them
      * alike (`handTasks`). One commit moves both, so a restart never leaves a task with someone who left
      * (`#handOverGone` finishes one that removing a person began). The same save drops a removed person from session
@@ -4754,11 +4754,13 @@ export class PocketApp {
                 }
 
                 // By the record, whatever their role: a viewer who started it as a user keeps it while its folder is
-                // still given to them (`access.ts` `holdsFolder`).
+                // still given to them (`access.ts` `holdsFolder`). Someone limited to sessions uses no computer, and
+                // keeps the ones they started among those: they still see them (`seesWith`).
                 const stays =
                     only === undefined &&
                     !gone &&
-                    this.policy.holdsFolder({ id: person }, where, this.#accessFolder(meta));
+                    (this.config.userById(person)?.sessions?.includes(id) === true ||
+                        this.policy.holdsFolder({ id: person }, where, this.#accessFolder(meta)));
 
                 if (stays) {
                     continue;
