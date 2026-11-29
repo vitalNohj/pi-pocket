@@ -143,6 +143,211 @@ async function stopApp() {
     app = undefined;
 }
 
+const pressSettings = (label) => gui(windows ? "press" : "click-button", settingsTitle, label);
+
+const clipboardText = async () => {
+    const { stdout } = windows
+        ? await exec("pwsh", ["-NoProfile", "-NonInteractive", "-Command", "Get-Clipboard -Raw"])
+        : await exec("/usr/bin/pbpaste");
+
+    return windows ? stdout.replace(/\r?\n$/, "") : stdout;
+};
+
+const speechCount = (suffix) =>
+    remote.requests.filter(({ path }) => path.endsWith(`/speech-${suffix}`)).length;
+
+async function openDictationSettings() {
+    await gui("settings", "Pi Pocket");
+    await gui("expect-text", settingsTitle, "Dictation");
+    await gui("click", settingsTitle, 95, 217); // The same Dictation sidebar row as on first launch.
+    await gui("expect-text", settingsTitle, "Offline dictation");
+    await gui("click", settingsTitle, 650, 128); // Focus the page rather than the sidebar for Page Down.
+    await gui("page-down", settingsTitle);
+    await gui("expect-text", settingsTitle, "Recent dictations");
+}
+
+async function speechTake(interrupt = false) {
+    const expected = interrupt ? "canceled" : "pass";
+    const before = speechCount(expected);
+    const errors = speechCount("error") + speechCount("mismatch");
+
+    await gui("click", "Pi Pocket", interrupt ? 460 : 172, 199);
+    await until(
+        "the installed capture sent its scoped result",
+        () =>
+            speechCount(expected) > before ||
+            speechCount("error") + speechCount("mismatch") > errors,
+        110_000,
+    );
+    assert(
+        speechCount(expected) > before,
+        "The installed app must recognize the PCM fixture offline.",
+    );
+}
+
+async function copyFromSettings(index) {
+    const label = `Copy dictation ${index}`;
+    const before = await clipboardText();
+    let copied;
+
+    await pressSettings(label);
+    await until(`the OS clipboard changed after ${label}`, async () => {
+        copied = await clipboardText();
+
+        return copied.length > 0 && copied !== before;
+    });
+
+    return copied;
+}
+
+async function testRecentDictations() {
+    const saved = await readFile(settings);
+
+    await until("the fixture attached the native dictation capability", () => speechCount("ready"));
+    await speechTake();
+    await speechTake(true);
+    await openDictationSettings();
+    const completed = await copyFromSettings(2);
+    const interrupted = await copyFromSettings(1);
+
+    assert(/ask what you can do for your country/i.test(completed));
+    assert.notEqual(completed, interrupted, "The two buttons copy different recordings.");
+    await shot(settingsTitle, "dictation-recent-results");
+    await gui("close", settingsTitle);
+
+    const menu = join(out, "dictation-menu.png");
+    const afterPress = join(out, "dictation-menu-after-press.png");
+    const receipt = join(stateFolder, "dictation-copy-last-action.txt");
+    let menuAnswer;
+
+    // The clipboard must change from the canceled take, not already contain the completed one.
+    assert.equal(await clipboardText(), interrupted);
+
+    if (!windows) {
+        await assert.rejects(readFile(receipt), { code: "ENOENT" });
+    }
+
+    const menuStarted = performance.now();
+    const menuElapsed = () => Math.round(performance.now() - menuStarted);
+
+    await gui(
+        "dictation-menu",
+        "Pi Pocket",
+        menu,
+        "Copy Last Dictation",
+        ...(windows ? [] : [afterPress]),
+    );
+    assert((await stat(menu)).size > 4000, "the native menu screenshot is not empty");
+
+    if (!windows) {
+        assert((await stat(afterPress)).size > 4000, "the post-action screenshot is not empty");
+
+        const readReceipt = async () => {
+            const line = await readFile(receipt, "utf8").catch((error) => {
+                if (error.code === "ENOENT") {
+                    return "";
+                }
+
+                throw error;
+            });
+
+            return line.split("\n");
+        };
+
+        let acknowledgment;
+
+        await until(
+            "the Mac native menu handler acknowledged Copy Last Dictation",
+            async () => {
+                [acknowledgment] = await readReceipt();
+
+                return Boolean(acknowledgment);
+            },
+            5_000,
+        );
+        assert.match(acknowledgment, /^dictation\.copyLast\t\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
+        console.log(`Native menu acknowledgment: ${acknowledgment}`);
+        await until(
+            "the controller answered Copy Last Dictation",
+            async () => {
+                [, menuAnswer] = await readReceipt();
+
+                return Boolean(menuAnswer);
+            },
+            5_000,
+        ).catch(() => console.error("Native menu controller answer: no reply in 5 seconds."));
+
+        if (menuAnswer) {
+            assert.match(menuAnswer, /^dictation\.copyLast\t(?:ok|error\t[^\t\r\n]+)$/);
+            console.log(
+                `Native menu controller answer: ${menuAnswer} (${menuElapsed()} ms from menu driver start)`,
+            );
+        }
+    }
+
+    let copied;
+
+    try {
+        await until(
+            "native Copy Last Dictation replaced the canceled take with the last completed take",
+            async () => {
+                copied = await clipboardText();
+
+                return copied === completed;
+            },
+            5_000,
+        );
+    } catch (error) {
+        const observed =
+            copied === interrupted ? "the canceled take" : copied ? "other text" : "no text";
+
+        console.error(`Copy Last clipboard check: still contains ${observed}.`);
+
+        throw error;
+    }
+
+    assert.notEqual(copied, interrupted, "Copy Last Dictation must not copy the canceled take.");
+    console.log(
+        `Native clipboard matched the last completed take, not the canceled take (${menuElapsed()} ms from menu driver start).`,
+    );
+
+    if (!windows) {
+        assert.equal(menuAnswer, "dictation.copyLast\tok");
+        // AXPress can leave the menu tracking. Dismiss it only after the reply and clipboard checks.
+        await gui("escape", "Pi Pocket");
+    }
+
+    await openDictationSettings();
+    await pressSettings("Clear recent dictations");
+    await gui("expect-text", settingsTitle, "No recent dictations.");
+    await shot(settingsTitle, "dictation-recent-cleared");
+    await gui("close", settingsTitle);
+    await speechTake(); // Leave a nonempty list for the restart check.
+    await openDictationSettings();
+    await gui("expect-text", settingsTitle, "Copy dictation 1");
+    await gui("close", settingsTitle);
+    assert.deepEqual(await readFile(settings), saved, "The history did not change desktop.json.");
+
+    for (const name of ["diagnostics.log", "diagnostics.old.log", "launcher.log", "webview2.log"]) {
+        const log = await readFile(join(stateFolder, name), "utf8").catch((error) => {
+            if (error.code === "ENOENT") {
+                return "";
+            }
+
+            throw error;
+        });
+
+        assert(
+            !log.includes(completed) && !log.includes(interrupted),
+            `${name} contains no fixture words.`,
+        );
+    }
+
+    console.log(
+        "Installed dictation: recognized a completed and canceled take, copied each, used native Copy Last, and cleared history without writing words to prefs or logs.",
+    );
+}
+
 async function testServerSetupHelp() {
     const press = (label) => gui(windows ? "press" : "click-button", settingsTitle, label);
     const shown = (label) => gui("expect-text", settingsTitle, label);
@@ -711,48 +916,39 @@ try {
     await noLocalServer();
     await shot("Pi Pocket", "home-connected-fixture");
 
-    if (speechCache) {
-        const seen = (suffix) =>
-            remote.requests.some(({ path }) => path.endsWith(`/speech-${suffix}`));
-
-        await until("the fixture attached the native dictation capability", () => seen("ready"));
-        // A first click on an empty part of the fixture page makes its window key, so the button's click below
-        // carries user activation: an arm64 runner once delivered the only click to a window that was not key.
-        await gui("click", "Pi Pocket", 600, 100);
-        await gui("click", "Pi Pocket", 172, 199);
-
-        try {
-            await until(
-                "speech from the installed native capture path reached the draft",
-                () => seen("pass") || seen("error") || seen("mismatch") || seen("start-threw"),
-                110_000,
-            );
-        } finally {
-            const stages = remote.requests
-                .map(({ path }) => path.match(/\/speech-([a-z-]+)$/)?.[1])
-                .filter(Boolean);
-
-            console.log(`Dictation fixture stages: ${stages.join(", ") || "none"}.`);
-            await shot("Pi Pocket", "dictation-native-capture").catch(() => {});
-        }
-
-        assert(
-            seen("pass"),
-            "The native capture pipe must transcribe the fixture without sending words to its server.",
-        );
-        const menu = join(out, "dictation-menu.png");
-
-        await gui("dictation-menu", "Pi Pocket", menu);
-        assert((await stat(menu)).size > 4000, "the native menu screenshot is not empty");
-        console.log("The installed native capture pipe transcribed the fixture offline.");
-    }
-
     console.log(
         "Check did not connect. Connect used the base path. The fixture had no Desktop Settings API or local credentials.",
     );
 
     await testBridge({ remote, gui, until, prefs, waitForSettings, shot, out, stateFolder });
     await stopApp();
+
+    if (speechCache) {
+        // Use a fresh page for the history smoke, not the session sheet or tray state from testBridge.
+        remote.step({});
+        const beforeDictation = speechCount("ready");
+
+        app = await start();
+        await until(
+            "the dictation fixture loaded again",
+            () => speechCount("ready") > beforeDictation,
+        );
+        await testRecentDictations();
+        const beforeRestart = speechCount("ready");
+
+        await stopApp();
+        app = await start();
+        await until(
+            "the restarted app reconnected to the fixture",
+            () => speechCount("ready") > beforeRestart,
+        );
+        await openDictationSettings();
+        await gui("expect-text", settingsTitle, "No recent dictations.");
+        await shot(settingsTitle, "dictation-recent-restarted");
+        await stopApp();
+        console.log("Installed dictation: quitting with a nonempty list forgot every entry.");
+    }
+
     await testStartupRetry();
 
     try {

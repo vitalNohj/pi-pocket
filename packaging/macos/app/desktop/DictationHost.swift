@@ -60,10 +60,10 @@ final class DictationHost {
                 guard let view = route as? WKWebView, let target = self.targets[ObjectIdentifier(view)], target.scope == scope else { return }
                 if op == "fixture-menu", self.fixture(view) != nil {
                     // Open the real menu without relying on the runner’s menu-bar item positions.
-                    // End tracking after the screenshot so the runner's distributed Quit notification can arrive.
+                    // End tracking if the runner cannot select an item, so its Quit notification can arrive.
                     DispatchQueue.main.async {
                         guard let item = self.owner.statusItem, let menu = item.menu else { return }
-                        let dismiss = Timer(timeInterval: 2, repeats: false) { _ in menu.cancelTracking() }
+                        let dismiss = Timer(timeInterval: 10, repeats: false) { _ in menu.cancelTracking() }
                         RunLoop.main.add(dismiss, forMode: .eventTracking)
                         RunLoop.main.add(dismiss, forMode: .default)
                         item.button?.performClick(nil)
@@ -201,17 +201,15 @@ final class DictationHost {
         else if action == "anywhere.cancel" { anywhere.cancel() }
         else if action == "anywhere.ask" { anywhere.ask() }
         else if action == "anywhere.systemSettings" { anywhere.openSettings() }
-        else if action == "anywhere.copy" {
-            guard let text = data["text"] as? String, DictationTarget.copy(text) else {
-                throw shellError("Could not copy the dictation. Try again.")
-            }
-        } else if action == "copy" {
-            guard targets.values.contains(where: { $0.scope == data["scope"] as? String && $0.generation == data["generation"] as? Int && $0.view.map(eligible) == true }),
+        else if action == "copy" || action == "anywhere.copy" {
+            // The tray can copy with no Pocket window open. Use the app's active connection.
+            let activeGeneration = (owner.activeHome["active"] as? [String: Any])?["generation"] as? Int ?? 0
+            guard let generation = data["generation"] as? Int, generation == activeGeneration,
+                (action == "copy" ? generation > 0 : anywhereEnabled),
                 let text = data["text"] as? String, !text.isEmpty, text.utf16.count <= 6000 else {
-                throw shellError("There is no dictation to copy for this server.")
+                throw shellError("There is no recent dictation to copy.")
             }
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(text, forType: .string)
+            guard DictationTarget.copy(text) else { throw shellError("Could not copy the dictation.") }
         } else if let current = session, current.id == data["id"] as? String,
             current.target.scope == data["scope"] as? String, current.target.generation == data["generation"] as? Int,
             let op = data["type"] as? String {
@@ -316,17 +314,17 @@ final class DictationHost {
     private func fail(_ current: Session, _ message: String) {
         guard session === current else { return }
         send(current.target, "error", id: current.id, fields: ["message": message])
-        cancel(notify: false)
+        cancel(notify: false, failed: true)
     }
 
-    func cancel(notify: Bool = true) {
+    func cancel(notify: Bool = true, failed: Bool = false) {
         pendingKey = nil
         guard let current = session else { return }
         session = nil
         current.capture?.stop(flush: false)
         indicator?.removeFromSuperview()
         indicator = nil
-        owner.report("dictation.cancel", current.data)
+        owner.report(failed ? "dictation.fail" : "dictation.cancel", current.data)
         if notify { send(current.target, "cancel", id: current.id) }
     }
 

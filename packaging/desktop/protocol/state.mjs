@@ -66,7 +66,7 @@ export function initialState(platform, version, existingInstall) {
         },
         runner: { status: "checking", label: "Checking link", working: false },
         updates: { status: "disabled", latest: null, message: null },
-        dictation: { status: "unavailable", recording: false, canDictate: false, canCopy: false },
+        dictation: { status: "unavailable", recording: false, canDictate: false, recent: [] },
         notifications: { permission: "unknown" },
         preferences: {
             home: {

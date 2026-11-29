@@ -1,4 +1,4 @@
-import { isId, isText, onlyKeys } from "../../protocol/index.mjs";
+import { isId, isText, lastCompletedDictation, onlyKeys } from "../../protocol/index.mjs";
 import { boolean, choice } from "../../protocol/state.mjs";
 import { connectionError } from "../connection/probe.mjs";
 import { engineModelLimitation, SpeechEngine } from "./engine.mjs";
@@ -11,6 +11,9 @@ export const FRAME_SAMPLES = 800;
 const FRAME_BYTES = FRAME_SAMPLES * 2;
 const SESSION_MS = 120_000;
 const MAX_FRAMES = SESSION_MS / 50 + 1;
+const MAX_TEXT = 6000;
+const RECENT_LIMIT = 5;
+const PREVIEW_LIMIT = 200;
 const opaque = (value) => typeof value === "string" && /^[\da-f]{32}$/.test(value);
 const noData = (value) => value === undefined;
 const target =
@@ -102,7 +105,8 @@ export async function registerDictation(
     const limitation = (id) => entries.find((entry) => entry.id === id)?.limitation;
     const targets = new Map();
     let record = null;
-    let last = null;
+    let recent = [];
+    let nextRecentId = 0;
     let job = null;
     let progress = null;
 
@@ -114,8 +118,7 @@ export async function registerDictation(
         record &&
         record.anywhere === anywhere &&
         record.id === data.id &&
-        record.scope === data.scope &&
-        record.generation === data.generation;
+        (anywhere || (record.scope === data.scope && record.generation === data.generation));
     const selected = () => modelById(models.selected);
     const ready = () => !job && models.selected && !limitation(models.selected);
     const publish = () =>
@@ -135,8 +138,65 @@ export async function registerDictation(
             ),
             anywhereReady: Boolean(!record && ready()),
             anywhereActive: Boolean(record?.anywhere),
-            canCopy: Boolean(last && current(last)),
+            // Keep the snapshot small even when recognition returns long or JSON-escaped text.
+            recent: recent.map(({ id, at, source, status, text }) => ({
+                id,
+                at,
+                source,
+                status,
+                preview:
+                    text.length <= PREVIEW_LIMIT
+                        ? text
+                        : `${text.slice(0, PREVIEW_LIMIT).toWellFormed()}…`,
+            })),
         });
+
+    desktop.registerDictationHistoryReset(() => {
+        recent = [];
+
+        if (record) {
+            record.discardFromHistory = true;
+        }
+    });
+
+    function remember(session, status) {
+        const text = (status === "complete" ? session.settled : session.heard)?.trim();
+        const { generation } = session;
+
+        if (
+            !text ||
+            session.discardFromHistory ||
+            generation !== desktop.activeGeneration ||
+            !current(session)
+        ) {
+            return;
+        }
+
+        recent.unshift({
+            id: ++nextRecentId,
+            generation,
+            text,
+            at: Date.now(),
+            source: session.anywhere ? "anywhere" : "pi-pocket",
+            status,
+        });
+        recent.length = Math.min(recent.length, RECENT_LIMIT);
+    }
+
+    function copyRecent(entry) {
+        if (
+            !entry ||
+            entry.generation !== desktop.activeGeneration ||
+            (entry.source === "anywhere" && !desktop.dictationPreferences.anywhere)
+        ) {
+            throw connectionError("dictation-recent", "There is no recent dictation to copy.");
+        }
+
+        // This action belongs to the active connection, not a recording or the current window.
+        const command = entry.source === "anywhere" ? "dictation.anywhere.copy" : "dictation.copy";
+
+        return desktop.callHost(command, { generation: entry.generation, text: entry.text });
+    }
 
     function event(session, type, fields = {}) {
         if (current(session)) {
@@ -153,12 +213,16 @@ export async function registerDictation(
         }
     }
 
-    function clear(session, canceled = false) {
+    function clear(session, status) {
         if (record === session) {
             clearTimeout(session.timer);
             record = null;
 
-            if (canceled) {
+            if (status) {
+                remember(session, status);
+            }
+
+            if (status !== "complete") {
                 session.phrases?.cancel();
                 engine.drop();
             } else {
@@ -172,7 +236,7 @@ export async function registerDictation(
     function fail(session, message) {
         if (session === record) {
             event(session, "error", { message });
-            clear(session, true);
+            clear(session, "error");
         }
     }
 
@@ -259,13 +323,13 @@ export async function registerDictation(
         if (targets.get(data.scope) === data.generation) {
             targets.delete(data.scope);
 
-            // The voice extension detaches on account change; the host detaches on navigation and close.
-            if (last && !last.anywhere) {
-                last = null;
+            // A detach can be an account change. Do not retain history for that connection.
+            if (data.generation === desktop.activeGeneration) {
+                recent = [];
             }
 
             if (record?.scope === data.scope) {
-                clear(record, true);
+                clear(record);
             } else {
                 publish();
             }
@@ -288,11 +352,11 @@ export async function registerDictation(
 
         const session = (record = {
             ...data,
+            generation: anywhere ? desktop.activeGeneration : data.generation,
             anywhere,
             frames: 0,
             finishing: false,
             half: null,
-            text: "",
         });
         const model = selected();
         const prefs = desktop.dictationPreferences;
@@ -307,7 +371,7 @@ export async function registerDictation(
                 throw new Error("The composer changed.");
             }
         } catch {
-            clear(session, true);
+            clear(session);
 
             throw connectionError(
                 "dictation-engine",
@@ -328,15 +392,16 @@ export async function registerDictation(
                     text: result[0].transcript,
                     final: result.isFinal,
                 }));
-                const size = parts.reduce((sum, { text }) => sum + text.length, 0);
+                const heard = parts.map(({ text }) => text).join(" ");
 
-                if (size > 6000 || parts.length > 64) {
+                if (heard.length > MAX_TEXT || parts.length > 64) {
                     fail(session, "The dictation is too long. Start another recording.");
 
                     return;
                 }
 
-                session.text = parts
+                session.heard = heard;
+                session.settled = parts
                     .filter(({ final }) => final)
                     .map(({ text }) => text)
                     .join(" ");
@@ -371,12 +436,6 @@ export async function registerDictation(
         record.half = null;
     }
 
-    function cancel(data, anywhere) {
-        if (same(data, anywhere)) {
-            clear(record, true);
-        }
-    }
-
     async function stop(data, anywhere) {
         if (!same(data, anywhere) || !current(record) || record.finishing || !record.phrases) {
             return;
@@ -396,16 +455,12 @@ export async function registerDictation(
         const heard = await session.phrases.finish();
 
         if (session === record) {
-            if (heard && current(session)) {
-                last = { ...data, anywhere, text: session.text };
-            }
-
             event(
                 session,
                 heard ? "end" : "empty",
-                heard && anywhere ? { text: session.text } : {},
+                heard && anywhere ? { text: session.settled } : {},
             );
-            clear(session);
+            clear(session, "complete");
         }
     }
 
@@ -420,9 +475,17 @@ export async function registerDictation(
             (data) => frame(data, anywhere),
         );
         desktop.registerHostReport(`${prefix}.stop`, validate(), (data) => stop(data, anywhere));
-        desktop.registerHostReport(`${prefix}.cancel`, validate(), (data) =>
-            cancel(data, anywhere),
-        );
+
+        for (const [operation, status] of [
+            ["cancel", "canceled"],
+            ["fail", "error"],
+        ]) {
+            desktop.registerHostReport(`${prefix}.${operation}`, validate(), (data) => {
+                if (same(data, anywhere)) {
+                    clear(record, status);
+                }
+            });
+        }
     }
 
     desktop.registerHostReport(
@@ -433,15 +496,13 @@ export async function registerDictation(
             microphoneAccess(data.microphone),
         (data) => {
             if (!desktop.dictationPreferences.anywhere) {
-                if (last?.anywhere) {
-                    last = null;
-                }
+                recent = recent.filter(({ source }) => source !== "anywhere");
 
                 if (record?.anywhere) {
-                    clear(record, true);
+                    clear(record);
+                } else {
+                    publish();
                 }
-
-                publish();
             }
 
             desktop.setSlice("dictation", { permissions: data });
@@ -453,7 +514,11 @@ export async function registerDictation(
     );
     desktop.registerHostCommand(
         "dictation.anywhere.copy",
-        (data) => onlyKeys(data, ["text"]) && isText(data.text, 6000),
+        (data) =>
+            onlyKeys(data, ["generation", "text"]) &&
+            (data.generation === 0 || isId(data.generation)) &&
+            isText(data.text, MAX_TEXT) &&
+            data.text.length > 0,
     );
 
     for (const operation of ["cancel", "ask", "systemSettings"]) {
@@ -469,21 +534,24 @@ export async function registerDictation(
     desktop.registerHostCommand("dictation.toggle", noData);
     desktop.registerHostCommand(
         "dictation.copy",
-        (data) => request(["text"])(data) && isText(data.text, 6000),
+        (data) =>
+            onlyKeys(data, ["generation", "text"]) &&
+            isId(data.generation) &&
+            isText(data.text, MAX_TEXT) &&
+            data.text.length > 0,
     );
     desktop.registerAction("dictation.toggle", noData, () => desktop.callHost("dictation.toggle"));
-    desktop.registerAction("dictation.copyLast", noData, () => {
-        if (!last?.text || !current(last)) {
-            throw notReady();
-        }
-
-        if (last.anywhere) {
-            return desktop.callHost("dictation.anywhere.copy", { text: last.text });
-        }
-
-        const { id, scope, generation, text } = last;
-
-        return desktop.callHost("dictation.copy", { id, scope, generation, text });
+    desktop.registerAction("dictation.copyLast", noData, () =>
+        copyRecent(lastCompletedDictation(recent, desktop.dictationPreferences.anywhere)),
+    );
+    desktop.registerAction(
+        "dictation.copyRecent",
+        (data) => onlyKeys(data, ["id"]) && isId(data.id),
+        ({ id }) => copyRecent(recent.find((entry) => entry.id === id)),
+    );
+    desktop.registerAction("dictation.clearRecent", noData, () => {
+        recent = [];
+        publish();
     });
 
     for (const kind of ["select", "download", "remove"]) {
