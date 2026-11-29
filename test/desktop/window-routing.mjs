@@ -53,12 +53,16 @@ function route(req, res) {
 
     const document = ++nextDocument;
     const cookie = (req.headers.cookie ?? "").includes("routing=fixture");
+    // Give each native click room to land even if the loading strip disappears during input.
     const links = `
-        <a href="${prefix}/s/4">Session four link</a>
-        <a href="${prefix}/s/17">Session seventeen link</a>
-        <a href="${prefix}/report" target="_blank" rel="noopener">Server report link</a>
-        <a href="/s/4" target="_blank" rel="noopener">Outside base path link</a>
-        ${external ? `<a href="${external.address}">External site link</a>` : ""}`;
+        <nav>
+            <a href="${prefix}/s/4">Session four link</a>
+            <a href="${prefix}/s/17">Session seventeen link</a>
+            <a href="${prefix}/report" target="_blank" rel="noopener">Server report link</a>
+            <a href="/s/4" target="_blank" rel="noopener">Outside base path link</a>
+            ${external ? `<a href="${external.address}">External site link</a>` : ""}
+        </nav>
+    `;
 
     if (title === list) {
         res.setHeader("Set-Cookie", "routing=fixture; Path=/pocket; HttpOnly; SameSite=Lax");
@@ -66,22 +70,33 @@ function route(req, res) {
 
     res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" })
         .end(`<!doctype html><title>Window routing fixture</title>
-        <style>body{background:#eef3ff;color:#18263b;font:20px system-ui;padding:55px}
-        a,button{display:block;margin:12px;font:inherit}</style>
+        <style>
+            body { background:#eef3ff; color:#18263b; font:20px system-ui; padding:55px; }
+            nav { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr));
+                gap:12px; max-width:660px; margin-block:20px; }
+            a { display:flex; align-items:center; min-height:68px; padding-inline:16px;
+                background:white; border-radius:6px; }
+            button { font:inherit; }
+        </style>
         <h1>${title}</h1>
         ${title === first || title === list ? links : ""}
         <button>Measure view</button>
         <script>
-            function measure(kind) {
+            function measure(kind, detail = {}) {
                 const embedded = Boolean(window.chrome?.webview || window.webkit?.messageHandlers?.pocket);
                 const data = new URLSearchParams({kind, title: ${JSON.stringify(title)},
                     document: ${document}, view: embedded ? 'app' : 'browser', cookie: ${cookie},
-                    history: history.length, width: innerWidth, height: innerHeight});
-                fetch('/fixture-view?' + data);
+                    history: history.length, width: innerWidth, height: innerHeight, ...detail});
+                fetch('/fixture-view?' + data, {keepalive: kind === 'link'});
             }
             addEventListener('pageshow', () => measure('show'));
             addEventListener('resize', () => measure('resize'));
             document.querySelector('button').onclick = () => measure('measure');
+            document.querySelector('nav')?.addEventListener('click', event => {
+                const link = event.target.closest('a');
+                if (link && event.isTrusted) measure('link', {label: link.textContent,
+                    command: event.metaKey, control: event.ctrlKey, shift: event.shiftKey});
+            });
         </script>`);
 
     return true;
@@ -266,7 +281,10 @@ async function modifiedSession(links) {
             baseline.document,
             "Reload requested the active session",
         );
-        assert(!events.slice(reloadAt).some((event) => event.title === first));
+        assert(
+            !events.slice(reloadAt).some((event) => event.kind === "show" && event.title === first),
+            "Reload did not load the original session again",
+        );
         await front(second);
         await gui("zoom-out", appTitle);
         const zoomed = await measure(second);
