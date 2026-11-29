@@ -340,13 +340,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
 
         NSApp.setActivationPolicy(openWhenReady ? .regular : .accessory)
         NSApp.mainMenu = mainMenu()
-        if windowCloseTraceEnabled {
-            // Observe delivery to the app without changing the event. The monitor lasts until Quit.
-            _ = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-                if isWindowCloseShortcut(event) { traceWindowClose("local key monitor", target: event.window) }
-                return event
-            }
-        }
         makeStatusItem()
         #if DESKTOP_STATUS_SMOKE
         StatusMenuFixture.start(for: self)
@@ -587,9 +580,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        let hide = closeToTray && sender == window
-        traceWindowClose("windowShouldClose allowed=\(!hide)", target: sender)
-        if hide {
+        if closeToTray, sender == window {
             sender.orderOut(nil)
             visibilityChanged(visible: false)
             if settings == nil, popups.isEmpty { NSApp.setActivationPolicy(.accessory) }
@@ -600,7 +591,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
 
     func windowWillClose(_ notification: Notification) {
         guard let closing = notification.object as? PocketNativeWindow else { return }
-        traceWindowClose("windowWillClose", target: closing)
+        closing.stopWatchingCloseDuringFullScreenExit()
         releasePage(closing.chrome?.webView)
         if lastPageWindow === closing { lastPageWindow = nil }
         if closing === window {

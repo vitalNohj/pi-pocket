@@ -1,35 +1,48 @@
 import Cocoa
 import WebKit
 
-let windowCloseTraceEnabled = ProcessInfo.processInfo.environment["PI_POCKET_TRACE_MAC_CLOSE"] == "1"
-
-func isWindowCloseShortcut(_ event: NSEvent) -> Bool {
-    let modifiers = event.modifierFlags.intersection([.command, .shift, .control, .option])
-    return event.type == .keyDown && modifiers == .command && event.charactersIgnoringModifiers?.lowercased() == "w"
-}
-
-func traceWindowClose(_ stage: String, target: NSWindow? = nil) {
-    guard windowCloseTraceEnabled else { return }
-    func describe(_ window: NSWindow?) -> String {
-        guard let window = window else { return "none" }
-        let mask = String(window.styleMask.rawValue, radix: 16)
-        return "number=\(window.windowNumber),styleMask=0x\(mask),visible=\(window.isVisible)"
-    }
-    let process = ProcessInfo.processInfo
-    log("[Mac Close] \(process.processIdentifier) \(process.systemUptime) \(stage) key={\(describe(NSApp.keyWindow))} target={\(describe(target))}")
-}
-
 final class PocketNativeWindow: NSWindow {
     private var leftDown: NSEvent?
+    private var fullScreenExitMonitor: Any?
+    private var closeAfterFullScreenExit = false
     var showTitlebarOptions: (() -> Void)?
     var chrome: WindowChrome? { contentView as? WindowChrome }
 
-    override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        let tracing = windowCloseTraceEnabled && isWindowCloseShortcut(event)
-        if tracing { traceWindowClose("performKeyEquivalent", target: self) }
-        let handled = super.performKeyEquivalent(with: event)
-        if tracing { traceWindowClose("performKeyEquivalent super=\(handled)", target: self) }
-        return handled
+    deinit {
+        if let monitor = fullScreenExitMonitor { NSEvent.removeMonitor(monitor) }
+    }
+
+    func watchCloseDuringFullScreenExit() {
+        guard fullScreenExitMonitor == nil else { return }
+        // The window can be key before the Space transition finishes. AppKit can
+        // discard Cmd+W in that interval before it reaches the File menu.
+        fullScreenExitMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            let modifiers = event.modifierFlags.intersection([.command, .shift, .control, .option, .function])
+            guard modifiers == .command, event.charactersIgnoringModifiers?.lowercased() == "w",
+                let self = self, self.isKeyWindow, event.window == nil || event.window === self,
+                self.styleMask.contains(.closable), self.attachedSheet == nil, NSApp.modalWindow == nil
+            else { return event }
+            self.closeAfterFullScreenExit = true
+            return nil
+        }
+    }
+
+    func finishFullScreenExit() {
+        let requested = closeAfterFullScreenExit
+        stopWatchingCloseDuringFullScreenExit()
+        guard requested else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, self.isVisible, self.styleMask.contains(.closable),
+                self.attachedSheet == nil, NSApp.modalWindow == nil
+            else { return }
+            self.performClose(nil)
+        }
+    }
+
+    func stopWatchingCloseDuringFullScreenExit() {
+        if let monitor = fullScreenExitMonitor { NSEvent.removeMonitor(monitor) }
+        fullScreenExitMonitor = nil
+        closeAfterFullScreenExit = false
     }
 
     override func sendEvent(_ event: NSEvent) {
