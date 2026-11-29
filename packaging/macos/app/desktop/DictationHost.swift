@@ -143,6 +143,14 @@ final class DictationHost {
     }
 
     func operation(_ action: String, _ data: [String: Any]) throws {
+        if action == "showFolder" {
+            let folder = owner.stateFolder.appendingPathComponent("speech-models-v1", isDirectory: true)
+            guard let info = try? folder.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
+                info.isDirectory == true, info.isSymbolicLink == false, NSWorkspace.shared.open(folder) else {
+                throw shellError("The model folder is not available.")
+            }
+            return
+        }
         if action == "toggle" {
             guard let target = foreground() ?? lastView.flatMap({ targets[ObjectIdentifier($0)] }),
                 let view = target.view, let window = view.window, window.isVisible, !window.isMiniaturized, eligible(view) else {

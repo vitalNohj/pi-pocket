@@ -192,6 +192,7 @@ namespace PiPocket
                 case "dictation.toggle": return await DictationOperation("toggle", data);
                 case "dictation.copy": return await DictationOperation("copy", data);
                 case "dictation.event": return await DictationOperation("event", data);
+                case "dictation.showFolder": ShowSpeechModelFolder(); break;
                 case "settings.open": OpenSettings(ShellWire.Text(data, "section")); break;
                 case "settings.back": Report("diagnostics.action", action); BackToPage(); break;
                 case "window.open": OpenWindow(); break;

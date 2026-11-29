@@ -1,5 +1,15 @@
 import { Worker } from "node:worker_threads";
 
+// The bundled engine-worker.js enforces this limit before it loads the WASM model.
+// A model that fits on disk is not necessarily usable by this engine.
+const WASM_MODEL_LIMIT = 700_000_000;
+
+export function engineModelLimitation(bytes) {
+    return bytes > WASM_MODEL_LIMIT
+        ? "This model exceeds the bundled speech engine's memory limit."
+        : null;
+}
+
 export class SpeechEngine {
     #root;
     #worker;
@@ -7,6 +17,8 @@ export class SpeechEngine {
     #request;
     #next = 0;
     #idle;
+    #disposing;
+    #generation = 0;
 
     constructor(root) {
         this.#root = root.href;
@@ -20,7 +32,15 @@ export class SpeechEngine {
             return;
         }
 
-        this.drop();
+        const disposal = this.drop();
+        const generation = this.#generation;
+
+        await disposal;
+
+        if (generation !== this.#generation) {
+            throw new Error("Dictation canceled.");
+        }
+
         const worker = new Worker(new URL("./worker.mjs", import.meta.url), {
             execArgv: ["--experimental-vm-modules", "--disable-warning=ExperimentalWarning"],
             stdout: true,
@@ -102,8 +122,16 @@ export class SpeechEngine {
 
     drop(message = "Dictation canceled.") {
         clearTimeout(this.#idle);
-        void this.#worker?.terminate();
+        const worker = this.#worker;
+
         this.#worker = this.#key = null;
+        this.#generation++;
         this.#settle(message);
+
+        if (worker) {
+            this.#disposing = worker.terminate().catch(() => {});
+        }
+
+        return this.#disposing;
     }
 }

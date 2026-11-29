@@ -1,9 +1,9 @@
 import { isId, isText, onlyKeys } from "../../protocol/index.mjs";
 import { boolean, choice } from "../../protocol/state.mjs";
 import { connectionError } from "../connection/probe.mjs";
-import { SpeechEngine } from "./engine.mjs";
+import { engineModelLimitation, SpeechEngine } from "./engine.mjs";
 import { loadExtension } from "./extension.mjs";
-import { ENGINE_MODEL_LIMIT, SpeechModels } from "./models.mjs";
+import { SpeechModels } from "./models.mjs";
 
 // Mono, signed 16-bit LE at 16 kHz. 50 ms fits the controller's bound on a single JSON string.
 export const FRAME_SAMPLES = 800;
@@ -71,6 +71,20 @@ export async function registerDictation(
     }
 
     const { MODELS, modelById, modelSize, Phrases, cleanWords } = catalogue;
+    const entries = MODELS.map(({ id, name, languages, license, recommended }) => {
+        const bytes = modelSize(modelById(id));
+
+        return {
+            id,
+            name,
+            languages,
+            license,
+            recommended,
+            bytes,
+            limitation: engineModelLimitation(bytes),
+        };
+    });
+    const limitation = (id) => entries.find((entry) => entry.id === id)?.limitation;
     const targets = new Map();
     let record = null;
     let last = null;
@@ -85,20 +99,14 @@ export async function registerDictation(
         session.scope === data.scope &&
         session.generation === data.generation;
     const selected = () => modelById(models.selected);
-    const ready = () => !job && models.selected && modelSize(selected()) <= ENGINE_MODEL_LIMIT;
+    const ready = () => !job && models.selected && !limitation(models.selected);
     const publish = () =>
         desktop.setSlice("dictation", {
             status: "available",
             selected: models.selected,
-            models: MODELS.map(({ id, name, languages, license, recommended }) => ({
-                id,
-                name,
-                languages,
-                license,
-                recommended,
-                bytes: modelSize(modelById(id)),
-                installed: models.installed.includes(id),
-                supported: modelSize(modelById(id)) <= ENGINE_MODEL_LIMIT,
+            models: entries.map((entry) => ({
+                ...entry,
+                installed: models.installed.includes(entry.id),
             })),
             progress,
             busy: Boolean(job || record),
@@ -160,6 +168,12 @@ export async function registerDictation(
             throw busy();
         }
 
+        const reason = limitation(id);
+
+        if (reason && kind !== "remove") {
+            throw connectionError("dictation-model-unsupported", reason);
+        }
+
         job = new AbortController();
         progress = { kind, id };
         publish();
@@ -168,12 +182,12 @@ export async function registerDictation(
             if (kind === "download") {
                 const signal = AbortSignal.any([job.signal, AbortSignal.timeout(12 * 60_000)]);
 
-                await models.install(modelById(id), signal, (written, total) => {
+                await models.install(id, signal, (written, total) => {
                     progress = { kind, id, written, total };
                     publish();
                 });
             } else if (models.installed.includes(id)) {
-                engine.drop();
+                await engine.drop();
 
                 if (kind === "remove") {
                     await models.remove(id);
@@ -183,8 +197,12 @@ export async function registerDictation(
             } else {
                 throw new Error("Download the model first.");
             }
-        } catch {
+        } catch (error) {
             if (!job.signal.aborted) {
+                if (error?.code === "dictation-model-space") {
+                    throw connectionError(error.code, error.message);
+                }
+
                 throw connectionError(
                     "dictation-model",
                     kind === "download"
@@ -371,6 +389,16 @@ export async function registerDictation(
         desktop.registerAction(`dictation.${kind}`, known, ({ model }) => change(kind, model));
     }
 
+    desktop.registerHostCommand("dictation.showFolder", noData);
+    desktop.registerAction("dictation.showFolder", noData, async () => {
+        try {
+            await models.ensureFolder();
+        } catch {
+            throw connectionError("dictation-model-folder", "The model folder is not available.");
+        }
+
+        return desktop.callHost("dictation.showFolder");
+    });
     desktop.registerAction("dictation.cancelDownload", noData, () => {
         if (progress?.kind === "download") {
             job?.abort();

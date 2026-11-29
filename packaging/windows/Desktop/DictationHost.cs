@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Threading;
@@ -15,6 +16,16 @@ namespace PiPocket
         readonly HashSet<string> speechConsent = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         internal string DictationScript { get { return Path.Combine(appDir, @"desktop-assets\protocol\page-dictation.js"); } }
+
+        void ShowSpeechModelFolder()
+        {
+            string folder = Path.Combine(stateFolder, "speech-models-v1");
+            if (!Directory.Exists(folder) || (File.GetAttributes(folder) & FileAttributes.ReparsePoint) != 0)
+            {
+                throw new InvalidOperationException("The model folder is not available.");
+            }
+            using (Process.Start(new ProcessStartInfo(folder) { UseShellExecute = true, Verb = "open" })) { }
+        }
 
         void StartDictationKey()
         {
