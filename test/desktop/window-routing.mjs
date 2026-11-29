@@ -307,19 +307,23 @@ async function modifiedSession(links) {
     await front(first);
 }
 
+async function openFirstSession(links) {
+    const initial = events.length;
+
+    pid = await start(links);
+    assert(Number.isSafeInteger(pid) && pid > 0);
+    await shown(list, "app", initial);
+    await front(list);
+    await press("Session four link");
+    await front(first);
+    assert.equal(await count(), 1, "a plain session link stayed in its own view");
+}
+
 try {
     await mkdir(out, { recursive: true });
 
     for (const links of ["app", "browser"]) {
-        const initial = events.length;
-
-        pid = await start(links);
-        assert(Number.isSafeInteger(pid) && pid > 0);
-        await shown(list, "app", initial);
-        await front(list);
-        await press("Session four link");
-        await front(first);
-        assert.equal(await count(), 1, "a plain session link stayed in its own view");
+        await openFirstSession(links);
 
         if (links === "app") {
             await settingsHistory();
@@ -350,17 +354,21 @@ try {
 
             await press("External site link");
             await shown("Routing fixture · external site", "browser", atExternal);
-        } else {
-            const atLookalike = events.length;
-
-            await press("Outside base path link");
-            await shown("Routing fixture · outside base path", "browser", atLookalike);
         }
 
         assert.equal(await count(), 1, "external routing did not create a native window");
         await quit();
         console.log(`Installed link routing and window actions passed in ${links} mode.`);
     }
+
+    // Each browser launch gets its own app run. Do not steal focus from the system browser.
+    await openFirstSession("browser");
+    const atLookalike = events.length;
+
+    await press("Outside base path link");
+    await shown("Routing fixture · outside base path", "browser", atLookalike);
+    assert.equal(await count(), 1, "a session-shaped link outside the base path stayed external");
+    await quit();
 } catch (error) {
     if (pid) {
         const title = (await count(settingsTitle).catch(() => 0)) ? settingsTitle : appTitle;
