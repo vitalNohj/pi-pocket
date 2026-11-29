@@ -377,6 +377,68 @@ test("8b: Manage this computer taken back by its route hands their work over bef
     assert.equal(app.sessionMeta(id)?.createdBy, owner(app).id);
 });
 
+test("8c: charge taken back while another hand-over is saved is still handed over, and its mark not ended early", async (t) => {
+    const boss = owner(app);
+    const given = join(root, "manager-given");
+
+    mkdirSync(given);
+
+    const pam = await manager("Pam, charge ends meanwhile");
+    const quin = person("Quin, handed over first");
+
+    await app.choosePerson(THIS_SERVER, quin.id, true);
+    await app.giveFolders(boss, THIS_SERVER, pam.id, [given]);
+    await app.giveFolders(boss, THIS_SERVER, quin.id, [given]);
+
+    // Pam, in charge, has a session outside the folder given to her.
+    const { id } = await app.commands.createSession(pam, { cwd: folder });
+
+    // Both are owed a hand-over. Pam's moves nothing yet: she is in charge.
+    app.config.setGivenFolders(THIS_SERVER, pam.id, []);
+    app.config.setGivenFolders(THIS_SERVER, quin.id, []);
+    assert.deepEqual([...app.config.handOvers(THIS_SERVER)].sort(), [pam.id, quin.id].sort());
+
+    // Her charge is taken back while Quin's hand-over is saved, after hers was.
+    const handOver = app.handOver.bind(app);
+    const order: string[] = [];
+    let taken = false;
+
+    t.mock.method(app, "handOver", async (...args: Parameters<App["handOver"]>) => {
+        order.push(args[0]);
+
+        if (args[0] === quin.id && !taken) {
+            taken = true;
+            app.setRight(boss, {
+                person: pam.id,
+                right: "manages",
+                on: false,
+                computer: THIS_SERVER,
+            });
+        }
+
+        await handOver(...args);
+    });
+    await app.settle();
+    t.mock.restoreAll();
+    assert.ok(
+        order.indexOf(pam.id) < order.indexOf(quin.id),
+        "Pam's turn came before her charge ended",
+    );
+    assert.equal(app.policy.inCharge(pam, THIS_SERVER), false);
+    assert.equal(app.sessionMeta(id)?.createdBy, boss.id, "her session went to the owner");
+    assert.equal(app.policy.maySee(app.config.userById(pam.id)!, String(id)), false);
+    assert.deepEqual(app.config.handOvers(THIS_SERVER), [], "nothing is still owed");
+
+    // Nothing marked meanwhile: one pass, and the marks end.
+    const before = app.config.handOverMarks;
+
+    app.config.setGivenFolders(THIS_SERVER, quin.id, [given]);
+    app.config.setGivenFolders(THIS_SERVER, quin.id, []);
+    assert.equal(app.config.handOverMarks, before + 1);
+    await app.settle();
+    assert.deepEqual(app.config.handOvers(THIS_SERVER), []);
+});
+
 test("9: a runner manager is not in charge when the runner is blocked", async () => {
     const link = person("Linker to demote");
     const runner = app.config.addRunner("Blocked laptop", link.id, newIdentity().publicKey);

@@ -953,6 +953,8 @@ export const MAX_DEVICES = 20;
 export class ConfigStore {
     readonly file: string;
     #config: PocketConfig;
+    /** How many hand-overs were marked as owed since this start (`handOverMarks`). */
+    #handOverMarks = 0;
 
     constructor(directory: string) {
         mkdirSync(directory, { recursive: true, mode: 0o700 });
@@ -1535,7 +1537,7 @@ export class ConfigStore {
                 }
 
                 if (couldManage || !keep) {
-                    markOwed(computer, id);
+                    this.#owe(computer, id);
                 }
             }
         }
@@ -1862,6 +1864,21 @@ export class ConfigStore {
     }
 
     /**
+     * How many times a hand-over was marked as owed since this start, on any computer, also for someone marked
+     * already. Not saved. A pass that hands over compares it before and after (`app.ts` `#finishHandOvers`): a mark
+     * made meanwhile, which the list alone cannot show for someone already in it, is finished and not ended.
+     */
+    get handOverMarks(): number {
+        return this.#handOverMarks;
+    }
+
+    /** `person`'s hand-over on `target` is owed (`markOwed`), and counted (`handOverMarks`). */
+    #owe(target: ComputerAccess, person: string): void {
+        markOwed(target, person);
+        this.#handOverMarks += 1;
+    }
+
+    /**
      * `people`'s hand-overs on computer `id` are saved: no longer owed. Only `app.ts` `#finishHandOvers` says so,
      * after its saves.
      */
@@ -1905,7 +1922,7 @@ export class ConfigStore {
             trimRights(computer, () => true);
 
             if (right === "manages" && !on && holders.includes(person)) {
-                markOwed(computer, person);
+                this.#owe(computer, person);
             }
 
             return true;
@@ -1938,7 +1955,7 @@ export class ConfigStore {
             const givers = target.givenBy?.[person] ?? {};
 
             if (had.some((each) => !unique.includes(each))) {
-                markOwed(target, person);
+                this.#owe(target, person);
             }
 
             setGivers(
@@ -2037,7 +2054,7 @@ export class ConfigStore {
                 (saw && (level === "none" || level === "start")) ||
                 older
             ) {
-                markOwed(target, person);
+                this.#owe(target, person);
             }
 
             if (level === "none") {
@@ -2105,7 +2122,7 @@ export class ConfigStore {
 
             // Off: the tasks they set up on sessions they had by it are owed a hand-over, marked in this same save.
             if (!on && rest.length !== had.length) {
-                markOwed(target, person);
+                this.#owe(target, person);
             }
 
             setList(target, "sees", person, on ? [...rest, folder] : rest);

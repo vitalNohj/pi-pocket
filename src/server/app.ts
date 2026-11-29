@@ -7124,15 +7124,27 @@ export class PocketApp {
      * in folders no longer theirs, and the tasks they set up on sessions they no longer steer, move on (`handOver`). The
      * settings were saved first, with the mark in that save; only after the hand-overs is it ended, so a restart in
      * between leaves it and the next start finishes it.
+     *
+     * A hand-over is marked from outside this line too (a right or a role taken back: `#setComputerRight`,
+     * `setAccess`), also while this pass waits for a save. Such a mark can be for someone this pass handed over a
+     * moment before, by what they still had then, and the list does not show it twice. So the marks are counted
+     * (`config.ts` `handOverMarks`): when one was made during the pass, nothing is ended and the pass is made again.
      */
     async #finishHandOvers(id: string, also?: string): Promise<void> {
-        const owed = [...this.config.handOvers(id)];
+        for (;;) {
+            const marks = this.config.handOverMarks;
+            const owed = [...this.config.handOvers(id)];
 
-        for (const person of new Set(also === undefined ? owed : [...owed, also])) {
-            await this.handOver(person, id);
+            for (const person of new Set(also === undefined ? owed : [...owed, also])) {
+                await this.handOver(person, id);
+            }
+
+            if (this.config.handOverMarks === marks) {
+                this.config.clearHandOvers(id, owed);
+
+                return;
+            }
         }
-
-        this.config.clearHandOvers(id, owed);
     }
 
     /**
