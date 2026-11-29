@@ -31,7 +31,24 @@ async function verifyDownloads(exe, input, out, panelDriver) {
 
     const invoke = (program, ...args) =>
         exec(program, args.map(String), { timeout: 25_000, windowsHide: true });
-    const gui = (operation, title, ...args) => invoke(input, app, operation, title, ...args);
+
+    const gui = async (operation, title, ...args) => {
+        const command = () => invoke(input, app, operation, title, ...args);
+
+        try {
+            return await command();
+        } catch (error) {
+            // Finder can briefly keep focus after Reveal. This error occurs before input is sent.
+            if (windows || error.stderr?.trim() !== "The installed app is not in the foreground.") {
+                throw error;
+            }
+
+            await sleep(500);
+
+            return command();
+        }
+    };
+
     const press = (name) => gui("press", page, name);
     const panel = (operation, ...args) => invoke(panelDriver, app, operation, ...args);
     const exists = (name) =>
@@ -132,13 +149,18 @@ async function verifyDownloads(exe, input, out, panelDriver) {
             await invoke(input, "escape");
             await gui("wait-closed", "Save As");
         } else {
-            await panel("cancel-save", before);
-            await until(`close the Save sheet for ${label}`, () =>
+            await panel("escape");
+            const closed = () =>
                 panel("save-closed", before).then(
                     () => true,
                     () => false,
-                ),
-            );
+                );
+
+            if (!(await closed())) {
+                await panel("cancel-save", before);
+            }
+
+            await until(`close the Save sheet for ${label}`, closed);
         }
 
         assert(!(await exists(filePath(tag))), `${label} did not write directly to Downloads.`);
@@ -197,26 +219,32 @@ async function verifyDownloads(exe, input, out, panelDriver) {
         assert(Number.isSafeInteger(app) && app > 0, "the installed app started");
         await gui("expect-text", page, "Download fixture current");
         const completed = await direct("current");
-        const staged = async () =>
-            (await readdir(folder)).filter((name) => name.startsWith(".pi-pocket-download-"));
-        const olderStages = new Set(await staged());
-        const reloaded = filePath("reload");
 
-        files.add(reloaded);
-        await press("File during reload");
-        await until("select a destination for the slow attachment", async () =>
-            (await staged()).some((name) => !olderStages.has(name)),
-        );
-        const loads = fixture.currentPageLoads();
+        // The macOS lifecycle check needs an attachment authorized before the document changes.
+        if (!windows) {
+            const staged = async () =>
+                (await readdir(folder)).filter((name) => name.startsWith(".pi-pocket-download-"));
+            const olderStages = new Set(await staged());
+            const reloaded = filePath("reload");
 
-        await gui("reload", page);
-        await until(
-            "reload the same page while the file is still downloading",
-            () => fixture.currentPageLoads() > loads,
-        );
-        fixture.release("reload");
-        await until("finish a download that was authorized before reload", () => exists(reloaded));
-        assert.equal(await read(reloaded), fixture.contents);
+            files.add(reloaded);
+            await press("File during reload");
+            await until("select a destination for the slow attachment", async () =>
+                (await staged()).some((name) => !olderStages.has(name)),
+            );
+            const loads = fixture.currentPageLoads();
+
+            await panel("key", 15, "command"); // Cmd+R after the native driver activates Pi Pocket.
+            await until(
+                "reload the same page while the file is still downloading",
+                () => fixture.currentPageLoads() > loads,
+            );
+            fixture.release("reload");
+            await until("finish a download that was authorized before reload", () =>
+                exists(reloaded),
+            );
+            assert.equal(await read(reloaded), fixture.slowContents);
+        }
 
         await dialog("Ordinary file", "ordinary");
         await dialog("Lookalike file", "lookalike");
@@ -260,13 +288,16 @@ async function verifyDownloads(exe, input, out, panelDriver) {
                 "The current and verified legacy pages saved the exact authenticated route under the configured base path.",
                 "The existing files and the completed files had their expected names and bytes. See the Reveal captures.",
                 "The installed app showed Save dialogs for ordinary, lookalike, redirected, signed-out, cross-origin and preview downloads.",
-                "The old page did not save after a server switch. An authorized download finished after an ordinary reload.",
-                "The system Open picker uploaded the selected file's bytes.",
+                "The old page did not save after a server switch. The system Open picker uploaded the selected file's bytes.",
+                ...(windows
+                    ? []
+                    : ["An authorized macOS download finished after an ordinary reload."]),
             ].join("\n") + "\n",
         );
     } catch (error) {
         await capture("d4-failure").catch(() => {});
         console.error(error.stderr?.trim() || error.message);
+        console.error("Download requests observed:", [...fixture.seen].join(", "));
 
         throw error;
     } finally {

@@ -23,6 +23,7 @@ export async function downloadFixture(id) {
     let currentPageLoads = 0;
     const filename = (tag) => `d4-${id}-${tag}.txt`;
     const contents = "Pi Pocket session download fixture\n";
+    const slowContents = contents.repeat(4096);
     const route = (tag = "session") => `/api/c/17/download?path=folder%2F${filename(tag)}`;
     const anchor = (href, label, download = true) =>
         `<p><a href="${href}" ${download ? 'download="not-a-local-path.txt"' : ""}>${label}</a></p>`;
@@ -32,11 +33,12 @@ export async function downloadFixture(id) {
         res
             .writeHead(200, { "Content-Type": type, "Cache-Control": "no-store", ...headers })
             .end(body);
-    const headers = (tag) => ({
+    const headers = (tag, body = contents) => ({
         "Content-Type": "application/octet-stream",
         "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
         "Content-Disposition": `attachment; filename="${filename(tag)}"`,
-        "Content-Length": Buffer.byteLength(contents),
+        "Content-Length": Buffer.byteLength(body),
     });
     const attachment = (res, tag) => res.writeHead(200, headers(tag)).end(contents);
 
@@ -83,11 +85,15 @@ export async function downloadFixture(id) {
                         }
                     });
                 } else if (tag === "reload") {
-                    // Select a destination before the same-server reload. Release the remaining bytes after it.
-                    res.writeHead(200, headers(tag)).write(contents.slice(0, 4));
+                    // Give the browser enough data to start streaming before the same-server reload.
+                    const first = 65536;
+
+                    res.writeHead(200, headers(tag, slowContents)).write(
+                        slowContents.slice(0, first),
+                    );
                     delayed.set(tag, () => {
                         if (!res.destroyed) {
-                            res.end(contents.slice(4));
+                            res.end(slowContents.slice(first));
                         }
                     });
                 } else {
@@ -197,6 +203,7 @@ export async function downloadFixture(id) {
         alternate,
         filename,
         contents,
+        slowContents,
         seen,
         currentPageLoads: () => currentPageLoads,
         release(tag) {
