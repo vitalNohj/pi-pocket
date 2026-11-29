@@ -276,6 +276,16 @@ async function modifiedSession(links) {
                         Number(event.height) > Number(zoomed.height),
                 ),
         );
+
+        if (!windows) {
+            // WebKit resizes before AppKit finishes switching Spaces. AppKit ignores
+            // an Exit Full Screen shortcut during that transition.
+            await windowsShown(1);
+            await front(second);
+            await delay(1200);
+        }
+
+        await shot("app-active-full-screen");
         const restoreAt = events.length;
 
         await gui("full-screen", appTitle);
@@ -358,7 +368,14 @@ try {
         await shot("routing-failure", title).catch(() => {});
     }
 
-    console.error("Fixture view events:", events.slice(-20));
+    const recent = events.slice(-20);
+
+    // The matrix can still be queued on another architecture while this job's artifact is ready.
+    await writeFile(
+        join(out, "routing-failure.txt"),
+        `${error.stack ?? error}\n${JSON.stringify(recent, null, 2)}\n`,
+    ).catch(() => {});
+    console.error("Fixture view events:", recent);
 
     throw error;
 } finally {

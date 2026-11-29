@@ -218,7 +218,7 @@ jobs:
               if: always()
               with:
                   name: windows-desktop-routing
-                  path: ${{ runner.temp }}/window-routing/*.png
+                  path: ${{ runner.temp }}/window-routing/
                   if-no-files-found: ignore
                   retention-days: 14
 
