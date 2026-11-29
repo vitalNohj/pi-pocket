@@ -381,16 +381,15 @@ test("log segments are trimmed on the computer and reads have the same bounds", 
 
 test("the server can close when a runner stops answering a background stop check", async (t) => {
     const id = await session();
+    const ready = `stop-check-ready-${id}`;
     const item = await app.background.start(id, {
-        command: "trap '' TERM; printf ready; sleep 30",
+        command: `trap '' TERM; : > ${ready}; sleep 30`,
         requestedBy: owner(app).id,
         notify: false,
     });
 
-    await until(
-        async () => (await app.background.output(id, item.id))?.text === "ready",
-        "task ready",
-    );
+    // The shell leaves this file only after it starts ignoring TERM. Log delivery is not part of this check.
+    await until(() => existsSync(join(there, ready)), "the task installed its TERM trap");
     const permission = app.runnerScope(id).id;
     const link = app.runners.link(computer);
     const taskSignal = link.taskSignal.bind(link);
