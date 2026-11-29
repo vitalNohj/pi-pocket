@@ -231,7 +231,14 @@ jobs:
 
             - name: Test link routing and window history in the installed app
               timeout-minutes: 6
+              env:
+                  PI_POCKET_TRACE_MAC_CLOSE: "1"
               run: |
+                  trace_close() {
+                      mkdir -p "$RUNNER_TEMP/window-routing"
+                      grep -F "[Mac Close] " "$LOG" | tee "$RUNNER_TEMP/window-routing/close-trace.txt" || true
+                  }
+                  trap trace_close EXIT
                   node test/desktop/window-routing.mjs "$BUNDLE/Contents/MacOS/Pi Pocket" \
                       "$RUNNER_TEMP/desktop-input" "$RUNNER_TEMP/window-routing"
 

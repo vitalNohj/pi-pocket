@@ -289,7 +289,12 @@ extension AppDelegate {
         if action == "app.quit" { NSApp.terminate(nil); return }
         if action == "settings.open" { openSettings((data as? [String: Any])?["section"] as? String); return }
         // Close the actual key window, not a responder left over from the full-screen Space.
-        if action == "window.close" { NSApp.keyWindow?.performClose(nil); return }
+        if action == "window.close" {
+            let target = NSApp.keyWindow
+            traceWindowClose("File > Close: performClose", target: target)
+            target?.performClose(nil)
+            return
+        }
         if action == "window.back" || action == "window.forward" { navigateHistory(forward: action == "window.forward"); return }
         var value: [String: Any] = ["id": action]
 

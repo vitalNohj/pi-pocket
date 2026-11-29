@@ -1,6 +1,25 @@
 import Cocoa
 import WebKit
 
+let windowCloseTraceEnabled = ProcessInfo.processInfo.environment["PI_POCKET_TRACE_MAC_CLOSE"] == "1"
+
+func isWindowCloseShortcut(_ event: NSEvent) -> Bool {
+    let modifiers = event.modifierFlags.intersection([.command, .shift, .control, .option, .function])
+    return event.type == .keyDown && modifiers == .command && event.charactersIgnoringModifiers?.lowercased() == "w"
+}
+
+func traceWindowClose(_ stage: String, target: NSWindow? = nil) {
+    guard windowCloseTraceEnabled else { return }
+    func describe(_ window: NSWindow?) -> String {
+        guard let window = window else { return "none" }
+        let mask = String(window.styleMask.rawValue, radix: 16)
+        return "number=\(window.windowNumber),styleMask=0x\(mask),visible=\(window.isVisible),sheet=\(window.attachedSheet != nil)"
+    }
+    let process = ProcessInfo.processInfo
+    let state = "key={\(describe(NSApp.keyWindow))} target={\(describe(target))} modal=\(NSApp.modalWindow != nil)"
+    log("[Mac Close] \(process.processIdentifier) \(process.systemUptime) \(stage) \(state)")
+}
+
 final class PocketNativeWindow: NSWindow {
     private var leftDown: NSEvent?
     private var fullScreenExitMonitor: Any?
@@ -12,16 +31,32 @@ final class PocketNativeWindow: NSWindow {
         if let monitor = fullScreenExitMonitor { NSEvent.removeMonitor(monitor) }
     }
 
+    private var canCloseFromShortcut: Bool {
+        styleMask.contains(.closable) && attachedSheet == nil && NSApp.modalWindow == nil
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard isWindowCloseShortcut(event) else { return super.performKeyEquivalent(with: event) }
+        // Close the native window even if AppKit does not route this key to File > Close.
+        if canCloseFromShortcut {
+            traceWindowClose("performKeyEquivalent: performClose", target: self)
+            performClose(nil)
+            return true
+        }
+        let handled = super.performKeyEquivalent(with: event)
+        traceWindowClose("performKeyEquivalent: not closable with shortcut, super=\(handled)", target: self)
+        return handled
+    }
+
     func watchCloseDuringFullScreenExit() {
         guard fullScreenExitMonitor == nil else { return }
-        // The window can be key before the Space transition finishes. AppKit can
-        // discard Cmd+W in that interval before it reaches the File menu.
+        // The Intel installer trace showed that AppKit can receive Cmd+W before the
+        // Space transition finishes without invoking any key equivalent.
         fullScreenExitMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            let modifiers = event.modifierFlags.intersection([.command, .shift, .control, .option, .function])
-            guard modifiers == .command, event.charactersIgnoringModifiers?.lowercased() == "w",
-                let self = self, self.isKeyWindow, event.window == nil || event.window === self,
-                self.styleMask.contains(.closable), self.attachedSheet == nil, NSApp.modalWindow == nil
+            guard isWindowCloseShortcut(event), let self = self, self.isKeyWindow,
+                event.window == nil || event.window === self, self.canCloseFromShortcut
             else { return event }
+            traceWindowClose("exit monitor: queued Close", target: self)
             self.closeAfterFullScreenExit = true
             return nil
         }
@@ -32,9 +67,11 @@ final class PocketNativeWindow: NSWindow {
         stopWatchingCloseDuringFullScreenExit()
         guard requested else { return }
         DispatchQueue.main.async { [weak self] in
-            guard let self = self, self.isVisible, self.styleMask.contains(.closable),
-                self.attachedSheet == nil, NSApp.modalWindow == nil
-            else { return }
+            guard let self = self, self.isVisible, self.canCloseFromShortcut else {
+                traceWindowClose("deferred Close: skipped", target: self)
+                return
+            }
+            traceWindowClose("deferred Close: performClose", target: self)
             self.performClose(nil)
         }
     }
@@ -46,6 +83,7 @@ final class PocketNativeWindow: NSWindow {
     }
 
     override func sendEvent(_ event: NSEvent) {
+        if windowCloseTraceEnabled && isWindowCloseShortcut(event) { traceWindowClose("window sendEvent", target: self) }
         if event.type == .leftMouseDown { leftDown = event }
         if event.type == .leftMouseUp { leftDown = nil }
         if event.type == .rightMouseDown, isKeyWindow, chrome?.overlay == false,

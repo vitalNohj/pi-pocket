@@ -164,15 +164,20 @@ extension AppDelegate {
     func windowDidEnterFullScreen(_ notification: Notification) { applyWindowOptions() }
 
     func windowWillExitFullScreen(_ notification: Notification) {
-        (notification.object as? PocketNativeWindow)?.watchCloseDuringFullScreenExit()
+        let window = notification.object as? PocketNativeWindow
+        traceWindowClose("windowWillExitFullScreen", target: window)
+        window?.watchCloseDuringFullScreenExit()
     }
 
     func windowDidExitFullScreen(_ notification: Notification) {
+        let window = notification.object as? PocketNativeWindow
+        traceWindowClose("windowDidExitFullScreen", target: window)
         applyWindowOptions()
-        (notification.object as? PocketNativeWindow)?.finishFullScreenExit()
+        window?.finishFullScreenExit()
     }
 
     func windowDidFailToExitFullScreen(_ window: NSWindow) {
+        traceWindowClose("windowDidFailToExitFullScreen", target: window)
         (window as? PocketNativeWindow)?.finishFullScreenExit()
     }
 }

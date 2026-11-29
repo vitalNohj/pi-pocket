@@ -191,7 +191,10 @@ extension AppDelegate: NSMenuDelegate, NSMenuItemValidation {
         case "home.local.restart": return page?.local == true && (activeHome["local"] as? [String: Any])?["verified"] as? Bool == true
         case "window.newSession": return page?.bridge == true
         case "window.newWindow", "window.reload", "window.zoomIn", "window.zoomOut", "window.actualSize": return page != nil
-        case "window.close": return NSApp.keyWindow?.styleMask.contains(.closable) == true
+        case "window.close":
+            let enabled = NSApp.keyWindow?.styleMask.contains(.closable) == true
+            traceWindowClose("validate Close enabled=\(enabled)")
+            return enabled
         case "window.back": return canNavigateHistory(forward: false)
         case "window.forward": return canNavigateHistory(forward: true)
         case "window.devTools": return devTools && frontView != nil
