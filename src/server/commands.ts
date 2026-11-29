@@ -434,6 +434,9 @@ function settle(
 /** What someone who sees a session but may not share it is told (`access.ts` `mayShare`). */
 const CANNOT_SHARE =
     "Only the person who started this session, whoever is in charge of its computer, or someone who shares what they were given there can share it.";
+/** What someone is told whose share to end is no longer theirs to end as it is saved (`access.ts` `mayUnshare`). */
+const CANNOT_UNSHARE =
+    "Only whoever shared this session with them, its starter, or whoever is in charge of its computer can take it back.";
 
 /**
  * One session `user` may share with one person, or take back from them, with how that person has it now (`Commands`
@@ -1414,7 +1417,12 @@ export class Commands {
      * Save whom session `root` is shared with: `next` gives the new list from the list as it is when this is saved, so a
      * change of one person and a change of another made at the same moment both count. Who is leaving its computer, or
      * may no longer use it, is not shared with anew. Whoever it takes off hands the tasks they set up on the session to
-     * who is in charge of its computer, in the same save. The checks of who may share, and with whom, are the caller's.
+     * who is in charge of its computer, in the same save.
+     *
+     * Whether the change is `user`'s to make is asked here again, as it is saved: someone it adds only while `user` may
+     * share the session (`access.ts` `mayShare`), and someone it takes off only while that share is `user`'s to end
+     * (`mayUnshare`). The caller asked before; this save may have waited behind another, and the right may be gone.
+     * Refused, nothing is saved.
      */
     async #saveShares(
         root: ConversationId,
@@ -1442,6 +1450,25 @@ export class Commands {
             // not shared with anew, and never someone who is leaving it.
             const now = [...(item.sharedWith ?? [])];
             const wanted = next(now);
+
+            if (
+                wanted.some((each) => !now.includes(each)) &&
+                !app.policy.mayShare(user, String(root))
+            ) {
+                throw new HttpError(403, CANNOT_SHARE);
+            }
+
+            // Whom `user` takes off: not who only leaves the list because they are leaving its computer.
+            if (
+                now.some(
+                    (each) =>
+                        !wanted.includes(each) &&
+                        !leaving().includes(each) &&
+                        !app.policy.mayUnshare(user, String(root), each),
+                )
+            ) {
+                throw new HttpError(403, CANNOT_UNSHARE);
+            }
 
             was = now.filter((each) => !leaving().includes(each));
 

@@ -340,6 +340,98 @@ test("two people shared with at the same moment both have the session", async ()
     assert.deepEqual(sharedWith(id), [ana.id, dee.id, eve.id].sort());
 });
 
+test("a share that waits behind another save is refused when its right is gone as it is saved", async () => {
+    const uma = await person("Late Uma", "guest");
+    const vic = await person("Late Vic", "guest");
+    const wes = await person("Late Wes", "guest");
+    const id = await session("late");
+
+    const reshares = (on: boolean) => {
+        app.config.setComputerRight(THIS_SERVER, uma.id, "reshares", on);
+        app.accessChanged();
+    };
+
+    /** Run `change` while another save is under way, and `meanwhile` before that save ends: `change` waits for it. */
+    const behind = async <T>(change: () => Promise<T>, meanwhile: () => void): Promise<T> => {
+        let release = (): void => {};
+
+        const held = app.harness.commit(async () => {
+            await new Promise<void>((resolve) => {
+                release = resolve;
+            });
+        }, context);
+
+        await new Promise((resolve) => setTimeout(resolve, 20));
+
+        const changing = change();
+
+        // Settled either way before it is awaited below: no rejection goes unhandled meanwhile.
+        changing.catch(() => {});
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        meanwhile();
+        release();
+        await held;
+
+        return changing;
+    };
+
+    // Uma has it from the owner, and shares what she was given here.
+    await app.commands.shareWith(owner(app), uma.id, { share: [Number(id)] });
+    reshares(true);
+
+    // Allowed: her share waits behind another save, nothing changes meanwhile, and it is saved.
+    await behind(
+        () => app.commands.shareSession(id, now(uma), [uma.id, vic.id]),
+        () => {},
+    );
+    assert.deepEqual(sharedWith(id), [uma.id, vic.id].sort());
+
+    // Refused: the right is turned off while her share of it with Wes waits. Both ways of sharing.
+    await assert.rejects(
+        behind(
+            () => app.commands.shareSession(id, now(uma), [uma.id, vic.id, wes.id]),
+            () => reshares(false),
+        ),
+        { status: 403, message: /can share it/ },
+    );
+    assert.deepEqual(sharedWith(id), [uma.id, vic.id].sort(), "Wes did not get it");
+    reshares(true);
+
+    const late = await behind(
+        () => app.commands.shareWith(now(uma), wes.id, { share: [Number(id)] }),
+        () => reshares(false),
+    );
+
+    assert.deepEqual(
+        late.refused.map((each) => each.id),
+        [Number(id)],
+    );
+    assert.match(late.refused[0]!.reason, /can share it/);
+    assert.deepEqual(sharedWith(id), [uma.id, vic.id].sort());
+
+    // Taking back: Vic's share is hers to end only while she steers the session. Made a viewer while her take-back
+    // waits, it is refused, and Vic keeps it. (`shareSession` leaves such a share in the list it saves by itself.)
+    reshares(true);
+
+    // The save is refused inside; the answer that follows reads her list of sessions, which a viewer has none of.
+    await assert.rejects(
+        behind(
+            () => app.commands.shareWith(now(uma), vic.id, { revoke: [Number(id)] }),
+            () => app.config.giveRole(uma.id, "viewer"),
+        ),
+        { status: 403, message: /Viewers cannot share sessions/ },
+    );
+    assert.deepEqual(sharedWith(id), [uma.id, vic.id].sort(), "Vic keeps it");
+
+    // A user again, the same take-back with nothing in between is saved.
+    app.config.giveRole(uma.id, "guest");
+    await behind(
+        () => app.commands.shareWith(now(uma), vic.id, { revoke: [Number(id)] }),
+        () => {},
+    );
+    assert.deepEqual(sharedWith(id), [uma.id]);
+});
+
 test("the sessions on a computer a person is in charge of are left out, and that computer is named", async () => {
     const boss = owner(app);
     const gina = await person("One Gina", "guest");
