@@ -89,6 +89,7 @@ async function testLocalServer({ gui, prefs, shot, stateFolder, data, relaunch }
             await gui("selectAll", settings);
             await gui("type", settings, value);
         }
+
         await gui("expect-field", settings, value);
     };
 
@@ -134,6 +135,7 @@ async function testLocalServer({ gui, prefs, shot, stateFolder, data, relaunch }
         } else {
             await gui("menu", pocket, "Pi Pocket", "Desktop Settings…");
         }
+
         await gui("find", settings);
     };
 
@@ -372,6 +374,7 @@ async function testLocalServer({ gui, prefs, shot, stateFolder, data, relaunch }
         if (!ended) {
             borrowed.kill();
             await borrowedExit;
+
             throw new Error("The borrowed launcher did not close on end of input.");
         }
     }
@@ -461,12 +464,14 @@ async function testExposure({
             await (access === "tailscale" ? openBorrowed : start)();
             await prefix(
                 access === "tailscale"
-                    ? "Tailscale is not connected."
-                    : "Cloudflare Tunnel needs cloudflared.",
+                    ? "Tailscale is not connected. Connect Tailscale, then start Pi Pocket again. The local launcher stopped unexpectedly"
+                    : "Cloudflare Tunnel needs cloudflared. Install it, then start Pi Pocket again. The local launcher stopped unexpectedly",
             );
             await writeFile(outcome, `${access}:failed`);
             await start();
-            await prefix("Pi Pocket did not get ready with these settings.");
+            await prefix(
+                "Pi Pocket did not get ready with these settings. The local launcher stopped unexpectedly (exit code 78).",
+            );
             assert.equal(
                 await answers(endpoint(port)),
                 false,
@@ -512,7 +517,7 @@ if (outcome === "missing") {
     console.error(mode === "tailscale" ? "  Tailscale is not connected on this machine. Connect it with: tailscale up" : "  cloudflared is not installed. Install it with: winget install --id Cloudflare.cloudflared");
     process.exit(1);
 }
-if (outcome !== "ready") { console.error("Injected launcher failure."); process.exit(1); }
+if (outcome !== "ready") { console.error("Injected launcher failure."); process.exit(78); }
 const record = join(${JSON.stringify(data)}, "launcher-running.json");
 const server = createServer((req, res) => {
     if (req.url === "/api/pocket/info") {
@@ -581,6 +586,7 @@ async function run() {
             timeout: 30_000,
             windowsHide: true,
         });
+
     const shot = async (title, name) => {
         const file = join(out, `${name}.png`);
 
@@ -597,6 +603,7 @@ async function run() {
             await once(app, "spawn");
             pid = app.pid;
         }
+
         assert(Number.isSafeInteger(pid) && pid > 0);
     }
 
@@ -627,7 +634,9 @@ async function run() {
                 shot(pocket, "local-server-page-check-failed").catch(() => {}),
             );
         }
+
         console.error(error.stderr?.trim() || error.message);
+
         throw error;
     } finally {
         if (pid && !exited(pid)) {
@@ -638,6 +647,7 @@ async function run() {
             });
             await until("the local test app stopped", () => exited(pid), 10_000);
         }
+
         await copyFile(join(stateFolder, "launcher.log"), join(out, "launcher.log")).catch(
             () => {},
         );

@@ -82,7 +82,15 @@ const pinFeed = (value) =>
 
 function validLocal(data) {
     return (
-        onlyKeys(data, ["status", "owned", "verified", "address", "message", "launch", "settings"]) &&
+        onlyKeys(data, [
+            "status",
+            "owned",
+            "verified",
+            "address",
+            "message",
+            "launch",
+            "settings",
+        ]) &&
         (data.launch === undefined || (data.owned && isId(data.launch))) &&
         localStates.includes(data.status) &&
         typeof data.owned === "boolean" &&
@@ -139,6 +147,7 @@ export class DesktopController {
     #localStopping = false;
     #localSelection = null;
     #localLaunch = 0;
+    #localLaunchSettings;
     #localExitId = 0;
     #localRecovery = null;
     #localReadyAt = null;
@@ -1006,7 +1015,7 @@ export class DesktopController {
         const recovery = (this.#localRecovery ??= {
             launch,
             attempts: 0,
-            settings: wasReady ? this.#state.home.local.settings : undefined,
+            settings: wasReady ? this.#localLaunchSettings : undefined,
         });
 
         clearTimeout(recovery.timer);
@@ -1079,7 +1088,7 @@ export class DesktopController {
         const previous = this.#state.home.local;
         // A crash retry keeps the settings of the launcher that stopped. A manual Start
         // uses the saved choices, so it can also start after a configuration error.
-        const settings = (retry && recovery.settings) || this.#state.preferences.server;
+        const settings = (retry ? recovery.settings : undefined) ?? this.#state.preferences.server;
 
         if (
             replace &&
@@ -1098,7 +1107,9 @@ export class DesktopController {
             this.#clearLocalRecovery();
             // Applying settings to a background server must not switch away from remote.
             this.#localSelection =
-                !replace || this.#state.home.active?.mode === "local" ? this.#switchAttempt() : null;
+                !replace || this.#state.home.active?.mode === "local"
+                    ? this.#switchAttempt()
+                    : null;
         }
 
         const selection = this.#localSelection;
@@ -1117,8 +1128,13 @@ export class DesktopController {
                     : before !== this.#localExitId);
 
             if (config?.status !== "running") {
-                await checkLocalFolders(settings);
-                await checkLocalPort(settings, replace ? previous.address : null);
+                // A manual start or replacement checks first. A crash retry lets the
+                // launcher check its own bind and report any configuration failure.
+                if (!retry) {
+                    await checkLocalFolders(settings);
+                    await checkLocalPort(settings, replace ? previous.address : null);
+                }
+
                 if (stale()) {
                     return;
                 }
@@ -1143,10 +1159,13 @@ export class DesktopController {
 
             if (!config.owned) {
                 this.#clearLocalRecovery();
+                this.#localLaunchSettings = undefined;
                 this.#localReadyAt = null;
             } else if (config.launch && config.launch !== this.#localLaunch) {
                 this.#localLaunch = config.launch;
+                this.#localLaunchSettings = config.settings;
                 this.#localReadyAt = performance.now();
+
                 if (recovery && config.settings) {
                     recovery.settings = config.settings;
                 }
@@ -1168,7 +1187,13 @@ export class DesktopController {
                         return this.#openConnection("local", config.address, localView);
                     }
 
-                    return await this.#activate(selection, "local", config.address, localView, stale);
+                    return await this.#activate(
+                        selection,
+                        "local",
+                        config.address,
+                        localView,
+                        stale,
+                    );
                 }
 
                 return;
@@ -1214,6 +1239,7 @@ export class DesktopController {
         this.#localStopping = true;
         this.#clearLocalRecovery();
         this.#localExitId = Math.max(this.#localExitId, this.#localLaunch);
+        this.#localLaunchSettings = undefined;
         this.#localReadyAt = null;
         this.#localSelection = null;
 

@@ -88,7 +88,7 @@ async function desktop(t, existingInstall = false, folder = undefined, localHost
                         command: "host.result",
                         value: { id: packet.id, ok: true, value },
                     });
-                const response = localHost?.(packet.action) ?? local;
+                const response = localHost?.(packet.action, packet.data) ?? local;
 
                 if (response instanceof Promise) {
                     void response.then(reply);
@@ -125,6 +125,14 @@ async function desktop(t, existingInstall = false, folder = undefined, localHost
     const action = (id, data) => call("action", { id, data });
 
     return { controller, folder, call, action, hosts, messages };
+}
+
+async function useLocalTestSettings({ call, folder }) {
+    const listener = await fixture();
+    const port = Number(new URL(listener.address).port);
+
+    await listener.close();
+    await call("patchPreferences", { server: { cwd: folder, data: folder, port } });
 }
 
 async function saveRemote(t, address, home) {
@@ -519,8 +527,10 @@ test("changing servers aborts an in-flight automatic retry", async (t) => {
         healthInterval: 1,
         probeTimeout: 30,
     });
-    const { controller, action } = await desktop(t, false, folder);
+    const app = await desktop(t, false, folder);
+    const { controller, action } = app;
 
+    await useLocalTestSettings(app);
     mode = "down";
     t.mock.timers.enable({ apis: ["setTimeout"] });
     await controller.begin();
@@ -697,9 +707,12 @@ test("the last valid palette is restored offline for the selected server only", 
 });
 
 test("the appearance cache is bounded and a stopped local server keeps its own theme", async (t) => {
-    const { action, call, controller, folder } = await desktop(t);
+    const app = await desktop(t);
+    const { action, call, controller, folder } = app;
     const origin = await themeServer(t);
     const report = (generation, palette) => reportTheme(call, generation, palette);
+
+    await useLocalTestSettings(app);
 
     for (let i = 0; i < 10; i++) {
         const { generation } = await action("home.connect", { address: `${origin}/${i}` });
@@ -726,7 +739,7 @@ test("the appearance cache is bounded and a stopped local server keeps its own t
 
 async function localDesktop(t, { owned = true } = {}) {
     let launch = 0;
-    const fixture = await desktop(t, false, undefined, (action) => {
+    const app = await desktop(t, false, undefined, (action, data) => {
         if (action === "local.open") {
             launch++;
 
@@ -734,19 +747,20 @@ async function localDesktop(t, { owned = true } = {}) {
                 status: "running",
                 owned,
                 verified: true,
-                address: "http://127.0.0.1:3469",
-                ...(owned ? { launch } : {}),
+                address: `http://127.0.0.1:${data.settings.port}`,
+                ...(owned ? { launch, settings: data.settings } : {}),
             };
         }
     });
-    const { call, action, controller } = fixture;
+    const { call, action, controller } = app;
 
+    await useLocalTestSettings(app);
     await call("patchPreferences", { home: { healthInterval: 0 } });
     await action("home.local.open");
     t.mock.timers.enable({ apis: ["setTimeout"] });
 
     return {
-        ...fixture,
+        ...app,
         launches: () => launch,
         state: () => controller.snapshot(),
         exit: (id = launch, status = 1) =>
@@ -814,27 +828,56 @@ test("owned recovery in the background leaves the remote page and runner unchang
     await action("home.local.stop");
     assert.equal(await exit(), false, "a late exit report after Stop is no longer current");
     t.mock.timers.tick(120_000);
-    assert.deepEqual(hosts, ["local.open", "local.open", "local.stop"]);
+    assert.deepEqual(hosts, [
+        "local.inspect",
+        "local.open",
+        "local.inspect",
+        "local.open",
+        "local.stop",
+    ]);
     assert.deepEqual(state().home.active, home.active);
     assert.deepEqual(state().runner, runner);
 });
 
+test("recovery keeps the applied access mode until a confirmed restart", async (t) => {
+    const { action, call, exit, launches, state } = await localDesktop(t);
+    const applied = state().home.local.settings;
+
+    await call("patchPreferences", { server: { access: "lan" } });
+    assert.equal(await exit(), true);
+    t.mock.timers.tick(2000);
+    await until(() => launches() === 2 && state().home.active?.mode === "local");
+    assert.deepEqual(state().home.local.settings, applied);
+    await action("home.local.apply");
+    assert.deepEqual(state().home.local.settings, { ...applied, access: "lan" });
+    assert.equal(await exit(2), false, "ignore an exit report for the replaced launcher");
+    assert.equal(state().home.active?.mode, "local");
+});
+
 test("an owned launcher exit during startup records diagnostics before the stale open result", async (t) => {
     const host = Promise.withResolvers();
-    const { action, call, controller, folder } = await desktop(t, false, undefined, (command) =>
+    const app = await desktop(t, false, undefined, (command) =>
         command === "local.open" ? host.promise : undefined,
     );
+    const { action, call, controller, folder, hosts } = app;
+
+    await useLocalTestSettings(app);
     const opening = action("home.local.open");
     const exit = {
         event: "local.launcherExit",
-        data: { launch: 1, status: 78, signal: false },
+        data: { launch: 1, status: 1, signal: false, problem: "tailscale-disconnected" },
     };
 
+    await until(() => hosts.includes("local.open"));
     assert.equal(controller.snapshot().home.local.status, "starting");
     assert.equal(await call("host.report", exit), true);
     host.resolve({ status: "error", owned: false, verified: false, message: "Late open result" });
     await opening;
-    assert.match(controller.snapshot().home.local.message, /stopped unexpectedly \(exit code 78\)/);
+    const message = controller.snapshot().home.local.message;
+
+    assert.match(message, /^Tailscale is not connected\./);
+    assert.match(message, /stopped unexpectedly \(exit code 1\)/);
+    assert.match(message, /Fix the startup problem/);
     assert.equal(await call("host.report", exit), false);
     await controller.close();
 
@@ -866,5 +909,5 @@ test("configuration failure, Quit and borrowed launchers do not start a retry", 
     assert.equal(borrowed.state().home.local.owned, false);
     await assert.rejects(borrowed.action("home.local.stop"), { code: "unavailable" });
     t.mock.timers.tick(120_000);
-    assert.deepEqual(borrowed.hosts, ["local.open"]);
+    assert.deepEqual(borrowed.hosts, ["local.inspect", "local.open"]);
 });
