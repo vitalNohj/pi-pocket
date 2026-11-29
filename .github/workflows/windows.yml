@@ -710,18 +710,23 @@ jobs:
               run: |
                   $data = Join-Path $env:USERPROFILE .pi-pocket
                   $base = 'http://127.0.0.1:8787'
+                  # Model an existing native install. A fresh install opens Home instead of starting the server.
+                  Set-Content (Join-Path $env:APP 'desktop-upgrade.txt') 'Previous desktop install.'
                   $desktop = Start-Process "$env:APP\Pi Pocket.exe" -PassThru
-                  # The ready file precedes the asynchronous launch of the Edge app window.
-                  $edge = $null
-                  for ($i = 0; $i -lt 180 -and !$edge; $i++) {
+                  $log = Join-Path $env:APP 'launcher.log'
+                  $expected = "The WebView2 window's /api/me answered 200."
+                  $ready = $false
+                  for ($i = 0; $i -lt 180 -and !$ready; $i++) {
                       if ($desktop.HasExited) { throw 'Desktop exited before readiness' }
                       Start-Sleep -Seconds 1
-                      $edge = Get-CimInstance Win32_Process -Filter "Name = 'msedge.exe'" | Where-Object {
-                          $_.CommandLine -like '*--app=*' -and $_.CommandLine -like '*Pi Pocket\Edge profile*'
-                      } | Select-Object -First 1
+                      $ready = (Test-Path $log) -and (Select-String -Path $log -SimpleMatch $expected -Quiet)
                   }
+                  if (!$ready) { throw 'The native WebView2 window did not sign in' }
                   $running = Get-Content -Raw "$data\launcher-running.json" | ConvertFrom-Json
-                  if (!$edge -or !$running.desktop -or $running.url -ne $base) { throw 'Desktop is not ready' }
+                  $view = Get-CimInstance Win32_Process -Filter "Name = 'msedgewebview2.exe'" | Where-Object {
+                      $_.CommandLine -like "*$env:APP\WebView2 profile*"
+                  } | Select-Object -First 1
+                  if (!$view -or !$running.desktop -or $running.url -ne $base) { throw 'Desktop is not ready' }
                   try { $token = (Get-Content -Raw "$data\config.json" | ConvertFrom-Json).ownerToken } catch { throw 'Unreadable owner config' }
                   $headers = @{ Authorization = "Bearer $token"; 'X-Pocket' = '1' }
                   function Api($path, $body, $timeout = 30) {
