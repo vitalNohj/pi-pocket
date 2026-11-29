@@ -125,10 +125,10 @@ async function verifyDownloads(exe, input, out, panelDriver) {
         return completed;
     }
 
-    async function dialog(label, tag) {
+    async function dialog(label, tag, start = () => press(label)) {
         const before = windows ? null : (await panel("window-ids")).stdout.trim();
 
-        await press(label);
+        await start();
 
         if (windows) {
             await gui("find", "Save As");
@@ -141,7 +141,7 @@ async function verifyDownloads(exe, input, out, panelDriver) {
             );
         }
 
-        if (tag === "ordinary" || tag === "preview" || tag === "signed-out") {
+        if (["ordinary", "preview", "signed-out", "stale"].includes(tag)) {
             await capture(`d4-${tag}-dialog`);
         }
 
@@ -275,7 +275,16 @@ async function verifyDownloads(exe, input, out, panelDriver) {
         await until("start the old server's delayed request", () => fixture.seen.has("stale"));
         await connect(fixture.preview, true);
         await gui("expect-text", page, "Download fixture preview");
-        fixture.release("stale");
+
+        if (windows) {
+            fixture.release("stale");
+        } else {
+            // WebKit presents the old request in a detached Save panel. Close it before starting the next one.
+            await dialog("the file from the old connection", "stale", () =>
+                fixture.release("stale"),
+            );
+        }
+
         await dialog("Session file preview", "preview");
         assert(fixture.seen.has("preview"));
         assert(
@@ -291,7 +300,10 @@ async function verifyDownloads(exe, input, out, panelDriver) {
                 "The old page did not save after a server switch. The system Open picker uploaded the selected file's bytes.",
                 ...(windows
                     ? []
-                    : ["An authorized macOS download finished after an ordinary reload."]),
+                    : [
+                          "An authorized macOS download finished after an ordinary reload.",
+                          "A delayed response from the replaced server opened its own Save panel on macOS.",
+                      ]),
             ].join("\n") + "\n",
         );
     } catch (error) {
