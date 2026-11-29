@@ -23,6 +23,7 @@ let browser: Chromium;
 let base: string;
 let id: ConversationId;
 let opening: Promise<void> | undefined;
+let confirming: Promise<void> | undefined;
 
 before(async () => {
     if (executable === undefined) {
@@ -46,6 +47,10 @@ before(async () => {
     server = createServer(async (request, response) => {
         if (/^\/api\/(events|poll)\?/.test(request.url ?? "")) {
             await opening;
+        }
+
+        if (request.url === "/api/me") {
+            await confirming;
         }
 
         await handler(request, response);
@@ -294,7 +299,28 @@ test("reload takes the place last scrolled to, not the last exit place", real, a
         await scroll(page, 7);
 
         await withoutServerView(async () => {
-            await page.reload();
+            const { promise, resolve } = Promise.withResolvers<void>();
+
+            confirming = promise;
+
+            try {
+                await page.reload();
+                await ready(page, false);
+                await expectPlace(page, 7);
+            } finally {
+                confirming = undefined;
+                resolve();
+            }
+
+            // The authenticated layout adds reply actions and the composer. Where the reader is must not move.
+            await until(
+                () =>
+                    inPage<boolean>(
+                        page,
+                        `return JSON.stringify((await import('/store.js')).store.state.me != null)`,
+                    ),
+                "the account to be confirmed",
+            );
             await ready(page, false);
             await expectPlace(page, 7);
         });

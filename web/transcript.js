@@ -3794,6 +3794,9 @@ export function Transcript() {
     const jumping = useRef(false);
     /** Distance from the bottom to restore after rows are added above, so the reader stays in place. */
     const keep = useRef(store.state.transcriptPlace?.keep ?? null);
+    const checkingAccount = store.state.me === undefined;
+    // A checked device copy can show before reply actions and the composer change the layout at sign-in.
+    const earlyPlace = useRef(null);
     /** A programmatic restore is not a scroll by the reader, even when the browser sends an event for it. */
     const restoredTop = useRef(null);
     const counted = useRef(0);
@@ -3844,6 +3847,10 @@ export function Transcript() {
             return false;
         }
 
+        if (checkingAccount) {
+            earlyPlace.current = keep.current;
+        }
+
         element.scrollTop = element.scrollHeight - keep.current;
         restoredTop.current = element.scrollTop;
         keep.current = null;
@@ -3861,6 +3868,7 @@ export function Transcript() {
         if (
             !element?.clientHeight ||
             keep.current !== null ||
+            earlyPlace.current !== null ||
             !pageVisible() ||
             store.state.conversationId !== view.conversation?.id
         ) {
@@ -4104,6 +4112,11 @@ export function Transcript() {
             return;
         }
 
+        if (!checkingAccount && earlyPlace.current !== null) {
+            keep.current = earlyPlace.current;
+            earlyPlace.current = null;
+        }
+
         const grew = rows.length > counted.current;
         const newest = rows.at(-1);
 
@@ -4153,7 +4166,7 @@ export function Transcript() {
         } else if (grew && stick.current && rows.length - start > 2 * TRANSCRIPT_ROWS) {
             store.set({ transcriptFrom: rows[rows.length - TRANSCRIPT_ROWS].id });
         }
-    }, [view, history, start, held, skip]);
+    }, [view, history, start, held, skip, checkingAccount]);
 
     /**
      * The catch-up's rows are drawn and the scroller is where it goes (above): what the reader looked at moves no more
@@ -4426,9 +4439,14 @@ export function Transcript() {
             jumping.current = true;
             stick.current = false;
             keep.current = null;
+            earlyPlace.current = null;
         };
 
-        const back = () => (jumping.current = false);
+        const back = () => {
+            jumping.current = false;
+            earlyPlace.current = null;
+        };
+
         const takes = ["wheel", "touchstart", "pointerdown", "keydown"];
 
         document.addEventListener("pocket:reveal", away);
@@ -4532,6 +4550,7 @@ export function Transcript() {
         if (
             !element?.clientHeight ||
             keep.current !== null ||
+            earlyPlace.current !== null ||
             element.scrollTop === restoredTop.current ||
             !pageVisible()
         ) {
@@ -4780,6 +4799,7 @@ export function Transcript() {
                     stick.current = true;
                     jumping.current = false;
                     keep.current = null;
+                    earlyPlace.current = null;
                     restoredTop.current = null;
                     toBottom(scroller.current);
                     place(scroller.current, "bottom");

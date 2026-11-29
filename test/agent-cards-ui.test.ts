@@ -320,6 +320,10 @@ test("on a phone nothing scrolls sideways, and each control is a thumb's size", 
         small: string[];
         over: string[];
     }>(`
+        // A translated bounding box during the transcript's entrance animation has subpixel rounding.
+        await Promise.allSettled(document.querySelector('[data-part="transcript"]').getAnimations()
+            .map((animation) => animation.finished));
+
         const screen = document.documentElement.clientWidth;
         const small = [];
         const over = [];
