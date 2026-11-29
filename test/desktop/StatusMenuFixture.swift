@@ -1,17 +1,21 @@
+import ApplicationServices
 import Cocoa
 
 // Compiled only into the macOS smoke installer. Test input and output stay in the
-// disposable state directory, and only the loopback fixture can enable menu actions.
+// disposable state directory. Only the loopback and offline dictation fixtures enable these commands.
 @MainActor
 final class StatusMenuFixture: NSObject {
     private enum Action: String {
-        case firstPin, secondPin, newSession, settings
+        case firstPin, secondPin, newSession, settings, dictate, cancelDictation, copyDictation
 
         var id: String {
             switch self {
             case .firstPin, .secondPin: return "window.pinned"
             case .newSession: return "window.newSession"
             case .settings: return "settings.open"
+            case .dictate: return "dictation.toggle"
+            case .cancelDictation: return "dictation.anywhere.cancel"
+            case .copyDictation: return "dictation.copyLast"
             }
         }
     }
@@ -39,8 +43,11 @@ final class StatusMenuFixture: NSObject {
 
     @objc private func poll(_ timer: Timer) {
         guard let app = app, !app.quitting else { timer.invalidate(); return }
-        guard let page = app.page, !page.local, page.address.scheme == "http", page.address.host == "127.0.0.1",
-            page.address.path == "/pocket", let item = app.statusItem, item.menu != nil, let button = item.button else { return }
+        let offlineDictation = app.page == nil &&
+            ProcessInfo.processInfo.environment["PI_POCKET_DICTATION_ANYWHERE_PCM"]?.hasPrefix("/") == true
+        let loopback = app.page.map { !$0.local && $0.address.scheme == "http" &&
+            $0.address.host == "127.0.0.1" && $0.address.path == "/pocket" } ?? false
+        guard offlineDictation || loopback, let item = app.statusItem, item.menu != nil, let button = item.button else { return }
 
         // Build real NSMenuItems with the status menu builder, without touching a live menu.
         let menu = NSMenu()
@@ -52,6 +59,12 @@ final class StatusMenuFixture: NSObject {
             "tray": describe(menu),
             "dock": app.applicationDockMenu(NSApp).map(describe) ?? [],
         ]
+        if offlineDictation {
+            let dictation = app.snapshot["dictation"] as? [String: Any]
+            model["permissions"] = dictation?["permissions"]
+            model["microphoneOn"] = app.dictation.recordingAnywhere
+            model["pastePermission"] = AXIsProcessTrusted()
+        }
         if let screen = NSScreen.screens.first, let window = button.window {
             let bounds = window.convertToScreen(button.convert(button.bounds, to: nil))
             model["anchor"] = ["x": Double(bounds.midX), "y": Double(screen.frame.maxY - bounds.midY)]
@@ -61,8 +74,22 @@ final class StatusMenuFixture: NSObject {
         }
 
         guard let value = try? String(contentsOf: request, encoding: .utf8),
-            (try? FileManager.default.removeItem(at: request)) != nil, let action = Action(rawValue: value),
-            let (owner, index) = find(action, in: menu) else { return }
+            (try? FileManager.default.removeItem(at: request)) != nil else { return }
+        let editorCommand = "activate-editor:"
+        if offlineDictation && value.hasPrefix(editorCommand) {
+            let pid = Int32(value.dropFirst(editorCommand.count))
+            if NSApp.isActive, let pid = pid, let target = NSRunningApplication(processIdentifier: pid),
+                target.executableURL?.lastPathComponent == "desktop-input" {
+                if #available(macOS 14.0, *) {
+                    NSApp.yieldActivation(to: target)
+                    _ = target.activate()
+                } else {
+                    _ = target.activate(options: [.activateIgnoringOtherApps])
+                }
+            }
+            return
+        }
+        guard let action = Action(rawValue: value), let (owner, index) = find(action, in: menu) else { return }
         owner.performActionForItem(at: index)
     }
 
@@ -85,6 +112,7 @@ final class StatusMenuFixture: NSObject {
             case .secondPin where data?["id"] as? String == "17": return (menu, index)
             case .newSession: return (menu, index)
             case .settings where data == nil: return (menu, index)
+            case .dictate, .cancelDictation, .copyDictation: return (menu, index)
             default: continue
             }
         }

@@ -1509,9 +1509,13 @@
                 : "";
 
             current.textContent = `Dictation key: ${label}`;
+            const scope = state.preferences.dictation.anywhere
+                ? "In Pi Pocket and other apps."
+                : "In Pi Pocket only.";
+
             prompt.textContent = recording
                 ? `Press a key or combination, then release it. Esc cancels.${conflict}`
-                : "In Pi Pocket only. Use a modifier, a function key, or a letter, number or Space with a modifier. System shortcuts cannot be used.";
+                : `${scope} Use a modifier, a function key, or a letter, number or Space with a modifier. System shortcuts cannot be used.`;
             learn.textContent = recording ? "Cancel learning" : "Learn key…";
             learn.disabled = reset.disabled = none.disabled = saving;
             mode.value = keyMode;
@@ -1649,6 +1653,7 @@
 
     function dictation() {
         const unavailable = state.dictation.status !== "available";
+        const mac = state.platform === "macos";
         const keys = dictationKeys();
         const models = element("div");
         const selected = element("p", "", { className: "muted" });
@@ -1664,6 +1669,29 @@
             placeholder: "Names or terms, one per line",
         });
 
+        const permission = element("p", "", { className: "muted", role: "status" });
+        const ask = action("Ask again", () => run("dictation.anywhere.ask"));
+        const system = action("Open System Settings", () =>
+            run("dictation.anywhere.systemSettings"),
+        );
+        const anywhereOptions = element("div");
+        const permissionActions = element("div", "", { className: "actions" });
+
+        permissionActions.append(...(mac ? [ask, system] : [system]));
+        anywhereOptions.append(
+            permission,
+            selectField("Words go", "dictation", "destination", [
+                ["paste", "Paste at cursor"],
+                ["copy", "Copy only"],
+            ]),
+            checkbox("Play start and stop tones", "dictation", "sound"),
+            permissionActions,
+            element(
+                "p",
+                "Dictation works offline in other apps. If the original text field is not safe to use, Pi Pocket can copy the words. If you copy something else during dictation, use Copy Last Dictation in the tray or π menu.",
+                { className: "hint" },
+            ),
+        );
         words.onchange = () => patch("dictation", "words", words.value);
         let modelKey;
 
@@ -1686,6 +1714,20 @@
                         ? "Dictation is in progress…"
                         : "";
             cancel.hidden = task?.kind !== "download";
+            anywhereOptions.hidden = !state.preferences.dictation.anywhere;
+            const access = speech.permissions;
+
+            permission.textContent =
+                access?.microphone === "blocked"
+                    ? "Microphone access is off. Allow Pi Pocket to use the microphone in System Settings."
+                    : access?.key === "permission"
+                      ? "Allow Accessibility and Input Monitoring for the global key. Until then, use Dictate and Cancel Dictation from the π menu. Without Accessibility, Pi Pocket can only copy the words."
+                      : access?.key === "unavailable"
+                        ? "The global key is not available. Use Dictate from the tray or π menu."
+                        : access?.microphone === "prompt"
+                          ? "macOS may ask for microphone access when you first start dictation."
+                          : "Use the dictation key or choose Dictate from the tray or π menu.";
+            ask.hidden = access?.key !== "permission";
             const next = JSON.stringify([speech.models, speech.selected, speech.busy]);
 
             if (next === modelKey) {
@@ -1744,6 +1786,8 @@
                     "p",
                     "Speech is recognized on this device. Enable Offline dictation in Pi Pocket’s Extensions menu and focus an editable composer. Dictation changes the draft; it never sends it.",
                 ),
+                checkbox("Enable Dictate anywhere", "dictation", "anywhere", unavailable),
+                anywhereOptions,
                 ...keys.controls,
                 checkbox("Show words as you speak", "dictation", "live", unavailable),
                 field("Custom words (Parakeet models)", words),

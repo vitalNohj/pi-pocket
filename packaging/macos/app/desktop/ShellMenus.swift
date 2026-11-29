@@ -86,7 +86,13 @@ extension AppDelegate: NSMenuDelegate, NSMenuItemValidation {
 
     func setBadge(_ count: Int) {
         NSApp.dockTile.badgeLabel = count > 0 ? String(count) : nil
-        let label = count > 0 ? "Pi Pocket (\(count) need you)" : "Pi Pocket"
+        refreshDictationStatusItem()
+    }
+
+    func refreshDictationStatusItem() {
+        let count = Int(NSApp.dockTile.badgeLabel ?? "") ?? 0
+        let base = dictation.recordingAnywhere ? "Pi Pocket (Microphone on)" : "Pi Pocket"
+        let label = count > 0 ? "\(base) (\(count) need you)" : base
         statusItem?.button?.toolTip = label
         statusItem?.button?.setAccessibilityLabel(label)
         applyStatusTheme()
@@ -96,6 +102,15 @@ extension AppDelegate: NSMenuDelegate, NSMenuItemValidation {
         guard let button = statusItem?.button else { return }
         let count = Int(NSApp.dockTile.badgeLabel ?? "") ?? 0
         let suffix = count > 99 ? "99+" : count > 0 ? String(count) : ""
+        if dictation.recordingAnywhere {
+            button.image = nil
+            button.imagePosition = .noImage
+            let title = suffix.isEmpty ? "π" : "π \(suffix)"
+            button.attributedTitle = NSAttributedString(string: title, attributes: [.foregroundColor: NSColor.systemRed])
+            return
+        }
+        // Clear the recording tint before applying the normal theme or system style.
+        button.attributedTitle = NSAttributedString(string: "")
         guard !NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast,
             let palette = savedWindowPalette, let ink = palette.markInk
         else {

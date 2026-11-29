@@ -11,6 +11,11 @@ final class DictationHost {
     private var consent: Set<String> = []
     private weak var lastView: WKWebView?
     private var indicator: NSTextField?
+    private lazy var anywhere = DictationAnywhere(owner)
+    private var pendingKey: (target: Target, id: String, op: String, until: TimeInterval)?
+
+    var recordingAnywhere: Bool { anywhere.recording }
+    private var anywhereEnabled: Bool { (owner.prefs["dictation"] as? [String: Any])?["anywhere"] as? Bool == true }
 
     private final class Target {
         weak var view: WKWebView?
@@ -44,13 +49,15 @@ final class DictationHost {
 
     func installKeys() {
         key = DictationKey(
-            target: { [weak self] in
-                guard let target = self?.foreground(), let view = target.view else { return nil }
-                return (view, target.scope)
-            },
+            target: { [weak self] in self?.keyTarget() },
             prefs: { [weak self] in self?.owner.prefs["dictation"] as? [String: Any] ?? [:] },
-            send: { [weak self] view, op in
-                guard let self = self, let target = self.targets[ObjectIdentifier(view)] else { return }
+            send: { [weak self] route, scope, op in
+                guard let self = self else { return }
+                if route === self.anywhere || (self.anywhere.active && op != "fixture-menu") {
+                    self.anywhere.key(op == "escape" || op == "interrupt" ? "cancel" : op)
+                    return
+                }
+                guard let view = route as? WKWebView, let target = self.targets[ObjectIdentifier(view)], target.scope == scope else { return }
                 if op == "fixture-menu", self.fixture(view) != nil {
                     // Open the real menu without relying on the runner’s menu-bar item positions.
                     // End tracking after the screenshot so the runner's distributed Quit notification can arrive.
@@ -61,7 +68,7 @@ final class DictationHost {
                         RunLoop.main.add(dismiss, forMode: .default)
                         item.button?.performClick(nil)
                     }
-                } else { self.lastView = view; self.send(target, op) }
+                } else { self.lastView = view; self.sendKey(target, op) }
             }
         )
         resign = NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification, object: nil, queue: .main) { [weak self] note in
@@ -71,8 +78,23 @@ final class DictationHost {
         }
     }
 
+    func applyPreferences() {
+        anywhere.apply(anywhereEnabled) { [weak self] in
+            guard let self = self, let key = self.key else { return }
+            self.anywhere.permissions(globalMonitor: key.setGlobal(self.anywhere.enabledForKeys))
+        }
+    }
+
+    private func keyTarget() -> (AnyObject, String)? {
+        if let target = foreground(), let view = target.view { return (view, target.scope) }
+        return anywhereEnabled ? (anywhere, "") : nil
+    }
+
+    func cancelAnywhere() { anywhere.cancel() }
+
     func close() {
         key = nil
+        anywhere.close()
         if let resign = resign { NotificationCenter.default.removeObserver(resign) }
         resign = nil
         cancel()
@@ -127,7 +149,15 @@ final class DictationHost {
         guard let target = targets[identity], target.scope == scope, target.generation == generation else { return }
         if op == "detach" { detach(view); return }
         guard let id = body["id"] as? String, opaque(id) else { return }
-        if op == "start" {
+        if op == "key-unhandled" {
+            if let pending = pendingKey, pending.target === target, pending.id == id {
+                pendingKey = nil
+                if anywhereEnabled, session == nil, focused(view), ProcessInfo.processInfo.systemUptime <= pending.until {
+                    anywhere.key(pending.op)
+                }
+            }
+        } else if op == "start" {
+            pendingKey = nil
             if session != nil { send(target, "error", id: id, fields: ["message": "Finish the current recording first."]); return }
             if !focused(view) { send(target, "error", id: id, fields: ["message": "Focus an editable Pi Pocket composer first."]); return }
             start(Session(target, id), view)
@@ -140,6 +170,7 @@ final class DictationHost {
     func detach(_ view: WKWebView?) {
         guard let view = view, let target = targets.removeValue(forKey: ObjectIdentifier(view)) else { return }
         if session?.target === target { cancel() }
+        if pendingKey?.target === target { pendingKey = nil }
         owner.report("dictation.detach", target.data)
         if lastView === view { lastView = nil }
     }
@@ -154,6 +185,11 @@ final class DictationHost {
             return
         }
         if action == "toggle" {
+            if anywhereEnabled {
+                if !anywhere.active, let target = foreground() { sendKey(target, "toggle") }
+                else { anywhere.key("toggle") }
+                return
+            }
             guard let target = foreground() ?? lastView.flatMap({ targets[ObjectIdentifier($0)] }),
                 let view = target.view, let window = view.window, window.isVisible, !window.isMiniaturized, eligible(view) else {
                 throw shellError("Focus an editable Pi Pocket composer first.")
@@ -161,6 +197,14 @@ final class DictationHost {
             NSApp.activate(ignoringOtherApps: true)
             window.makeKeyAndOrderFront(nil)
             send(target, "toggle")
+        } else if action == "anywhere.event" { anywhere.event(data) }
+        else if action == "anywhere.cancel" { anywhere.cancel() }
+        else if action == "anywhere.ask" { anywhere.ask() }
+        else if action == "anywhere.systemSettings" { anywhere.openSettings() }
+        else if action == "anywhere.copy" {
+            guard let text = data["text"] as? String, DictationTarget.copy(text) else {
+                throw shellError("Could not copy the dictation. Try again.")
+            }
         } else if action == "copy" {
             guard targets.values.contains(where: { $0.scope == data["scope"] as? String && $0.generation == data["generation"] as? Int && $0.view.map(eligible) == true }),
                 let text = data["text"] as? String, !text.isEmpty, text.utf16.count <= 6000 else {
@@ -276,6 +320,7 @@ final class DictationHost {
     }
 
     func cancel(notify: Bool = true) {
+        pendingKey = nil
         guard let current = session else { return }
         session = nil
         current.capture?.stop(flush: false)
@@ -283,6 +328,15 @@ final class DictationHost {
         indicator = nil
         owner.report("dictation.cancel", current.data)
         if notify { send(current.target, "cancel", id: current.id) }
+    }
+
+    private func sendKey(_ target: Target, _ op: String) {
+        pendingKey = nil
+        if anywhereEnabled, session == nil, op == "toggle" || op == "hold" {
+            let id = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+            pendingKey = (target, id, op, ProcessInfo.processInfo.systemUptime + 1)
+        }
+        send(target, op, id: pendingKey?.id)
     }
 
     private func send(_ target: Target, _ op: String, id: String? = nil, fields: [String: Any] = [:]) {

@@ -6,6 +6,7 @@ using System.Drawing;
 using System.Drawing.Imaging;
 using System.Globalization;
 using System.Runtime.InteropServices;
+using System.Security.Principal;
 using System.Text;
 using System.Threading;
 using System.Windows.Automation;
@@ -71,9 +72,38 @@ static class WindowInput
                 mouse_event(4, 0, 0, 0, UIntPtr.Zero);
                 return 0;
             }
-            if (args[0] == "escape")
+            if (args[0] == "escape" || args[0] == "dictation-tap")
             {
-                SendKeys.SendWait("{ESC}");
+                SendKeys.SendWait(args[0] == "escape" ? "{ESC}" : "{F9}");
+                return 0;
+            }
+            if (args[0] == "standard-user")
+            {
+                using (var identity = WindowsIdentity.GetCurrent())
+                {
+                    Console.Write(!new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator) ? "yes" : "no");
+                }
+                return 0;
+            }
+            if (args[0] == "dictation-editor")
+            {
+                var form = new Form { Text = "Offline dictation test editor", Width = 480, Height = 240, StartPosition = FormStartPosition.CenterScreen };
+                var first = new TextBox { AccessibleName = "Original field", Top = 24, Left = 24, Width = 400, Text = "Original: " };
+                var second = new TextBox { AccessibleName = "Other field", Top = 64, Left = 24, Width = 400, Text = "Unchanged" };
+                var secret = new TextBox { AccessibleName = "Password field", Top = 104, Left = 24, Width = 400, UseSystemPasswordChar = true };
+                form.Controls.AddRange(new Control[] { first, second, secret });
+                form.Shown += delegate { first.Focus(); first.SelectionStart = first.TextLength; form.Activate(); };
+                Application.Run(form);
+                return 0;
+            }
+            if (args[0] == "clipboard-get")
+            {
+                Console.Write(Clipboard.GetText());
+                return 0;
+            }
+            if (args[0] == "clipboard-set")
+            {
+                Clipboard.SetText(args[1]);
                 return 0;
             }
 
@@ -84,9 +114,9 @@ static class WindowInput
                 RunnerTray(pid, args[2], args[3]);
                 return 0;
             }
-            if (operation == "tray")
+            if (operation == "tray" || operation == "dictation-tray")
             {
-                Tray(pid, args[2], args[3], args[4], args[5], args[6]);
+                Tray(pid, args[2], args[3], args[4], args[5], args[6], operation == "dictation-tray");
                 return 0;
             }
             if (operation == "wait-closed")
@@ -96,6 +126,17 @@ static class WindowInput
             }
             IntPtr window = WaitForWindow(pid, args[2]);
             if (operation == "find") { return 0; }
+            if (operation == "peek-text" || operation == "peek-words")
+            {
+                WaitForNamed(() => MatchingText(AutomationElement.FromHandle(window), args[3], operation == "peek-words"), args[3]);
+                return 0;
+            }
+            if (operation == "foreground")
+            {
+                if (GetForegroundWindow() != window) { throw new InvalidOperationException("The dictation pill took focus from the test editor."); }
+                return 0;
+            }
+            if (operation == "shot-without-focus") { Screenshot(window, args[3]); return 0; }
             if (operation == "close" || operation == "close-to-tray")
             {
                 if (!PostMessage(window, 0x0112, new IntPtr(0xF060), IntPtr.Zero))
@@ -118,10 +159,12 @@ static class WindowInput
             {
                 case "expect-field": WaitForField(window, args[3], args.Length > 4 ? args[4] : null); break;
                 case "expect-text": WaitForNamed(() => Named(AutomationElement.FromHandle(window), args[3]), args[3]); break;
-                case "expect-prefix": WaitForNamed(() => WithPrefix(AutomationElement.FromHandle(window), args[3]), args[3]); break;
+                case "expect-prefix": WaitForNamed(() => MatchingText(AutomationElement.FromHandle(window), args[3]), args[3]); break;
                 case "focus-field": FocusField(window, args[3]); break;
+                case "read-field": Console.Write(FieldValue(WaitForNamed(() => NamedEdit(window, args[3]), args[3]))); break;
                 case "press": ClickElement(WaitForNamed(() => Named(AutomationElement.FromHandle(window), args[3]), args[3])); break;
                 case "press-local": PressNamed(window, args[3]); break;
+                case "toggle-check": ClickElement(WaitForNamed(() => Named(AutomationElement.FromHandle(window), args[3], ControlType.CheckBox), args[3])); break;
                 case "focus-choice": ClickElement(WaitForNamed(() => Named(AutomationElement.FromHandle(window), args[3], ControlType.ComboBox), args[3])); break;
                 case "shot": Screenshot(window, args[3]); break;
                 case "context": PageContext(window, args[3], args[4], args.Length > 5 ? args[5] : null); break;
@@ -210,11 +253,13 @@ static class WindowInput
         Thread.Sleep(150);
     }
 
-    static AutomationElement WithPrefix(AutomationElement root, string prefix)
+    static AutomationElement MatchingText(AutomationElement root, string text, bool anywhere = false)
     {
         foreach (AutomationElement item in root.FindAll(TreeScope.Descendants, Condition.TrueCondition))
         {
-            if (!item.Current.IsOffscreen && item.Current.Name.StartsWith(prefix, StringComparison.Ordinal)) { return item; }
+            if (item.Current.IsOffscreen) { continue; }
+            string name = item.Current.Name;
+            if (anywhere ? name.IndexOf(text, StringComparison.OrdinalIgnoreCase) >= 0 : name.StartsWith(text, StringComparison.Ordinal)) { return item; }
         }
         return null;
     }
@@ -260,12 +305,12 @@ static class WindowInput
         mouse_event(4, 0, 0, 0, UIntPtr.Zero);
     }
 
-    static AutomationElement FindUI(int pid, string text, bool exact)
+    static void VisitUIWindows(int pid, Func<AutomationElement, string, bool> visit)
     {
-        AutomationElement result = null;
         EnumWindows(delegate(IntPtr window, IntPtr ignored)
         {
             if (!IsWindowVisible(window)) { return true; }
+            string windowClass = "";
             if (pid != 0)
             {
                 int owner;
@@ -276,7 +321,8 @@ static class WindowInput
             {
                 var name = new StringBuilder(128);
                 GetClassName(window, name, name.Capacity);
-                switch (name.ToString())
+                windowClass = name.ToString();
+                switch (windowClass)
                 {
                     case "Shell_TrayWnd":
                     case "Shell_SecondaryTrayWnd":
@@ -289,31 +335,93 @@ static class WindowInput
             try
             {
                 AutomationElement root = AutomationElement.FromHandle(window);
-                if (root == null) { return true; }
-                foreach (AutomationElement element in root.FindAll(TreeScope.Subtree,
-                    new PropertyCondition(AutomationElement.IsOffscreenProperty, false)))
+                return root == null || visit(root, windowClass);
+            }
+            catch (ElementNotAvailableException) { return true; }
+            catch (COMException) { return true; }
+        }, IntPtr.Zero);
+    }
+
+    static AutomationElement FindUI(int pid, string text, bool exact, bool notificationIcon = false)
+    {
+        AutomationElement result = null;
+        VisitUIWindows(pid, (root, _) =>
+        {
+            foreach (AutomationElement element in root.FindAll(TreeScope.Subtree,
+                new PropertyCondition(AutomationElement.IsOffscreenProperty, false)))
+            {
+                var info = element.Current;
+                string name = info.Name ?? "";
+                bool matches = notificationIcon ? info.ControlType == ControlType.Button &&
+                    IconNameMatches(name, text) && InNotificationArea(element, root) :
+                    exact ? name == text : name.IndexOf(text, StringComparison.OrdinalIgnoreCase) >= 0;
+                if (matches && !info.BoundingRectangle.IsEmpty)
                 {
-                    string name = element.Current.Name;
-                    bool matches = exact ? name == text : name.IndexOf(text, StringComparison.OrdinalIgnoreCase) >= 0;
-                    if (matches && !element.Current.BoundingRectangle.IsEmpty)
-                    {
-                        result = element;
-                        return false;
-                    }
+                    result = element;
+                    return false;
                 }
             }
-            catch (ElementNotAvailableException) { }
-            catch (COMException) { }
             return true;
-        }, IntPtr.Zero);
+        });
         return result;
     }
 
-    static AutomationElement WaitForUI(int pid, string text, bool exact = false)
+    static bool IconNameMatches(string name, string label)
+    {
+        if (name.IndexOf("Desktop Settings", StringComparison.OrdinalIgnoreCase) >= 0 ||
+            !name.StartsWith(label, StringComparison.OrdinalIgnoreCase)) { return false; }
+        return name.Length == label.Length || " (\r\n".IndexOf(name[label.Length]) >= 0;
+    }
+
+    static bool InNotificationArea(AutomationElement element, AutomationElement root)
+    {
+        // Win11 can expose both the taskbar app list and notification buttons in one XAML root.
+        // The legacy taskbar puts running apps below the MSTaskList toolbar instead.
+        for (AutomationElement item = element; item != null && !item.Equals(root); item = TreeWalker.RawViewWalker.GetParent(item))
+        {
+            var info = item.Current;
+            string name = info.Name ?? "";
+            string className = info.ClassName ?? "";
+            string id = info.AutomationId ?? "";
+            if (name.IndexOf("Desktop Settings", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                name.Equals("Running applications", StringComparison.OrdinalIgnoreCase) ||
+                className.StartsWith("Taskbar.TaskList", StringComparison.OrdinalIgnoreCase) ||
+                className.StartsWith("MSTask", StringComparison.OrdinalIgnoreCase) ||
+                id.StartsWith("TaskList", StringComparison.OrdinalIgnoreCase)) { return false; }
+        }
+        return true;
+    }
+
+    static string LogValue(string text)
+    {
+        return (text ?? "").Replace("\\", "\\\\").Replace("\r", "\\r").Replace("\n", "\\n");
+    }
+
+    static void LogTrayElements()
+    {
+        VisitUIWindows(0, (root, windowClass) =>
+        {
+            Console.Error.WriteLine("Tray UI Automation window: {0}", windowClass);
+            foreach (AutomationElement item in root.FindAll(TreeScope.Subtree, Condition.TrueCondition))
+            {
+                try
+                {
+                    var info = item.Current;
+                    Console.Error.WriteLine("  Name='{0}', ControlType={1}, ClassName='{2}', AutomationId='{3}', Offscreen={4}",
+                        LogValue(info.Name), info.ControlType.ProgrammaticName, LogValue(info.ClassName), LogValue(info.AutomationId), info.IsOffscreen);
+                }
+                catch (ElementNotAvailableException) { Console.Error.WriteLine("  A tray element disappeared during enumeration."); }
+                catch (COMException) { Console.Error.WriteLine("  Could not read a tray element."); }
+            }
+            return true;
+        });
+    }
+
+    static AutomationElement WaitForUI(int pid, string text, bool exact = false, bool notificationIcon = false)
     {
         for (int i = 0; i < 20; i++)
         {
-            AutomationElement element = FindUI(pid, text, exact);
+            AutomationElement element = FindUI(pid, text, exact, notificationIcon);
             if (element != null) { return element; }
             Thread.Sleep(200);
         }
@@ -491,29 +599,37 @@ static class WindowInput
         throw new InvalidOperationException("The installed app did not show the dictation tray menu.");
     }
 
-    static void Tray(int pid, string badge, string submenu, string select, string proof, string other)
+    static void Tray(int pid, string badge, string submenu, string select, string proof, string other, bool notificationIcon)
     {
         // Use Explorer's real icon (which may be under the overflow chevron), not app IPC.
-        string label = "Pi Pocket (" + badge + ")";
-        AutomationElement icon = FindUI(0, label, false);
-        if (icon == null)
-        {
-            PointAt(WaitForUI(0, "Show hidden icons"), 2);
-            icon = WaitForUI(0, label);
-        }
-        PointAt(icon, 8);
+        string label = badge == "-" ? "Pi Pocket" : "Pi Pocket (" + badge + ")";
         try
         {
-            WaitForUI(pid, "Open " + label);
+            AutomationElement icon = FindUI(0, label, false, notificationIcon);
+            if (icon == null)
+            {
+                PointAt(WaitForUI(0, "Show hidden icons"), 2);
+                icon = WaitForUI(0, label, notificationIcon: notificationIcon);
+            }
+            if (notificationIcon)
+            {
+                var info = icon.Current;
+                Console.Error.WriteLine("Notification icon for '{0}': Name='{1}', ControlType={2}",
+                    select, LogValue(info.Name), info.ControlType.ProgrammaticName);
+            }
+            PointAt(icon, 8);
+            WaitForUI(pid, "Open " + label, exact: notificationIcon);
             if (submenu != "-") { PointAt(WaitForUI(pid, submenu)); }
             if (other != "-") { WaitForUI(pid, other); }
-            AutomationElement item = WaitForUI(pid, select);
+            // The completion pill also mentions Copy Last Dictation. Select the exact menu row.
+            AutomationElement item = WaitForUI(pid, select, exact: notificationIcon);
             if (proof != "-") { Capture(SystemInformation.VirtualScreen, proof); }
             PointAt(item, 2);
             Thread.Sleep(250);
         }
         catch
         {
+            if (notificationIcon) { LogTrayElements(); }
             if (proof != "-") { Capture(SystemInformation.VirtualScreen, proof); }
             throw;
         }

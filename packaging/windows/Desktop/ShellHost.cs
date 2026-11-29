@@ -97,6 +97,7 @@ namespace PiPocket
             if (next == null || quitting || ShellWire.Number(snapshot, "revision") > ShellWire.Number(next, "revision")) { return; }
             bool first = snapshot == null;
             snapshot = next;
+            ApplyDictationPreferences();
             object notices = ShellWire.Get(ShellWire.Get(next, "preferences"), "notifications");
             Bridge.Notices.Configure(!false.Equals(ShellWire.Get(notices, "enabled")),
                 !false.Equals(ShellWire.Get(notices, "sound")), ShellWire.Text(notices, "approve") ?? "full",
@@ -193,6 +194,11 @@ namespace PiPocket
                 case "dictation.copy": return await DictationOperation("copy", data);
                 case "dictation.event": return await DictationOperation("event", data);
                 case "dictation.showFolder": ShowSpeechModelFolder(); break;
+                case "dictation.anywhere.event":
+                case "dictation.anywhere.copy":
+                case "dictation.anywhere.cancel":
+                case "dictation.anywhere.ask":
+                case "dictation.anywhere.systemSettings": return AnywhereOperation(action.Substring("dictation.anywhere.".Length), data);
                 case "settings.open": OpenSettings(ShellWire.Text(data, "section")); break;
                 case "settings.back": Report("diagnostics.action", action); BackToPage(); break;
                 case "window.open": OpenWindow(); break;

@@ -156,6 +156,23 @@ test("the native speech adapter is scoped to a bound, secure Pi Pocket page and 
     assert.deepEqual(errors, ["aborted", "aborted", "aborted"]);
 });
 
+test("only an unhandled native gesture can request the anywhere fallback", async () => {
+    const { api, outgoing, receive } = await pageBridge();
+
+    api.attach(() => false);
+    receive({ type: "bind", key: "lease" });
+    const { scope } = outgoing.shift();
+    const packet = { type: "dictation", key: "lease", scope };
+    const id = "1".repeat(32);
+
+    receive({ ...packet, op: "toggle" });
+    assert.deepEqual(outgoing, []);
+    receive({ ...packet, op: "release", id });
+    assert.deepEqual(outgoing, []);
+    receive({ ...packet, op: "hold", id });
+    assert.deepEqual(outgoing, [{ ...packet, op: "key-unhandled", id }]);
+});
+
 async function setup(t, reuse, platform = "windows") {
     const folder = reuse ?? (await mkdtemp(join(tmpdir(), "desktop-dictation-")));
 
@@ -492,6 +509,86 @@ test("native PCM is scoped, bounded, and decoded only for a live request", async
     assert.equal(controller.snapshot().dictation.selected, null);
     assert(!controller.snapshot().dictation.models.some(({ installed }) => installed));
     assert(!remote.requests.some(({ path }) => path.includes("dictation")));
+});
+
+test("anywhere is opt-in, uses the same engine, and never delivers audio or words to a page", async (t) => {
+    const desktop = await setup(t);
+    const { controller, packets, activity, call, report, action, remote } = desktop;
+    const snapshot = () => controller.snapshot();
+    const native = { id: "2".repeat(32) };
+    const menu = (id) => snapshot().menus.tray.find((row) => row.id === id);
+    const op = (name, data = native) => report(`anywhere.${name}`, data);
+
+    await action("dictation.download", { model: speech.id });
+    assert.equal(snapshot().preferences.dictation.anywhere, false);
+    assert.equal(menu("dictation.toggle").enabled, false);
+    assert.equal((await op("start")).ok, false);
+    assert.equal((await call("patchPreferences", { dictation: { anywhere: true } })).ok, true);
+    assert.equal(menu("dictation.toggle").enabled, true);
+    assert.equal((await op("permissions", { key: "permission", microphone: "blocked" })).ok, true);
+    assert.equal(snapshot().dictation.permissions.microphone, "blocked");
+
+    assert.equal((await action("home.connect", { address: remote.address })).ok, true);
+    const generation = snapshot().home.active.generation;
+    const target = { generation, scope: "0".repeat(32) };
+    const request = { ...target, ...native };
+
+    await report("attach", target);
+    assert.equal((await op("start")).ok, true);
+    assert.equal(menu("dictation.toggle").label, "Stop Dictation");
+    assert.equal(menu("dictation.anywhere.cancel").enabled, true);
+    assert.equal((await report("start", request)).error.code, "dictation-busy");
+    await report("detach", target);
+    await report("cancel", request);
+    assert.equal(snapshot().dictation.anywhereActive, true);
+    const bytes = Buffer.alloc(FRAME_SAMPLES * 2);
+
+    for (let i = 0; i < bytes.length; i += 2) {
+        bytes.writeInt16LE(12288, i);
+    }
+
+    for (let i = 0; i < 4; i++) {
+        assert.equal((await op("frame", { ...native, pcm: bytes.toString("base64") })).ok, true);
+    }
+
+    assert.equal((await op("stop")).ok, true);
+    assert.deepEqual(activity, [speech.id, "decode", "idle"]);
+    assert.equal(
+        packets.some(({ action }) => action === "dictation.event"),
+        false,
+    );
+    const events = packets
+        .filter(({ action }) => action === "dictation.anywhere.event")
+        .map(({ data }) => data);
+
+    assert.equal(events.at(-1).text, "fixture words");
+    assert.equal(Object.hasOwn(events.at(-1), "generation"), false);
+    assert(!remote.requests.some(({ path }) => path.includes("dictation")));
+    assert(!JSON.stringify(snapshot()).includes("fixture words"));
+    assert.equal((await action("dictation.copyLast")).ok, true);
+    assert.deepEqual(packets.find(({ action }) => action === "dictation.anywhere.copy").data, {
+        text: "fixture words",
+    });
+
+    assert.equal((await op("start")).ok, true);
+    await op("cancel");
+    await op("stop");
+    assert.equal(snapshot().dictation.anywhereActive, false);
+    assert.equal(
+        packets.filter(({ action }) => action === "dictation.anywhere.event").length,
+        events.length,
+    );
+
+    assert.equal((await op("start")).ok, true);
+    await call("patchPreferences", { dictation: { anywhere: false } });
+    await op("permissions", { key: "permission", microphone: "blocked" });
+    assert.equal((await action("dictation.copyLast")).ok, false);
+    await op("stop");
+    assert.equal(snapshot().dictation.anywhereActive, false);
+    assert.equal(
+        packets.filter(({ action }) => action === "dictation.anywhere.event").length,
+        events.length,
+    );
 });
 
 test("detaching cancels a capture before it can produce another result", async (t) => {

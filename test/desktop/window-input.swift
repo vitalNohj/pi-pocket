@@ -5,11 +5,67 @@ import CoreGraphics
 import Vision
 
 let args = CommandLine.arguments
+let editorTitle = "Offline dictation test editor"
 if args[1] == "image-color" {
     guard let data = try? Data(contentsOf: URL(fileURLWithPath: args[2])), let image = NSBitmapImageRep(data: data),
         let color = image.colorAt(x: Int(args[3])!, y: Int(args[4])!)?.usingColorSpace(.sRGB)
     else { fatalError("Could not sample the window capture.") }
     print([color.redComponent, color.greenComponent, color.blueComponent].map { String(Int(($0 * 255).rounded())) }.joined(separator: " "))
+    exit(0)
+}
+if args[1] == "dictation-editor" {
+    let app = NSApplication.shared
+    app.setActivationPolicy(.regular)
+    let editor = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 215),
+        styleMask: [.titled, .closable], backing: .buffered, defer: false)
+    editor.title = editorTitle
+    let first = NSTextField(string: "Original: ")
+    let second = NSTextField(string: "Unchanged")
+    let password = NSSecureTextField(frame: .zero)
+    for (i, pair) in [(first, "Original field"), (second, "Other field"), (password as NSTextField, "Password field")].enumerated() {
+        pair.0.frame = CGRect(x: 24, y: CGFloat(148 - i * 40), width: 430, height: 27)
+        pair.0.setAccessibilityLabel(pair.1)
+        editor.contentView?.addSubview(pair.0)
+    }
+    editor.center()
+    editor.makeKeyAndOrderFront(nil)
+    editor.makeFirstResponder(first)
+    (first.currentEditor() as? NSTextView)?.moveToEndOfLine(nil)
+    app.activate(ignoringOtherApps: true)
+    if args.count == 3 {
+        let request = URL(fileURLWithPath: args[2])
+        _ = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { _ in
+            DispatchQueue.main.async {
+                guard let action = try? String(contentsOf: request, encoding: .utf8) else { return }
+                if action == "raise" {
+                    // Make the title bar reachable without giving the editor keyboard focus.
+                    editor.orderFrontRegardless()
+                } else if let pid = Int32(action), let target = NSRunningApplication(processIdentifier: pid) {
+                    if NSApp.isActive {
+                        if #available(macOS 14.0, *) {
+                            NSApp.yieldActivation(to: target)
+                            _ = target.activate()
+                        } else {
+                            _ = target.activate(options: [.activateIgnoringOtherApps])
+                        }
+                    }
+                    // Removing the request tells the fixture it is safe to send input to the target.
+                    guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return }
+                }
+                try? FileManager.default.removeItem(at: request)
+            }
+        }
+    }
+    app.run()
+    exit(0)
+}
+if args[1] == "clipboard-get" {
+    print(NSPasteboard.general.string(forType: .string) ?? "", terminator: "")
+    exit(0)
+}
+if args[1] == "clipboard-set" {
+    NSPasteboard.general.clearContents()
+    guard NSPasteboard.general.setString(args[2], forType: .string) else { exit(1) }
     exit(0)
 }
 let pid = Int32(args[1])!
@@ -46,22 +102,24 @@ func elementAttribute(_ item: AXUIElement, _ name: String) -> AXUIElement? {
     return (value as! AXUIElement)
 }
 
-func hasName(_ item: AXUIElement, _ name: String, prefix: Bool = false) -> Bool {
-    [kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute].contains {
+func hasName(_ item: AXUIElement, _ name: String, prefix: Bool = false, anywhere: Bool = false) -> Bool {
+    [kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute, "AXLabel"].contains {
         guard let text = attribute(item, $0) as? String else { return false }
+        if anywhere { return text.range(of: name, options: .caseInsensitive) != nil }
         return prefix ? text.hasPrefix(name) : text == name
     }
 }
 
-func named(_ roots: [AXUIElement], _ name: String, role: String? = nil, prefix: Bool = false) -> AXUIElement? {
+func named(_ roots: [AXUIElement], _ name: String, role: String? = nil, prefix: Bool = false, anywhere: Bool = false) -> AXUIElement? {
     var queue = roots
     var index = 0
     while index < queue.count && index < 1500 {
         let item = queue[index]
         index += 1
         if role == nil || attribute(item, kAXRoleAttribute) as? String == role {
-            if hasName(item, name, prefix: prefix) { return item }
-            if let label = elementAttribute(item, kAXTitleUIElementAttribute), hasName(label, name, prefix: prefix) { return item }
+            if hasName(item, name, prefix: prefix, anywhere: anywhere) { return item }
+            if let label = elementAttribute(item, kAXTitleUIElementAttribute),
+                hasName(label, name, prefix: prefix, anywhere: anywhere) { return item }
         }
         queue.append(contentsOf: attribute(item, kAXChildrenAttribute) as? [AXUIElement] ?? [])
     }
@@ -77,9 +135,9 @@ func waitForElement(_ description: String, timeout: TimeInterval, observe: () ->
     fail("Could not see \(description) in the installed app or menu bar.")
 }
 
-func waitForNamed(_ roots: [AXUIElement], _ name: String, role: String? = nil, prefix: Bool = false) -> AXUIElement {
+func waitForNamed(_ roots: [AXUIElement], _ name: String, role: String? = nil, prefix: Bool = false, anywhere: Bool = false) -> AXUIElement {
     waitForElement("'\(name)' (\(role ?? "any role"))", timeout: 15) {
-        named(roots, name, role: role, prefix: prefix)
+        named(roots, name, role: role, prefix: prefix, anywhere: anywhere)
     }
 }
 
@@ -158,6 +216,7 @@ func prepareInput() {
         Thread.sleep(forTimeInterval: 0.3)
     }
     guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else {
+        // The download fixture retries this exact pre-input error after Finder takes focus.
         fail("The installed app is not in the foreground.")
     }
 }
@@ -371,6 +430,29 @@ if operation == "tray" {
     exit(0)
 }
 
+if operation == "foreground" {
+    guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { fail("The dictation pill took focus from the test editor.") }
+    exit(0)
+}
+if operation == "peek-text" || operation == "peek-words" || operation == "shot-without-focus" {
+    let app = AXUIElementCreateApplication(pid)
+    func pill() -> AXUIElement? {
+        (attribute(app, kAXWindowsAttribute) as? [AXUIElement])?.first { hasName($0, title) }
+    }
+    if operation == "peek-text" || operation == "peek-words" {
+        // The panel can order out and back in when results arrive. Resolve its AX element each time.
+        _ = waitForElement("'\(args[4])' in the dictation pill", timeout: 20) {
+            guard let panel = pill() else { return nil }
+            return named([panel], args[4], prefix: true, anywhere: operation == "peek-words")
+        }
+    } else {
+        let panel = waitForElement("the floating dictation pill", timeout: 20, observe: pill)
+        guard let area = bounds(panel)?.insetBy(dx: -4, dy: -4).integral else { fail("The pill has no screen bounds.") }
+        try capture(["-R", "\(Int(area.minX)),\(Int(area.minY)),\(Int(area.width)),\(Int(area.height))", args[4]])
+    }
+    exit(0)
+}
+
 if operation == "wait-closed" {
     guard AXIsProcessTrusted() else { fail("The app's input driver needs Accessibility permission.") }
     let app = AXUIElementCreateApplication(pid)
@@ -385,6 +467,18 @@ if operation == "wait-closed" {
 let (number, rect) = waitForWindow()
 switch operation {
 case "find": break
+case "activate-fixture-editor":
+    requirePostEvent()
+    if NSWorkspace.shared.frontmostApplication?.processIdentifier != pid {
+        // The editor moved its window forward without taking keyboard focus.
+        pointAt(CGPoint(x: rect.maxX - 60, y: rect.minY + 13), click: true)
+        let deadline = ProcessInfo.processInfo.systemUptime + 5
+        while NSWorkspace.shared.frontmostApplication?.processIdentifier != pid &&
+            ProcessInfo.processInfo.systemUptime < deadline {
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+    }
+    prepareInput()
 case "shot":
     try capture(args[4], window: number)
 case "context":
@@ -416,7 +510,7 @@ case "click":
         styleMask: [.titled, .closable, .miniaturizable, .resizable])
     let point = CGPoint(x: rect.minX + Double(args[4])!, y: rect.minY + frame.height - 710 + Double(args[5])!)
     pointAt(point, click: true)
-case "press", "press-button", "expect-text", "expect-prefix", "focus-field", "click-button":
+case "press", "press-button", "expect-text", "expect-prefix", "focus-field", "click-button", "toggle-check":
     prepareInput()
     guard AXIsProcessTrusted() else { fail("The app's input driver needs Accessibility permission.") }
     let app = AXUIElementCreateApplication(pid)
@@ -437,6 +531,13 @@ case "press", "press-button", "expect-text", "expect-prefix", "focus-field", "cl
         guard AXUIElementSetAttributeValue(field, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success else {
             fail("Could not focus '\(args[4])'.")
         }
+        if title == editorTitle {
+            _ = waitForElement("focus in '\(args[4])'", timeout: 5) {
+                guard let focused = elementAttribute(app, kAXFocusedUIElementAttribute),
+                    CFEqual(focused, field) || hasName(focused, args[4]) else { return nil }
+                return focused
+            }
+        }
     } else if operation == "press-button" {
         // Wait for a real button, not a menu item with the same title or a disabled button.
         let button = waitForElement("the enabled '(args[4])' button", timeout: 15) {
@@ -445,6 +546,8 @@ case "press", "press-button", "expect-text", "expect-prefix", "focus-field", "cl
             return item
         }
         press(button)
+    } else if operation == "toggle-check" {
+        press(waitForNamed([app], args[4], role: kAXCheckBoxRole))
     } else {
         let item = waitForNamed([app], args[4], prefix: operation == "expect-prefix")
         if operation == "press" { press(item) }
@@ -506,6 +609,9 @@ case "type-private":
 case "expect-field":
     prepareInput()
     waitForFocusedField(args[4])
+case "read-field":
+    let view = waitForNamed([AXUIElementCreateApplication(pid)], args[4], role: kAXTextFieldRole)
+    print(attribute(view, kAXValueAttribute) as? String ?? "", terminator: "")
 case "select-file":
     selectFile(args[4])
 case "close":

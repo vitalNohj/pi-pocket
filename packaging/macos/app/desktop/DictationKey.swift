@@ -1,7 +1,7 @@
 import Cocoa
 import WebKit
 
-// A local monitor only: no Input Monitoring permission and no interception of typing.
+// Do not intercept or save typing. Install the global monitor only with the opt-in and permission.
 final class DictationKey {
     private static let tapSeconds: TimeInterval = 0.3
     // Device-specific flags distinguish the two sides even if both keys in a pair are down.
@@ -23,14 +23,16 @@ final class DictationKey {
         return keys
     }()
 
-    private let target: () -> (WKWebView, String)?
+    private let target: () -> (AnyObject, String)?
     private let prefs: () -> [String: Any]
-    private let send: (WKWebView, String) -> Void
+    private let send: (AnyObject, String, String) -> Void
     private var monitor: Any?
+    private var global: Any?
     private var resign: NSObjectProtocol?
-    private weak var view: WKWebView?
+    private weak var route: AnyObject?
     private var scope: String?
-    // Only currently depressed keys in the focused view; never text, and cleared on blur.
+    private var frontPid: pid_t?
+    // Only currently depressed key codes for chord matching; cleared on context change.
     private var down = Set<UInt16>()
     private var timer: Timer?
     private var keySetting: String?
@@ -42,7 +44,8 @@ final class DictationKey {
     private var began = false
     private var mode = "both"
 
-    init(target: @escaping () -> (WKWebView, String)?, prefs: @escaping () -> [String: Any], send: @escaping (WKWebView, String) -> Void) {
+    init(target: @escaping () -> (AnyObject, String)?, prefs: @escaping () -> [String: Any],
+        send: @escaping (AnyObject, String, String) -> Void) {
         self.target = target
         self.prefs = prefs
         self.send = send
@@ -51,15 +54,31 @@ final class DictationKey {
             return event
         }
         resign = NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification, object: nil, queue: .main) { [weak self] note in
-            if let self = self, note.object as? NSWindow === self.view?.window { self.blur() }
+            if let self = self, note.object as? NSWindow === (self.route as? WKWebView)?.window { self.blur() }
         }
     }
 
     deinit {
         if let monitor = monitor { NSEvent.removeMonitor(monitor) }
+        if let global = global { NSEvent.removeMonitor(global) }
         if let resign = resign { NotificationCenter.default.removeObserver(resign) }
         reset()
     }
+
+    func setGlobal(_ enabled: Bool) -> Bool {
+        if enabled, global == nil {
+            global = NSEvent.addGlobalMonitorForEvents(matching: [.keyDown, .keyUp, .flagsChanged]) { [weak self] event in
+                self?.update(event)
+            }
+        } else if !enabled, let global = global {
+            NSEvent.removeMonitor(global)
+            self.global = nil
+            if !NSApp.isActive { blur() }
+        }
+        return global != nil
+    }
+
+    private var foreground: pid_t? { NSWorkspace.shared.frontmostApplication?.processIdentifier }
 
     private func reset() {
         timer?.invalidate()
@@ -69,10 +88,17 @@ final class DictationKey {
     }
 
     private func blur() {
-        reset()
+        interrupt()
         down.removeAll()
-        view = nil
+        route = nil
         scope = nil
+        frontPid = nil
+    }
+
+    private func interrupt() {
+        let held = began
+        reset()
+        if held, let route = route, let scope = scope { send(route, scope, "interrupt") }
     }
 
     private func setBinding(_ setting: String?) {
@@ -90,24 +116,25 @@ final class DictationKey {
         }
     }
 
-    private static func composing(_ view: WKWebView) -> Bool {
-        (view.window?.firstResponder as? NSTextInputClient)?.hasMarkedText() == true
+    private static func composing(_ route: AnyObject) -> Bool {
+        ((route as? WKWebView)?.window?.firstResponder as? NSTextInputClient)?.hasMarkedText() == true
     }
 
     private func update(_ event: NSEvent) {
         guard let (front, currentScope) = target() else { blur(); return }
-        if front !== view || scope != currentScope {
+        let pid = foreground
+        if front !== route || scope != currentScope || pid != frontPid {
             blur()
-            view = front
+            route = front
             scope = currentScope
+            frontPid = pid
         }
 
         let preferences = prefs()
         let setting = preferences["key"] as? String
         let nextMode = preferences["keyMode"] as? String ?? "both"
         if nextMode != mode || setting != keySetting {
-            if began { send(front, "interrupt") }
-            reset()
+            interrupt()
             mode = nextMode
             setBinding(setting)
         }
@@ -116,10 +143,10 @@ final class DictationKey {
         // Some AppKit responder paths handle Escape before the page sees it. Let the
         // normal key-down proceed, then cancel any recording still active on release.
         if event.type == .keyUp, event.keyCode == 53, flags.isEmpty, !Self.composing(front) {
-            send(front, "escape")
+            send(front, currentScope, "escape")
         }
-        if event.type == .keyDown, event.keyCode == 109, flags == [.control, .shift], !event.isARepeat {
-            send(front, "fixture-menu")
+        if front is WKWebView, event.type == .keyDown, event.keyCode == 109, flags == [.control, .shift], !event.isARepeat {
+            send(front, currentScope, "fixture-menu")
         }
 
         let vk = event.keyCode
@@ -138,11 +165,12 @@ final class DictationKey {
 
         if let started = pressedAt {
             if newPress {
-                if began { send(front, "interrupt") }
-                reset()
+                interrupt()
             } else if release && (vk == mainKey || activeModifiers & bit != 0) {
-                if began { send(front, "release") }
-                else if !Self.composing(front), mode == "tap" || (mode == "both" && event.timestamp - started < Self.tapSeconds) { send(front, "toggle") }
+                if began { send(front, currentScope, "release") }
+                else if !Self.composing(front), mode == "tap" || (mode == "both" && event.timestamp - started < Self.tapSeconds) {
+                    send(front, currentScope, "toggle")
+                }
                 reset()
             }
             return
@@ -159,12 +187,12 @@ final class DictationKey {
         if mode != "tap" {
             timer = Timer.scheduledTimer(withTimeInterval: Self.tapSeconds, repeats: false) { [weak self, weak front] _ in
                 guard let self = self, let front = front, let (current, scope) = self.target(), current === front,
-                    scope == self.scope, !Self.composing(front) else { return }
+                    scope == self.scope, self.foreground == self.frontPid, !Self.composing(front) else { return }
                 let preferences = self.prefs()
                 guard preferences["key"] as? String == self.keySetting,
                     (preferences["keyMode"] as? String ?? "both") == self.mode else { return }
                 self.began = true
-                self.send(front, "hold")
+                self.send(front, scope, "hold")
             }
         }
     }
