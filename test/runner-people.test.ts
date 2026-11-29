@@ -167,7 +167,16 @@ describe("people granted a computer", () => {
         });
 
         assert.equal(granted.status, 200);
-        assert.deepEqual(granted.body.users, [{ id: guest.id, name: guest.name, role: "guest" }]);
+        assert.deepEqual(granted.body.users, [
+            {
+                id: guest.id,
+                name: guest.name,
+                role: "guest",
+                owner: false,
+                prompts: true,
+                word: "user",
+            },
+        ]);
         assert.deepEqual(app.config.runnerById(runnerId)?.users, [guest.id]);
         assert.deepEqual(new ConfigStore(app.dataDir).runnerById(runnerId)?.users, [guest.id]);
         assert.equal(app.policy.mayStart(guest, runnerId), true);
@@ -329,14 +338,21 @@ describe("people granted a computer", () => {
 
         assert.equal(all.body.length, 2);
         assert.deepEqual(all.body.find((runner) => runner.id === runnerId)?.users, [
-            { id: guest.id, name: guest.name, role: "guest" },
+            {
+                id: guest.id,
+                name: guest.name,
+                role: "guest",
+                owner: false,
+                prompts: true,
+                word: "user",
+            },
         ]);
         await app.folderFavorites.set(guest, { runner: runnerId, path: there, starred: true });
         assert.deepEqual((await app.folderFavorites.runners(guest))[runnerId], [there]);
     });
 
     it("does not let a granted guest change settings, folders, access, name, or remove a computer", async () => {
-        for (const body of [{ network: false }, { downloads: "/tmp" }, { shareNew: true }]) {
+        for (const body of [{ network: false }, { downloads: "/tmp" }]) {
             assert.equal((await request(guest, `runners/${runnerId}/settings`, body)).status, 403);
         }
 
@@ -710,7 +726,6 @@ describe("review drill fixes for people on a computer", () => {
                 ["users", { person: owner(app).id, on: true }],
                 ["users", { person: cho.id, on: false }],
                 ["given", { person: cho.id, folders: ["/home/lina"] }],
-                ["settings", { shareNew: true }],
                 ["settings", { network: false }],
             ] as const) {
                 const refused = await request<{ error: string }>(
@@ -729,7 +744,6 @@ describe("review drill fixes for people on a computer", () => {
                 "its people are as they were",
             );
             assert.deepEqual([...app.config.givenFolders(linas, cho.id)], []);
-            assert.equal(app.runners.stored(linas)?.shareNew, undefined);
             assert.equal(app.policy.mayUse(owner(app), linas), false);
 
             // The same list goes out when a tab opens.
@@ -1035,7 +1049,7 @@ describe("review drill fixes for people on a computer", () => {
             assert.equal(app.cannotAllow(owner(app), call(here)), undefined);
             assert.equal(
                 app.cannotAllow(host, call(here)),
-                "Nobody is known to have asked for this call, so only the owner, or someone who manages runners, can allow it.",
+                "Nobody is known to have asked for this call, so only the owner, or someone who manages this server, can allow it.",
             );
             // On this server the host is no one special: their own call waits for someone else.
             assert.match(app.cannotAllow(host, call(here, host.id)) ?? "", own);
@@ -1160,7 +1174,7 @@ describe("review drill fixes for people on a computer", () => {
             assert.deepEqual(judged, ["rm -rf a", "rm -rf b", "rm -rf d"]);
             assert.equal(
                 app.cannotAllow(host, third),
-                "Only the owner, or someone who manages runners, can allow a command you typed.",
+                "Only the owner, or someone who manages this server, can allow a command you typed.",
             );
             assert.equal(app.cannotAllow(owner(app), third), undefined);
             assert.equal(await app.answerApproval(third.id, false, owner(app)), true);

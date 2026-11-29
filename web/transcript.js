@@ -20,6 +20,7 @@ import { DiffBlock } from "./diff.js";
 import { pageVisible } from "./host.js";
 import { LinkedSessions } from "./linked-sessions.js";
 import { markdownRevision } from "./markdown-ext.js";
+import { firstNear, nearSpacer } from "./near-rows.js";
 import { personStorage } from "./person-storage.js";
 import { quoteParts } from "./quote-text.js";
 import { fromServer } from "./seen.js";
@@ -44,7 +45,7 @@ import {
     viewSynced,
 } from "./store.js";
 import { openSubagent, stateOf } from "./subagents.js";
-import { motionLevel, prefs } from "./theme.js";
+import { BASE_LOOK, motionLevel, prefs } from "./theme.js";
 import {
     diffCounts,
     itemsOf,
@@ -2923,7 +2924,8 @@ function rowDeps(entry) {
         entry,
         users,
         me,
-        server,
+        server?.home,
+        server?.defaultCwd,
         view.conversation?.id,
         view.conversation?.kind,
         markdownRevision(),
@@ -2985,7 +2987,7 @@ function callDeps(block, results, slots, approvals) {
 
     // Whether the browser is there to watch (`browserAvailable`), and open already.
     if (block.name === "browser") {
-        deps.push(store.state.browserOpen, store.state.server);
+        deps.push(store.state.browserOpen, browserAvailable());
     }
 
     return deps;
@@ -3007,7 +3009,8 @@ function replyDeps(item, actions) {
         item.anchor,
         users,
         me,
-        server,
+        server?.reactions?.join(),
+        collab(),
         view.conversation?.id,
         reactions === undefined ? "" : JSON.stringify(reactions),
         (view.pins ?? []).some((pin) => pin.entryId === entry.id),
@@ -3053,7 +3056,7 @@ function partialEntry(blocks) {
  * The transcript's items, each rendered again only when what it shows changed. A group is live while one of its calls
  * works or waits, or while it is the last thing in a run; groups after the last person's message are the newest turn.
  */
-function Items({ items, results, slots, approvals, busy, past = false, conversationId }) {
+function Items({ items, skip = 0, results, slots, approvals, busy, past = false, conversationId }) {
     let lastMessage = -1;
     const actions = slotKey("reply");
 
@@ -3064,6 +3067,10 @@ function Items({ items, results, slots, approvals, busy, past = false, conversat
     });
 
     return items.flatMap((item, index) => {
+        if (index < skip) {
+            return [];
+        }
+
         if (item.type === "row") {
             return html`<${Memo} key=${item.key} deps=${rowDeps(item.entry)}>
                 <${EntryView} entry=${item.entry} />
@@ -3612,7 +3619,9 @@ function endOf(element, column, glide, base) {
 
 /** What the column holds that is not a row of the session: it comes and goes, so nothing is measured by it. */
 const passing = (element) =>
-    element.matches(".live-line, .live-thought, .approval, .shell-row.pending, .divider");
+    element.matches(
+        ".live-line, .live-thought, .approval, .shell-row.pending, .divider, .near-gap",
+    );
 
 /**
  * Where the row the reader looks at is, before a draw changes the rows: at the bottom, the last row's lower edge; else
@@ -3647,6 +3656,39 @@ function anchorOf(scroller, column, bottom) {
     return null;
 }
 
+/** The first visible entry still in the new projection, or the closest one above if none below survives. */
+function refreshAnchor(scroller, column, ids) {
+    if (!scroller || !column) {
+        return null;
+    }
+
+    const { top } = scroller.getBoundingClientRect();
+    let above = null;
+
+    for (const entry of column.querySelectorAll('[id^="entry-"]')) {
+        if (!ids.has(Number(entry.id.slice(6)))) {
+            continue;
+        }
+
+        const row = entry.matches(".entry-anchor") ? entry.parentElement : entry;
+        const box = row.getBoundingClientRect();
+        const anchor = {
+            row: entry,
+            id: entry.id,
+            bottom: false,
+            at: placeOf(scroller, column, { row: entry }),
+        };
+
+        if (box.bottom > top + 1) {
+            return anchor;
+        }
+
+        above = anchor;
+    }
+
+    return above;
+}
+
 /**
  * How tall the rows at the end of the column are that were not there when `anchorOf` measured (`had`): what the draw
  * added below, when the row measured from is gone (a group drawn again, the rows above folded).
@@ -3669,12 +3711,14 @@ function addedBelow(column, anchor) {
 
 /** The same row's place now, as `anchorOf` measured it, or null when it is gone. */
 function placeOf(scroller, column, anchor) {
-    if (!anchor.row.isConnected) {
+    const entry = anchor.id === undefined ? anchor.row : document.getElementById(anchor.id);
+
+    if (entry === null || !column.contains(entry)) {
         return null;
     }
 
     const box = column.getBoundingClientRect();
-    const row = anchor.row.getBoundingClientRect();
+    const row = entry.getBoundingClientRect();
 
     return (
         column.offsetTop + ((anchor.bottom ? row.bottom : row.top) - box.top) - scroller.scrollTop
@@ -3686,6 +3730,8 @@ export function Transcript() {
     // A kept session that changed while the tab was away, behind the loading screen until its changes come.
     const held = holding !== null && holding === store.state.conversationId;
     const scroller = useRef(null);
+    const gap = useRef(null);
+    const followed = useRef(null);
     /** The column of rows in the scroller, whose growth keeps it at the bottom (below). */
     const column = useRef(null);
     // A kept session opens where the reader was in it (`transcriptPlace`), or at the bottom.
@@ -3731,6 +3777,10 @@ export function Transcript() {
     /** Down to the bottom, the one without a glide's offset (`endOf`). */
     const toEnd = (element) => {
         element.scrollTop = endOf(element, column.current, glide.current, glideBase.current);
+
+        if (gap.current !== null) {
+            followed.current = element.scrollTop;
+        }
     };
 
     /** The startup draw can run behind the boot screen. Keep the distance until the scroller has a viewport. */
@@ -3784,7 +3834,21 @@ export function Transcript() {
     // Built again only when the entries change: the app draws for every change to the store, and a streamed answer's
     // updates bring no new entries (`mergeView`).
     const rows = useMemo(() => entries.filter(isRow), [entries]);
-    const start = useMemo(() => windowStart(rows, transcriptFrom), [rows, transcriptFrom]);
+    // A build correction can reorder the context or remove the old first row. Include whichever entry the reader
+    // was on in the new window, even when it moves before that first row or outside the default window.
+    const drawnBuild = useRef(view.build);
+    const refreshed =
+        drawnBuild.current != null && view.build != null && view.build !== drawnBuild.current;
+    const reading =
+        refreshed && column.current !== null
+            ? refreshAnchor(scroller.current, column.current, new Set(rows.map((row) => row.id)))
+            : null;
+    const found =
+        reading === null ? -1 : rows.findIndex((row) => row.id === Number(reading.id.slice(6)));
+    const window = windowStart(rows, transcriptFrom);
+    const start = found === -1 ? window : Math.min(window, found);
+
+    drawnBuild.current = view.build;
     const talk = collab();
     const from = useMemo(() => rowsBefore(rows, start, talk), [rows, start, talk]);
     const partial = partialEntry(view.live.generation?.message?.blocks ?? []);
@@ -3792,6 +3856,130 @@ export function Transcript() {
         () => itemsOf(rows.slice(start), partial, { from, talk }),
         [rows, start, partial, from, talk],
     );
+    // Defer only an older prefix of the normal window. Once filled, never defer these rows again in this open session.
+    const nearHead = useRef(undefined);
+    const [, fill] = useState(false);
+    const expansion = useRef(null);
+    const { nearRows, look } = prefs();
+    const near = nearRows === true && look === BASE_LOOK;
+    const canDefer = near && !rows.some((row) => row.presentation !== undefined);
+
+    if (nearHead.current === undefined && !held && !missing && items.length > 0) {
+        const index =
+            canDefer && CSS.supports("overflow-anchor", "auto")
+                ? firstNear(items, keep.current, innerHeight)
+                : 0;
+
+        nearHead.current = index > 0 ? items[index].key : null;
+    }
+
+    const skip =
+        canDefer && !refreshed && nearHead.current != null
+            ? Math.max(
+                  0,
+                  items.findIndex((item) => item.key === nearHead.current),
+              )
+            : 0;
+
+    if (skip === 0 && nearHead.current != null) {
+        if (!refreshed) {
+            expansion.current = expansionPlace(scroller.current);
+        }
+
+        nearHead.current = null;
+    }
+
+    /** Preserve a real row outside the gap. Inside it (e.g. a scrollbar drag), keep the fraction of the prefix. */
+    function expansionPlace(element) {
+        if (
+            gap.current === null ||
+            !element?.clientHeight ||
+            keep.current !== null ||
+            stick.current
+        ) {
+            return null;
+        }
+
+        const top = element.scrollTop;
+        const height = gap.current.offsetHeight;
+        const bottom = gapBottom();
+        const start = bottom - height;
+        const reading = top >= bottom ? anchorOf(element, column.current, false) : null;
+
+        return { top, start, height, reading, first: gap.current.nextElementSibling };
+    }
+
+    function gapBottom() {
+        const col = column.current;
+
+        return (
+            col.offsetTop +
+            gap.current.getBoundingClientRect().bottom -
+            col.getBoundingClientRect().top
+        );
+    }
+
+    function showAll(preserve = true) {
+        if (gap.current !== null && nearHead.current != null) {
+            expansion.current = preserve ? expansionPlace(scroller.current) : null;
+            nearHead.current = null;
+            fill(true);
+        }
+    }
+
+    // Do not spend a saved position on the estimate if the actual rows did not cover that position.
+    function fillForRestore(element) {
+        if (gap.current === null) {
+            return false;
+        }
+
+        const distance = keep.current ?? element.clientHeight;
+        const top = Math.max(0, element.scrollHeight - Math.max(distance, element.clientHeight));
+
+        if ((keep.current !== null || stick.current) && top < gapBottom()) {
+            showAll(false);
+
+            return true;
+        }
+
+        return false;
+    }
+
+    function restoreExpansion(element) {
+        if (expansion.current === null || skip !== 0) {
+            return;
+        }
+
+        const { top, start, height, reading, first } = expansion.current;
+
+        expansion.current = null;
+
+        if (
+            anchor.current !== null ||
+            keep.current !== null ||
+            stick.current ||
+            !element.clientHeight
+        ) {
+            return;
+        }
+
+        const now = reading === null ? null : placeOf(element, column.current, reading);
+
+        if (now !== null) {
+            element.scrollTop += now - reading.at;
+        } else if (top > start && height > 0 && first !== null && column.current.contains(first)) {
+            const afterPrefix = placeOf(element, column.current, { row: first });
+
+            element.scrollTop =
+                start + ((top - start) / height) * (afterPrefix + element.scrollTop - start);
+        } else {
+            element.scrollTop = top;
+        }
+
+        restoredTop.current = element.scrollTop;
+        setShowJump(element.scrollHeight - element.clientHeight - element.scrollTop >= 60);
+    }
+
     const results = useMemo(() => {
         const map = new Map();
 
@@ -3845,9 +4033,11 @@ export function Transcript() {
 
     if (rows !== drawnRows.current) {
         drawnRows.current = rows;
-        anchor.current = catching()
-            ? anchorOf(scroller.current, column.current, stick.current)
-            : null;
+        anchor.current = refreshed
+            ? reading
+            : catching()
+              ? anchorOf(scroller.current, column.current, stick.current)
+              : null;
     }
 
     // After a draw that can change the rows, not after every change to the store (each draws the app): to the bottom, or
@@ -3865,6 +4055,7 @@ export function Transcript() {
         // A message of your own just sent: the reader goes down to it, from wherever they had scrolled to.
         if (
             grew &&
+            !refreshed &&
             counted.current > 0 &&
             newest?.kind === "user" &&
             view.authors?.[newest.id] === store.state.me?.id &&
@@ -3875,8 +4066,10 @@ export function Transcript() {
             setShowJump(false);
         }
 
-        if (element.clientHeight > 0) {
-            if (!restorePlace(element) && stick.current) {
+        if (element.clientHeight > 0 && (gap.current === null || !fillForRestore(element))) {
+            restoreExpansion(element);
+
+            if (!restorePlace(element) && stick.current && anchor.current?.id === undefined) {
                 toEnd(element);
             }
 
@@ -3905,7 +4098,7 @@ export function Transcript() {
         } else if (grew && stick.current && rows.length - start > 2 * TRANSCRIPT_ROWS) {
             store.set({ transcriptFrom: rows[rows.length - TRANSCRIPT_ROWS].id });
         }
-    }, [view, history, start, held]);
+    }, [view, history, start, held, skip]);
 
     /**
      * The catch-up's rows are drawn and the scroller is where it goes (above): what the reader looked at moves no more
@@ -3937,8 +4130,18 @@ export function Transcript() {
 
         if (!before.bottom) {
             // A browser that keeps the row in place by itself (scroll anchoring) has: then this moves nothing.
-            if (!stick.current && Math.abs(now - before.at) >= 1) {
+            if ((!stick.current || before.id !== undefined) && Math.abs(now - before.at) >= 1) {
                 element.scrollTop += now - before.at;
+            }
+
+            if (before.id !== undefined) {
+                const atBottom =
+                    endOf(element, column.current, glide.current, glideBase.current) -
+                        element.scrollTop <
+                    60;
+
+                stick.current = atBottom && !jumping.current;
+                setShowJump(!atBottom);
             }
 
             return;
@@ -3989,6 +4192,10 @@ export function Transcript() {
 
                     if (stick.current) {
                         element.scrollTop = element.scrollHeight;
+
+                        if (gap.current !== null) {
+                            followed.current = element.scrollTop;
+                        }
                     }
                 }
             },
@@ -4083,7 +4290,7 @@ export function Transcript() {
             performance.now() - pressed < OPENED_MS &&
             changes.every((change) => change.target !== element);
         const observer = new ResizeObserver((changes) => {
-            if (element.clientHeight === 0) {
+            if (element.clientHeight === 0 || (gap.current !== null && fillForRestore(element))) {
                 return;
             }
 
@@ -4119,6 +4326,42 @@ export function Transcript() {
             element.removeEventListener("keydown", press, { capture: true });
         };
     }, [view.conversation?.id, held]);
+
+    // A jump needs its target before chat.js's next frame. Native selection and keyboard focus need a continuous DOM.
+    useLayoutEffect(() => {
+        if (skip === 0) {
+            return;
+        }
+
+        const reveal = () => showAll(false);
+
+        const select = (event) => {
+            if (scroller.current?.contains(event.target)) {
+                showAll();
+            }
+        };
+
+        const key = (event) => {
+            if (
+                event.key === "Tab" ||
+                (!event.target.closest?.("input, textarea, [contenteditable]") &&
+                    ((event.shiftKey && /^(Arrow|Home|End|Page)/.test(event.key)) ||
+                        ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a")))
+            ) {
+                showAll();
+            }
+        };
+
+        document.addEventListener("pocket:reveal", reveal);
+        document.addEventListener("selectstart", select, true);
+        document.addEventListener("keydown", key, true);
+
+        return () => {
+            document.removeEventListener("pocket:reveal", reveal);
+            document.removeEventListener("selectstart", select, true);
+            document.removeEventListener("keydown", key, true);
+        };
+    }, [skip > 0]);
 
     // A jump to a message (`jumpToEntry`) leaves the bottom, until the reader scrolls or taps: its smooth scroll starts
     // near the bottom, where `onScroll` would follow along again, and the next update (earlier rows that load for it)
@@ -4225,8 +4468,29 @@ export function Transcript() {
             endOf(element, column.current, glide.current, glideBase.current) - element.scrollTop <
             60;
 
+        if (
+            !atBottom &&
+            gap.current !== null &&
+            stick.current &&
+            followed.current !== null &&
+            Math.abs(element.scrollTop - followed.current) < 60
+        ) {
+            // A small clamp during resize is not the reader moving away from the bottom.
+            return;
+        }
+
         stick.current = atBottom && !jumping.current;
         place(element, "scroll");
+
+        if (gap.current !== null) {
+            if (stick.current) {
+                followed.current = element.scrollTop;
+            }
+
+            if (element.scrollTop - gapBottom() < element.clientHeight / 2) {
+                showAll();
+            }
+        }
 
         if (showJump === atBottom) {
             setShowJump(!atBottom);
@@ -4276,6 +4540,8 @@ export function Transcript() {
     };
 
     const showEarlier = () => {
+        showAll();
+
         if (start >= TRANSCRIPT_ROWS || unloaded === 0) {
             keepPlace();
             store.set({ transcriptFrom: rows[Math.max(0, start - TRANSCRIPT_ROWS)].id });
@@ -4326,7 +4592,12 @@ export function Transcript() {
             ? undefined
             : sessions.find((each) => each.id === conversation.id && each.failed === true)?.failure;
 
-    return html`<main class="scroller" ref=${scroller} onScroll=${onScroll}>
+    return html`<main
+        class="scroller"
+        ref=${scroller}
+        onScroll=${onScroll}
+        data-near-follow=${skip > 0 && stick.current ? "" : undefined}
+    >
         <div
             class=${`transcript ${entrance.current} ${catching() ? "catching" : ""}`}
             data-part="transcript"
@@ -4370,8 +4641,19 @@ export function Transcript() {
                     </p>
                 </div>`
             }
+            ${
+                skip > 0 &&
+                html`<div
+                    key="near-gap"
+                    class="near-gap"
+                    ref=${gap}
+                    aria-hidden="true"
+                    style=${{ height: nearSpacer(items, skip) }}
+                ></div>`
+            }
             <${Items}
                 items=${items}
+                skip=${skip}
                 results=${results}
                 slots=${slots}
                 approvals=${approvals}

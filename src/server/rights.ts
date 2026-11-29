@@ -24,7 +24,7 @@ export type Right = {
      * by role.
      */
     viewers?: true;
-    /** Only the owner gives it. Absent: who manages the person does, and only what they hold themselves. */
+    /** Only the owner of Pi Pocket gives this person right, or the owner of the computer gives this computer right. */
     gives?: "owner";
     /** Who holds one of these rights has this one with it. */
     with?: readonly string[];
@@ -33,8 +33,8 @@ export type Right = {
      * when they can. A pause (`config.ts` `User.paused`) keeps a right that lapses for when it ends.
      */
     lapses?: true;
-    /** A person's page says it in the line under their name. */
-    line?: true;
+    /** Holding it makes a user an admin (`roleWord`). */
+    admin?: true;
     /** Its switch: the name beside it. In small letters it ends "must be a user to …". */
     label: string;
     /** What the person does with it, after their name: a screen reader's name for its switch. */
@@ -45,19 +45,36 @@ export type Right = {
     off?: string;
     /** Under its switch while they have it with another right (`with`). */
     withHint?: string;
-    /** Asked before it is turned on; `{name}` is the person. Absent: nothing is asked. */
+    /** Asked before it is turned on; `{name}` is the person, `{computer}` the computer. Absent: nothing is asked. */
     confirm?: string;
 };
 
 export const RIGHTS = {
-    linksRunners: {
+    managesUsers: {
         scope: "person",
         whole: true,
-        line: true,
-        label: "Link runners",
-        says: "links runners",
-        on: "On: they link computers of their own as runners, which they are in charge of.",
-        off: "Off: they do not link runners.",
+        gives: "owner",
+        lapses: true,
+        admin: true,
+        label: "Manage users",
+        says: "manages users",
+        on: "On: they invite people, change what others may do, and remove them. They cannot change you, themselves, or others who manage users.",
+        off: "Off: they do not manage users.",
+        confirm:
+            "Let {name} manage users? They can invite people, make viewers users, change what other people may do, remove them, and sign a device in as a viewer.",
+    },
+    managesServer: {
+        scope: "person",
+        whole: true,
+        gives: "owner",
+        lapses: true,
+        admin: true,
+        label: "Manage Pi Pocket",
+        says: "manages Pi Pocket",
+        on: "On: they change Pi Pocket's settings for everyone: extensions, providers, models, themes, spend limits, and memory lessons, and restart it.",
+        off: "Off: they do not change Pi Pocket's settings.",
+        confirm:
+            "Let {name} manage Pi Pocket? They can turn on extensions, which run code on this server, add providers, which see every prompt, sign providers in and out, and restart it.",
     },
     invites: {
         scope: "person",
@@ -70,45 +87,6 @@ export const RIGHTS = {
         withHint:
             "On with Manage users: they invite people, who join as viewers and see what the invite shares.",
     },
-    managesUsers: {
-        scope: "person",
-        whole: true,
-        gives: "owner",
-        lapses: true,
-        line: true,
-        label: "Manage users",
-        says: "manages users",
-        on: "On: they invite people, change what others may do, and remove them. They cannot change you, themselves, or others who manage users.",
-        off: "Off: they do not manage users.",
-        confirm:
-            "Let {name} manage users? They can invite people, make viewers users, change what other people may do, remove them, and sign a device in as a viewer.",
-    },
-    managesRunners: {
-        scope: "person",
-        whole: true,
-        gives: "owner",
-        lapses: true,
-        line: true,
-        label: "Manage runners",
-        says: "manages runners",
-        on: "On: they are in charge of this server and the runners you linked, as you are. They can unlink any runner.",
-        off: "Off: they are not in charge of this server or the runners you linked.",
-        confirm:
-            "Let {name} manage runners? They see and prompt every session on this server and on the runners you linked, in any folder, choose who else may, and clean up archived sessions.",
-    },
-    managesServer: {
-        scope: "person",
-        whole: true,
-        gives: "owner",
-        lapses: true,
-        line: true,
-        label: "Manage server",
-        says: "manages the server",
-        on: "On: they change this server's settings: extensions, providers, models, themes, spend limits, and memory lessons, and restart it.",
-        off: "Off: they do not change this server's settings.",
-        confirm:
-            "Let {name} manage the server? They can turn on extensions, which run code on it, add providers, which see every prompt, sign providers in and out, and restart it.",
-    },
     runsGlobalCommands: {
         scope: "person",
         whole: true,
@@ -120,6 +98,14 @@ export const RIGHTS = {
         off: "Off: they run only the commands for a session.",
         confirm:
             "Let {name} run global commands? Extensions add them to change settings for everyone on this server.",
+    },
+    linksRunners: {
+        scope: "person",
+        whole: true,
+        label: "Link runners",
+        says: "links runners",
+        on: "On: they link computers of their own as runners, which they are in charge of.",
+        off: "Off: they do not link runners.",
     },
     keepsWarm: {
         scope: "person",
@@ -136,6 +122,24 @@ export const RIGHTS = {
         on: "On: they chat with the owner, with users, and with other viewers who have this. They see those people's names in People.",
         off: "Off: they chat only in the sessions shown to them.",
     },
+    manages: {
+        scope: "computer",
+        gives: "owner",
+        lapses: true,
+        label: "Manage this computer",
+        says: "manages",
+        on: "On: they are in charge of this computer, as you are: every session and folder here, its people, its settings, and project trust. They do not unlink it, and do not make other managers.",
+        off: "Off: they have only the folders and sessions given to them here.",
+        confirm:
+            "Let {name} manage {computer}? They see and prompt every session there, in any folder, choose who else may use it, change its settings, and set project trust.",
+    },
+    reshares: {
+        scope: "computer",
+        label: "Share what they were given",
+        says: "shares what they were given on",
+        on: "On: they share sessions that are shared with them there, and give folders that were given to them there.",
+        off: "Off: they share only the sessions they started there.",
+    },
     wheel: {
         scope: "computer",
         label: "Override take turns",
@@ -149,13 +153,6 @@ export const RIGHTS = {
         says: "allows their own calls on",
         on: "On: they allow their own ! commands and calls that Lancet Guard asks about here.",
         off: "Off: whoever is in charge allows their ! commands. While Approvals need someone else is on, someone else allows their calls.",
-    },
-    reshares: {
-        scope: "computer",
-        label: "Share what they were given",
-        says: "shares what they were given on",
-        on: "On: they share sessions that are shared with them here, and give folders that were given to them here.",
-        off: "Off: they share only the sessions they started here.",
     },
 } as const satisfies Record<string, Right>;
 
@@ -245,16 +242,45 @@ export function holds(
     );
 }
 
-/** What the app is told of a right, to draw its switch: its words, and none of its rules. */
+/** The one word a page says of a person (`roleWord`). */
+export type RoleWord = "viewer" | "user" | "admin" | "owner";
+
+/**
+ * The one word a page says of `person`: `owner` and `viewer` by their role; `admin` for a user who holds a person right
+ * that makes an admin (`Right.admin`: Manage users, Manage Pi Pocket); else `user`. No role of its own: it is worked
+ * out from the role and the rights held now, so a user limited to sessions, who cannot hold those rights, is a user.
+ */
+export function roleWord(person: {
+    role: string;
+    sessions?: unknown;
+    temporary?: unknown;
+    rights?: readonly string[];
+}): RoleWord {
+    if (person.role === "owner") {
+        return "owner";
+    }
+
+    if (person.role === "viewer") {
+        return "viewer";
+    }
+
+    return PERSON_RIGHTS.some((key) => declared(key).admin === true && holds(person, key))
+        ? "admin"
+        : "user";
+}
+
+/** What the app is told to draw a right's switch: its words and where it goes, not its rules. */
 export type ToldRight = Pick<
     Right,
-    "scope" | "line" | "label" | "says" | "on" | "off" | "withHint" | "confirm"
-> & { key: RightKey };
+    "scope" | "label" | "says" | "on" | "off" | "withHint" | "confirm"
+> & {
+    key: RightKey;
+};
 
 /** Every right as the app is told it, in the order their switches are shown. */
 export function toldRights(): ToldRight[] {
     return KEYS.map((key) => {
-        const { scope, line, label, says, on, off, withHint, confirm } = declared(key);
+        const { scope, label, says, on, off, withHint, confirm } = declared(key);
 
         return {
             key,
@@ -262,7 +288,6 @@ export function toldRights(): ToldRight[] {
             label,
             says,
             on,
-            ...(line === undefined ? {} : { line }),
             ...(off === undefined ? {} : { off }),
             ...(withHint === undefined ? {} : { withHint }),
             ...(confirm === undefined ? {} : { confirm }),

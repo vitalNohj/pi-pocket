@@ -18,6 +18,7 @@ import type { CommandRequest } from "../extension-commands.ts";
 import { requireLocalBrowser } from "../local-browser.ts";
 import { prepareModelImage } from "../model-images.ts";
 import { serveImage, TYPES } from "./assets.ts";
+import { keptPart } from "./events.ts";
 import { type ApiRequest, json, readJson, send } from "./io.ts";
 
 const ENTRY_IMAGE_TYPES = new Set([
@@ -97,6 +98,14 @@ export async function conversationRoutes(
     const method = request.method ?? "GET";
     const [, , third, fourth] = parts;
 
+    if (third === "first-view" && fourth === undefined && method === "GET") {
+        return json(
+            response,
+            200,
+            await app.firstView(user, id, keptPart(url.searchParams.get("have"))),
+        );
+    }
+
     if (third === "submit" && method === "POST") {
         const body = await readJson<SubmitRequest>(request);
 
@@ -133,6 +142,18 @@ export async function conversationRoutes(
         await app.extensionCommands.stop(id, user, Number(fourth));
 
         return json(response, 200, { ok: true });
+    }
+
+    if (parts[0] === "sessions" && third === "project-chat" && fourth === undefined) {
+        if (method === "GET") {
+            return json(response, 200, await app.projectChat.thread(user, id));
+        }
+
+        if (method === "POST") {
+            const body = await readJson<{ text?: unknown; requestId?: unknown } | null>(request);
+
+            return json(response, 200, await app.projectChat.post(user, id, body ?? {}));
+        }
     }
 
     if (third === "chat" && method === "POST") {
@@ -567,7 +588,7 @@ export async function conversationRoutes(
     if (third === "reveal" && method === "POST") {
         app.requireSee(user, id);
 
-        if (user.role !== "owner") {
+        if (!app.policy.reachesMachine(user)) {
             throw new HttpError(403, "Only the owner opens a file manager");
         }
 

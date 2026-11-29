@@ -83,6 +83,7 @@ import {
     html,
     Icon,
     iconPath,
+    MarkdownPresentation,
     modelLabel,
     shortPath,
     useEdge,
@@ -605,6 +606,8 @@ function App() {
                     }
                     <${Transcript} key=${state.conversationId} />
                     ${
+                        // The transcript can show before sign-in is checked; the composer needs the person's drafts.
+                        state.me != null &&
                         state.view.conversation &&
                         !state.missing &&
                         // PiP's conversation as a board has PiP's own box, the one its panel has.
@@ -985,6 +988,7 @@ startSwipes((where) => {
     };
 });
 const root = document.getElementById("app");
+const draw = () => render(html`<${MarkdownPresentation}><${App} /><//>`, root);
 let queued = false;
 
 store.subscribe(() => {
@@ -995,10 +999,10 @@ store.subscribe(() => {
     queued = true;
     queueMicrotask(() => {
         queued = false;
-        render(html`<${App} />`, root);
+        draw();
     });
 });
-render(html`<${App} />`, root);
+draw();
 
 // A notification's link can ask for the chat: `/s/12?chat=1`.
 if (new URLSearchParams(location.search).has("chat")) {

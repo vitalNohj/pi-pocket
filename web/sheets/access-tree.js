@@ -1,7 +1,6 @@
-// How one person's sessions on one computer sit under the folders given to them there, for the tree in the People and
-// Runners sheets (`access.js` `AccessTree`). It follows the server's own rules, so the tree shows what the server
-// does: which folder a session counts as working in (`src/server/app.ts` `#accessFolder`), and which given folder
-// holds it (`src/server/access.ts` `inFolder`). Plain functions with no imports, so tests load them as they are.
+// How the Computer grid groups its folders and sessions, and how search and filters keep them. A session's folder
+// and whether it is inside another follow the server's rules (`app.ts` `#accessFolder`, `access.ts` `inFolder`).
+// Plain functions with no imports, so tests load them as they are.
 
 /**
  * Whether a folder's path is Windows' kind (`C:\a\b`), where `\` parts folders as `/` does. A path that starts with
@@ -101,29 +100,33 @@ export function leaving(folder, folders, started, there) {
 /**
  * The folder of `sees` (the folders a person sees every session in) that gives them `session`, or undefined: the
  * server's rule (`src/server/access.ts` `seesFolder`), by the folder the session counts as working in. `until`: the
- * folders they see only the sessions made up to a time in ("Sessions so far"), with that time; a session made later
- * is not theirs by such a folder.
+ * folders they see only the sessions made up to a time in ("Current sessions"), with that time; a session made later
+ * is not theirs by such a folder. `from`: the folders they see only the sessions made at or after a time in ("New
+ * sessions"), with that time; a session made earlier is not theirs by such a folder.
  */
-export function seenBy(sees, session, there, until = {}) {
+export function seenBy(sees, session, there, until = {}, from = {}) {
     if (sees.length === 0) {
         return undefined;
     }
 
     const at = accessFolder(session, there);
+    const made = session.createdAt ?? 0;
 
     return sees.find(
         (each) =>
             inFolder(at, each) &&
-            (until[each] === undefined || (session.createdAt ?? 0) <= until[each]),
+            (until[each] === undefined || made <= until[each]) &&
+            (from[each] === undefined || made >= from[each]),
     );
 }
 
 /**
  * What a person has of one folder, as one level of the Access menu of its row (`src/server/config.ts` `FolderLevel`):
- * "none"; "start", given to start sessions in; "past", and every session made in it up to a time; "all", and every
- * session in it, also later ones. From a computer's record: `given`, `sees`, and `until` (`seesUntil`) of that person.
+ * "none"; "start", given to start sessions in; "past", and every session made in it up to a time; "new", and every
+ * session made in it from a time on; "all", and every session in it, the ones there now and later ones. From a
+ * computer's record: `given`, `sees`, `until` (`seesUntil`), and `from` (`seesFrom`) of that person.
  */
-export function levelOf(folder, given, sees, until) {
+export function levelOf(folder, given, sees, until, from) {
     if (!given.includes(folder)) {
         return "none";
     }
@@ -132,7 +135,11 @@ export function levelOf(folder, given, sees, until) {
         return "start";
     }
 
-    return until[folder] === undefined ? "all" : "past";
+    if (until[folder] !== undefined) {
+        return "past";
+    }
+
+    return from[folder] === undefined ? "all" : "new";
 }
 
 /**
@@ -228,8 +235,8 @@ export function projectOfFolder(folder, projects) {
 }
 
 /**
- * The rows of one computer as the Access sheet groups them, the same for a person's tree (By person) and the grid of
- * everyone (By computer). `group`:
+ * The rows of one computer as the Access sheet groups them, the same for a person's tree (People) and the grid of
+ * everyone (Computer). `group`:
  * - "folders": the folder rows of `foldersOf`, nested by path, Home first.
  * - "projects": one row for each of `projects` that holds a listed session, by name, with every session in it; then
  *   the rest as "folders" does, without the folders inside a project's root. Each project row is
@@ -471,4 +478,52 @@ export function below(path, folder) {
     return path.startsWith(`${base}/`) || (windowsPath(folder) && path.startsWith(`${base}\\`))
         ? path.slice(base.length + 1)
         : path;
+}
+
+/** How many folders of one listing All folders shows at first; a row after them shows the rest. */
+export const FOLDERS_SHOWN = 50;
+
+/**
+ * The top folders of a computer in All folders, as `{ name, path, home }`: its home folder first (`home`, named as the
+ * tree names it), then each top folder of its listing (`roots`: `/`, or each Windows drive) that is not its home.
+ */
+export function topFolders(home, listing) {
+    return [
+        ...(home === undefined ? [] : [{ name: "Home", path: home, home: true }]),
+        ...(listing.roots ?? [])
+            .filter((each) => each !== home)
+            .map((each) => ({ name: each, path: each, home: false })),
+    ];
+}
+
+/**
+ * The rows under one open folder of All folders, each `{ folder }`, `{ note }`, or `{ more }` (how many more there
+ * are): where its computer is offline (`offline`: its name), a note that says so; the server's sentence where it
+ * cannot be read (`failed`); "Reading…" until its folders (`folders`) are known; a note where it holds none; else its
+ * folders in the order given, the first `FOLDERS_SHOWN` of them unless all are asked for (`all`), then a row for the
+ * rest.
+ */
+export function browseRows({ folders, failed, offline, all = false }) {
+    if (offline !== undefined) {
+        return [{ note: `Folders show when ${offline} is online.` }];
+    }
+
+    if (failed !== undefined) {
+        return [{ note: failed }];
+    }
+
+    if (folders === undefined) {
+        return [{ note: "Reading…" }];
+    }
+
+    if (folders.length === 0) {
+        return [{ note: "No folders in it." }];
+    }
+
+    const shown = all ? folders : folders.slice(0, FOLDERS_SHOWN);
+
+    return [
+        ...shown.map((folder) => ({ folder })),
+        ...(shown.length < folders.length ? [{ more: folders.length - shown.length }] : []),
+    ];
 }

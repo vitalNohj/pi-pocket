@@ -3,6 +3,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { ConfigStore, Role, StoredInvite, User } from "./config.ts";
 import { HttpError } from "./errors.ts";
 import { holds } from "./rights.ts";
+import { isOwner, STARTS_AS } from "./roles.ts";
 
 export const COOKIE = "pocket_auth";
 
@@ -91,12 +92,14 @@ export function clearAuthCookie(response: ServerResponse): void {
 
 /**
  * What an invite grants someone new: a role, and optionally a single session instead of the ones shared with them, or
- * only its maker's sessions in one folder of one computer instead of all of theirs.
+ * only its maker's sessions in one folder of one computer instead of all of theirs, or only the sessions its maker
+ * chose (`chosen`: top session ids).
  */
 export type InviteGrant = {
     role: Exclude<Role, "owner">;
     session?: string;
     folder?: { computer: string; path: string };
+    chosen?: string[];
     /** The account it makes is temporary (`config.ts` `User.temporary`). */
     temporary?: true;
     accountMinutes?: AccountMinutes;
@@ -143,7 +146,7 @@ const byRole: MayInvite = (creator) => holds(creator, "invites");
  */
 export type MaySignInAs = (maker: User, target: User) => boolean;
 
-const ownerOnly: MaySignInAs = (maker) => maker.role === "owner";
+const ownerOnly: MaySignInAs = (maker) => isOwner(maker);
 
 export class Auth {
     readonly #config: ConfigStore;
@@ -188,7 +191,7 @@ export class Auth {
     /** A new invite for someone new, which lasts `minutes`. */
     createInvite(
         by: User,
-        grant: InviteGrant = { role: "guest" },
+        grant: InviteGrant = { role: STARTS_AS },
         minutes: InviteMinutes = 15,
     ): { code: string; expiresAt: number; minutes: InviteMinutes } {
         const code = newCode();
@@ -198,7 +201,7 @@ export class Auth {
         // Every invite starts its person as a viewer: steering comes once they link an authenticator.
         this.#config.addInvite(code, {
             ...scope,
-            role: "viewer",
+            role: STARTS_AS,
             expiresAt,
             createdBy: by.id,
             ...(grant.temporary === true && accountMinutes !== undefined ? { accountMinutes } : {}),
@@ -292,6 +295,10 @@ export class Auth {
             return { role: invite.role, session: invite.session, ...temporary };
         }
 
+        if (invite.chosen !== undefined) {
+            return { role: invite.role, chosen: invite.chosen, ...temporary };
+        }
+
         return invite.folder === undefined
             ? { role: invite.role, ...temporary }
             : { role: invite.role, folder: invite.folder, ...temporary };
@@ -321,6 +328,7 @@ export class Auth {
               token: string;
               invitedBy?: string;
               folder?: { computer: string; path: string };
+              chosen?: string[];
               device?: true;
           }
         | undefined {
@@ -372,7 +380,7 @@ export class Auth {
         // takes their own authenticator and the owner's Let steer (`app.ts` `setAccess`).
         const added = this.#config.addUser(
             clean,
-            "viewer",
+            STARTS_AS,
             invite.session === undefined ? undefined : [invite.session],
             invite.temporary === true,
             invite.temporary === true && invite.accountMinutes !== undefined
@@ -384,12 +392,13 @@ export class Auth {
             return added;
         }
 
-        // An invite to every session, or to a folder's: the app shares the inviter's sessions with them (`app.ts`
-        // `welcome`).
+        // An invite to every session, to a folder's, or to the sessions its maker chose: the app shares the inviter's
+        // sessions with them (`app.ts` `welcome`).
         return {
             ...added,
             invitedBy: creator.id,
             ...(invite.folder === undefined ? {} : { folder: invite.folder }),
+            ...(invite.chosen === undefined ? {} : { chosen: invite.chosen }),
         };
     }
 

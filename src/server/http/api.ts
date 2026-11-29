@@ -5,7 +5,7 @@
 import { readdirSync, realpathSync, statSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { homedir, networkInterfaces } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import QRCode from "qrcode";
 import { MAX_PEEKS } from "../app.ts";
 import {
@@ -25,6 +25,7 @@ import { inFolder, THIS_SERVER } from "../access.ts";
 import type { ComputerSettings, User } from "../config.ts";
 import { MAX_AVATAR, readAvatar } from "../avatars.ts";
 import { HttpError, optionalText } from "../errors.ts";
+import { isOwner, STARTS_AS } from "../roles.ts";
 import { isLocalRequest, withReveal } from "../local-browser.ts";
 import { machineRoots, parentFolder } from "../paths.ts";
 import { desktopTheme, wallpaperFile } from "../omarchy.ts";
@@ -44,6 +45,9 @@ import {
     readJson,
 } from "./io.ts";
 import { pushRoutes } from "./push-routes.ts";
+
+/** The most sessions one invite to chosen sessions gives. */
+const MAX_CHOSEN = 200;
 
 /** This machine's non-internal IPv4 addresses, for invite links other devices on its networks can open. */
 function lanAddresses(): string[] {
@@ -184,7 +188,7 @@ async function authenticatorRoute(
             user,
             body?.code === undefined ? undefined : sixDigits(body.code),
         );
-        // A viewer now: what they were in charge of as one who manages runners is handed over before the answer.
+        // A viewer now: what they had because they managed a computer is handed over before the answer.
         await app.settle();
 
         return status();
@@ -209,7 +213,7 @@ export function createApi(options: HttpOptions, auth: Auth) {
     };
 
     const requireOwner = (user: User): void => {
-        if (user.role !== "owner") {
+        if (!app.policy.isOwner(user)) {
             throw new HttpError(403, "Only the owner can do that");
         }
     };
@@ -217,6 +221,8 @@ export function createApi(options: HttpOptions, auth: Auth) {
     /**
      * What an invite may grant (`access.ts` `mayInvite`): its maker's own sessions, or a folder's, for who may start
      * sessions on some computer; one session, for who may share it. An invite is always for someone new: one's own other device takes a device link (`me/device`).
+     * Sessions its maker chose (`sessions`), for who may start sessions on some computer, and only sessions they may
+     * share (`access.ts` `mayShare`), judged again when it is used (`app.ts` `welcome`).
      */
     const inviteGrant = (
         user: User,
@@ -224,12 +230,13 @@ export function createApi(options: HttpOptions, auth: Auth) {
             role?: unknown;
             session?: unknown;
             folder?: unknown;
+            sessions?: unknown;
             temporary?: unknown;
             accountMinutes?: unknown;
         },
     ): InviteGrant => {
         // A page loaded before device links still asks for an owner invite, which handed out the owner's token.
-        if (body.role === "owner") {
+        if (isOwner(body)) {
             throw new HttpError(
                 400,
                 "Reload Pi Pocket, then use Sign in another device on your own page in People.",
@@ -242,7 +249,7 @@ export function createApi(options: HttpOptions, auth: Auth) {
         }
 
         // Every invite starts as a viewer: steering comes later, once they link an authenticator, from who is in charge.
-        const grant: InviteGrant = { role: "viewer" };
+        const grant: InviteGrant = { role: STARTS_AS };
 
         // Unless the invite allows more, the account links no authenticator and stays a viewer.
         if (body.temporary !== false) {
@@ -257,6 +264,10 @@ export function createApi(options: HttpOptions, auth: Auth) {
 
                 grant.accountMinutes = accountMinutes;
             }
+        }
+
+        if (body.sessions !== undefined && body.sessions !== null) {
+            return { ...grant, chosen: chosenSessions(user, body) };
         }
 
         if (body.session === undefined || body.session === null) {
@@ -303,6 +314,58 @@ export function createApi(options: HttpOptions, auth: Auth) {
         }
 
         return { ...grant, session: String(app.rootOf(session)) };
+    };
+
+    /**
+     * The top sessions of an invite to the sessions its maker chose: each one they see, and may share, once. A session
+     * hidden from them and one not theirs to share get the same answer, so nothing is learned of either.
+     */
+    const chosenSessions = (
+        user: User,
+        body: { session?: unknown; folder?: unknown; sessions?: unknown },
+    ): string[] => {
+        const list = body.sessions;
+
+        if (
+            !Array.isArray(list) ||
+            list.length < 1 ||
+            list.length > MAX_CHOSEN ||
+            !list.every((each) => Number.isSafeInteger(each) && (each as number) >= 0)
+        ) {
+            throw new HttpError(400, `sessions must be a list of 1 to ${MAX_CHOSEN} session ids.`);
+        }
+
+        if (
+            (body.session !== undefined && body.session !== null) ||
+            (body.folder !== undefined && body.folder !== null)
+        ) {
+            throw new HttpError(400, "An invite to chosen sessions has no session or folder.");
+        }
+
+        if (!app.policy.mayInvite(user)) {
+            throw new HttpError(403, "Only people who may start sessions here can invite others.");
+        }
+
+        const chosen = new Set<string>();
+
+        for (const each of list as number[]) {
+            const root = app.rootOf(conversationId(String(each)));
+            const meta = app.sessionMeta(root);
+
+            if (
+                meta === undefined ||
+                meta.archived === true ||
+                meta.pip !== undefined ||
+                !app.canSee(user, root) ||
+                !app.policy.mayShare(user, String(root))
+            ) {
+                throw new HttpError(400, "No such session");
+            }
+
+            chosen.add(String(root));
+        }
+
+        return [...chosen];
     };
 
     /** How long an invite lasts, in minutes: one of `INVITE_MINUTES`, 15 when not said. */
@@ -374,7 +437,7 @@ export function createApi(options: HttpOptions, auth: Auth) {
 
         // Another device of theirs was tagged alone when it signed in (`auth.ts` `redeem`): never the person for it.
         if (
-            user.role === "owner" ||
+            app.policy.isOwner(user) ||
             user.tunnel !== undefined ||
             !cookie ||
             app.config.isDevice(cookie)
@@ -419,7 +482,11 @@ export function createApi(options: HttpOptions, auth: Auth) {
             return json(
                 response,
                 200,
-                withReveal(await app.hello(user), user, isLocalRequest(request)),
+                withReveal(
+                    await app.hello(user),
+                    app.policy.reachesMachine(user),
+                    isLocalRequest(request),
+                ),
             );
         }
 
@@ -443,7 +510,7 @@ export function createApi(options: HttpOptions, auth: Auth) {
         }
 
         if (first === "me" && second === "avatar" && (method === "POST" || method === "DELETE")) {
-            if (user.role === "viewer") {
+            if (!app.policy.setsPhoto(user)) {
                 throw new HttpError(403, "Viewers do not set a photo.");
             }
 
@@ -482,8 +549,6 @@ export function createApi(options: HttpOptions, auth: Auth) {
             const body = await readJson<{ right?: unknown; on?: unknown } | null>(request);
 
             app.setRight(user, { person: second, right: body?.right, on: body?.on });
-            // Managing runners taken back: what they had by it alone is handed over before the answer.
-            await app.settle();
 
             return json(response, 200, { ok: true });
         }
@@ -505,6 +570,23 @@ export function createApi(options: HttpOptions, auth: Auth) {
 
             // The people as they are now, as the other changes to a person answer.
             return json(response, 200, app.people(user));
+        }
+
+        if (first === "project-chat" && second === undefined && method === "POST") {
+            const body = await readJson<{ on?: unknown } | null>(request);
+
+            if (typeof body?.on !== "boolean") {
+                throw new HttpError(400, "on must be true or false.");
+            }
+
+            await app.projectChat.setOn(user, body.on);
+
+            return json(response, 200, { ok: true });
+        }
+
+        // Delete the chat of every folder, with the setting on or off.
+        if (first === "project-chat" && second === undefined && method === "DELETE") {
+            return json(response, 200, { deleted: await app.projectChat.clear(user) });
         }
 
         // "Tasks expire with the session": a server setting.
@@ -654,13 +736,15 @@ export function createApi(options: HttpOptions, auth: Auth) {
 
         // The owner and users can sync pins. Viewers keep theirs in the browser.
         if (first === "pinned-sessions" && second === undefined && method === "GET") {
-            const pinned = user.role === "viewer" ? undefined : await app.pinnedSessions.list(user);
+            const pinned = app.policy.syncsPins(user)
+                ? await app.pinnedSessions.list(user)
+                : undefined;
 
             return json(response, 200, { pinned: pinned ?? null });
         }
 
         if (first === "pinned-sessions" && second === undefined && method === "POST") {
-            if (user.role === "viewer") {
+            if (!app.policy.syncsPins(user)) {
                 throw new HttpError(403, "Viewers keep their pins in this browser.");
             }
 
@@ -727,6 +811,25 @@ export function createApi(options: HttpOptions, auth: Auth) {
             }
         }
 
+        // The sessions I start on one computer from now on, shared with this person or not.
+        if (
+            first === "users" &&
+            second !== undefined &&
+            third === "share-new" &&
+            fourth === undefined &&
+            method === "POST"
+        ) {
+            const body = await readJson<{ computer?: unknown; on?: unknown } | null>(request);
+
+            if (typeof body?.computer !== "string") {
+                throw new HttpError(400, "Send a computer id.");
+            }
+
+            app.setShareNew(user, body.computer, second, body.on);
+
+            return json(response, 200, app.commands.sharingWith(user, second));
+        }
+
         // Chat with one person (`direct.ts`): only the two read it, and each asks as themselves, never for another.
         if (first === "users" && second !== undefined && third === "chat") {
             if (fourth === undefined && method === "GET") {
@@ -761,7 +864,7 @@ export function createApi(options: HttpOptions, auth: Auth) {
 
         if (first === "users" && second !== undefined && third === undefined && method === "POST") {
             app.setAccess(user, second, await readJson(request));
-            // Made a viewer, or limited to sessions: they manage runners no longer, and what they had by it moves on.
+            // Made a viewer, or limited to sessions: their charge of computers ends, and what they had by it moves on.
             await app.settle();
 
             return json(response, 200, app.people(user));
@@ -950,12 +1053,15 @@ export function createApi(options: HttpOptions, auth: Auth) {
                 theme:
                     theme === null
                         ? null
-                        : { ...theme, wallpaper: theme.wallpaper && user.role === "owner" },
+                        : {
+                              ...theme,
+                              wallpaper: theme.wallpaper && app.policy.reachesMachine(user),
+                          },
             });
         }
 
         // Theme folders (`themes.ts`): everyone signed in lists them and chooses their own look; only people who
-        // manage the server add, edit, or remove them, and report the app icon colors for requests without a cookie.
+        // manage Pi Pocket add, edit, or remove them, and report the app icon colors for requests without a cookie.
         if (first === "app-icon" && second === undefined && method === "PUT") {
             app.policy.requireManagesServer(user);
 
@@ -1027,7 +1133,7 @@ export function createApi(options: HttpOptions, auth: Auth) {
         }
 
         if (first === "theme" && second === "wallpaper" && method === "GET") {
-            if (user.role !== "owner") {
+            if (!app.policy.reachesMachine(user)) {
                 throw new HttpError(403, "Only the owner sees the desktop's wallpaper");
             }
 
@@ -1082,7 +1188,9 @@ export function createApi(options: HttpOptions, auth: Auth) {
 
         // Which sessions worked in which worktrees: every session's history and every repository here, so the owner's.
         if (first === "work-map" && second === undefined && method === "GET") {
-            requireOwner(user);
+            if (!app.policy.reachesMachine(user)) {
+                throw new HttpError(403, "Only the owner can do that");
+            }
 
             return json(response, 200, await app.workMaps.map());
         }
@@ -1204,9 +1312,25 @@ export function createApi(options: HttpOptions, auth: Auth) {
             return json(response, 200, app.thisServer(user));
         }
 
-        // What guards linking (`link-limits.ts`): the owner's, and of who manages runners.
+        // Whether git and GitHub are ready on this server (`server-tools.ts`), for who is in charge of it: checked when
+        // its page asks, not at start, and kept for a minute.
+        if (
+            first === "runners" &&
+            second === THIS_SERVER &&
+            third === "tools" &&
+            method === "GET"
+        ) {
+            app.policy.requireManage(user, THIS_SERVER);
+
+            return json(response, 200, {
+                ...(await app.serverTools.read()),
+                os: process.platform,
+            });
+        }
+
+        // What guards linking (`link-limits.ts`): for who is in charge of this server.
         if (first === "runners" && second === "locks" && third === undefined && method === "GET") {
-            app.policy.requireManagesRunners(user);
+            app.policy.requireManage(user, THIS_SERVER);
 
             return json(response, 200, app.runners.linkLocks());
         }
@@ -1218,7 +1342,7 @@ export function createApi(options: HttpOptions, auth: Auth) {
             third === undefined &&
             method === "DELETE"
         ) {
-            app.policy.requireManagesRunners(user);
+            app.policy.requireManage(user, THIS_SERVER);
 
             const address = url.searchParams.get("address") ?? "";
 
@@ -1285,12 +1409,12 @@ export function createApi(options: HttpOptions, auth: Auth) {
             } | null>(request);
 
             if (typeof body?.person === "string" && typeof body.on === "boolean") {
-                await app.choosePerson(second, body.person, body.on);
+                await app.choosePerson(second, body.person, body.on, user);
             } else if (
                 Array.isArray(body?.users) &&
                 body.users.every((id) => typeof id === "string")
             ) {
-                await app.choosePeople(second, body.users as string[]);
+                await app.choosePeople(second, body.users as string[], user);
             } else {
                 throw new HttpError(
                     400,
@@ -1308,9 +1432,9 @@ export function createApi(options: HttpOptions, auth: Auth) {
         }
 
         /**
-         * A computer's settings kept here: "Default sharing" (`shareNew`) for any computer; for a runner, whether its
-         * sessions' browsers use its network, and where their downloads go there. Its linker's and the owner's. A runner
-         * gets its settings at once (`runner-settings`).
+         * A computer's browser settings: whether it uses the runner's network, and where downloads go there. Set by
+         * who is in charge. The runner gets its settings at once (`runner-settings`). This server's network is its
+         * own: only its downloads folder is kept, a folder on this machine.
          */
         if (
             first === "runners" &&
@@ -1325,19 +1449,10 @@ export function createApi(options: HttpOptions, auth: Auth) {
             app.policy.requireManage(user, second);
 
             const body = await readJson<{
-                shareNew?: unknown;
                 network?: unknown;
                 downloads?: unknown;
             } | null>(request);
             const change: ComputerSettings = {};
-
-            if (body?.shareNew !== undefined) {
-                if (typeof body.shareNew !== "boolean") {
-                    throw new HttpError(400, "shareNew must be true or false.");
-                }
-
-                change.shareNew = body.shareNew;
-            }
 
             if (second !== THIS_SERVER && body?.network !== undefined) {
                 if (typeof body.network !== "boolean") {
@@ -1347,13 +1462,16 @@ export function createApi(options: HttpOptions, auth: Auth) {
                 change.network = body.network;
             }
 
-            if (second !== THIS_SERVER && body?.downloads !== undefined) {
-                // An absolute folder on that computer (POSIX or Windows), or null for its temporary folder.
+            if (body?.downloads !== undefined) {
+                // An absolute folder on that computer (POSIX or Windows; on this server, by this machine's rule), or
+                // null for its temporary folder.
                 if (
                     body.downloads !== null &&
                     (typeof body.downloads !== "string" ||
                         body.downloads.length > 1024 ||
-                        !/^(\/|[A-Za-z]:[\\/])/.test(body.downloads))
+                        (second === THIS_SERVER
+                            ? !isAbsolute(body.downloads)
+                            : !/^(\/|[A-Za-z]:[\\/])/.test(body.downloads)))
                 ) {
                     throw new HttpError(400, "downloads must be an absolute folder, or null.");
                 }
@@ -1416,6 +1534,19 @@ export function createApi(options: HttpOptions, auth: Auth) {
             return json(response, 200, { ok: true });
         }
 
+        // What I can give on one computer, to each person there (`commands.ts` `sharingOn`): the Access sheet's grid of a
+        // computer I use and am not in charge of. For whoever prompts; a computer they may not use answers as one that
+        // is not linked.
+        if (
+            first === "runners" &&
+            second !== undefined &&
+            third === "sharing" &&
+            fourth === undefined &&
+            method === "GET"
+        ) {
+            return json(response, 200, app.commands.sharingOn(user, second));
+        }
+
         // The projects of the sessions on a computer and their trust (`projects.ts`), for who is in charge of it: the
         // Access sheet's grid. 404 for anyone else.
         if (
@@ -1451,7 +1582,7 @@ export function createApi(options: HttpOptions, auth: Auth) {
         }
 
         // What one person has of one folder on a computer, as one level (`app.ts` `setFolderLevel`): none, start, past,
-        // or all. Who is in charge there sets any; someone who passes on what they were given, what was theirs to give.
+        // new, or all. Who is in charge there sets any; someone who passes on what they were given, what was theirs to give.
         if (first === "runners" && second !== undefined && third === "level" && method === "POST") {
             const body = await readJson<{
                 person?: unknown;
@@ -1515,6 +1646,8 @@ export function createApi(options: HttpOptions, auth: Auth) {
                 right: body?.right,
                 on: body?.on,
             });
+            // Manage this computer taken back: what they had there by it alone is handed over before the answer.
+            await app.settle();
 
             return json(
                 response,
@@ -1641,6 +1774,15 @@ export function createApi(options: HttpOptions, auth: Auth) {
             const { repeating } = await app.commands.updateSession(id, user, body);
 
             return json(response, 200, { ok: true, repeating });
+        }
+
+        if (
+            first === "sessions" &&
+            second !== undefined &&
+            third === "project-chat" &&
+            fourth === undefined
+        ) {
+            return conversationRoutes(route, conversationId(second), parts);
         }
 
         if (first === "c" && second !== undefined) {
@@ -1945,7 +2087,7 @@ export function createApi(options: HttpOptions, auth: Auth) {
             }
         }
 
-        // Ask each subscription afresh for people who manage the server (three seconds at most; a mark found later
+        // Ask each subscription afresh for people who manage Pi Pocket (three seconds at most; a mark found later
         // comes with the models). Others see what was last found, so they do not make the server ask providers.
         if (first === "providers" && second === undefined && method === "GET") {
             const managesServer = app.policy.managesServer(user);
@@ -2024,6 +2166,7 @@ export function createApi(options: HttpOptions, auth: Auth) {
                 role?: unknown;
                 session?: unknown;
                 folder?: unknown;
+                sessions?: unknown;
                 minutes?: unknown;
                 temporary?: unknown;
                 accountMinutes?: unknown;

@@ -1,11 +1,12 @@
 // Session approvals (`src/server/folder-approvals.ts`): each session someone works in on a computer they are not in
 // charge of has one. It lasts its last user's approval time after their last use; then the session is locked until its
-// starter's code (the card in the session: `folder-requests.js`) or the Allow of who is in charge (there, or on the
-// session's row under the person: `access.js`) renews it. Here: the owner's choice of each person's approval time
+// starter's code or Allow by who is in charge renews it in the session (`folder-requests.js`). Here: the owner's
+// choice of each person's approval time
 // (`config.ts` `APPROVAL_DAYS`), and of whether tasks stop with their session's approval. The approvals themselves
 // are not listed anywhere.
 import { api, attempt, store } from "../store.js";
 import { html, Switch } from "../ui.js";
+import { isOwner } from "../roles.js";
 
 /** The choices of an approval time, in days; 0 is "never ends". */
 export const APPROVAL_DAYS = [1, 7, 14, 30, 0];
@@ -26,10 +27,9 @@ export function ApprovalTime({ person, plain = false }) {
     // 0 is "never ends": the longest there is.
     const length = (days) => (days === 0 ? Infinity : days);
     const own = length(users.find((each) => each.id === me?.id)?.approvalDays ?? 7);
-    const offered =
-        me?.role === "owner"
-            ? APPROVAL_DAYS
-            : APPROVAL_DAYS.filter((days) => days === now || length(days) <= own);
+    const offered = isOwner(me)
+        ? APPROVAL_DAYS
+        : APPROVAL_DAYS.filter((days) => days === now || length(days) <= own);
     const set = (days) =>
         attempt(() =>
             api(`users/${encodeURIComponent(person.id)}/approval-days`, { days: Number(days) }),
@@ -48,7 +48,7 @@ export function ApprovalTime({ person, plain = false }) {
 }
 
 /**
- * The switch of who manages the server: tasks that run on their own (webhooks, schedules, watches) stop with their session's approval, a
+ * The switch of who manages Pi Pocket: tasks that run on their own (webhooks, schedules, watches) stop with their session's approval, a
  * week after it ends, with reminders. Off: they run for good once set up.
  */
 export function TasksExpire() {

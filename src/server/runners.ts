@@ -62,8 +62,9 @@ import { LinkNetwork, NetError, type OpenOptions } from "./runner-network.ts";
 import { BACKGROUND_CONTEXT as BACKGROUND, type Context } from "@earendil-works/chord/context";
 import type { FileInfo } from "@earendil-works/pi-durable/env";
 import type { ConfigStore, StoredRunner, User } from "./config.ts";
-import type { ComputerRight } from "./rights.ts";
+import { COMPUTER_RIGHTS, roleWord, type ComputerRight, type RoleWord } from "./rights.ts";
 import { HttpError } from "./errors.ts";
+import { isOwner, roleSaid, type RoleSaid } from "./roles.ts";
 import { limitParallel } from "./folder-access.ts";
 import { LinkLimits, type LinkLocks, WRONG_CODE } from "./link-limits.ts";
 import { runnerPin } from "./versions.ts";
@@ -164,23 +165,31 @@ export type RunnerView = {
     tools?: Hello["tools"];
     createdBy: string;
     /** Granted people, visible only in the owner's list. */
-    users?: { id: string; name: string; role: "owner" | "guest" | "viewer" }[];
+    users?: ({ id: string; name: string; word: RoleWord } & RoleSaid)[];
     /** The folders given to each granted person there, by person id; only in the owner's list. */
     given?: Record<string, string[]>;
     /** Of those, the folders in which that person sees every session, by person id; only in the owner's list. */
     sees?: Record<string, string[]>;
     /** Of those, the ones that person sees only the sessions made up to a time in: that time, by folder. */
     seesUntil?: Record<string, Record<string, number>>;
-    /**
-     * The granted people who hold each right given one person at a time there (`rights.ts`): `wheel`, to take the
-     * wheel from a driver (`access.ts` `overridesTurns`); `allows`, to allow a call their own message led to
-     * (`allowsOwn`); `reshares`, to share what they were given there (`reshares`). Managers' list.
-     */
+    /** Of those, the ones that person sees only the sessions made from a time on in: that time, by folder. */
+    seesFrom?: Record<string, Record<string, number>>;
+    /** The chosen people who hold each right there; only for who is in charge. */
     rights?: Record<ComputerRight, string[]>;
-    /** New sessions there start shared with its people. */
-    shareNew?: true;
-    /** False when this person may not start sessions there: the owner sees a runner someone else linked, to unlink it. */
+    /** The rights the reader may give or take here; only for who is in charge. */
+    gives?: ComputerRight[];
+    /** The reader may unlink this runner. */
+    mayUnlink?: true;
+    /**
+     * False when this person may not start sessions there: a viewer, anyone while it is blocked, and the owner on a
+     * runner someone else linked that they are not chosen for.
+     */
     mayStart?: false;
+    /**
+     * False when this person may not use it at all (`access.ts` `mayUse`): the owner lists a runner someone else
+     * linked only to unlink it. Nothing there is theirs to see or to share.
+     */
+    mayUse?: false;
     /** Its sessions' browsers use its network (on unless turned off); only in the managers' list. */
     network?: boolean;
     /** Where its sessions' browser downloads go, when not its temporary folder; only in the managers' list. */
@@ -189,15 +198,9 @@ export type RunnerView = {
     allowHttp?: true;
     /** Its linker was made a viewer: nothing starts or runs there until they prompt again (`access.ts` `blocked`). */
     blocked?: true;
-    /**
-     * Is whoever is told this in charge of it (`access.ts` `inCharge`): its linker, or on a runner the owner linked,
-     * who manages runners. Said to a person; the app asks nothing else to know whose it is to change.
-     */
+    /** The reader is in charge of it, as its linker or by Manage this computer. */
     inCharge?: boolean;
-    /**
-     * The users in charge of it because they manage runners (`access.ts` `managesRunners`), by id; only for who is in
-     * charge of it. Their row under it says so: its switch is what they keep once they manage runners no longer.
-     */
+    /** The people in charge of it by Manage this computer, by id; only for who is in charge. */
     managers?: string[];
 };
 
@@ -1236,6 +1239,8 @@ export class Runners {
     readonly #mayList: (id: string, user: User) => boolean;
     /** May this person change computer `id`'s people and settings (`access.ts` `mayManage`). */
     readonly #mayManage: (id: string, user: User) => boolean;
+    readonly #mayGiveRight: (id: string, user: User, right: ComputerRight) => boolean;
+    readonly #mayUnlink: (id: string, user: User) => boolean;
     readonly #mayStart: (id: string, user: User) => boolean;
     readonly #mayUse: (id: string, user: User) => boolean;
     /** May the person with this id still link a computer, or link `runner` again (`access.ts` `mayLink`, `mayManage`). */
@@ -1262,6 +1267,8 @@ export class Runners {
         mayList?: (id: string, user: User) => boolean;
         /** The access policy's "may manage"; absent: the owner only. */
         mayManage?: (id: string, user: User) => boolean;
+        mayGiveRight?: (id: string, user: User, right: ComputerRight) => boolean;
+        mayUnlink?: (id: string, user: User) => boolean;
         /** The access policy's "may start sessions there"; absent: as `mayList`. */
         mayStart?: (id: string, user: User) => boolean;
         /** The access policy's "may use it" (in charge of it, or chosen for it); absent: as `mayList`. */
@@ -1273,17 +1280,23 @@ export class Runners {
         mayLink?: (by: string, runner?: string) => boolean;
         /** The access policy's "is blocked" (its linker is a viewer now); absent: never. */
         blocked?: (id: string) => boolean;
-        /** The ids of the users in charge of `id` because they manage runners; absent: none. */
+        /** The ids of the people in charge of `id` by Manage this computer; absent: none. */
         managers?: (id: string) => string[];
     }) {
         this.#config = options.config;
         this.#log = options.log;
         this.#onChange = options.onChange ?? (() => {});
-        const ownerOnly = (_id: string, user: User) =>
-            this.#config.userById(user.id)?.role === "owner";
+
+        const ownerOnly = (_id: string, user: User) => {
+            const current = this.#config.userById(user.id);
+
+            return current !== undefined && isOwner(current);
+        };
 
         this.#mayList = options.mayList ?? ownerOnly;
         this.#mayManage = options.mayManage ?? ownerOnly;
+        this.#mayGiveRight = options.mayGiveRight ?? ownerOnly;
+        this.#mayUnlink = options.mayUnlink ?? ownerOnly;
         this.#mayStart = options.mayStart ?? this.#mayList;
         this.#mayUse = options.mayUse ?? this.#mayList;
         this.#mayLink = options.mayLink ?? (() => true);
@@ -1566,7 +1579,7 @@ export class Runners {
             .filter((runner) => user === undefined || this.#mayList(runner.id, user))
             .map((runner) => {
                 const link = this.#links.get(runner.id);
-                // Its people, folders, and settings are the business of who is in charge of it: its linker.
+                // Its people, folders, and settings are the business of who is in charge of it.
                 const manages = user === undefined || this.#mayManage(runner.id, user);
                 // What the computer is (its system, home folder, runner version, and sign-ins) is for the people who
                 // may use it. The owner lists a computer someone else linked only to unlink it, and learns none of it.
@@ -1576,6 +1589,9 @@ export class Runners {
                     id: runner.id,
                     name: runner.name,
                     createdBy: runner.createdBy,
+                    ...(user !== undefined && this.#mayUnlink(runner.id, user)
+                        ? { mayUnlink: true as const }
+                        : {}),
                     ...(runner.publicKey === undefined
                         ? { relink: true as const }
                         : manages
@@ -1588,7 +1604,14 @@ export class Runners {
 
                                   return person === undefined
                                       ? []
-                                      : [{ id, name: person.name, role: person.role }];
+                                      : [
+                                            {
+                                                id,
+                                                name: person.name,
+                                                ...roleSaid(person),
+                                                word: roleWord(person),
+                                            },
+                                        ];
                               }),
                               given: Object.fromEntries(
                                   (runner.users ?? []).map((id) => [
@@ -1608,7 +1631,18 @@ export class Runners {
                                       { ...this.#config.seenUntil(runner.id, id) },
                                   ]),
                               ),
+                              seesFrom: Object.fromEntries(
+                                  (runner.users ?? []).map((id) => [
+                                      id,
+                                      { ...this.#config.seenFrom(runner.id, id) },
+                                  ]),
+                              ),
                               rights: this.#config.rightsOn(runner.id),
+                              gives: COMPUTER_RIGHTS.filter(
+                                  (right) =>
+                                      user === undefined ||
+                                      this.#mayGiveRight(runner.id, user, right),
+                              ),
                               managers: this.#managers(runner.id),
                           }
                         : {}),
@@ -1622,12 +1656,12 @@ export class Runners {
                               ...(link?.allowHttp === true ? { allowHttp: true as const } : {}),
                           }
                         : {}),
-                    ...(runner.shareNew === true ? { shareNew: true as const } : {}),
                     ...(this.#blocked(runner.id) ? { blocked: true as const } : {}),
                     ...(user === undefined ? {} : { inCharge: manages }),
                     ...(user !== undefined && !this.#mayStart(runner.id, user)
                         ? { mayStart: false as const }
                         : {}),
+                    ...(uses ? {} : { mayUse: false as const }),
                     online: link?.online === true,
                     away: link?.away === true,
                     ...(runner.lastSeen === undefined ? {} : { lastSeen: runner.lastSeen }),

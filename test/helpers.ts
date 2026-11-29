@@ -11,6 +11,7 @@ import type { Attachment } from "../src/server/commands.ts";
 import { THIS_SERVER } from "../src/server/access.ts";
 import type { User } from "../src/server/config.ts";
 import type { FolderRequestView } from "../src/server/folder-requests.ts";
+import type { OpenOptions } from "../src/server/app.ts";
 import type { LimitTuning } from "../src/server/limit-gate.ts";
 import { STEP_MS, totp } from "../src/server/totp.ts";
 import type { Client } from "../src/server/room.ts";
@@ -99,8 +100,10 @@ export async function openApp(
     dataDir = join(root, "data"),
     now?: () => number,
     limits?: Partial<LimitTuning>,
+    checkTools?: OpenOptions["checkTools"],
 ): Promise<App> {
     const app = await PocketApp.open({
+        ...(checkTools === undefined ? {} : { checkTools }),
         dataDir,
         defaultCwd: work,
         supervised: false,
@@ -277,8 +280,18 @@ export async function addPerson(
         return added;
     }
 
-    app.config.setUsers(THIS_SERVER, [...(app.config.server.users ?? []), added.user.id]);
-    app.config.setComputerSettings(THIS_SERVER, { shareNew: true });
+    const chosen = [...(app.config.server.users ?? []), added.user.id];
+
+    app.config.setUsers(THIS_SERVER, chosen);
+
+    for (const giver of [owner(app).id, ...chosen]) {
+        for (const receiver of chosen) {
+            if (app.policy.mayShareNew({ id: giver }, THIS_SERVER, { id: receiver })) {
+                app.config.setSharesNew(THIS_SERVER, giver, receiver, true);
+            }
+        }
+    }
+
     app.config.setGivenFolders(THIS_SERVER, added.user.id, [realpathSync(root)]);
     app.config.updateUser(added.user.id, { approvalDays: 0 });
     allowNeverAsked(app);

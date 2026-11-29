@@ -13,7 +13,7 @@ import {
     schedulesAvailable,
     suggestCommands,
 } from "./commands.js";
-import { QuoteLayer, quoteStyleOf } from "./quote-box.js";
+import { QuoteLayer, QuoteStripText, quoteStyleOf } from "./quote-box.js";
 import {
     changedRange,
     insertQuote,
@@ -75,6 +75,7 @@ import {
     Spinner,
     useSecond,
 } from "./ui.js";
+import { isViewer } from "./roles.js";
 
 /**
  * The explicit route to the parent on every layout, outside the dock and the scrolling conversation. Up, not forward:
@@ -129,21 +130,6 @@ function loadPastes(id) {
     }
 }
 
-/** A list of strings kept in the person's storage under `key`: none when it is missing or not one. */
-function loadList(key) {
-    try {
-        const list = JSON.parse(personStorage.get(key) ?? "[]");
-
-        return Array.isArray(list) ? list.filter((each) => typeof each === "string") : [];
-    } catch {
-        return [];
-    }
-}
-
-function saveList(key, list) {
-    personStorage.set(key, list.length === 0 ? null : JSON.stringify(list));
-}
-
 /**
  * Each conversation's quotes that Reply put in its box, where each one is in the draft (`{ start, end, text }`): kept
  * with it, so that a reload still draws them and keeps each one a piece. A quote typed by hand is plain text.
@@ -170,12 +156,45 @@ const savePieces = (id, pieces) =>
         `quotes.${id ?? "home"}`,
         pieces.length === 0 ? null : JSON.stringify(pieces),
     );
+
 /**
- * Each conversation's passages that Reply put in strips over its box (Appearance → Quotes in the message box →
- * Separate), in order: kept with its draft, so that a reload keeps them. They go first in the next message.
+ * Each conversation's quote strips (Appearance → Separate), in order, kept with its draft. Old strips
+ * were strings: those still read as quotes without a source. The strips go first in the next message.
  */
-const loadStrips = (id) => loadList(`quoteStrips.${id ?? "home"}`);
-const saveStrips = (id, strips) => saveList(`quoteStrips.${id ?? "home"}`, strips);
+function loadStrips(id) {
+    try {
+        const list = JSON.parse(personStorage.get(`quoteStrips.${id ?? "home"}`) ?? "[]");
+
+        return Array.isArray(list)
+            ? list.flatMap((each) => {
+                  if (typeof each === "string") {
+                      return [{ text: each }];
+                  }
+
+                  if (typeof each?.text !== "string") {
+                      return [];
+                  }
+
+                  const { text, source } = each;
+                  const sourced =
+                      typeof source?.label === "string" && typeof source?.line === "string";
+
+                  return [sourced ? { text, source } : { text }];
+              })
+            : [];
+    } catch {
+        return [];
+    }
+}
+
+const saveStrips = (id, strips) =>
+    personStorage.set(
+        `quoteStrips.${id ?? "home"}`,
+        strips.length === 0 ? null : JSON.stringify(strips),
+    );
+
+const sameStrip = (a, b) =>
+    a?.text === b.text && a.source?.line === b.source?.line && a.source?.label === b.source?.label;
 
 const attachedKey = (id) => `attached.${id ?? "home"}`;
 let attachmentsStopped = false;
@@ -361,7 +380,7 @@ function endSend(id, record, went) {
         const strips = loadStrips(id);
         const sentStrips = record.strips ?? [];
 
-        if (sentStrips.every((strip, index) => strips[index] === strip)) {
+        if (sentStrips.every((strip, index) => sameStrip(strips[index], strip))) {
             saveStrips(id, strips.slice(sentStrips.length));
         }
 
@@ -590,9 +609,7 @@ function DriverBar() {
         attempt(() => actions.turns(action, to)).then(() => setHanding(false));
 
     if (driving) {
-        const others = presence.filter(
-            (person) => person.id !== me?.id && person.role !== "viewer",
-        );
+        const others = presence.filter((person) => person.id !== me?.id && !isViewer(person));
 
         return html`<div class="driver-bar mine">
             <span class="driver-label"><${Icon} name="wheel" size=${14} /> You're driving</span>
@@ -939,10 +956,14 @@ export function Composer() {
     // The message on its way from here (`onTheWay`): the box holds it, read only, until it went.
     const going = onTheWay.get(conversationId);
     const sending = going !== undefined;
+    const inbox = view.inbox.filter((item) => !queuedChange(item)?.hidden);
     const queuedEdit = queueEdits.get(conversationId);
     const boxWaiting = sending || queuedEdit !== undefined;
-    const shownText = queuedEdit?.text ?? text;
-    const shownFiles = queuedEdit ? [...queuedEdit.chips, ...files] : files;
+    // If the view shows the message as a card again, do not show it in the box too.
+    const shownEdit =
+        queuedEdit && !inbox.some((item) => item.id === queuedEdit.id) ? queuedEdit : undefined;
+    const shownText = shownEdit?.text ?? text;
+    const shownFiles = shownEdit ? [...shownEdit.chips, ...files] : files;
     // How Reply's quotes show (Appearance): in the box's text, drawn as Fade, Tint, or Ghost; or in strips over it.
     const quoteStyle = quoteStyleOf(prefs());
 
@@ -1121,7 +1142,7 @@ export function Composer() {
         replying.forEach(dropQuote);
 
         if (quoteStyle === "separate") {
-            const next = [...loadStrips(conversationId), ...replying.map((each) => each.text)];
+            const next = [...loadStrips(conversationId), ...replying];
 
             setStrips(next);
             saveStrips(conversationId, next);
@@ -1134,7 +1155,7 @@ export function Composer() {
         const added = [];
 
         for (const each of replying) {
-            const quoted = insertQuote(words, each.text);
+            const quoted = insertQuote(words, each.text, each.source);
 
             words = quoted.text;
             at = quoted.at;
@@ -1510,6 +1531,7 @@ export function Composer() {
             at: draft?.text.length,
             typed: false,
             chips: draft?.attachments.map(chipOf) ?? [],
+            id: item.id,
         };
 
         queueEdits.set(conversationId, preview);
@@ -2036,7 +2058,6 @@ export function Composer() {
                 ? "Stop the run and send this now…"
                 : "Queue a message for after this run…"
           : "Ask Pi anything…";
-    const inbox = view.inbox.filter((item) => !queuedChange(item)?.hidden);
     const { me, users } = store.state;
     const queuedBy = (item) =>
         item.by === undefined
@@ -2127,7 +2148,7 @@ export function Composer() {
                         return html`<div class="queued" key=${item.id}>
                             <span class="queued-mode" aria-live="polite">
                                 ${waiting && html`<${Spinner} hidden=${label !== undefined} />`}
-                                ${label ?? queuedMode(item, mode)}
+                                <span class="queued-kind">${label ?? queuedMode(item, mode)}</span>
                                 <span class="muted">${queuedBy(item)}</span>
                             </span>
                             <button
@@ -2474,7 +2495,7 @@ export function Composer() {
                                 (strip, index) =>
                                     html`<div class="quote-strip" data-part="quote-strip">
                                         <${Icon} name="reply" size=${13} />
-                                        <span class="quote-strip-text">${strip}</span>
+                                        <${QuoteStripText} quote=${strip} />
                                         <button
                                             type="button"
                                             class="icon-button small"
@@ -2535,7 +2556,7 @@ export function Composer() {
                         rows="1"
                         value=${shownText}
                         readonly=${
-                            sending || (queuedEdit !== undefined && queuedEdit.text === undefined)
+                            sending || (queuedEdit !== undefined && shownEdit?.text === undefined)
                         }
                         placeholder=${placeholder}
                         onInput=${(event) => {

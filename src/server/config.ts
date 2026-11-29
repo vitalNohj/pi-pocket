@@ -12,11 +12,12 @@ import {
     PERSON_RIGHTS,
     canHold,
     declared,
-    holds,
+    roleWord,
     type ComputerRight,
     type PersonRight,
 } from "./rights.ts";
 import { codeHash, newIdentity, type Identity } from "./runner-link/secure-link.ts";
+import { ownerOf, roleSaid, type GivenRole, type Role } from "./roles.ts";
 
 /** The repository root: `web/` and `src/` live here, and `node_modules/` too, except in an npx or local install. */
 export const APP_ROOT = fileURLToPath(new URL("../..", import.meta.url));
@@ -48,8 +49,7 @@ export function dataDir(): string {
     return process.env.PI_POCKET_DIR ?? join(homedir(), ".pi-pocket");
 }
 
-/** owner: everything. guest: steers Pi (which can run commands here). viewer: reads, chats, and reacts, never steers. */
-export type Role = "owner" | "guest" | "viewer";
+export type { Role } from "./roles.ts";
 
 export interface User {
     id: string;
@@ -115,12 +115,35 @@ export interface User {
     accessRequest?: { at: number; note?: string };
 }
 
+/** What `updateUser` changes of a person: everything kept of them but their role and its pause. */
+export type UserPatch = Partial<
+    Pick<
+        User,
+        | "name"
+        | "lastSeen"
+        | "sessions"
+        | "tunnel"
+        | "budget"
+        | "avatar"
+        | "approvalDays"
+        | "rights"
+        | "setupDismissed"
+        | "accessRequest"
+        | "expiresAt"
+    >
+> & {
+    /** Only ever turned off: a temporary account becomes a full one, never the other way. */
+    temporary?: false;
+};
+
 /** Who is signed in, as `hello` says it to a tab, and as the app page carries it (`serveApp`). */
 export function helloUser(user: User) {
     return {
         id: user.id,
         name: user.name,
-        role: user.role,
+        // The role, what the page asks of it (`roles.ts` `roleSaid`), and the word it says of them (`rights.ts` `roleWord`).
+        ...roleSaid(user),
+        word: roleWord(user),
         ...(user.sessions === undefined ? {} : { sessions: user.sessions.map(Number) }),
     };
 }
@@ -185,6 +208,11 @@ export type InviteFor =
           session?: string;
           /** The one folder it is for: its maker's sessions in it on that computer, not all of theirs. */
           folder?: { computer: string; path: string };
+          /**
+           * The sessions it is for, top session ids that its maker chose: of them, the ones its maker may still share
+           * when it is used. Never with `session` or `folder`.
+           */
+          chosen?: string[];
           /** The account it makes is temporary (`User.temporary`). */
           temporary?: true;
           /** How long the temporary account lasts once they join. Absent: it does not end. */
@@ -199,6 +227,7 @@ export type InviteFor =
           role?: never;
           session?: never;
           folder?: never;
+          chosen?: never;
           temporary?: never;
           accountMinutes?: never;
       };
@@ -228,10 +257,16 @@ export interface ComputerAccess {
     /** Of those folders, the ones in which that person sees every session, by person id (`access.ts` `seesFolder`). */
     sees?: Record<string, string[]>;
     /**
-     * Of those, the ones they see only the sessions made up to a time in ("Sessions so far"): that time in ms, by
-     * person id, then by folder. No entry: every session in it, also the ones made later ("All sessions").
+     * Of those, the ones they see only the sessions made up to a time in ("Current sessions"): that time in ms, by
+     * person id, then by folder. No entry here and in `seesFrom`: every session in it, also the ones made later ("All
+     * sessions").
      */
     seesUntil?: Record<string, Record<string, number>>;
+    /**
+     * Of those, the ones they see only the sessions made at or after a time in ("New sessions"): that time in ms, by
+     * person id, then by folder.
+     */
+    seesFrom?: Record<string, Record<string, number>>;
     /**
      * Who gave each of those folders, by person id, then by folder (`access.ts` `mayTakeFolder`). No entry: not known,
      * so only who is in charge takes that folder back.
@@ -245,8 +280,8 @@ export interface ComputerAccess {
      * charge always may.
      */
     rights?: Partial<Record<ComputerRight, string[]>>;
-    /** New sessions here start shared with its people (`access.ts` `initialShares`). Absent: with no one. */
-    shareNew?: true;
+    /** For each giver, who their new sessions here are shared with (`access.ts` `initialShares`). */
+    sharesNew?: Record<string, string[]>;
 }
 
 /**
@@ -292,11 +327,19 @@ export interface StoredServer extends ComputerAccess {
      * ends, with reminders, until someone renews it. Off (absent): they run for good once set up.
      */
     tasksExpire?: true;
+    /** Project chat is on unless the server has turned it off. */
+    projectChat?: false;
     /**
      * When `tasksExpire` was turned on. A session with no approval at all (from before approvals) counts as ended then,
      * so its tasks get their week too.
      */
     tasksExpireSince?: number;
+    /**
+     * What this server does for its sessions' browsers: `downloads`, an absolute folder on this machine for their
+     * downloads (`browser/downloads.ts` `placeHere`). Absent: its private temporary folder. Its network is always its
+     * own, so it is not kept.
+     */
+    settings?: { downloads?: string };
 }
 
 /** A one-time code that links a computer, not yet used: kept by its sha256, for a few minutes. */
@@ -390,10 +433,10 @@ interface PocketConfig {
 }
 
 /**
- * The parts of `StoredServer` and `StoredRunner` the owner can change. `network` and `downloads` are a runner's alone;
- * `downloads` null puts its downloads back in its temporary folder.
+ * A computer's browser settings. `downloads` null puts its downloads back in its temporary folder. This server keeps
+ * only `downloads`.
  */
-export type ComputerSettings = { shareNew?: boolean; network?: boolean; downloads?: string | null };
+export type ComputerSettings = { network?: boolean; downloads?: string | null };
 
 /** The hours a run waits for a model's limit to clear, until the owner says otherwise. */
 export const DEFAULT_LIMIT_WAIT_HOURS = 6;
@@ -510,9 +553,10 @@ export type ApprovalRule = "anyone" | "others";
 
 /**
  * What one person has of one folder on a computer, as one level (`access.ts` `seesFolder`): nothing; it is given, to
- * start sessions in (a user); and they also see the sessions in it made so far, or all of them, also later ones.
+ * start sessions in (a user); and they also see the sessions in it made up to now ("past"), the ones made from now on
+ * ("new"), or all of them ("all").
  */
-export const FOLDER_LEVELS = ["none", "start", "past", "all"] as const;
+export const FOLDER_LEVELS = ["none", "start", "past", "new", "all"] as const;
 export type FolderLevel = (typeof FOLDER_LEVELS)[number];
 
 /** Keep `givers` as who gave `person` their folders; none leaves no entry, and no entries leave no record. */
@@ -540,11 +584,11 @@ function dropGiver(target: ComputerAccess, giver: string): void {
 
 /**
  * Keep `list` as `person`'s under `key`; an empty one leaves no entry, and no entries leave no record. A folder no
- * longer in their `sees` loses its time (`seesUntil`) in the same change.
+ * longer in their `sees` loses its times (`seesUntil`, `seesFrom`) in the same change.
  */
 function setList(
     target: ComputerAccess,
-    key: "given" | "sees",
+    key: "given" | "sees" | "sharesNew",
     person: string,
     list: readonly string[],
 ): void {
@@ -558,17 +602,18 @@ function setList(
     }
 
     if (key === "sees") {
-        const until = target.seesUntil?.[person] ?? {};
+        const kept = (times: Record<string, number>): Record<string, number> =>
+            Object.fromEntries(Object.entries(times).filter(([each]) => list.includes(each)));
 
-        setUntil(
-            target,
-            person,
-            Object.fromEntries(Object.entries(until).filter(([each]) => list.includes(each))),
-        );
+        setUntil(target, person, kept(target.seesUntil?.[person] ?? {}));
+        setFrom(target, person, kept(target.seesFrom?.[person] ?? {}));
     }
 }
 
-/** Keep `until` as the times of `person`'s folders seen so far; none leaves no entry, and no entries leave no record. */
+/**
+ * Keep `until` as the times of `person`'s folders seen up to a time ("Current sessions"); none leaves no entry, and no
+ * entries leave no record.
+ */
 function setUntil(target: ComputerAccess, person: string, until: Record<string, number>): void {
     const { [person]: _was, ...rest } = target.seesUntil ?? {};
     const next = Object.keys(until).length === 0 ? rest : { ...rest, [person]: until };
@@ -577,6 +622,21 @@ function setUntil(target: ComputerAccess, person: string, until: Record<string, 
         delete target.seesUntil;
     } else {
         target.seesUntil = next;
+    }
+}
+
+/**
+ * Keep `from` as the times of `person`'s folders seen from a time on ("New sessions"); none leaves no entry, and no
+ * entries leave no record.
+ */
+function setFrom(target: ComputerAccess, person: string, from: Record<string, number>): void {
+    const { [person]: _was, ...rest } = target.seesFrom ?? {};
+    const next = Object.keys(from).length === 0 ? rest : { ...rest, [person]: from };
+
+    if (Object.keys(next).length === 0) {
+        delete target.seesFrom;
+    } else {
+        target.seesFrom = next;
     }
 }
 
@@ -612,8 +672,8 @@ function knowsAccess(config: PocketConfig): boolean {
  * a viewer read every session. So each of them is chosen for this server, and a guest is given every folder (`/`
  * holds them all, `access.ts` `inFolder`) and may invite. The sessions that are here are shared with them once the
  * app starts (`app.ts` `#finishUpgrade`), which takes the people returned here. It is what they had, not a rule for
- * what comes: a session started later is its starter's alone, as on any server, until the owner shares new ones
- * (`ComputerAccess.shareNew`). A person held to sessions has those as before, and nothing changes for them.
+ * what comes: a later session starts private unless its starter shares their new sessions (`ComputerAccess.sharesNew`).
+ * A person held to sessions has those as before, and nothing changes for them.
  */
 function keepAccess(config: PocketConfig): string[] {
     const people = config.users.filter(
@@ -713,12 +773,67 @@ function gatherRights(config: PocketConfig): boolean {
     return changed;
 }
 
+/** Keep only people who still have a record when turning the computer's switch into each giver's list. */
+function migrateSharesNew(
+    target: ComputerAccess | undefined,
+    linker: string | undefined,
+    people: ReadonlySet<string>,
+): boolean {
+    if (target === undefined || !("shareNew" in target)) {
+        return false;
+    }
+
+    if (target.shareNew === true) {
+        const users = [...new Set(target.users)].filter((each) => people.has(each));
+        const givers = new Set(users);
+
+        if (linker !== undefined && people.has(linker)) {
+            givers.add(linker);
+        }
+
+        delete target.sharesNew;
+
+        for (const giver of givers) {
+            setList(
+                target,
+                "sharesNew",
+                giver,
+                users.filter((each) => each !== giver),
+            );
+        }
+    }
+
+    delete target.shareNew;
+
+    return true;
+}
+
+/** Drop `people` as both givers and receivers of new sessions here. */
+function dropSharesNew(target: ComputerAccess, people: readonly string[]): void {
+    if (target.sharesNew === undefined) {
+        return;
+    }
+
+    const dropped = new Set(people);
+    const kept = Object.entries(target.sharesNew)
+        .filter(([giver]) => !dropped.has(giver))
+        .map(([giver, list]) => [giver, list.filter((each) => !dropped.has(each))] as const)
+        .filter(([, list]) => list.length > 0);
+
+    if (kept.length === 0) {
+        delete target.sharesNew;
+    } else {
+        target.sharesNew = Object.fromEntries(kept);
+    }
+}
+
 /** The people `chosen` no longer names are leaving `target`: marked before its list changes, for the same save. */
 function markLeaving(target: ComputerAccess, chosen: readonly string[]): void {
     const dropped = (target.users ?? []).filter((each) => !chosen.includes(each));
 
     if (dropped.length > 0) {
         target.leaving = [...new Set([...(target.leaving ?? []), ...dropped])];
+        dropSharesNew(target, dropped);
     }
 }
 
@@ -755,6 +870,78 @@ function dropOwed(target: ComputerAccess, people: readonly string[]): boolean {
     }
 
     return rest.length !== before.length;
+}
+
+/** The person right that Manage this computer replaced, as an older file keeps it. */
+const OLD_MANAGES = "managesRunners";
+
+/**
+ * A file from before Manage this computer gave one person right for this server and every runner the owner linked.
+ * Whoever held it is chosen for each of those computers and manages it there. So is someone paused who kept it for
+ * when their pause ends: a pause keeps who manages a computer. Anyone else who had it kept loses it. Whether anything
+ * changed.
+ */
+function migrateManagers(config: PocketConfig, owner: string | undefined): boolean {
+    let changed = false;
+
+    /** Take the old right out of a kept list; whether it was there. */
+    const take = (target: { rights?: PersonRight[] }): boolean => {
+        const rights: readonly string[] = target.rights ?? [];
+
+        if (!rights.includes(OLD_MANAGES)) {
+            return false;
+        }
+
+        const kept = (target.rights ?? []).filter((each) => (each as string) !== OLD_MANAGES);
+
+        if (kept.length === 0) {
+            delete target.rights;
+        } else {
+            target.rights = kept;
+        }
+
+        return true;
+    };
+
+    for (const user of config.users) {
+        const held = take(user);
+        const paused = user.paused !== undefined && take(user.paused);
+
+        if (!held && !paused) {
+            continue;
+        }
+
+        changed = true;
+
+        if (
+            user.sessions !== undefined ||
+            !((held && user.role === "guest") || (paused && user.role === "viewer"))
+        ) {
+            continue;
+        }
+
+        const computers = [
+            (config.server ??= {}),
+            ...(config.runners ?? []).filter(
+                (runner) => owner !== undefined && runner.createdBy === owner,
+            ),
+        ];
+
+        for (const computer of computers) {
+            if (computer.users?.includes(user.id) !== true) {
+                computer.users = [...(computer.users ?? []), user.id];
+            }
+
+            if (computer.rights?.manages?.includes(user.id) !== true) {
+                computer.rights = {
+                    ...computer.rights,
+                    manages: [...(computer.rights?.manages ?? []), user.id],
+                };
+            }
+        }
+    }
+
+    return changed;
 }
 
 /** Keep each right to the people `keep` names; a right nobody holds leaves no entry. */
@@ -845,7 +1032,11 @@ export class ConfigStore {
      */
     #migrate(): void {
         const old = this.#config as PocketConfig & { sharedRunnerSessions?: boolean };
-        let changed = gatherRights(old);
+        let changed = migrateManagers(old, this.owner?.id);
+
+        if (gatherRights(old)) {
+            changed = true;
+        }
 
         if (old.access === undefined) {
             if (!knowsAccess(old)) {
@@ -868,7 +1059,17 @@ export class ConfigStore {
             changed = true;
         }
 
+        const people = new Set(old.users.map((each) => each.id));
+
+        if (migrateSharesNew(old.server, this.linkerOf(THIS_SERVER), people)) {
+            changed = true;
+        }
+
         for (const runner of old.runners ?? []) {
+            if (migrateSharesNew(runner, runner.createdBy, people)) {
+                changed = true;
+            }
+
             if ("keyHash" in runner) {
                 delete (runner as StoredRunner & { keyHash?: string }).keyHash;
                 changed = true;
@@ -886,6 +1087,11 @@ export class ConfigStore {
 
     get users(): readonly User[] {
         return this.#config.users;
+    }
+
+    /** The owner's record: the one place that finds it (`roles.ts` `ownerOf`). */
+    get owner(): User | undefined {
+        return ownerOf(this.#config.users);
     }
 
     get lastModel(): ModelChoice | undefined {
@@ -1214,30 +1420,58 @@ export class ConfigStore {
         return { user, token };
     }
 
-    updateUser(
-        id: string,
-        patch: Partial<
-            Pick<
-                User,
-                | "name"
-                | "lastSeen"
-                | "role"
-                | "sessions"
-                | "tunnel"
-                | "budget"
-                | "avatar"
-                | "approvalDays"
-                | "rights"
-                | "setupDismissed"
-                | "accessRequest"
-                | "paused"
-                | "expiresAt"
-            >
-        > & {
-            /** Only ever turned off: a temporary account becomes a full one, never the other way. */
-            temporary?: false;
-        },
-    ): void {
+    /**
+     * Change what is kept of person `id`, except their role: a role is written by `giveRole`, `pauseUser`, and
+     * `resumeUser` alone, so this takes none (`test/role-boundary.test.ts`).
+     */
+    updateUser(id: string, patch: UserPatch): void {
+        this.#update(id, patch);
+    }
+
+    /**
+     * Make person `id` a user or a viewer, as who manages them decided (`app.ts` `setAccess`), with whatever else that
+     * decision changes, in one save. It ends a pause: what was kept for when they link an authenticator again is no
+     * longer owed. The owner stays the owner.
+     */
+    giveRole(id: string, role: GivenRole, also: UserPatch = {}): void {
+        this.#update(id, { ...also, role, paused: undefined });
+    }
+
+    /**
+     * Person `id` was a user and their authenticator is gone (`app.ts` `removeAuthenticator`): they view until they
+     * link one again. A right that lapses once they are a viewer (`rights.ts` `lapses`) is kept for then.
+     */
+    pauseUser(id: string): void {
+        const lapsing = (this.userById(id)?.rights ?? []).filter(
+            (each) => declared(each).lapses === true,
+        );
+
+        this.#update(id, {
+            role: "viewer",
+            paused: lapsing.length === 0 ? {} : { rights: lapsing },
+        });
+    }
+
+    /**
+     * Person `id` was paused and linked an authenticator again (`app.ts` `confirmAuthenticator`): a user again, with
+     * the rights kept when they were paused. Nothing for someone who is not paused.
+     */
+    resumeUser(id: string): void {
+        const user = this.userById(id);
+
+        if (user?.paused === undefined) {
+            return;
+        }
+
+        this.#update(id, {
+            role: "guest",
+            paused: undefined,
+            rights: [...(user.rights ?? []), ...(user.paused.rights ?? [])],
+        });
+    }
+
+    /** The one writer of a person's record. Only this file reaches it with a role. */
+    #update(id: string, patch: UserPatch & Partial<Pick<User, "role" | "paused">>): void {
         const user = this.userById(id);
 
         if (user === undefined) {
@@ -1257,7 +1491,7 @@ export class ConfigStore {
             delete patch.budget;
         }
 
-        const managed = user.role !== "owner" && holds(user, "managesRunners");
+        const couldManage = user.role !== "viewer" && user.sessions === undefined;
 
         Object.assign(user, patch);
 
@@ -1317,29 +1551,33 @@ export class ConfigStore {
             delete user.accessRequest;
         }
 
-        if (managed && !holds(user, "managesRunners")) {
-            this.#oweManaged(user.id);
+        // A viewer or someone limited to sessions loses charge of each computer they managed. A pause keeps the
+        // right, not what their charge gave them. Those hand-overs are owed in the same save.
+        if (user.role === "viewer" || user.sessions !== undefined) {
+            const keep = user.paused !== undefined && user.sessions === undefined;
+
+            for (const computer of [this.#config.server, ...(this.#config.runners ?? [])]) {
+                const managers = computer?.rights?.manages;
+
+                if (computer === undefined || managers?.includes(id) !== true) {
+                    continue;
+                }
+
+                if (!keep) {
+                    computer.rights = {
+                        ...computer.rights,
+                        manages: managers.filter((each) => each !== id),
+                    };
+                    trimRights(computer, () => true);
+                }
+
+                if (couldManage || !keep) {
+                    markOwed(computer, id);
+                }
+            }
         }
 
         this.save();
-    }
-
-    /**
-     * `person` managed runners and no longer does: the right was taken back, or they can no longer hold it (a viewer
-     * now, or limited to sessions). They were in charge of this server and of each runner the owner linked
-     * (`access.ts` `inCharge`), so what they had there by that alone is owed a hand-over on each, marked in the save
-     * that ends it (`ComputerAccess.handOver`): `app.ts` `settle` finishes it, also after a restart.
-     */
-    #oweManaged(person: string): void {
-        const owner = this.#config.users.find((each) => each.role === "owner")?.id;
-
-        markOwed((this.#config.server ??= {}), person);
-
-        for (const runner of this.#config.runners ?? []) {
-            if (runner.createdBy === owner) {
-                markOwed(runner, person);
-            }
-        }
     }
 
     /** Each person's linked authenticator, kept with their account. Setting one for someone removed does nothing. */
@@ -1386,6 +1624,7 @@ export class ConfigStore {
                     setGivers(computer, id, {});
                     dropGiver(computer, id);
                     trimRights(computer, (each) => each !== id);
+                    dropSharesNew(computer, [id]);
                     dropLeaving(computer, [id]);
                     dropOwed(computer, [id]);
                 }
@@ -1418,15 +1657,26 @@ export class ConfigStore {
     }
 
     /**
-     * Session `to` took session `from`'s place (`app.ts` `replaced`): an invite to `from` alone that nobody used yet is
-     * to `to`. Says whether there was one.
+     * Session `to` took session `from`'s place (`app.ts` `replaced`): an invite that nobody used yet, to `from` alone or
+     * to chosen sessions with `from` among them, is to `to` instead. Says whether there was one.
      */
     moveInvites(from: string, to: string): boolean {
         let moved = false;
 
         for (const invite of this.#config.invites ?? []) {
-            if (invite.device === undefined && invite.session === from) {
+            if (invite.device !== undefined) {
+                continue;
+            }
+
+            if (invite.session === from) {
                 invite.session = to;
+                moved = true;
+            }
+
+            if (invite.chosen?.includes(from) === true) {
+                invite.chosen = [
+                    ...new Set(invite.chosen.map((each) => (each === from ? to : each))),
+                ];
                 moved = true;
             }
         }
@@ -1478,7 +1728,7 @@ export class ConfigStore {
         const token = newToken();
 
         this.#config.ownerToken = token;
-        const owner = this.#config.users.find((user) => user.role === "owner");
+        const owner = this.owner;
 
         if (owner !== undefined) {
             owner.tokenHash = hashToken(token);
@@ -1587,9 +1837,7 @@ export class ConfigStore {
 
     /** Who is in charge of computer `id` by its record: the owner for this server, a runner's linker for it. */
     linkerOf(id: string): string | undefined {
-        return id === THIS_SERVER
-            ? this.#config.users.find((each) => each.role === "owner")?.id
-            : this.runnerById(id)?.createdBy;
+        return id === THIS_SERVER ? this.owner?.id : this.runnerById(id)?.createdBy;
     }
 
     /**
@@ -1688,10 +1936,15 @@ export class ConfigStore {
                 return false;
             }
 
-            const rest = (computer.rights?.[right] ?? []).filter((each) => each !== person);
+            const holders = computer.rights?.[right] ?? [];
+            const rest = holders.filter((each) => each !== person);
 
             computer.rights = { ...computer.rights, [right]: on ? [...rest, person] : rest };
             trimRights(computer, () => true);
+
+            if (right === "manages" && !on && holders.includes(person)) {
+                markOwed(computer, person);
+            }
 
             return true;
         });
@@ -1759,10 +2012,18 @@ export class ConfigStore {
 
     /**
      * Of the folders `person` sees every session in on computer `id`, the ones they see only the sessions made up to a
-     * time in ("Sessions so far"): that time, by folder (`access.ts` `seesFolder`).
+     * time in ("Current sessions"): that time, by folder (`access.ts` `seesFolder`).
      */
     seenUntil(id: string, person: string): Readonly<Record<string, number>> {
         return this.computer(id)?.seesUntil?.[person] ?? {};
+    }
+
+    /**
+     * Of the folders `person` sees every session in on computer `id`, the ones they see only the sessions made at or
+     * after a time in ("New sessions"): that time, by folder (`access.ts` `seesFolder`).
+     */
+    seenFrom(id: string, person: string): Readonly<Record<string, number>> {
+        return this.computer(id)?.seesFrom?.[person] ?? {};
     }
 
     /** What `person` has of `folder` on computer `id`, as one level (`FolderLevel`). */
@@ -1775,15 +2036,20 @@ export class ConfigStore {
             return "start";
         }
 
-        return this.seenUntil(id, person)[folder] === undefined ? "all" : "past";
+        if (this.seenUntil(id, person)[folder] !== undefined) {
+            return "past";
+        }
+
+        return this.seenFrom(id, person)[folder] === undefined ? "all" : "new";
     }
 
     /**
      * Set what `person` has of `folder` on computer `id` to `level`, in one save: the folder is given or not (`given`),
-     * seen or not (`sees`), and seen up to a time or not (`seesUntil`). "past" keeps the time it had, or takes `now`:
-     * also from "all", so what exists stays seen and what starts later is not. "none" takes it from all three. What
-     * they had by it and lose is owed a hand-over, marked in this same save (`handOver`). `by`: who gives it, when it
-     * is new to them.
+     * seen or not (`sees`), seen up to a time or not (`seesUntil`), and seen from a time on or not (`seesFrom`). "past"
+     * keeps the time up to which it had, or takes `now`: also from "all", so what exists stays seen and what starts
+     * later is not. "new" keeps the time from which it had, or takes `now`: what exists is no longer seen, and what
+     * starts later is. "none" takes it from every list. What they had by it and lose is owed a hand-over, marked in this
+     * same save (`handOver`). `by`: who gives it, when it is new to them.
      */
     setFolderLevel(
         id: string,
@@ -1797,11 +2063,18 @@ export class ConfigStore {
             const given = target.given?.[person] ?? [];
             const sees = target.sees?.[person] ?? [];
             const until = target.seesUntil?.[person] ?? {};
+            const from = target.seesFrom?.[person] ?? {};
             const givers = target.givenBy?.[person] ?? {};
             const had = given.includes(folder);
             const saw = sees.includes(folder);
+            // "new" from "past" or "all": the sessions made before now leave them.
+            const older = saw && from[folder] === undefined && level === "new";
 
-            if ((had && level === "none") || (saw && (level === "none" || level === "start"))) {
+            if (
+                (had && level === "none") ||
+                (saw && (level === "none" || level === "start")) ||
+                older
+            ) {
                 markOwed(target, person);
             }
 
@@ -1820,7 +2093,7 @@ export class ConfigStore {
                 setList(target, "given", person, [...given, folder]);
             }
 
-            const seen = level === "past" || level === "all";
+            const seen = level === "past" || level === "new" || level === "all";
 
             setList(
                 target,
@@ -1839,6 +2112,16 @@ export class ConfigStore {
                 level === "past"
                     ? { ...rest, [folder]: saw && was !== undefined ? was : now }
                     : rest,
+            );
+
+            const { [folder]: since, ...others } = from;
+
+            setFrom(
+                target,
+                person,
+                level === "new"
+                    ? { ...others, [folder]: saw && since !== undefined ? since : now }
+                    : others,
             );
 
             return true;
@@ -1865,11 +2148,13 @@ export class ConfigStore {
 
             setList(target, "sees", person, on ? [...rest, folder] : rest);
 
-            // On is every session in it, also later ones ("All sessions"): no time.
+            // On is every session in it, the ones there now and later ones ("All sessions"): no time of either kind.
             if (on) {
                 const { [folder]: _was, ...others } = target.seesUntil?.[person] ?? {};
+                const { [folder]: _since, ...rest } = target.seesFrom?.[person] ?? {};
 
                 setUntil(target, person, others);
+                setFrom(target, person, rest);
             }
 
             return true;
@@ -1898,20 +2183,78 @@ export class ConfigStore {
         });
     }
 
-    /** Change the rules of computer `id` (`THIS_SERVER` or a runner's id). */
-    setComputerSettings(id: string, change: ComputerSettings): void {
-        this.#change(id, (computer) => {
-            if (change.shareNew === true) {
-                computer.shareNew = true;
-            } else if (change.shareNew === false) {
-                delete computer.shareNew;
+    /** Turn the project chats on or off for everyone. */
+    setProjectChat(on: boolean): void {
+        this.#changeServer((server) => {
+            if (on) {
+                delete server.projectChat;
+            } else {
+                server.projectChat = false;
             }
 
-            // A runner's own settings: on the same record. This server has none.
+            return true;
+        });
+    }
+
+    /** Who receives new sessions that `giver` starts on computer `id`. */
+    sharesNew(id: string, giver: string): readonly string[] {
+        const all = this.computer(id)?.sharesNew;
+
+        return all !== undefined && Object.hasOwn(all, giver) ? (all[giver] ?? []) : [];
+    }
+
+    /** Share new sessions `giver` starts on computer `id` with `person`, or stop sharing them. */
+    setSharesNew(id: string, giver: string, person: string, on: boolean): void {
+        const list = this.sharesNew(id, giver);
+
+        if (list.includes(person) !== on) {
+            this.#change(id, (computer) => {
+                setList(
+                    computer,
+                    "sharesNew",
+                    giver,
+                    on ? [...list, person] : list.filter((each) => each !== person),
+                );
+
+                return true;
+            });
+        }
+    }
+
+    /** This server's folder for its sessions' browser downloads, when who is in charge named one. */
+    get serverDownloads(): string | undefined {
+        return this.#config.server?.settings?.downloads;
+    }
+
+    /** Change a computer's own settings. This server keeps only its downloads folder: its network is its own. */
+    setComputerSettings(id: string, change: ComputerSettings): void {
+        if (id === THIS_SERVER) {
+            this.#changeServer((server) => {
+                const settings = { ...server.settings };
+
+                if (typeof change.downloads === "string") {
+                    settings.downloads = change.downloads;
+                } else if (change.downloads === null) {
+                    delete settings.downloads;
+                }
+
+                if (Object.keys(settings).length === 0) {
+                    delete server.settings;
+                } else {
+                    server.settings = settings;
+                }
+
+                return true;
+            });
+
+            return;
+        }
+
+        this.#change(id, () => {
             const runner = this.runnerById(id);
 
             if (runner === undefined) {
-                return true;
+                return false;
             }
 
             const settings = { ...runner.settings };

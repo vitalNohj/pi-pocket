@@ -124,6 +124,116 @@ describe("the folders given on a computer", () => {
     }
 });
 
+describe("a folder's level on a computer", () => {
+    /** What Ana has of /a: the level, and both times. */
+    const state = (config: ConfigStore, id: string, ana: string) => ({
+        level: config.folderLevel(id, ana, "/a"),
+        until: config.seenUntil(id, ana)["/a"],
+        from: config.seenFrom(id, ana)["/a"],
+    });
+
+    /** A store where Ana uses the computer and has /a at `level`, set at time 100, with no hand-over owed. */
+    const at = (kind: Kind, level: "start" | "past" | "new" | "all") => {
+        const made = setUp(kind);
+
+        made.config.setUsers(made.id, [made.ana]);
+        made.config.setFolderLevel(made.id, made.ana, "/a", level, 100, made.inCharge);
+        made.config.clearHandOvers(made.id, made.config.handOvers(made.id));
+
+        return made;
+    };
+
+    for (const kind of kinds) {
+        it(`on ${kind}: each move between the levels leaves the right times`, () => {
+            const moves = [
+                ["start", "new", { level: "new", until: undefined, from: 200 }],
+                ["all", "new", { level: "new", until: undefined, from: 200 }],
+                ["past", "new", { level: "new", until: undefined, from: 200 }],
+                ["new", "past", { level: "past", until: 200, from: undefined }],
+                ["all", "past", { level: "past", until: 200, from: undefined }],
+                ["past", "all", { level: "all", until: undefined, from: undefined }],
+                ["new", "all", { level: "all", until: undefined, from: undefined }],
+                ["new", "start", { level: "start", until: undefined, from: undefined }],
+                ["past", "start", { level: "start", until: undefined, from: undefined }],
+                ["new", "none", { level: "none", until: undefined, from: undefined }],
+                ["past", "none", { level: "none", until: undefined, from: undefined }],
+            ] as const;
+
+            for (const [before, after, expected] of moves) {
+                const { config, id, ana } = at(kind, before);
+
+                config.setFolderLevel(id, ana, "/a", after, 200);
+                assert.deepEqual(state(config, id, ana), expected, `${before} to ${after}`);
+            }
+
+            // A new level takes the time it is set at.
+            const { config, id, ana } = at(kind, "new");
+
+            assert.deepEqual(state(config, id, ana), { level: "new", until: undefined, from: 100 });
+            assert.deepEqual(
+                (savedRecord(config, id)?.seesFrom as Record<string, unknown>)[ana],
+                { "/a": 100 },
+                "saved in the file",
+            );
+        });
+
+        it(`on ${kind}: New sessions set again keeps its time; so does Current sessions`, () => {
+            for (const level of ["new", "past"] as const) {
+                const { config, id, ana } = at(kind, level);
+
+                config.setFolderLevel(id, ana, "/a", level, 500);
+                assert.equal(state(config, id, ana)[level === "new" ? "from" : "until"], 100);
+            }
+        });
+
+        it(`on ${kind}: New sessions from All or Current sessions owes a hand-over; from Start, and All from New, not`, () => {
+            for (const [before, after, owed] of [
+                ["all", "new", true],
+                ["past", "new", true],
+                ["start", "new", false],
+                ["new", "all", false],
+                ["new", "past", false],
+                ["new", "start", true],
+            ] as const) {
+                const { config, id, ana } = at(kind, before);
+
+                config.setFolderLevel(id, ana, "/a", after, 200);
+                assert.deepEqual(config.handOvers(id), owed ? [ana] : [], `${before} to ${after}`);
+
+                if (owed) {
+                    assert.deepEqual(savedRecord(config, id)?.handOver, [ana], "in that same save");
+                }
+            }
+        });
+
+        it(`on ${kind}: a folder no longer seen loses its time, and the switch on is every session`, () => {
+            const { config, id, ana } = at(kind, "new");
+
+            // Taken back with the list of folders: no time stays behind.
+            config.setGivenFolders(id, ana, ["/b"]);
+            assert.deepEqual(config.seenFrom(id, ana), {});
+            assert.equal(savedRecord(config, id)?.seesFrom, undefined, "no record left");
+
+            // The switch on: no time of either kind.
+            const again = at(kind, "new");
+
+            again.config.setSeenFolder(again.id, again.ana, "/a", true);
+            assert.deepEqual(state(again.config, again.id, again.ana), {
+                level: "all",
+                until: undefined,
+                from: undefined,
+            });
+
+            // The switch off: neither.
+            const off = at(kind, "new");
+
+            off.config.setSeenFolder(off.id, off.ana, "/a", false);
+            assert.deepEqual(off.config.seenFrom(off.id, off.ana), {});
+            assert.equal(off.config.folderLevel(off.id, off.ana, "/a"), "start");
+        });
+    }
+});
+
 describe("a right on a computer", () => {
     for (const kind of kinds) {
         it(`on ${kind}: is given to a chosen person only, and both reads agree`, () => {
@@ -141,11 +251,21 @@ describe("a right on a computer", () => {
             );
             assert.deepEqual(readFileSync(config.file), before, "and nothing changed");
             assert.deepEqual(config.rightHolders(id, "allows"), [ana]);
-            assert.deepEqual(config.rightsOn(id), { wheel: [], allows: [ana], reshares: [] });
+            assert.deepEqual(config.rightsOn(id), {
+                manages: [],
+                wheel: [],
+                allows: [ana],
+                reshares: [],
+            });
 
             assert.equal(config.setComputerRight(id, ana, "allows", false), true);
             assert.deepEqual(config.rightHolders(id, "allows"), []);
-            assert.deepEqual(config.rightsOn(id), { wheel: [], allows: [], reshares: [] });
+            assert.deepEqual(config.rightsOn(id), {
+                manages: [],
+                wheel: [],
+                allows: [],
+                reshares: [],
+            });
         });
     }
 });
@@ -193,10 +313,11 @@ describe("a computer that does not exist", () => {
         assert.deepEqual(config.leaving(id), []);
         assert.deepEqual(config.handOvers(id), []);
         assert.deepEqual(config.rightHolders(id, "wheel"), []);
-        assert.deepEqual(config.rightsOn(id), { wheel: [], allows: [], reshares: [] });
+        assert.deepEqual(config.rightsOn(id), { manages: [], wheel: [], allows: [], reshares: [] });
         assert.deepEqual(config.givenFolders(id, ana), []);
         assert.deepEqual(config.givenBy(id, ana), {});
         assert.deepEqual(config.seenFolders(id, ana), []);
+        assert.deepEqual(config.sharesNew(id, inCharge), []);
 
         config.setUsers(id, [ana]);
         config.clearLeaving(id, [ana]);
@@ -204,7 +325,8 @@ describe("a computer that does not exist", () => {
         assert.equal(config.setComputerRight(id, ana, "wheel", true), false);
         config.setGivenFolders(id, ana, ["/a"], inCharge);
         assert.equal(config.setSeenFolder(id, ana, "/a", true), false);
-        config.setComputerSettings(id, { shareNew: true, network: false, downloads: "/d" });
+        config.setSharesNew(id, inCharge, ana, true);
+        config.setComputerSettings(id, { network: false, downloads: "/d" });
 
         assert.equal(config.computer(id), undefined);
         assert.deepEqual(readFileSync(config.file), before, "the file is as it was");
@@ -249,7 +371,10 @@ describe("a second store on the same folder", () => {
             config.setGivenFolders(id, ana, ["/a", "/b"], inCharge);
             config.setSeenFolder(id, ana, "/b", true);
             config.setComputerRight(id, bo, "reshares", true);
-            config.setComputerSettings(id, { shareNew: true });
+            config.setSharesNew(id, inCharge, ana, true);
+            config.setSharesNew(id, inCharge, ana, true);
+            config.setSharesNew(id, inCharge, bo, true);
+            config.setSharesNew(id, bo, ana, true);
 
             const next = new ConfigStore(directory);
 
@@ -258,8 +383,15 @@ describe("a second store on the same folder", () => {
             assert.deepEqual(next.givenBy(id, ana), { "/a": inCharge, "/b": inCharge });
             assert.deepEqual(next.seenFolders(id, ana), ["/b"]);
             assert.deepEqual(next.rightHolders(id, "reshares"), [bo]);
-            assert.equal(next.computer(id)?.shareNew, true);
+            assert.deepEqual(next.sharesNew(id, inCharge), [ana, bo]);
+            assert.deepEqual(next.sharesNew(id, bo), [ana]);
             assert.equal(next.linkerOf(id), inCharge);
+
+            next.setSharesNew(id, inCharge, ana, false);
+            next.setSharesNew(id, inCharge, bo, false);
+            assert.deepEqual(savedRecord(next, id)?.sharesNew, { [bo]: [ana] });
+            next.setSharesNew(id, bo, ana, false);
+            assert.equal(savedRecord(next, id)?.sharesNew, undefined);
         });
     }
 });

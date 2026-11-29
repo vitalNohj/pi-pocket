@@ -74,6 +74,7 @@ export const SIDEBAR = [
         items: [
             ["docs/index.md", "Documentation map"],
             ["CONTRIBUTING.md", "Contributing"],
+            ["docs/running.md", "Launcher and remote access"],
             ["docs/docker.md", "Docker and Podman"],
             ["docs/systemd.md", "systemd service"],
             ["docs/windows.md", "Windows installer"],
@@ -84,6 +85,8 @@ export const SIDEBAR = [
             ["docs/self-editing.md", "Changing the code"],
             ["docs/map.md", "Project map"],
             ["docs/architecture.md", "Architecture"],
+            ["docs/open-measurements.md", "Session open measurements"],
+            ["docs/draw-measurements.md", "Session draw measurements"],
             ["docs/features.md", "Features"],
             ["docs/releases.md", "Releases and betas"],
             ["docs/release-notes.md", "Release notes"],

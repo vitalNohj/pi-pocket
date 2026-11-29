@@ -94,6 +94,7 @@ import {
     rememberedLevel,
 } from "./project-model.ts";
 import { expandPromptTemplate, expandSkillCommand, unwrapSkill } from "./prompts.ts";
+import type { RoleWord } from "./rights.ts";
 import { clientKey, ownRequest, requestFor, requestPerson } from "./requests.ts";
 import { newestOf } from "./room.ts";
 import {
@@ -464,6 +465,9 @@ export type SharingRow = {
     reason?: string;
 };
 
+/** What a viewer who asks what they can share is told: they share nothing. */
+const VIEWERS_SHARE_NOTHING = "Viewers cannot share sessions. Ask to be made a user.";
+
 /** One folder on a computer whoever asks is not in charge of, with how one person has it (`Commands` `sharingWith`). */
 export type SharingFolder = {
     path: string;
@@ -488,6 +492,23 @@ export type SharingComputer = {
     /** Why nothing can be given to that person there. */
     reason?: string;
     folders: SharingFolder[];
+};
+
+/**
+ * What whoever asks can give on one computer, to each person there (`Commands` `sharingOn`): the grid of a computer
+ * someone else is in charge of.
+ */
+export type SharingOn = {
+    id: string;
+    name: string;
+    /** The people there is something to give to there, or to take back from, in the order of People. */
+    people: {
+        id: string;
+        /** By session id: how they have each session whoever asks can share with them now, or take back from them. */
+        sessions: Record<string, Pick<SharingRow, "state" | "give" | "take" | "by">>;
+        /** The folders whoever asks can set to another level for them: to give, to take back, or to change. */
+        folders: SharingFolder[];
+    }[];
 };
 
 /**
@@ -683,7 +704,7 @@ export class Commands {
                             // This initializer only adds the new session's record.
                             const sessions = await tx.doc(SessionsDoc);
                             // When its record is written, not when the request came: a worktree is made between the
-                            // two, and "Sessions so far" (`access.ts` `seesFolder`) goes by this time.
+                            // two, and "Current sessions" and "New sessions" (`access.ts` `seesFolder`) go by this time.
                             const now = Date.now();
 
                             (await tx.doc(AgentDoc, id)).extensions = app.remoteExtensions();
@@ -793,7 +814,7 @@ export class Commands {
                             // This initializer only adds the new session's record.
                             const sessions = await tx.doc(SessionsDoc);
                             // When its record is written, not when the request came: a worktree is made between the
-                            // two, and "Sessions so far" (`access.ts` `seesFolder`) goes by this time.
+                            // two, and "Current sessions" and "New sessions" (`access.ts` `seesFolder`) go by this time.
                             const now = Date.now();
 
                             sessions.items[String(id)] = {
@@ -1254,6 +1275,11 @@ export class Commands {
             id: string;
             name: string;
             role: User["role"];
+            /** What the page asks of the role (`roles.ts` `roleSaid`). */
+            owner: boolean;
+            prompts: boolean;
+            /** The one word the page says of them (`rights.ts` `roleWord`). */
+            word: RoleWord;
             notChosen?: true;
             /** They see it anyway: it is in a folder they see every session of (`access.ts` `seesFolder`). */
             byFolder?: true;
@@ -1291,7 +1317,7 @@ export class Commands {
             .map((person) => ({
                 id: person.id,
                 name: person.name,
-                role: person.role,
+                ...app.policy.said(person),
                 ...(app.policy.mayUse(person, computer) ? {} : { notChosen: true as const }),
                 ...(app.seesByFolder(person, root) ? { byFolder: true as const } : {}),
                 ...(shared.includes(person.id) &&
@@ -1489,8 +1515,8 @@ export class Commands {
     #sharee(user: User, personId: string): User {
         const app = this.#app;
 
-        if (user.role === "viewer") {
-            throw new HttpError(403, "Viewers cannot share sessions. Ask to be made a user.");
+        if (!app.policy.prompts(user)) {
+            throw new HttpError(403, VIEWERS_SHARE_NOTHING);
         }
 
         const person = app.people(user).some((each) => each.id === personId)
@@ -1535,39 +1561,33 @@ export class Commands {
         return { root, meta };
     }
 
+    /** A person as a row names them; undefined for one who is gone. */
+    #named(id: string | undefined): { id: string; name: string } | undefined {
+        const found = id === undefined ? undefined : this.#app.config.userById(id);
+
+        return found === undefined ? undefined : { id: found.id, name: found.name };
+    }
+
+    /** A computer's name, as the sheets show it. */
+    #placed(computer: string): string {
+        return computer === THIS_SERVER ? "This server" : this.#app.runners.name(computer);
+    }
+
     /**
-     * What `user` can give `personId`, and take back from them, as a person's page in People lists it.
-     *
-     * `sessions`: the ones `user` may share (`access.ts` `mayShare`) or take back from that person (`mayUnshare`), each
-     * with how the person has it now, newest first; none of them archived. A session on a computer that person is in
-     * charge of is left out: every one there is theirs, and `charge` names those computers.
-     *
-     * `computers`: where `user` is not in charge, the folders they can give that person (their own, while they share
-     * what they were given: `mayGiveFolder`) and the ones they gave them. Where `user` is in charge, the Runners rules
-     * tell them every folder (`app.ts` `thisServer`, `runners.ts` `list`), so none is told here.
+     * Of `list` (the session list as `user` is told it: `app.ts` `sessions`), the sessions `user` may share with
+     * `person` (`access.ts` `mayShare`) or take back from them (`mayUnshare`), each with how `person` has it now; none
+     * of them archived. One on a computer `person` is in charge of is left out: every one there is theirs, and that
+     * computer is added to `charge`, by name.
      */
-    sharingWith(
+    #sharingRows(
         user: User,
-        personId: string,
-    ): {
-        person: { id: string; name: string };
-        sessions: SharingRow[];
-        charge: { id: string; name: string }[];
-        computers: SharingComputer[];
-    } {
+        person: User,
+        list: ReturnType<PocketApp["sessions"]>,
+        charge: Map<string, string>,
+    ): SharingRow[] {
         const app = this.#app;
-        const person = this.#sharee(user, personId);
-        const charge = new Map<string, string>();
 
-        const named = (id: string | undefined): { id: string; name: string } | undefined => {
-            const found = id === undefined ? undefined : app.config.userById(id);
-
-            return found === undefined ? undefined : { id: found.id, name: found.name };
-        };
-
-        const placed = (computer: string): string =>
-            computer === THIS_SERVER ? "This server" : app.runners.name(computer);
-        const sessions = app.sessions(user).flatMap((row): SharingRow[] => {
+        return list.flatMap((row): SharingRow[] => {
             const id = row.id as unknown as ConversationId;
             const meta = app.sessionMeta(id);
             const computer = row.runner ?? THIS_SERVER;
@@ -1581,7 +1601,7 @@ export class Commands {
             }
 
             const mine = app.policy.inCharge(user, computer);
-            const name = placed(computer);
+            const name = this.#placed(computer);
 
             if (app.policy.inCharge(person, computer)) {
                 charge.set(computer, name);
@@ -1603,7 +1623,7 @@ export class Commands {
                           : app.policy.mayUse(person, computer)
                             ? "none"
                             : "blocked";
-            const by = state === "shared" ? named(meta.sharedBy?.[person.id]) : undefined;
+            const by = state === "shared" ? this.#named(meta.sharedBy?.[person.id]) : undefined;
 
             return [
                 {
@@ -1615,7 +1635,7 @@ export class Commands {
                     folder: app.folderOf(id)?.path ?? meta.cwd,
                     updatedAt: meta.updatedAt,
                     ...(row.usedAt === undefined ? {} : { usedAt: row.usedAt }),
-                    starter: named(starter) ?? { id: starter, name: "someone" },
+                    starter: this.#named(starter) ?? { id: starter, name: "someone" },
                     state,
                     // One they have by its folder can be shared with them as well: it stays when the folder goes.
                     give: row.mayShare === true && (state === "none" || state === "folder"),
@@ -1638,81 +1658,190 @@ export class Commands {
                 },
             ];
         });
+    }
 
-        const computers = [THIS_SERVER, ...app.config.runners.map((each) => each.id)].flatMap(
-            (id): SharingComputer[] => {
-                if (
-                    app.policy.inCharge(user, id) ||
-                    app.policy.inCharge(person, id) ||
-                    !app.policy.mayUse(user, id)
-                ) {
-                    return [];
-                }
+    /**
+     * The folders `user` can give `person` on computer `id` (their own, while they share what they were given:
+     * `mayGiveFolder`), and the ones they gave them. Undefined where `user` is in charge (the computer's record tells
+     * them every folder: `app.ts` `thisServer`, `runners.ts` `list`), where `person` is, where `user` does not use the
+     * computer, and where there is no such folder.
+     */
+    #sharingFolders(user: User, person: User, id: string): SharingComputer | undefined {
+        const app = this.#app;
 
-                const theirs = app.config.givenFolders(id, person.id);
-                const sees = app.config.seenFolders(id, person.id);
-                const givers = app.config.givenBy(id, person.id);
-                const mine = app.policy.reshares(user, id)
-                    ? (app.policy.givenFolders(user, id) ?? [])
-                    : [];
-                const paths = [
-                    ...new Set([...mine, ...theirs.filter((each) => givers[each] === user.id)]),
-                ];
+        if (
+            app.policy.inCharge(user, id) ||
+            app.policy.inCharge(person, id) ||
+            !app.policy.mayUse(user, id)
+        ) {
+            return undefined;
+        }
 
-                if (paths.length === 0) {
-                    return [];
-                }
+        const theirs = app.config.givenFolders(id, person.id);
+        const sees = app.config.seenFolders(id, person.id);
+        const givers = app.config.givenBy(id, person.id);
+        const mine = app.policy.reshares(user, id) ? (app.policy.givenFolders(user, id) ?? []) : [];
+        const paths = [...new Set([...mine, ...theirs.filter((each) => givers[each] === user.id)])];
 
-                // Folders are for someone who uses the computer already, a viewer too, to read: who uses a computer is
-                // its one in charge's choice. A user gets one to start sessions in.
-                const uses = app.policy.mayUse(person, id) && person.sessions === undefined;
+        if (paths.length === 0) {
+            return undefined;
+        }
 
-                return [
-                    {
-                        id,
-                        name: placed(id),
-                        ...(uses
-                            ? {}
-                            : {
-                                  reason:
-                                      person.sessions !== undefined
-                                          ? `${person.name} is invited to one session only.`
-                                          : `${person.name} cannot use ${placed(id)}. Whoever is in charge of it chooses who uses it.`,
-                              }),
-                        folders: paths.map((path) => {
-                            const has = theirs.includes(path);
-                            const on = has && sees.includes(path);
-                            const by = has ? named(givers[path]) : undefined;
-                            const level = app.config.folderLevel(id, person.id, path);
+        // Folders are for someone who uses the computer already, a viewer too, to read: who uses a computer is
+        // its one in charge's choice. A user gets one to start sessions in.
+        const uses = app.policy.mayUse(person, id) && person.sessions === undefined;
 
-                            return {
-                                path,
-                                has,
-                                sees: on,
-                                give: !has && uses && app.policy.mayGiveFolder(user, id, path),
-                                take: has && app.policy.mayTakeFolder(user, id, person.id, path),
-                                see: has && app.policy.maySetSees(user, id, person.id, path, !on),
-                                ...(by === undefined ? {} : { by }),
-                                level,
-                                // The Access menu offers the levels it can be set to, and the one it has.
-                                levels: FOLDER_LEVELS.filter(
-                                    (each) =>
-                                        each === level ||
-                                        app.policy.maySetLevel(user, id, person, path, level, each),
-                                ),
-                            };
-                        }),
-                    },
-                ];
-            },
-        );
+        return {
+            id,
+            name: this.#placed(id),
+            ...(uses
+                ? {}
+                : {
+                      reason:
+                          person.sessions !== undefined
+                              ? `${person.name} is invited to one session only.`
+                              : `${person.name} cannot use ${this.#placed(id)}. Whoever is in charge of it chooses who uses it.`,
+                  }),
+            folders: paths.map((path) => {
+                const has = theirs.includes(path);
+                const on = has && sees.includes(path);
+                const by = has ? this.#named(givers[path]) : undefined;
+                const level = app.config.folderLevel(id, person.id, path);
+                // The Access menu offers the levels it can be set to, and the one it has.
+                const levels = FOLDER_LEVELS.filter(
+                    (each) =>
+                        each === level ||
+                        app.policy.maySetLevel(user, id, person, path, level, each),
+                );
+
+                return {
+                    path,
+                    has,
+                    sees: on,
+                    // Theirs to be given only when some level of it can be set for them (`maySetLevel`). A viewer
+                    // gets no folder to start sessions in, and one to read only from someone who sees every
+                    // session in it: without that there is nothing to give them, though the folder is `user`'s to
+                    // pass on.
+                    give: !has && uses && levels.length > 1,
+                    take: has && app.policy.mayTakeFolder(user, id, person.id, path),
+                    see: has && app.policy.maySetSees(user, id, person.id, path, !on),
+                    ...(by === undefined ? {} : { by }),
+                    level,
+                    levels,
+                };
+            }),
+        };
+    }
+
+    /**
+     * What `user` can give `personId`, and take back from them, as a person's page in People says it.
+     *
+     * `sessions`: the ones `user` may share or take back from that person (`#sharingRows`), newest first. `charge`
+     * names the computers that person is in charge of, where every session is theirs.
+     *
+     * `computers`: where `user` is not in charge, the folders they can give that person, and the ones they gave them
+     * (`#sharingFolders`).
+     *
+     * `shareNew`: where `user` can share the sessions they start from now on, and whether they do.
+     */
+    sharingWith(
+        user: User,
+        personId: string,
+    ): {
+        person: { id: string; name: string };
+        sessions: SharingRow[];
+        charge: { id: string; name: string }[];
+        computers: SharingComputer[];
+        shareNew: { id: string; name: string; on: boolean }[];
+    } {
+        const app = this.#app;
+        const person = this.#sharee(user, personId);
+        const charge = new Map<string, string>();
+        const sessions = this.#sharingRows(user, person, app.sessions(user), charge);
+        const places = [THIS_SERVER, ...app.config.runners.map((each) => each.id)];
 
         return {
             person: { id: person.id, name: person.name },
             sessions,
             charge: [...charge].map(([id, name]) => ({ id, name })),
-            computers,
+            computers: places.flatMap((id) => this.#sharingFolders(user, person, id) ?? []),
+            shareNew: places
+                .filter((id) => app.policy.mayShareNew(user, id, person))
+                .map((id) => ({
+                    id,
+                    name: this.#placed(id),
+                    on: app.config.sharesNew(id, user.id).includes(person.id),
+                })),
         };
+    }
+
+    /**
+     * What `user` can give on computer `computer`, to each person there: the grid of a computer in the Access sheet,
+     * for someone who uses it and is not in charge of it. The same answers as `sharingWith`, by computer: each
+     * person's sessions (`#sharingRows`) and folders (`#sharingFolders`). A person is named when `user` can do
+     * something for them there: share a session or take one back, give a folder, take it back, or change its level.
+     * Only that is told: what they have from someone else is not `user`'s to change, so the grid does not show it, and
+     * with nothing of `user`'s to give or take there, nobody is named. Who is in charge of the computer is never
+     * named: everything there is theirs, so there is no row and no folder for them.
+     *
+     * For whoever prompts and may use the computer (`access.ts` `mayUse`). One they may not use answers as one that is
+     * not linked, so nothing tells them it is there.
+     */
+    sharingOn(user: User, computer: string): SharingOn {
+        const app = this.#app;
+
+        if (!app.policy.prompts(user)) {
+            throw new HttpError(403, VIEWERS_SHARE_NOTHING);
+        }
+
+        if (!app.policy.mayUse(user, computer)) {
+            throw new HttpError(404, "That computer is not linked to this server.");
+        }
+
+        const list = app.sessions(user).filter((row) => (row.runner ?? THIS_SERVER) === computer);
+        const people: SharingOn["people"] = [];
+
+        for (const told of app.people(user)) {
+            const person = told.id === user.id ? undefined : app.config.userById(told.id);
+
+            if (person === undefined) {
+                continue;
+            }
+
+            // The grid shows whoever asks only what is theirs to change: a session to share with this person or to
+            // take back from them, and a folder with a level to set (its cell acts only by its Access menu). What the
+            // person has from someone else is not told: a session someone else shared with them, one they started, a
+            // folder someone else gave them.
+            const rows = this.#sharingRows(user, person, list, new Map()).filter(
+                (row) => row.give || row.take,
+            );
+            const folders = (this.#sharingFolders(user, person, computer)?.folders ?? []).filter(
+                (each) => each.levels.length > 1,
+            );
+
+            // Nothing to do for them here: they are not named.
+            if (rows.length === 0 && folders.length === 0) {
+                continue;
+            }
+
+            people.push({
+                id: person.id,
+                sessions: Object.fromEntries(
+                    rows.map((row) => [
+                        String(row.id),
+                        {
+                            state: row.state,
+                            give: row.give,
+                            take: row.take,
+                            ...(row.by === undefined ? {} : { by: row.by }),
+                        },
+                    ]),
+                ),
+                folders,
+            });
+        }
+
+        return { id: computer, name: this.#placed(computer), people };
     }
 
     /**
@@ -1732,6 +1861,7 @@ export class Commands {
         sessions: SharingRow[];
         charge: { id: string; name: string }[];
         computers: SharingComputer[];
+        shareNew: { id: string; name: string; on: boolean }[];
         refused: { id: number; reason: string }[];
     }> {
         const app = this.#app;
@@ -2476,7 +2606,7 @@ export class Commands {
 
         return [
             `${CONTEXT_BLOCK} session="${session}" title="${title}" folder="${folder}">`,
-            `The quoted passage at the start of this message comes from Pi's reply in session ${session}.`,
+            `The quoted passage at the start of this message comes from session ${session}.`,
             "Read that session with session_read for more context when the question needs it.",
             "</pocket-context>",
         ].join("\n");
@@ -4956,7 +5086,7 @@ export class Commands {
                 title,
                 cwd: place.cwd,
                 worktree: place.worktree,
-                // A copy is a new session: it starts shared as its computer says, not as the one it came from.
+                // A copy is a new session: it takes its starter's shares, not the shares of the original.
                 ...app.initialShares(runner, user),
                 ...(runner === undefined ? {} : { runner, runnerPermission }),
                 fromRunner,

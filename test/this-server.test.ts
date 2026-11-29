@@ -14,7 +14,7 @@ import {
     until,
 } from "./helpers.ts";
 import assert from "node:assert/strict";
-import { mkdirSync, realpathSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
@@ -71,8 +71,11 @@ async function call<T = Record<string, unknown>>(
     return { status: response.status, body: parsed as T };
 }
 
+/** What this server's check of git and GitHub answers here: no program is run. */
+const TOOLS = { git: true, gh: false, github: false };
+
 before(async () => {
-    app = await openApp(scriptedModel());
+    app = await openApp(scriptedModel(), undefined, undefined, undefined, async () => TOOLS);
     alex = person("Alex", "guest");
     vera = person("Vera", "viewer");
     sam = person("Sam", "guest", ["1"]);
@@ -104,8 +107,9 @@ test("the owner sees this server as a computer they linked, with nobody chosen a
         given: {},
         sees: {},
         seesUntil: {},
-        rights: { wheel: [], allows: [], reshares: [] },
-        shareNew: false,
+        seesFrom: {},
+        rights: { manages: [], wheel: [], allows: [], reshares: [] },
+        gives: ["manages", "reshares", "wheel", "allows"],
         inCharge: true,
         managers: [],
     });
@@ -141,8 +145,8 @@ test("the owner chooses its people: a chosen guest may start here, a viewer may 
     assert.equal(chosen.status, 200);
     // Never the owner, someone removed, or a person invited to one session.
     assert.deepEqual(chosen.body.users, [
-        { id: alex.id, name: "Alex", role: "guest" },
-        { id: vera.id, name: "Vera", role: "viewer" },
+        { id: alex.id, name: "Alex", role: "guest", owner: false, prompts: true, word: "user" },
+        { id: vera.id, name: "Vera", role: "viewer", owner: false, prompts: false, word: "viewer" },
     ]);
     assert.equal(app.policy.mayStart(alex, THIS_SERVER), true);
     assert.equal(app.policy.mayUse(vera, THIS_SERVER), true);
@@ -155,10 +159,7 @@ test("a chosen guest cannot choose people or change its rules", async () => {
         (await call(alex, `runners/${THIS_SERVER}/users`, { users: [alex.id] })).status,
         403,
     );
-    assert.equal(
-        (await call(alex, `runners/${THIS_SERVER}/settings`, { shareNew: true })).status,
-        403,
-    );
+    assert.equal((await call(alex, `runners/${THIS_SERVER}/settings`, {})).status, 403);
     assert.equal(
         (
             await call(alex, `runners/${THIS_SERVER}/given`, {
@@ -170,39 +171,100 @@ test("a chosen guest cannot choose people or change its rules", async () => {
     );
 });
 
-test("the owner turns default sharing on and off", async () => {
-    const on = await call<ServerView>(owner(app), `runners/${THIS_SERVER}/settings`, {
-        shareNew: true,
-    });
+test("computer settings no longer set or show the old sharing switch", async () => {
+    const settings = { network: false, downloads: "/tmp", shareNew: true };
+    const saved = await call(owner(app), `runners/${runnerId}/settings`, settings);
 
-    assert.equal(on.status, 200);
-    assert.equal(on.body.shareNew, true);
-    assert.deepEqual(app.policy.initialShares(THIS_SERVER, owner(app).id), [alex.id, vera.id]);
+    assert.equal(saved.status, 200);
+    assert.equal("shareNew" in saved.body, false);
+    assert.equal("shareNew" in app.config.runnerById(runnerId)!, false);
+    assert.equal(app.config.runnerById(runnerId)?.settings?.network, false);
+    assert.equal(app.config.runnerById(runnerId)?.settings?.downloads, "/tmp");
 
-    const off = await call<ServerView>(owner(app), `runners/${THIS_SERVER}/settings`, {
-        shareNew: false,
-    });
+    const here = await call(owner(app), `runners/${THIS_SERVER}/settings`, settings);
 
-    assert.equal(off.body.shareNew, false);
-    assert.deepEqual(app.policy.initialShares(THIS_SERVER, owner(app).id), []);
+    assert.equal(here.status, 200);
+    assert.equal("shareNew" in here.body, false);
+    assert.equal("shareNew" in app.config.server, false);
+    assert.equal("network" in here.body, false);
+    assert.equal((await call(owner(app), "runners/nobody/settings", settings)).status, 404);
     assert.equal(
-        (await call(owner(app), `runners/${THIS_SERVER}/settings`, { shareNew: "yes" })).status,
-        400,
+        (await call(owner(app), `runners/${THIS_SERVER}/settings`, { downloads: null })).status,
+        200,
     );
 });
 
-test("a runner's default sharing is set here too", async () => {
-    const on = await call<{ shareNew?: true }>(owner(app), `runners/${runnerId}/settings`, {
-        shareNew: true,
+test("who is in charge sets this server's downloads folder, an absolute one; its network is not kept", async () => {
+    const folder = join(root, "server-downloads");
+    const set = await call<ServerView>(owner(app), `runners/${THIS_SERVER}/settings`, {
+        downloads: folder,
+    });
+    const file = () =>
+        (JSON.parse(readFileSync(app.config.file, "utf8")) as { server?: { settings?: unknown } })
+            .server?.settings;
+
+    assert.equal(set.status, 200);
+    assert.equal(set.body.downloads, folder);
+    assert.equal(app.thisServer(owner(app))?.downloads, folder);
+    assert.equal(app.config.serverDownloads, folder);
+    assert.deepEqual(file(), { downloads: folder });
+
+    // A relative folder, or one too long, is refused, and the folder stays.
+    for (const downloads of ["downloads", "./here", 5, `/${"a".repeat(1024)}`]) {
+        const refused = await call<{ error: string }>(
+            owner(app),
+            `runners/${THIS_SERVER}/settings`,
+            { downloads },
+        );
+
+        assert.equal(refused.status, 400, String(downloads));
+        assert.equal(refused.body.error, "downloads must be an absolute folder, or null.");
+    }
+
+    assert.equal(app.config.serverDownloads, folder);
+
+    // Its network is its own machine's: a change of it is not kept, and changes nothing.
+    const network = await call<ServerView>(owner(app), `runners/${THIS_SERVER}/settings`, {
+        network: false,
     });
 
-    assert.equal(on.status, 200);
-    assert.equal(on.body.shareNew, true);
-    assert.equal(app.config.runnerById(runnerId)?.shareNew, true);
+    assert.equal(network.status, 200);
+    assert.equal("network" in network.body, false);
+    assert.deepEqual(file(), { downloads: folder });
+
+    // Not in charge: refused. A manager of this server is in charge here, as the owner is.
     assert.equal(
-        (await call(owner(app), "runners/nobody/settings", { shareNew: true })).status,
-        404,
+        (await call(alex, `runners/${THIS_SERVER}/settings`, { downloads: null })).status,
+        403,
     );
+    assert.equal(app.config.serverDownloads, folder);
+
+    const mia = person("Mia", "guest");
+
+    await app.choosePerson(THIS_SERVER, mia.id, true);
+    app.setRight(owner(app), { person: mia.id, right: "manages", on: true, computer: THIS_SERVER });
+
+    try {
+        const cleared = await call<ServerView>(mia, `runners/${THIS_SERVER}/settings`, {
+            downloads: null,
+        });
+
+        assert.equal(cleared.status, 200);
+        assert.equal("downloads" in cleared.body, false);
+        assert.equal(app.config.serverDownloads, undefined);
+        assert.equal(file(), undefined, "no settings left in the file");
+    } finally {
+        await app.removeUser(owner(app), mia.id);
+    }
+});
+
+test("who is in charge reads whether git and GitHub are ready on this server; nobody else", async () => {
+    const tools = await call(owner(app), `runners/${THIS_SERVER}/tools`);
+
+    assert.equal(tools.status, 200);
+    assert.deepEqual(tools.body, { ...TOOLS, os: process.platform });
+    assert.equal((await call(alex, `runners/${THIS_SERVER}/tools`)).status, 403);
+    assert.equal((await call(vera, `runners/${THIS_SERVER}/tools`)).status, 403);
 });
 
 test("the owner gives a chosen person folders; only those and the folders in them may be used", async () => {
@@ -243,7 +305,7 @@ test("a change reaches the owner's tabs live, and never anyone else's", async ()
             "the owner's tab hears of the change",
         );
         assert.deepEqual((ownerTab.last("this-server") as ServerView).users, [
-            { id: alex.id, name: "Alex", role: "guest" },
+            { id: alex.id, name: "Alex", role: "guest", owner: false, prompts: true, word: "user" },
         ]);
         assert.equal(
             alexTab.events.some((each) => each.event === "this-server"),
@@ -451,7 +513,7 @@ test("an invite to a folder passes on only its maker's sessions in that folder, 
 
     const fay = person("Fay", "viewer");
 
-    await app.welcome(fay.id, owner(app).id, folder);
+    await app.welcome(fay.id, owner(app).id, { folder });
     assert.equal(app.canSee(fay, inside), true, "the inviter's session in the folder");
     assert.equal(app.canSee(fay, outside), false, "not the inviter's session in another folder");
     assert.equal(app.canSee(fay, alexs), false, "not someone else's session in the folder");
@@ -464,7 +526,9 @@ test("an invite to a folder passes on only its maker's sessions in that folder, 
     // The same path on another computer is another folder.
     const finn = person("Finn", "viewer");
 
-    await app.welcome(finn.id, owner(app).id, { computer: runnerId, path: folder.path });
+    await app.welcome(finn.id, owner(app).id, {
+        folder: { computer: runnerId, path: folder.path },
+    });
     assert.equal(app.canSee(finn, inside), false);
     // Nothing became theirs: chosen nowhere.
     assert.equal(app.config.runnerById(runnerId)?.users?.includes(finn.id) ?? false, false);

@@ -61,9 +61,11 @@ import { sweepAssets } from "./artifacts.ts";
 import { Attribution, type Missing } from "./attribution.ts";
 import { Browsers } from "./browser.ts";
 import type { BrowserState } from "./browser/page.ts";
+import { sealChats, watchChatKey } from "./chat-seal.ts";
 import { Collab, REACTIONS } from "./collab.ts";
 import { Commands } from "./commands.ts";
 import { Direct } from "./direct.ts";
+import { ProjectChat } from "./project-chat.ts";
 import { ExtensionSessions } from "./extension-sessions.ts";
 import { LinkedSessions } from "./linked-sessions.ts";
 import { removeAvatar, saveAvatar } from "./avatars.ts";
@@ -86,6 +88,7 @@ import {
     toldRights,
     type ComputerRight,
     type PersonRight,
+    type RoleWord,
 } from "./rights.ts";
 import {
     type AccessMeta,
@@ -110,6 +113,7 @@ import {
     MemoryDoc,
     type PinnedSessions as PinnedSessionsValue,
     PinnedSessionsDoc,
+    ProjectChatIndexDoc,
     RepoWatchesDoc,
     RunFailureDoc,
     type RemovedSession,
@@ -140,6 +144,7 @@ import {
 } from "./host.ts";
 import { type GuardStatus, LancetGuard } from "./lancet.ts";
 import { withReveal } from "./local-browser.ts";
+import { isGivenRole, rolePrompts, type GivenRole, type RoleSaid } from "./roles.ts";
 import { takeLock } from "./lock.ts";
 import { pendingApprovalsFor } from "./pending-approvals.ts";
 import { Memory } from "./memory.ts";
@@ -184,6 +189,8 @@ import {
 import { whyUnanswered } from "./subagent-runs.ts";
 import { Schedules } from "./schedules.ts";
 import { CoreSecrets } from "./secrets.ts";
+import type { RunnerTools } from "./runner-link/protocol.ts";
+import { ServerTools } from "./server-tools.ts";
 import { BackgroundTasks } from "./background.ts";
 import { SessionCleanup } from "./session-cleanup.ts";
 import { Shares } from "./share.ts";
@@ -364,23 +371,29 @@ export type ServerView = {
     name: string;
     /** Its linker: the owner. */
     createdBy: string;
-    users: { id: string; name: string; role: User["role"] }[];
+    /** Its chosen people, each with their role as a page is told it (`access.ts` `said`). */
+    users: ({ id: string; name: string; word: RoleWord } & RoleSaid)[];
     /** The folders given to each chosen person here, by person id. */
     given: Record<string, string[]>;
     /** Of those, the folders in which that person sees every session, by person id. */
     sees: Record<string, string[]>;
     /** Of those, the ones they see only the sessions made up to a time in: that time, by person id, then by folder. */
     seesUntil: Record<string, Record<string, number>>;
+    /** Of those, the ones they see only the sessions made from a time on in: that time, by person id, then by folder. */
+    seesFrom: Record<string, Record<string, number>>;
     /**
      * The chosen people who hold each right given one person at a time here (`rights.ts`): `wheel`, to take the wheel
      * from a driver (`access.ts` `overridesTurns`); `allows`, to allow a call their own message led to (`allowsOwn`).
      */
     rights: Record<ComputerRight, string[]>;
-    shareNew: boolean;
-    /** Whoever is told this is in charge of it (`access.ts` `inCharge`): the owner, and who manages runners. */
+    /** The rights whoever is told this may give or take here. */
+    gives: ComputerRight[];
+    /** Whoever is told this is in charge of it. */
     inCharge: true;
-    /** The users in charge of it because they manage runners (`access.ts` `managesRunners`), by id. */
+    /** The people in charge of it by Manage this computer, by id. */
     managers: string[];
+    /** The folder on this machine for its sessions' browser downloads, when one was named; else its temporary one. */
+    downloads?: string;
 };
 
 export function subagentState(entry: SubagentEntry): SubagentState {
@@ -578,6 +591,8 @@ export interface OpenOptions {
     restart?: () => void;
     /** Where Pi Pocket's own code is, for its updates; tests give a checkout of their own. */
     appRoot?: string;
+    /** How this server checks git and GitHub (`server-tools.ts`); tests give their own answer. */
+    checkTools?: () => Promise<RunnerTools>;
 }
 
 /**
@@ -587,6 +602,14 @@ export interface OpenOptions {
 type Rights = {
     mayStart: boolean;
     mayInvite: boolean;
+    /** Are their pinned sessions kept here for all their devices (`access.ts` `syncsPins`). */
+    syncsPins: boolean;
+    /** Do they see everyone in People (`access.ts` `seesEveryone`); a viewer sees who they meet. */
+    seesEveryone: boolean;
+    /** Do they reach this machine itself, outside any session (`access.ts` `reachesMachine`). */
+    reachesMachine: boolean;
+    /** The computers they are in charge of (`access.ts` `inCharge`): there they decide which projects Pi trusts. */
+    inCharge: string[];
     rights: Record<PersonRight, boolean> & Record<ComputerRight, string[]>;
 };
 
@@ -638,6 +661,7 @@ export class PocketApp {
     readonly collab = new Collab(this);
     /** Chat between two people, on a person's page in People. */
     readonly direct = new Direct(this);
+    readonly projectChat = new ProjectChat(this);
     readonly alerts = new Alerts(this);
     readonly providers = new Providers(this);
     /** OpenAI-compatible endpoints the owner adds in the Providers sheet, kept in Pi's `models.json`. */
@@ -720,6 +744,8 @@ export class PocketApp {
     readonly themes: Themes;
     /** Each conversation's browser page, which Pi and the people in the conversation share. */
     readonly browsers: Browsers;
+    /** Whether git and GitHub are ready on this server, checked when This server's page asks. */
+    readonly serverTools: ServerTools;
     /** What extension modules add to the app: their routes, browser modules, and events (`extension-web.ts`). */
     readonly webs: ExtensionWebs;
     /** Core's own secrets: hidden in every session, and kept from Pi by Lancet Guard (`secrets.ts`). */
@@ -878,10 +904,11 @@ export class PocketApp {
             config: this.config,
             log: (line) => this.#log(line),
             onChange: () => this.#runnersChanged(),
-            // Who may use it; the owner, and who manages runners, see every runner, to unlink one (no folders or
-            // sessions on one someone else linked unless chosen there).
+            // The owner also lists a runner they do not use, to unlink it.
             mayList: (id, user) => this.policy.mayUnlink(user, id) || this.policy.mayUse(user, id),
             mayManage: (id, user) => this.policy.mayManage(user, id),
+            mayGiveRight: (id, user, right) => this.policy.mayGiveRight(user, id, right),
+            mayUnlink: (id, user) => this.policy.mayUnlink(user, id),
             mayStart: (id, user) => this.policy.mayStart(user, id),
             mayUse: (id, user) => this.policy.mayUse(user, id),
             blocked: (id) => this.policy.blocked(id),
@@ -935,10 +962,12 @@ export class PocketApp {
             file: join(options.dataDir, "provider-limits.json"),
             ...(options.limits === undefined ? {} : { tuning: options.limits }),
         });
+        this.serverTools = new ServerTools(options.checkTools);
         this.browsers = new Browsers({
             dataDir: options.dataDir,
             ...(options.browser === undefined ? {} : { executable: options.browser }),
             log: (line) => this.#log(line),
+            downloads: () => this.config.serverDownloads,
             remote: {
                 runnerOf: (id) => this.runnerOf(id as unknown as ConversationId),
                 name: (runner) => this.runners.name(runner),
@@ -1004,7 +1033,7 @@ export class PocketApp {
             notify: (message) => this.ownerNotice("warning", message),
             // Everyone's tabs: a theme anyone may have chosen changed, or one came or went.
             changed: () => {
-                // With each one's problem for who manages the server, as `hello` says them.
+                // With each one's problem for who manages Pi Pocket, as `hello` says them.
                 const lists = { full: this.themes.list(true), others: this.themes.list(false) };
 
                 for (const client of this.#clients) {
@@ -1059,7 +1088,7 @@ export class PocketApp {
             settingsOf: (module) => this.webs.settingsOf(module),
             log: (line) => this.#log(line),
         });
-        this.direct.watchKey();
+        watchChatKey(this);
         this.guard.protect = (tool, args, cwd) => this.secrets.blocked(tool, args, cwd);
     }
 
@@ -1484,7 +1513,7 @@ export class PocketApp {
         );
 
         this.#openingStorage = undefined;
-        await this.direct.sealLegacy(storage, database);
+        await sealChats(this, storage, database);
         const conversations = await this.#recover(storage);
 
         await this.spend.load(conversations);
@@ -2411,6 +2440,10 @@ export class PocketApp {
             if (server !== undefined) {
                 client.send("this-server", server);
             }
+
+            // The people list names the computers each person is in charge of: a runner linked, unlinked, or chosen
+            // for changes what it says.
+            this.#tellPeople(client, this.config.userById(client.user.id) ?? client.user);
         }
 
         const online = new Set(list.filter((runner) => runner.online).map((runner) => runner.id));
@@ -2508,7 +2541,7 @@ export class PocketApp {
         this.#log(`[${level}] ${message}`);
 
         for (const client of this.#clients) {
-            if (client.user.role === "owner") {
+            if (this.policy.isOwner(client.user)) {
                 client.send("notice", { level, message });
             }
         }
@@ -2634,8 +2667,8 @@ export class PocketApp {
      * carried): it leaves the room of the one it showed, and gets what the new one has as a new connection would, with
      * what it kept of it (`have`). No new connection means no hello, session list, or PiP state again, and nobody sees
      * this person leave and come back. `switched` goes first: every event of a session after it is the new one's. A switch
-     * numbered `seq` below one already taken arrived late, and is dropped. False when no such connection is open (it
-     * closed, or the server started again): the tab connects again instead.
+     * numbered `seq` below one already taken arrived late: it may get a first view to keep, but does not move the tab.
+     * False when no such connection is open (it closed, or the server started again): the tab connects again instead.
      */
     switchTo(
         user: User,
@@ -2652,8 +2685,14 @@ export class PocketApp {
             }
 
             found = true;
+            const last = client.switchSeq ?? -Infinity;
 
-            if (seq <= (client.switchSeq ?? -Infinity)) {
+            if (seq <= last) {
+                // A late switch cannot move the tab, but it can still finish its requested view.
+                if (id !== undefined && seq < last) {
+                    void this.#finishLeft(client, id, seq, have);
+                }
+
                 continue;
             }
 
@@ -2685,11 +2724,12 @@ export class PocketApp {
 
     /**
      * Put a tab in the room of the session it shows (`client.conversationId`), and send it what that session has: its
-     * view, chat, notes, and browser. A later switch while the room opens wins: this one then leaves nothing behind.
+     * view, chat, notes, and browser. A later switch wins presence and the live view, but the earlier request can
+     * still finish its first view for the device cache.
      */
     async #enter(client: Client): Promise<void> {
         const visit = (client.visit = (client.visit ?? 0) + 1);
-        const id = client.conversationId;
+        const { conversationId: id, have, switchSeq: seq = 0 } = client;
 
         if (id === undefined) {
             return;
@@ -2709,8 +2749,11 @@ export class PocketApp {
         try {
             const room = await this.room(id);
 
+            const cache = () => void this.#finishLeft(client, id, seq, have, room);
+
             if (!this.#clients.has(client) || client.visit !== visit) {
                 this.releaseRoom(room);
+                cache();
 
                 return;
             }
@@ -2730,7 +2773,7 @@ export class PocketApp {
 
             room.keepOpen();
             room.clients.add(client);
-            room.push(client, true);
+            room.push(client, true, cache);
             client.send(
                 "chat",
                 { conversationId: room.id, full: true, messages: room.chat },
@@ -2755,8 +2798,61 @@ export class PocketApp {
         } catch (error) {
             if (client.visit === visit) {
                 client.send("missing", { conversationId: id, message: describe(error) });
+            } else {
+                this.#cacheMiss(client, id, seq);
             }
         }
+    }
+
+    #cacheMiss(client: Client, id: ConversationId, seq: number): void {
+        if (client.cacheViews && this.#clients.has(client)) {
+            client.send("cached-view", { seq, conversationId: id });
+        }
+    }
+
+    /** A superseded visit never joins a room. Check current rights again before sending its first view. */
+    async #finishLeft(
+        client: Client,
+        id: ConversationId,
+        seq: number,
+        have: Client["have"],
+        room?: Room,
+    ): Promise<void> {
+        const canSend = () => this.#clients.has(client) && client.conversationId !== id;
+
+        if (client.cacheViews && process.env.PI_POCKET_SESSION_CACHE !== "off" && canSend()) {
+            const user = this.config.userById(client.user.id);
+
+            if (user !== undefined && this.canSee(user, id)) {
+                try {
+                    if (room === undefined) {
+                        const answer = await this.firstView(user, id, have);
+
+                        if (canSend()) {
+                            client.send("cached-view", { seq, ...answer }, id);
+
+                            return;
+                        }
+                    } else {
+                        const view = room.firstView(user, have);
+
+                        if (view !== undefined) {
+                            client.send(
+                                "cached-view",
+                                { seq, user: helloUser(user), build: this.build, view },
+                                id,
+                            );
+
+                            return;
+                        }
+                    }
+                } catch {
+                    // A first view that could not be read must not hold up a later visit.
+                }
+            }
+        }
+
+        this.#cacheMiss(client, id, seq);
     }
 
     detach(client: Client): void {
@@ -3149,7 +3245,7 @@ export class PocketApp {
         viewer: User,
         person: User,
     ): { rights?: PersonRight[]; offer?: Partial<Record<PersonRight, Offer>> } {
-        if (person.role === "owner") {
+        if (this.policy.isOwner(person)) {
             return {};
         }
 
@@ -3170,8 +3266,19 @@ export class PocketApp {
         };
     }
 
-    /** The people list each viewer's tab last got (`#peopleChanged`, `#scheduleSessions`), as JSON. */
+    /** The people list each viewer's tab last got (`#peopleChanged`, `#tellPeople`), as JSON. */
     readonly #peopleTold = new WeakMap<Client, string>();
+
+    /** Send `client`, whose person is `user`, the people list as it is now, unless it is what their tab last got. */
+    #tellPeople(client: Client, user: User): void {
+        const people = this.people(user);
+        const told = JSON.stringify(people);
+
+        if (this.#peopleTold.get(client) !== told) {
+            this.#peopleTold.set(client, told);
+            client.send("users", people);
+        }
+    }
 
     /**
      * The people with access to this server as `viewer` may see them: who is online now, and when the others were last
@@ -3185,9 +3292,31 @@ export class PocketApp {
         const scope = viewer.sessions;
         // Who manages people reads of everyone what the owner reads.
         const manages = this.policy.managesPeople(viewer);
-        const met = viewer.role === "viewer" ? this.#metBy(viewer) : undefined;
+        const met = this.policy.seesEveryone(viewer) ? undefined : this.#metBy(viewer);
         // Someone a viewer meets in a session, or may chat with: nothing of when they are here, or of what they may do.
         const bare = (each: User) => met !== undefined && each.id !== viewer.id;
+        // The computers this viewer is told of (`runners.ts` `mayList`), in the order of the settings file: this server
+        // first, which everyone knows by name, then the runners.
+        const computers = [
+            THIS_SERVER,
+            ...this.config.runners
+                .map((each) => each.id)
+                .filter(
+                    (id) => this.policy.mayUnlink(viewer, id) || this.policy.mayUse(viewer, id),
+                ),
+        ];
+
+        // The names of the computers `each` is in charge of, of those (`access.ts` `inCharge`), as the Access sheet
+        // names them ("This server" as a computer's own name). Left out when none, and for someone met bare.
+        const inCharge = (each: User): { inCharge?: string[] } => {
+            const names = bare(each)
+                ? []
+                : computers
+                      .filter((id) => this.policy.inCharge(each, id))
+                      .map((id) => (id === THIS_SERVER ? "This server" : this.#computerName(id)));
+
+            return names.length === 0 ? {} : { inCharge: names };
+        };
 
         return this.config.users
             .filter((each) =>
@@ -3200,8 +3329,11 @@ export class PocketApp {
             .map((each) => ({
                 id: each.id,
                 name: each.name,
-                role: each.role,
+                // The role, what the page asks of it, and the word it says of them (`access.ts` `said`).
+                ...this.policy.said(each),
                 ...(each.avatar === undefined ? {} : { avatar: each.avatar }),
+                // The computers they are in charge of, by name: their page lists them.
+                ...inCharge(each),
                 ...(bare(each) ? {} : { online: this.#online(each.id) }),
                 ...(each.lastSeen === undefined || bare(each) ? {} : { lastSeen: each.lastSeen }),
                 // Which sessions they are limited to: only the ones this viewer may see themselves. An empty list still
@@ -3335,9 +3467,10 @@ export class PocketApp {
                     given: (person) => config.givenFolders(id, person),
                     sees: (person) => config.seenFolders(id, person),
                     seesUntil: (person) => config.seenUntil(id, person),
+                    seesFrom: (person) => config.seenFrom(id, person),
                     givenBy: (person) => config.givenBy(id, person),
                     holders: (right) => config.rightHolders(id, right),
-                    shareNew: record.shareNew === true,
+                    sharesNew: (giver) => config.sharesNew(id, giver),
                 };
             },
             approved: (id) => this.folderApprovals.live(id),
@@ -3388,11 +3521,13 @@ export class PocketApp {
         return {
             id: THIS_SERVER,
             name: "This server",
-            createdBy: this.config.users.find((each) => each.role === "owner")?.id ?? "",
+            createdBy: this.#ownerId(),
             users: (server.users ?? []).flatMap((id) => {
                 const person = this.config.userById(id);
 
-                return person === undefined ? [] : [{ id, name: person.name, role: person.role }];
+                return person === undefined
+                    ? []
+                    : [{ id, name: person.name, ...this.policy.said(person) }];
             }),
             given: Object.fromEntries(
                 (server.users ?? []).map((id) => [
@@ -3412,24 +3547,29 @@ export class PocketApp {
                     { ...this.config.seenUntil(THIS_SERVER, id) },
                 ]),
             ),
+            seesFrom: Object.fromEntries(
+                (server.users ?? []).map((id) => [
+                    id,
+                    { ...this.config.seenFrom(THIS_SERVER, id) },
+                ]),
+            ),
             rights: this.config.rightsOn(THIS_SERVER),
-            shareNew: server.shareNew === true,
+            gives: COMPUTER_RIGHTS.filter((right) =>
+                this.policy.mayGiveRight(user, THIS_SERVER, right),
+            ),
             inCharge: true,
             managers: this.#managersOf(THIS_SERVER),
+            ...(server.settings?.downloads === undefined
+                ? {}
+                : { downloads: server.settings.downloads }),
         };
     }
 
-    /**
-     * The ids of the users in charge of computer `id` because they manage runners (`access.ts` `inCharge`): not its
-     * linker, and not the owner. A computer's view names them for who is in charge of it.
-     */
+    /** The ids of the people in charge of computer `id` by Manage this computer. */
     #managersOf(id: string): string[] {
-        return this.config.users
-            .filter((each) => each.role !== "owner" && this.policy.inCharge(each, id))
-            .filter(
-                (each) => id === THIS_SERVER || this.config.runnerById(id)?.createdBy !== each.id,
-            )
-            .map((each) => each.id);
+        return this.config
+            .rightHolders(id, "manages")
+            .filter((person) => this.policy.inCharge({ id: person }, id));
     }
 
     /**
@@ -3736,7 +3876,7 @@ export class PocketApp {
             throw new HttpError(400, "Send person, folder, and on.");
         }
 
-        if (by.role === "viewer") {
+        if (!this.policy.prompts(by)) {
             throw new HttpError(403, "Viewers cannot give folders. Ask to be made a user.");
         }
 
@@ -3794,7 +3934,7 @@ export class PocketApp {
             if (!this.policy.mayStart(target, id)) {
                 throw new HttpError(
                     400,
-                    target.role === "viewer"
+                    !this.policy.prompts(target)
                         ? `${target.name} is a viewer, and folders are given to users only.`
                         : `${target.name} cannot use ${place}. Whoever is in charge of it chooses who uses it.`,
                 );
@@ -3933,8 +4073,9 @@ export class PocketApp {
     /**
      * `by` sets what `person` has of `folder` on computer `id` (the Access menu of a folder's row in People:
      * `config.ts` `FolderLevel`), in one save: "none" takes it back, "start" gives it to start sessions in (a user),
-     * "past" also shows them every session made in it up to now, and "all" every one, also later ones. A viewer gets
-     * "past" and "all" alone: they read, and start nothing. Who may change what is `access.ts` `maySetLevel`, asked
+     * "past" also shows them every session made in it up to now, "new" every one made in it from now on, and "all"
+     * every one, the ones there now and later ones. A viewer gets "past", "new", and "all" alone: they read, and start
+     * nothing. Who may change what is `access.ts` `maySetLevel`, asked
      * again where it is saved. A folder new to them is resolved to its real path there, as `giveFolders` does. What they
      * lose by it (sessions they started in it, the tasks they set up on sessions they no longer see) moves to who is
      * in charge, in the hand-over of that save.
@@ -3987,10 +4128,10 @@ export class PocketApp {
             );
         }
 
-        if (target.role === "viewer" && to === "start") {
+        if (!this.policy.prompts(target) && to === "start") {
             throw new HttpError(
                 400,
-                `${target.name} is a viewer: they start nothing. Choose Sessions so far or All sessions.`,
+                `${target.name} is a viewer: they start nothing. Choose Current sessions, New sessions, or All sessions.`,
             );
         }
 
@@ -4093,7 +4234,7 @@ export class PocketApp {
             throw new HttpError(400, "on must be true or false.");
         }
 
-        if (declared(right).gives === "owner" && by.role !== "owner") {
+        if (declared(right).gives === "owner" && !this.policy.isOwner(by)) {
             throw new HttpError(403, "Only the owner gives that permission.");
         }
 
@@ -4101,7 +4242,7 @@ export class PocketApp {
 
         this.#requireManages(by, target);
 
-        if (target === undefined || target.role === "owner") {
+        if (target === undefined || this.policy.isOwner(target)) {
             throw new HttpError(404, "No such person");
         }
 
@@ -4128,27 +4269,29 @@ export class PocketApp {
         this.config.setPersonRight(person, right, on);
         void this.#refreshUser(person);
         this.#peopleChanged();
-        // Who links computers changes what the Runners sheet offers them; who manages runners, or no longer does, what
-        // they see and answer on this server and the owner's runners, at once (`settle` hands over the rest).
+        // Who links computers changes what the Runners sheet offers them.
         this.accessChanged();
     }
 
     /**
-     * Who is in charge of computer `id` gives `person` one right there, or takes it back: to take the wheel from a
-     * driver (`wheel`, `access.ts` `overridesTurns`), to allow a call their own message led to while approvals need
-     * someone else (`allows`, `allowsOwn`), or to pass on what they were given there (`reshares`). Only someone chosen
-     * there who prompts: the owner too, on a computer someone else linked. Taking it back undoes nothing done with it:
-     * who took the wheel keeps it, a call they allowed stays allowed, and what they shared or gave stays so.
+     * Who is in charge gives or takes back a right on computer `id` for a user chosen there. Only the computer's
+     * owner chooses who manages it. When someone's charge ends, what they had by it is handed over (`settle`).
      */
     #setComputerRight(by: User, id: string, person: unknown, right: unknown, on: unknown): void {
         if (id !== THIS_SERVER) {
             this.runners.require(id);
         }
 
-        this.policy.requireManage(by, id);
-
         if (typeof person !== "string" || !isRight(right, "computer") || typeof on !== "boolean") {
             throw new HttpError(400, `Send person, right (${COMPUTER_RIGHTS.join(", ")}), and on.`);
+        }
+
+        if (!this.policy.mayGiveRight(by, id, right)) {
+            if (right === "manages") {
+                throw new HttpError(403, "Only the owner of this computer chooses who manages it.");
+            }
+
+            this.policy.requireManage(by, id);
         }
 
         const target = this.config.userById(person);
@@ -4157,19 +4300,28 @@ export class PocketApp {
             throw new HttpError(400, "Choose them for this computer first.");
         }
 
-        if (this.policy.inCharge(target, id)) {
+        if (
+            right === "manages"
+                ? this.config.linkerOf(id) === target.id
+                : this.policy.inCharge(target, id)
+        ) {
             throw new HttpError(
                 400,
                 "Who is in charge of a computer needs no such permission there.",
             );
         }
 
-        if (target.role === "viewer") {
+        if (!this.policy.prompts(target)) {
             throw new HttpError(400, "A viewer cannot prompt: make them a user first.");
         }
 
         if (!this.config.setComputerRight(id, person, right, on)) {
             throw new HttpError(400, "Choose them for this computer first.");
+        }
+
+        if (right === "manages") {
+            void this.#refreshUser(person);
+            this.#peopleChanged();
         }
 
         this.accessChanged();
@@ -4196,7 +4348,7 @@ export class PocketApp {
         const length = (value: number) => (value === 0 ? Infinity : value);
 
         if (
-            by.role !== "owner" &&
+            !this.policy.isOwner(by) &&
             length(days === null ? approvalDays({}) : (days as number)) > length(approvalDays(by))
         ) {
             throw new HttpError(403, "You can only give what you have yourself.");
@@ -4211,7 +4363,7 @@ export class PocketApp {
 
     /** The owner's id. */
     #ownerId(): string {
-        return this.config.users.find((each) => each.role === "owner")?.id ?? "";
+        return this.config.owner?.id ?? "";
     }
 
     #computerName(computer: string): string {
@@ -5014,6 +5166,11 @@ export class PocketApp {
 
         // Their chats with one person too.
         await this.direct.forgetGone();
+
+        // Do not create an index at startup just to finish deletions.
+        if ((await this.harness.snapshot(ProjectChatIndexDoc, context)) !== undefined) {
+            await this.projectChat.forgetGone();
+        }
     }
 
     /** Each person's tabs hear the approvals they may list. */
@@ -5121,9 +5278,7 @@ export class PocketApp {
             return;
         }
 
-        const current = this.config.userById(user.id);
-
-        if (current === undefined || current.role === "viewer") {
+        if (!this.policy.prompts(user)) {
             throw new HttpError(403, "Viewers cannot prompt. Ask to be made a user.");
         }
     }
@@ -5498,6 +5653,35 @@ export class PocketApp {
         return pending;
     }
 
+    /** A read-only first view. Reuse a warm room; a cold read adds no room, presence, or ongoing watch. */
+    async firstView(user: User, id: ConversationId, have: Client["have"]) {
+        this.requireSee(user, id);
+        const pending = this.openRoom(id);
+        let room;
+
+        if (pending !== undefined) {
+            room = await pending;
+        } else {
+            room = new Room(this, id);
+            await room.read(await this.conversation(id));
+        }
+
+        const current = this.config.userById(user.id);
+
+        if (current === undefined) {
+            throw new HttpError(401, "Sign in first");
+        }
+
+        this.requireSee(current, id);
+        const view = room.firstView(current, have);
+
+        if (view === undefined) {
+            throw new HttpError(404, "The session is not available.");
+        }
+
+        return { user: helloUser(current), build: this.build, view };
+    }
+
     /** A conversation's shared view if it is open now; undefined otherwise, without opening it. */
     openRoom(id: ConversationId): Promise<Room> | undefined {
         return this.#rooms.get(id);
@@ -5535,7 +5719,7 @@ export class PocketApp {
         const [folderFavorites, runnerFavorites, pinnedSessions] = await Promise.all([
             this.folderFavorites.list(user),
             this.folderFavorites.runners(user),
-            user.role === "viewer" ? undefined : this.pinnedSessions.list(user),
+            this.policy.syncsPins(user) ? this.pinnedSessions.list(user) : undefined,
         ]);
         const runners = this.runners.list(user);
         const thisServer = this.thisServer(user);
@@ -5549,6 +5733,8 @@ export class PocketApp {
             folderApprovals: this.sessionApprovals(user),
             user: {
                 ...helloUser(user),
+                // Of their record as it is now, not of the copy a tab's connection carries (`access.ts` `said`).
+                ...this.policy.said(user),
                 ...(user.temporary === true
                     ? {
                           temporary: true as const,
@@ -5568,7 +5754,7 @@ export class PocketApp {
                 ...this.#tellRights(user),
                 // The owner's first start: the app asks them once a page load to link an authenticator, until one is
                 // linked or they say "Not now" (`POST /api/me/setup`).
-                ...(user.role === "owner" &&
+                ...(this.policy.isOwner(user) &&
                 !this.authenticators.linked(user.id) &&
                 user.setupDismissed !== true
                     ? { setup: true as const }
@@ -5597,23 +5783,24 @@ export class PocketApp {
                 // installs: the only ones whose calls it may describe (`pocket.toolCall`).
                 ui: this.#browserModules(user),
                 // Viewers get no commands. Others get conversation commands, and global ones with permission.
-                extensionCommands:
-                    user.role === "viewer"
-                        ? []
-                        : this.webs
-                              .commands()
-                              .filter(
-                                  (command) =>
-                                      command.scope === "conversation" || runsGlobalCommands,
-                              ),
+                extensionCommands: !this.policy.prompts(user)
+                    ? []
+                    : this.webs
+                          .commands()
+                          .filter(
+                              (command) => command.scope === "conversation" || runsGlobalCommands,
+                          ),
                 // Tells the web app this server has people chat and typing indicators.
                 chat: true,
+                projectChat: this.projectChat.on(),
                 // Manual refresh reloads shared model configuration and catalogs.
                 refreshModels: managesServer,
                 // Tells the web app this server sends peek tiles (`POST /api/peeks`, `peek` events).
                 peeks: true,
                 // Tells the web app it may show another session on the connection it has (`POST /api/switch`).
                 switches: true,
+                // A tab can read a first view without taking a place in its room.
+                sessionPreview: process.env.PI_POCKET_SESSION_CACHE !== "off",
                 // Sessions tabs keep are good for servers of this build (`have`).
                 build: this.build,
                 // Whether a browser may keep sessions on the device (IndexedDB), for every tab and across reloads:
@@ -5647,7 +5834,7 @@ export class PocketApp {
             // Their synced pins, once a browser of theirs gave a list, and only while they can sync.
             ...(pinnedSessions === undefined ? {} : { pinnedSessions }),
             // Linked computers (`runners.ts`), for the owner's Runners sheet and New session's Runs on.
-            ...(user.role === "owner" || runners.length > 0 ? { runners } : {}),
+            ...(this.policy.isOwner(user) || runners.length > 0 ? { runners } : {}),
             // Every theme folder, for Appearance and for the look this tab uses (`theme.js`).
             themes: this.themes.list(managesServer),
         };
@@ -5672,7 +5859,7 @@ export class PocketApp {
     #helloFor(client: Client, hello: Awaited<ReturnType<PocketApp["hello"]>>) {
         return withReveal(
             { ...hello, connection: client.connection },
-            client.user,
+            this.policy.reachesMachine(client.user),
             client.local === true,
         );
     }
@@ -5708,14 +5895,8 @@ export class PocketApp {
 
                 // Whom a viewer meets follows the sessions they may see (`#metBy`): shown one, or no longer, they get
                 // the names for it with the list, and lose the ones they no longer meet.
-                if (user.role === "viewer") {
-                    const people = this.people(user);
-                    const told = JSON.stringify(people);
-
-                    if (this.#peopleTold.get(client) !== told) {
-                        this.#peopleTold.set(client, told);
-                        client.send("users", people);
-                    }
+                if (!this.policy.seesEveryone(user)) {
+                    this.#tellPeople(client, user);
                 }
 
                 if (client.board === true) {
@@ -6298,7 +6479,7 @@ export class PocketApp {
      * who can steer.
      */
     cannotAllow(user: User, request: ApprovalRequest): string | undefined {
-        if (user.role === "viewer") {
+        if (!this.policy.prompts(user)) {
             return "You can view this session but not prompt.";
         }
 
@@ -6328,7 +6509,7 @@ export class PocketApp {
             const whose = own ? "you" : "someone else";
 
             return computer === THIS_SERVER
-                ? `Only the owner, or someone who manages runners, can allow a command ${whose} typed.`
+                ? `Only the owner, or someone who manages this server, can allow a command ${whose} typed.`
                 : `Only ${this.#inChargeName(request.conversationId)}, who is in charge of ${this.#computerName(computer)}, can allow a command ${whose} typed.`;
         }
 
@@ -6339,7 +6520,7 @@ export class PocketApp {
         // Not knowing who asked is not knowing that it was someone else.
         if (request.requestedBy === undefined) {
             return computer === THIS_SERVER
-                ? "Nobody is known to have asked for this call, so only the owner, or someone who manages runners, can allow it."
+                ? "Nobody is known to have asked for this call, so only the owner, or someone who manages this server, can allow it."
                 : `Nobody is known to have asked for this call, so only ${this.#inChargeName(request.conversationId)}, who is in charge of ${this.#computerName(computer)}, can allow it.`;
         }
 
@@ -6435,7 +6616,7 @@ export class PocketApp {
         }
 
         if (
-            by.role === "owner" ||
+            this.policy.isOwner(by) ||
             target === undefined ||
             this.policy.mayManagePerson(by, target)
         ) {
@@ -6446,7 +6627,7 @@ export class PocketApp {
             403,
             target.id === by.id
                 ? "You cannot change your own access."
-                : target.role === "owner"
+                : this.policy.isOwner(target)
                   ? "Only the owner can do that"
                   : "Only the owner changes someone who manages users.",
         );
@@ -6475,17 +6656,16 @@ export class PocketApp {
             throw new HttpError(409, "Only a temporary account expires.");
         }
 
-        if (target.role === "owner") {
+        if (this.policy.isOwner(target)) {
             throw new HttpError(400, "The owner can do everything");
         }
 
         const change: {
-            role?: "guest" | "viewer";
             sessions?: string[] | undefined;
             temporary?: false;
-            paused?: undefined;
             expiresAt?: number;
         } = {};
+        let role: GivenRole | undefined;
 
         // A temporary account becomes a full one, never the other way: an invite alone makes one temporary.
         if (patch.temporary !== undefined) {
@@ -6511,12 +6691,12 @@ export class PocketApp {
         }
 
         if (patch.role !== undefined) {
-            if (patch.role !== "guest" && patch.role !== "viewer") {
+            if (!isGivenRole(patch.role)) {
                 throw new HttpError(400, "role must be guest or viewer");
             }
 
             // A temporary account links no authenticator, so it stays a viewer until it is a full account.
-            if (patch.role === "guest" && target.temporary === true) {
+            if (rolePrompts(patch.role) && target.temporary === true) {
                 throw new HttpError(
                     409,
                     `${target.name} has a temporary account. Turn on "Allow viewer to become a user and prompt" first.`,
@@ -6525,8 +6705,8 @@ export class PocketApp {
 
             // Steering needs their own authenticator: it proves it is them when a session needs an approval.
             if (
-                patch.role === "guest" &&
-                target.role === "viewer" &&
+                rolePrompts(patch.role) &&
+                !this.policy.prompts(target) &&
                 !this.authenticators.linked(target.id)
             ) {
                 throw new HttpError(
@@ -6535,8 +6715,7 @@ export class PocketApp {
                 );
             }
 
-            change.role = patch.role;
-            change.paused = undefined;
+            role = patch.role;
         }
 
         if (patch.sessions !== undefined) {
@@ -6559,10 +6738,32 @@ export class PocketApp {
             }
         }
 
-        this.config.updateUser(userId, change);
+        // One save. A role is written in one place (`config.ts` `giveRole`).
+        if (role === undefined) {
+            this.config.updateUser(userId, change);
+        } else {
+            this.config.giveRole(userId, role, change);
+        }
+
         void this.#refreshUser(userId);
         this.accessChanged();
         this.#peopleChanged();
+    }
+
+    /** Share the sessions `by` starts on `computer` from now on, with one person. */
+    setShareNew(by: User, computer: string, personId: unknown, on: unknown): void {
+        if (typeof on !== "boolean" || typeof personId !== "string") {
+            throw new HttpError(400, "Send a person id, with on true or false.");
+        }
+
+        const ending = !on && this.config.sharesNew(computer, by.id).includes(personId);
+
+        if (!ending && !this.policy.mayShareNew(by, computer, { id: personId })) {
+            throw new HttpError(404, "No such person there.");
+        }
+
+        this.config.setSharesNew(computer, by.id, personId, on);
+        this.accessChanged();
     }
 
     /**
@@ -6626,12 +6827,14 @@ export class PocketApp {
             }
         }
 
+        this.projectChat.accessChanged();
+
         // A computer whose linker was just made a viewer: what runs there for the server stops now.
         this.runners.enforce();
         this.runners.changed();
         this.#scheduleSessions();
 
-        // Someone's charge of computers just ended (`config.ts` `#oweManaged`): what they had there by it moves on.
+        // Someone's charge of a computer just ended: what they had there by it moves on.
         if (
             [THIS_SERVER, ...this.config.runners.map((each) => each.id)].some(
                 (id) => this.config.handOvers(id).length > 0,
@@ -6645,9 +6848,7 @@ export class PocketApp {
 
     /** Whether a person is a viewer until they link an authenticator again. */
     pausedPerson(id: string): boolean {
-        const person = this.config.userById(id);
-
-        return person?.role === "viewer" && person.paused !== undefined;
+        return this.policy.isPaused({ id });
     }
 
     /**
@@ -6659,19 +6860,13 @@ export class PocketApp {
             person,
             by,
             code,
-            by.role === "owner" || this.policy.mayManagePerson(by, { id: person }),
+            this.policy.isOwner(by) || this.policy.mayManagePerson(by, { id: person }),
         );
 
         const target = this.config.userById(person);
 
-        if (target?.role === "guest") {
-            // A right that lapses once they are a viewer (`rights.ts` `lapses`) is kept for when they link one again.
-            const lapsing = (target.rights ?? []).filter((each) => declared(each).lapses === true);
-
-            this.config.updateUser(person, {
-                role: "viewer",
-                paused: lapsing.length === 0 ? {} : { rights: lapsing },
-            });
+        if (target !== undefined && this.policy.isUser(target)) {
+            this.config.pauseUser(person);
             void this.#refreshUser(person);
             this.accessChanged();
         }
@@ -6686,15 +6881,16 @@ export class PocketApp {
         const person = this.config.userById(user.id);
         const paused = person?.paused;
 
-        if (person?.role !== "viewer" || paused === undefined || person.temporary === true) {
+        if (
+            person === undefined ||
+            paused === undefined ||
+            this.policy.prompts(person) ||
+            person.temporary === true
+        ) {
             return;
         }
 
-        this.config.updateUser(user.id, {
-            role: "guest",
-            paused: undefined,
-            rights: [...(person.rights ?? []), ...(paused.rights ?? [])],
-        });
+        this.config.resumeUser(user.id);
         void this.#refreshUser(user.id);
         this.accessChanged();
         this.#peopleChanged();
@@ -6703,7 +6899,7 @@ export class PocketApp {
     async removeUser(by: User, userId: string): Promise<void> {
         this.#requireManages(by, this.config.userById(userId));
 
-        if (this.config.userById(userId)?.role === "owner") {
+        if (this.policy.isOwner({ id: userId })) {
             throw new HttpError(400, "The owner cannot be removed");
         }
 
@@ -6716,7 +6912,7 @@ export class PocketApp {
 
         for (const user of this.config.users) {
             if (
-                user.role !== "owner" &&
+                !this.policy.isOwner(user) &&
                 user.expiresAt !== undefined &&
                 user.expiresAt <= now &&
                 this.config.userById(user.id) !== undefined
@@ -6733,8 +6929,27 @@ export class PocketApp {
      * Who is in charge of computer `id` chooses its people: the whole list. Who is no longer chosen leaves its sessions
      * at once; their sessions there, and their tasks, move to who is in charge (`handOver`).
      */
-    async choosePeople(id: string, users: string[]): Promise<void> {
-        await this.#choose(id, () => users);
+    async choosePeople(id: string, users: string[], by?: User): Promise<void> {
+        await this.#choose(id, (now) => {
+            if (by !== undefined) {
+                this.#requireChoosing(
+                    by,
+                    id,
+                    now.filter((person) => !users.includes(person)),
+                );
+            }
+
+            return users;
+        });
+    }
+
+    /** Check the current list and rights before any change to who is chosen is saved. */
+    #requireChoosing(by: User, id: string, removed: readonly string[]): void {
+        this.policy.requireManage(by, id);
+
+        if (removed.some((person) => !this.policy.mayUnchoose(by, id, { id: person }))) {
+            throw new HttpError(403, "Only the owner of this computer takes a manager off it.");
+        }
     }
 
     /**
@@ -6749,8 +6964,15 @@ export class PocketApp {
     async #choose(id: string, next: (now: readonly string[]) => string[]): Promise<void> {
         await this.#inTurn(async () => {
             const users = next(this.config.computer(id)?.users ?? []);
+            const managers = this.config.rightHolders(id, "manages");
 
             this.config.setUsers(id, users);
+
+            if (
+                managers.some((person) => !this.config.rightHolders(id, "manages").includes(person))
+            ) {
+                this.#peopleChanged();
+            }
 
             // Their tabs leave at once, before the saves below: no event of a session there reaches them meanwhile.
             this.accessChanged();
@@ -6828,7 +7050,7 @@ export class PocketApp {
         }, context);
 
         // Only a guest is ever locked out: the owner is never asked here, and a viewer prompts nothing.
-        const guests = this.config.users.filter((each) => each.role === "guest");
+        const guests = this.config.users.filter((each) => this.policy.isUser(each));
         const held = new Set(guests.flatMap((each) => each.sessions ?? []));
         const since = this.now() - approvalDays({}) * DAY_MS;
         const approved =
@@ -6917,9 +7139,9 @@ export class PocketApp {
 
     /**
      * Finish the hand-overs the settings still owe (`config.ts` `ComputerAccess.handOver`), on every computer: after a
-     * change that ended someone's charge of computers (they managed runners and no longer do: `config.ts`
-     * `#oweManaged`), their sessions outside the folders given to them, and the tasks they set up on sessions they no
-     * longer steer, move to who is in charge (`handOver`). The mark was saved with the change, so a restart in between
+     * change that ended someone's charge of a computer, their sessions outside the folders given to them, and the
+     * tasks they set up on sessions they no longer steer, move to its owner (`handOver`). The mark was saved with the
+     * change, so a restart in between
      * leaves it and the next start finishes it. `accessChanged` starts this; a route that made such a change waits
      * for it, so that its answer says what is so.
      */
@@ -6945,15 +7167,14 @@ export class PocketApp {
      * change (`choosePeople`). Read and saved in one step, so two such changes at once both count. A person who cannot be
      * chosen is refused with the reason, where the whole list leaves them out without a word.
      */
-    async choosePerson(id: string, person: string, on: boolean): Promise<void> {
+    async choosePerson(id: string, person: string, on: boolean, by?: User): Promise<void> {
         const target = this.config.userById(person);
 
         if (target === undefined) {
             throw new HttpError(404, "No such person");
         }
 
-        // Its linker, or this server's owner. Someone in charge of it only because they manage runners is chosen as
-        // anyone is: what they are given here is what they keep once they no longer manage runners.
+        // The computer's owner has it without being chosen. A person who manages it must be chosen for it.
         if (
             on &&
             target.id ===
@@ -6969,9 +7190,13 @@ export class PocketApp {
             );
         }
 
-        await this.#choose(id, (now) =>
-            on ? [...now, person] : now.filter((each) => each !== person),
-        );
+        await this.#choose(id, (now) => {
+            if (by !== undefined) {
+                this.#requireChoosing(by, id, on ? [] : [person]);
+            }
+
+            return on ? [...now, person] : now.filter((each) => each !== person);
+        });
     }
 
     /**
@@ -6981,6 +7206,7 @@ export class PocketApp {
     async unlinkRunner(id: string): Promise<void> {
         this.runners.remove(id);
         this.accessChanged();
+        await this.projectChat.forgetGone();
     }
 
     /**
@@ -6989,7 +7215,9 @@ export class PocketApp {
      * started is not the inviter's to give, also when it is shared with them, or with everyone on its computer
      * (`access.ts` `mayShare`). And only sessions `inviter` may still see.
      *
-     * With `folder`, the invite was to one folder: only the sessions `inviter` started in it on that computer.
+     * With `scope.folder`, the invite was to one folder: only the sessions `inviter` started in it on that computer.
+     * With `scope.chosen`, it was to the sessions `inviter` chose (top session ids): only those of them `inviter` may
+     * still share now (`access.ts` `mayShare`), started by them or not.
      *
      * They are also chosen for each computer on which a session became theirs, where `inviter` is in charge of it: a
      * session is shared only with people chosen for its computer (`commands.ts` `shareSession`), so its switch says
@@ -6999,8 +7227,12 @@ export class PocketApp {
     async welcome(
         person: string,
         inviter: string,
-        folder?: { computer: string; path: string },
+        scope: {
+            folder?: { computer: string; path: string };
+            chosen?: readonly string[];
+        } = {},
     ): Promise<void> {
+        const { folder, chosen } = scope;
         const by = this.config.userById(inviter);
 
         if (by === undefined) {
@@ -7022,10 +7254,12 @@ export class PocketApp {
 
                 const computer = meta.runner ?? THIS_SERVER;
                 const given =
-                    (meta.createdBy ?? this.#ownerId()) === inviter &&
-                    (folder === undefined ||
-                        (computer === folder.computer &&
-                            inFolder(this.#accessFolder(meta), folder.path)));
+                    chosen !== undefined
+                        ? chosen.includes(key) && this.policy.mayShare(by, key)
+                        : (meta.createdBy ?? this.#ownerId()) === inviter &&
+                          (folder === undefined ||
+                              (computer === folder.computer &&
+                                  inFolder(this.#accessFolder(meta), folder.path)));
 
                 if (given) {
                     // One they had already keeps who shared it with them.
@@ -7061,7 +7295,7 @@ export class PocketApp {
      * viewer asks for, or asks the owner for a right in words.
      */
     requestAccess(person: User, note?: string): void {
-        if (person.role !== "viewer") {
+        if (!this.policy.asksForAccess(person)) {
             throw new HttpError(403, "Only a viewer asks for access.");
         }
 
@@ -7114,7 +7348,11 @@ export class PocketApp {
         } catch {}
 
         for (const user of [...this.config.users]) {
-            if (user.role !== "owner" && user.tunnel !== undefined && user.tunnel !== current) {
+            if (
+                !this.policy.isOwner(user) &&
+                user.tunnel !== undefined &&
+                user.tunnel !== current
+            ) {
                 void this.#forget(user.id);
             }
         }
@@ -7184,6 +7422,10 @@ export class PocketApp {
         return {
             mayStart: this.policy.mayStart(user, THIS_SERVER),
             mayInvite: this.policy.mayInvite(user),
+            syncsPins: this.policy.syncsPins(user),
+            seesEveryone: this.policy.seesEveryone(user),
+            reachesMachine: this.policy.reachesMachine(user),
+            inCharge: computers.filter((id) => this.policy.inCharge(user, id)),
             rights: {
                 ...Object.fromEntries(
                     PERSON_RIGHTS.map((right) => [right, this.policy.has(user, right)]),

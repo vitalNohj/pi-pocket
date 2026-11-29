@@ -8,7 +8,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import type { PocketApp } from "./app.ts";
 import type { User } from "./config.ts";
-import { AuthorsDoc, ChatDoc, type DirectMessage } from "./docs.ts";
+import { AuthorsDoc, ChatDoc, type DirectMessage, type ProjectChatMessage } from "./docs.ts";
 import { describe } from "./errors.ts";
 import { entryText, projectEntry, snippet } from "./projection.ts";
 import { span, type WaitView } from "./limit-gate.ts";
@@ -98,7 +98,7 @@ export class Alerts {
         const app = this.#app;
         const person = app.config.userById(lockout.person);
         const users = app.config.users;
-        const owner = users.find((each) => each.role === "owner");
+        const owner = app.config.owner;
         const store = app.pushStore;
         const time = span(lockout.until - app.now());
         const again =
@@ -111,7 +111,7 @@ export class Alerts {
         for (const recipient of users) {
             if (
                 recipient.id !== owner?.id &&
-                (recipient.role === "owner" ||
+                (app.policy.isOwner(recipient) ||
                     person === undefined ||
                     !app.policy.managesPeople(recipient) ||
                     !app.policy.mayManagePerson(recipient, person))
@@ -174,13 +174,33 @@ export class Alerts {
             tag: `direct-${from.id}`,
         } satisfies PushMessage;
 
-        app.notifyEmbedders(to.id, { ...push, urgency: "normal" });
+        this.#peoplePush(to.id, push);
+    }
+
+    /** A project mention for a person who is not looking at the folder, as checked by ProjectChat. */
+    project(to: User, key: string, message: ProjectChatMessage): void {
+        if (!(this.#app.pushStore?.prefs(to.id) ?? DEFAULT_PREFS).mention) {
+            return;
+        }
+
+        this.#peoplePush(to.id, {
+            title: `${message.name} · Project chat`,
+            body: snippet(message.text, 400),
+            url: "/",
+            tag: `project-chat-${key}`,
+        });
+    }
+
+    #peoplePush(userId: string, push: Omit<PushMessage, "approval">): void {
+        const app = this.#app;
+
+        app.notifyEmbedders(userId, { ...push, urgency: "normal" });
 
         // Push services want a real contact; Apple rejects placeholders. A tunnel's https address will do.
         const subject = app.access?.url?.startsWith("https://") ? app.access.url : undefined;
 
-        void store
-            ?.notify(to.id, push, {
+        void app.pushStore
+            ?.notify(userId, push, {
                 urgency: "normal",
                 ...(subject === undefined ? {} : { subject }),
             })
@@ -388,7 +408,7 @@ export class Alerts {
             for (const userId of await this.participants(root)) {
                 const user = app.config.userById(userId);
 
-                if (user !== undefined && user.role !== "viewer") {
+                if (user !== undefined && app.policy.prompts(user)) {
                     void this.push(userId, root, "limit", message);
                 }
             }
@@ -462,7 +482,7 @@ export class Alerts {
                 for (const userId of people) {
                     const user = app.config.userById(userId);
 
-                    if (user === undefined || user.role === "viewer") {
+                    if (user === undefined || !app.policy.prompts(user)) {
                         continue;
                     }
 

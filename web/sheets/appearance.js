@@ -869,7 +869,7 @@ export function AppearanceSheet() {
             }
             <${SettingRow}
                 title="Reply to a passage"
-                detail="Select words in one of Pi's replies, and a Reply button by them quotes them in your next message"
+                detail="Select words in a reply, a file, or an artifact, and a Reply button by them quotes them in your next message"
             >
                 <${Switch}
                     on=${p.quoteReply}
@@ -901,7 +901,7 @@ export function AppearanceSheet() {
                 pipAvailable() &&
                 html`<${SettingRow}
                     title="Ask PiP about a passage"
-                    detail="Select words in one of Pi's replies, and PiP's orb by them asks PiP about them, and tells it which session they came from"
+                    detail="Select words in a reply, a file, or an artifact, and PiP's orb by them asks PiP about them, with the session they came from"
                 >
                     <${Switch}
                         on=${p.askPipQuote}
@@ -918,6 +918,16 @@ export function AppearanceSheet() {
                     on=${p.waitForUpdates}
                     label="Wait for updates"
                     onChange=${() => setPrefs({ waitForUpdates: !p.waitForUpdates })}
+                />
+            <//>
+            <${SettingRow}
+                title="Draw only rows near the screen (experimental)"
+                detail="On the next session open, draw fewer rows first. Browser Find (Ctrl+F) and screen readers miss rows not yet drawn. Use session Find for all messages. Needs the Pocket look and a browser with scroll anchoring."
+            >
+                <${Switch}
+                    on=${p.nearRows === true}
+                    label="Draw only rows near the screen (experimental)"
+                    onChange=${() => setPrefs({ nearRows: p.nearRows !== true })}
                 />
             <//>
         </div>
