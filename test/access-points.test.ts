@@ -670,6 +670,36 @@ describe("copies and forks", () => {
         assert.equal((await call(guest, `c/${shared}/copy-place`)).status, 200);
     });
 
+    it("say whether a picked folder is a git repository only of a folder the person may work in", async () => {
+        const place = (user: User, cwd: string) =>
+            call<{ cwd?: string; inRepository?: boolean; error?: string }>(
+                user,
+                `c/${shared}/copy-place?runner=&cwd=${encodeURIComponent(cwd)}`,
+            );
+
+        // Allowed: a folder given to the guest, and any folder for the owner, who is in charge here.
+        const given = await place(guest, work);
+
+        assert.equal(given.status, 200);
+        assert.equal(given.body.cwd, work);
+        assert.equal(typeof given.body.inRepository, "boolean");
+
+        const anywhere = await place(owner(app), elsewhere);
+
+        assert.equal(anywhere.status, 200);
+        assert.equal(typeof anywhere.body.inRepository, "boolean");
+
+        // Refused: a folder outside what was given to them (the tests' folder), there or not, with nothing said of it:
+        // this checkout, which is a git repository, a folder that is none, and one that does not exist.
+        for (const cwd of [process.cwd(), "/etc", "/no-such-folder-for-copy-place"]) {
+            const refused = await place(guest, cwd);
+
+            assert.equal(refused.status, 403, cwd);
+            assert.equal(refused.body.inRepository, undefined, cwd);
+            assert.match(refused.body.error ?? "", /not given this folder/, cwd);
+        }
+    });
+
     it("are refused where the session is not shared, to a viewer, and to a person invited to one session", async () => {
         assert.equal((await call(guest, `c/${hidden}/fork`, {})).status, 404);
         assert.equal((await call(guest, `c/${hidden}/copy-place`)).status, 404);

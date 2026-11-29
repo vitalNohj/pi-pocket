@@ -7,6 +7,7 @@ import type { FileHandle } from "node:fs/promises";
 import { basename, extname, join, resolve, sep } from "node:path";
 import { pipeline } from "node:stream/promises";
 import type { ConversationId } from "@earendil-works/pi-durable";
+import { THIS_SERVER } from "../access.ts";
 import { readState, writeState } from "../artifact-state.ts";
 import { deleteArtifact } from "../artifacts.ts";
 import { outcome } from "../background.ts";
@@ -16,6 +17,7 @@ import { type Attachment, MAX_UPLOAD, type SubmitRequest } from "../commands.ts"
 import { HttpError } from "../errors.ts";
 import type { CommandRequest } from "../extension-commands.ts";
 import { requireLocalBrowser } from "../local-browser.ts";
+import { realFolder } from "../runner-link/folders.ts";
 import { prepareModelImage } from "../model-images.ts";
 import { serveImage, TYPES } from "./assets.ts";
 import { keptPart } from "./events.ts";
@@ -513,6 +515,13 @@ export async function conversationRoutes(
         const runner = asked === null ? source : asked || null;
         const suggested = app.commands.copySuggestion(id, user, runner);
         const picked = url.searchParams.get("cwd");
+
+        // A folder they picked here is asked about (is it a git repository) only when it is one they may work in: the
+        // answer says something of the folder. By its real path, as a new session there is judged (`approveStart`).
+        if (picked && runner === null) {
+            app.policy.requireFolder(user, THIS_SERVER, await realFolder(picked));
+        }
+
         const place = picked ? { cwd: picked, reason: "picked" } : suggested;
         const agent = await app.agentState(id);
 
