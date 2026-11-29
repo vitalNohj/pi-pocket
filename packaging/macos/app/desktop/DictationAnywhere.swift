@@ -34,6 +34,7 @@ final class DictationAnywhere {
     func apply(_ requested: Bool, check: @escaping () -> Void) {
         guard enabled != requested else { return }
         enabled = requested
+        previousPermission.removeAll()
         check()
         permissionTimer?.invalidate()
         permissionTimer = nil

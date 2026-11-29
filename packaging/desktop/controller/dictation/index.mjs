@@ -271,6 +271,7 @@ export async function registerDictation(
             }
         }
     });
+
     async function start(data, anywhere) {
         if (record) {
             throw busy();
@@ -435,11 +436,14 @@ export async function registerDictation(
                 if (last?.anywhere) {
                     last = null;
                 }
+
                 if (record?.anywhere) {
                     clear(record, true);
                 }
+
                 publish();
             }
+
             desktop.setSlice("dictation", { permissions: data });
         },
     );
@@ -451,8 +455,10 @@ export async function registerDictation(
         "dictation.anywhere.copy",
         (data) => onlyKeys(data, ["text"]) && isText(data.text, 6000),
     );
+
     for (const operation of ["cancel", "ask", "systemSettings"]) {
         const action = `dictation.anywhere.${operation}`;
+
         desktop.registerHostCommand(action, noData);
         desktop.registerAction(action, noData, () => desktop.callHost(action));
     }

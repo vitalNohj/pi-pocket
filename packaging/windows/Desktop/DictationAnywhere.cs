@@ -36,6 +36,7 @@ namespace PiPocket
                 public DictationTarget Target;
                 public Task Capture;
                 public bool Stopping, Sound, MicOn;
+                public volatile bool Discard;
             }
 
             public DictationAnywhere(TrayApp owner)
@@ -54,7 +55,7 @@ namespace PiPocket
                 if (enabled == requested) { return; }
                 enabled = requested;
                 if (!enabled) { Cancel(); menuTarget = null; }
-                Permissions(enabled ? FixtureBlocked ? "blocked" : "unknown" : "unknown");
+                Permissions(enabled && FixtureBlocked ? "blocked" : "unknown");
             }
 
             void Permissions(string microphone)
@@ -128,10 +129,18 @@ namespace PiPocket
                     pill.Status("●  Listening — offline dictation");
                     owner.UpdateTrayText();
                     Tone(next, true);
-                    var level = new Progress<int>(value => { if (active == next && next.MicOn) { pill.Meter(value); } });
+                    var level = new Progress<int>(value =>
+                    {
+                        if (active == next && next.MicOn)
+                        {
+                            Permissions("ready");
+                            pill.Meter(value);
+                        }
+                    });
                     next.Capture = DictationCapture.Run(FixturePcm, frame =>
                     {
-                        if (next.End.IsCancellationRequested) { return; }
+                        // Normal Stop cancels the input device, not the buffered tail it flushes.
+                        if (next.Discard) { return; }
                         int peak = 0;
                         for (int i = 0; i < frame.Length; i += 2)
                         {
@@ -148,7 +157,7 @@ namespace PiPocket
                 {
                     if (active == next)
                     {
-                        if (warmed) { Permissions("blocked"); }
+                        if (warmed) { Permissions(error.GetBaseException().HResult == unchecked((int)0x80070005) ? "blocked" : "unknown"); }
                         Fail(warmed ? MicrophoneProblem : error is InvalidOperationException ? error.Message : "The speech model did not start.");
                     }
                 }
@@ -245,6 +254,7 @@ namespace PiPocket
                 active = null;
                 if (session != null)
                 {
+                    session.Discard = true;
                     EndMic(session);
                     if (session.Capture == null || session.Capture.IsCompleted) { session.End.Dispose(); }
                     else { session.Capture.ContinueWith(_ => session.End.Dispose(), TaskScheduler.Default); }

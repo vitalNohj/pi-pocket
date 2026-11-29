@@ -1,3 +1,4 @@
+import ApplicationServices
 import Cocoa
 
 // Compiled only into the macOS smoke installer. Test input and output stay in the
@@ -62,6 +63,7 @@ final class StatusMenuFixture: NSObject {
             let dictation = app.snapshot["dictation"] as? [String: Any]
             model["permissions"] = dictation?["permissions"]
             model["microphoneOn"] = app.dictation.recordingAnywhere
+            model["pastePermission"] = AXIsProcessTrusted()
         }
         if let screen = NSScreen.screens.first, let window = button.window {
             let bounds = window.convertToScreen(button.convert(button.bounds, to: nil))

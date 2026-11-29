@@ -158,6 +158,7 @@ test("the native speech adapter is scoped to a bound, secure Pi Pocket page and 
 
 test("only an unhandled native gesture can request the anywhere fallback", async () => {
     const { api, outgoing, receive } = await pageBridge();
+
     api.attach(() => false);
     receive({ type: "bind", key: "lease" });
     const { scope } = outgoing.shift();
@@ -559,6 +560,7 @@ test("anywhere is opt-in, uses the same engine, and never delivers audio or word
     const events = packets
         .filter(({ action }) => action === "dictation.anywhere.event")
         .map(({ data }) => data);
+
     assert.equal(events.at(-1).text, "fixture words");
     assert.equal(Object.hasOwn(events.at(-1), "generation"), false);
     assert(!remote.requests.some(({ path }) => path.includes("dictation")));

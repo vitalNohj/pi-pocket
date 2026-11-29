@@ -18,6 +18,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 
 const [exe, driver, artifacts, model] = process.argv.slice(2).map((value) => resolve(value));
+
 assert(
     exe && driver && artifacts && model,
     "Pass the installed app, UI driver, artifacts and speech cache.",
@@ -48,7 +49,10 @@ async function until(description, check, timeout = 35_000) {
     const deadline = Date.now() + timeout;
 
     do {
-        if (await check()) return;
+        if (await check()) {
+            return;
+        }
+
         await sleep(200);
     } while (Date.now() < deadline);
 
@@ -71,12 +75,15 @@ const menuModel = async () =>
 async function menu(action, title, screenshot = "-") {
     if (windows) {
         await input(app, "tray", "-", "-", title, screenshot, "-");
+
         return;
     }
+
     await until(`${title} is enabled in the native π menu`, async () =>
         (await menuModel()).tray?.some((row) => row.title === title && row.enabled),
     );
     const request = join(state, "status-menu-action.txt");
+
     await writeFile(`${request}.next`, action);
     await rename(`${request}.next`, request);
     await until(
@@ -94,12 +101,14 @@ async function start() {
         app = Number((await exec(driver, ["launch", exe], { env, timeout: 15_000 })).stdout.trim());
     } else {
         const child = spawn(exe, { env, stdio: ["ignore", "ignore", "inherit"] });
+
         await new Promise((done, error) => {
             child.once("spawn", done);
             child.once("error", error);
         });
         app = child.pid;
     }
+
     await settings("find");
     await sleep(1500);
     await settings("click", 95, 217); // Dictation sidebar link in the installed Settings page.
@@ -107,14 +116,21 @@ async function start() {
 }
 
 async function quit() {
-    if (!app) return;
+    if (!app) {
+        return;
+    }
+
     await exec(exe, ["--quit"], { env, timeout: 15_000 });
     await until("the installed app quit", () => {
         try {
             process.kill(app, 0);
+
             return false;
         } catch (error) {
-            if (error.code !== "ESRCH") throw error;
+            if (error.code !== "ESRCH") {
+                throw error;
+            }
+
             return true;
         }
     });
@@ -124,6 +140,7 @@ async function quit() {
 async function listening() {
     await input(app, "peek-text", pillTitle, "●  Listening");
     await input(editor.pid, "foreground", editorTitle);
+
     if (!windows) {
         await until(
             "the status item reports recording",
@@ -134,6 +151,7 @@ async function listening() {
 
 async function picture(name) {
     const path = join(artifacts, `${name}.png`);
+
     await input(app, "shot-without-focus", pillTitle, path);
     assert(
         (await stat(path)).size > 2500,
@@ -144,10 +162,12 @@ async function picture(name) {
 try {
     await mkdir(artifacts, { recursive: true });
     const models = join(state, "speech-models-v1");
+
     await mkdir(models);
     await cp(model, join(models, "whisper-tiny"), { recursive: true });
     await writeFile(join(models, "selected"), "whisper-tiny");
     const speech = await readFile(new URL("../fixtures/dictation-jfk.pcm", import.meta.url));
+
     // Enough trailing silence to show live words and test Stop before the fixture reaches EOF.
     await writeFile(pcm, Buffer.concat([speech, Buffer.alloc(32_000 * 12)]));
     await writeFile(
@@ -160,6 +180,7 @@ try {
     editor = spawn(driver, ["dictation-editor"], { stdio: ["ignore", "ignore", "inherit"] });
     await field("Original field");
     await input("clipboard-set", sentinel);
+
     if (windows) {
         await toggle();
         await sleep(700);
@@ -169,6 +190,7 @@ try {
             (await menuModel()).tray?.some((row) => row.title === "Dictate" && !row.enabled),
         );
     }
+
     assert.equal(await clipboard(), sentinel);
     await settings("press", "Enable Dictate anywhere");
     await until(
@@ -177,6 +199,7 @@ try {
     );
     assert.equal((await prefs()).sound ?? true, true);
     const settingsProof = join(artifacts, "anywhere-settings.png");
+
     await settings("shot", settingsProof);
 
     await field("Original field");
@@ -187,8 +210,9 @@ try {
     await picture("anywhere-live-words");
     await toggle(true);
 
-    const keyPermission = windows ? "ready" : (await menuModel()).permissions?.key;
-    if (windows || keyPermission === "ready") {
+    const canInsert = windows || (await menuModel()).pastePermission === true;
+
+    if (canInsert) {
         await until("the transcript was inserted into the original editor", async () =>
             recognized.test(await fieldValue("Original field")),
         );
@@ -200,6 +224,7 @@ try {
         );
         assert.equal(await fieldValue("Original field"), "Original: ");
     }
+
     assert.equal(await fieldValue("Other field"), "Unchanged");
 
     await field("Original field");
@@ -219,8 +244,13 @@ try {
     await input("clipboard-set", sentinel);
     await toggle();
     await listening();
-    if (windows) await input("escape");
-    else await settings("escape"); // A local Esc works even if the hosted app cannot listen globally.
+
+    if (windows) {
+        await input("escape");
+    } else {
+        await settings("escape");
+    } // A local Esc works even if the hosted app cannot listen globally.
+
     await input(app, "wait-closed", pillTitle);
     assert.equal(await clipboard(), sentinel);
     assert.equal(await fieldValue("Other field"), "Unchanged");
@@ -229,9 +259,13 @@ try {
     if (windows) {
         await settings("focus-choice", "Words go");
         await settings("chooseNext");
-    } else await settings("choose-option", "Words go", "Copy only");
+    } else {
+        await settings("choose-option", "Words go", "Copy only");
+    }
+
     await until("Copy only became persistent", async () => (await prefs()).destination === "copy");
     const original = await fieldValue("Original field");
+
     await field("Original field");
     await input("clipboard-set", sentinel);
     await menu("dictate", "Dictate");
@@ -259,7 +293,10 @@ try {
     assert.equal(await fieldValue("Original field"), original);
     assert.deepEqual(
         await readdir(data).catch((error) => {
-            if (error.code === "ENOENT") return [];
+            if (error.code === "ENOENT") {
+                return [];
+            }
+
             throw error;
         }),
         [],
@@ -273,7 +310,13 @@ try {
         "Installed Dictate anywhere: opt-in, native indicator, live text, target guard, copy, Escape and microphone denial passed.",
     );
 } finally {
-    if (app) await quit().catch(() => {});
-    if (editor) editor.kill();
+    if (app) {
+        await quit().catch(() => {});
+    }
+
+    if (editor) {
+        editor.kill();
+    }
+
     await rm(state, { recursive: true, force: true, maxRetries: 3, retryDelay: 300 });
 }
