@@ -1183,6 +1183,9 @@
         const selected = element("p", "", { className: "muted" });
         const progress = element("p", "", { className: "muted", role: "status" });
         const cancel = action("Cancel download", () => run("dictation.cancelDownload"));
+        const showFolder = action("Show folder", () => run("dictation.showFolder"));
+
+        showFolder.disabled = unavailable;
         const words = element("textarea", "", {
             rows: 3,
             maxLength: 2000,
@@ -1230,17 +1233,21 @@
                         );
                         const remove = button("Remove", "remove");
 
-                        use.disabled = speech.busy || model.id === speech.selected;
+                        use.disabled =
+                            speech.busy ||
+                            model.id === speech.selected ||
+                            Boolean(model.limitation);
                         remove.disabled = speech.busy;
                         controls.append(use, remove);
-                    } else {
-                        const download = button(
-                            model.supported ? "Download" : "Too large for this engine",
-                            "download",
-                        );
+                    } else if (!model.limitation) {
+                        const download = button("Download", "download");
 
-                        download.disabled = speech.busy || !model.supported;
+                        download.disabled = speech.busy;
                         controls.append(download);
+                    }
+
+                    if (model.limitation) {
+                        controls.append(element("p", model.limitation, { className: "hint" }));
                     }
 
                     return panel(
@@ -1290,7 +1297,7 @@
                 checkbox("Show words as you speak", "dictation", "live", unavailable),
                 field("Custom words (Parakeet models)", words),
             ),
-            panel("Speech models", selected, progress, cancel),
+            panel("Speech models", selected, showFolder, progress, cancel),
             models,
         );
     }

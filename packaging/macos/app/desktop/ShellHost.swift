@@ -297,7 +297,7 @@ extension AppDelegate {
 
     func handleOperation(_ action: String, _ data: [String: Any], reply: @escaping ShellController.Reply) {
         switch action {
-        case "dictation.toggle", "dictation.copy", "dictation.event":
+        case "dictation.toggle", "dictation.copy", "dictation.event", "dictation.showFolder":
             do { try dictation.operation(String(action.dropFirst("dictation.".count)), data) }
             catch { reply(.failure(error)); return }
         case "settings.open": openSettings(data["section"] as? String)

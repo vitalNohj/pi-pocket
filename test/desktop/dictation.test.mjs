@@ -10,7 +10,10 @@ import {
     pcmFrame,
     registerDictation,
 } from "../../packaging/desktop/controller/dictation/index.mjs";
+import { SpeechModels } from "../../packaging/desktop/controller/dictation/models.mjs";
+import { ModelCache } from "../../src/server/extensions/dictation/model-cache.ts";
 import { Phrases } from "../../src/server/extensions/dictation/phrases.js";
+import { checkModelStorage } from "./dictation-smoke.mjs";
 import { fixture } from "./fixture.mjs";
 
 const speech = {
@@ -20,6 +23,7 @@ const speech = {
     family: "whisper",
 };
 const another = { ...speech, id: "another", name: "Another model" };
+const large = { ...speech, id: "large", name: "Large model", files: [{ size: 700_000_001 }] };
 
 async function pageBridge({ path = "/pocket", effective, secure = true, frame = false } = {}) {
     const [bootstrap, adapter] = await Promise.all(
@@ -159,9 +163,9 @@ async function setup(t, reuse) {
     await registerDictation(controller, {
         folder,
         extension: {
-            MODELS: [speech, another],
-            modelById: (key) => [speech, another].find(({ id }) => id === key),
-            modelSize: () => 4,
+            MODELS: [speech, another, large],
+            modelById: (key) => [speech, another, large].find(({ id }) => id === key),
+            modelSize: (model) => model.files[0].size,
             Phrases,
             ModelCache: class {
                 constructor(root) {
@@ -179,6 +183,14 @@ async function setup(t, reuse) {
                     }
 
                     await read(file);
+                }
+                async installedFile(_pin, signal) {
+                    signal.throwIfAborted();
+                    const file = join(this.root, "test-pin");
+
+                    assert.equal(await readFile(file, "utf8"), "test");
+
+                    return file;
                 }
             },
         },
@@ -224,6 +236,51 @@ async function setup(t, reuse) {
         },
     };
 }
+
+test("the model store verifies streamed pins before committing complete slots", async (t) => {
+    const folder = await mkdtemp(join(tmpdir(), "desktop-model-store-"));
+
+    t.after(() => rm(folder, { recursive: true, force: true }));
+    await checkModelStorage(folder, SpeechModels, ModelCache);
+});
+
+test("only Settings can show the fixed model folder, with no path argument", async (t) => {
+    const { controller, folder, packets, action } = await setup(t);
+    const root = join(folder, "speech-models-v1");
+
+    assert.deepEqual(await readdir(root), []);
+    await rm(root, { recursive: true });
+    assert.equal((await action("dictation.showFolder", { path: folder })).ok, false);
+    assert.equal((await action("dictation.showFolder", folder)).ok, false);
+    assert.equal(
+        packets.some(({ action }) => action === "dictation.showFolder"),
+        false,
+    );
+    assert.equal((await action("dictation.showFolder")).ok, true);
+    assert.deepEqual(await readdir(root), []);
+    const opened = packets.filter(({ action }) => action === "dictation.showFolder");
+
+    assert.equal(opened.length, 1);
+    assert(!Object.hasOwn(opened[0], "data"));
+    assert(!JSON.stringify(controller.snapshot().dictation).includes(root));
+});
+
+test("models beyond the engine limit are visible but cannot be downloaded or selected", async (t) => {
+    const { controller, folder, action } = await setup(t);
+    const listed = controller.snapshot().dictation.models.find(({ id }) => id === large.id);
+
+    assert.equal(listed.bytes, 700_000_001);
+    assert.match(listed.limitation, /bundled speech engine's memory limit/);
+
+    for (const kind of ["download", "select"]) {
+        assert.equal(
+            (await action(`dictation.${kind}`, { model: large.id })).error.code,
+            "dictation-model-unsupported",
+        );
+    }
+
+    assert.deepEqual(await readdir(join(folder, "speech-models-v1")), []);
+});
 
 test("dictation preference choices and installed models are device state; a failure keeps the old model", async (t) => {
     const desktop = await setup(t);
@@ -327,6 +384,10 @@ test("native PCM is scoped, bounded, and decoded only for a live request", async
     assert.equal((await action("dictation.copyLast")).ok, false);
     assert.equal(controller.snapshot().dictation.canCopy, false);
     assert.equal(controller.snapshot().dictation.canDictate, false);
+    assert.equal((await action("dictation.remove", { model: speech.id })).ok, true);
+    assert.equal(activity.at(-1), "drop");
+    assert.equal(controller.snapshot().dictation.selected, null);
+    assert(!controller.snapshot().dictation.models.some(({ installed }) => installed));
     assert(!remote.requests.some(({ path }) => path.includes("dictation")));
 });
 

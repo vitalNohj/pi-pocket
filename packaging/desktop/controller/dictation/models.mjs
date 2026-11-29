@@ -2,26 +2,37 @@ import { randomUUID } from "node:crypto";
 import { lstat, mkdir, readdir, readFile, rename, rm, statfs, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
-const LIMIT = 2 * 1024 ** 3;
+const DISK_RESERVE = 64 * 1024 ** 2;
 
-export const ENGINE_MODEL_LIMIT = 700_000_000;
+class ModelSpaceError extends Error {
+    constructor() {
+        super("Not enough space for this model. Free up space or choose a smaller model.");
+        this.code = "dictation-model-space";
+    }
+}
 
 // A model becomes installed only after every pin verifies. Removing a model never deletes another model's files.
 export class SpeechModels {
-    constructor(folder, extension) {
+    #disk;
+
+    constructor(folder, extension, { disk = statfs } = {}) {
         this.root = join(folder, "speech-models-v1");
         this.extension = extension;
+        this.#disk = disk;
         this.selected = null;
         this.installed = [];
     }
 
-    async open() {
+    async ensureFolder() {
         await mkdir(this.root, { recursive: true, mode: 0o700 });
 
         if (!(await lstat(this.root)).isDirectory()) {
             throw new Error("Invalid speech model folder");
         }
+    }
 
+    async open() {
+        await this.ensureFolder();
         const entries = await readdir(this.root, { withFileTypes: true });
         const stage = /^partial-[\da-f-]{36}$/;
 
@@ -45,8 +56,12 @@ export class SpeechModels {
         return info?.isFile() && info.size <= 64 ? readFile(path, "utf8") : null;
     }
 
-    async select(id) {
-        const next = join(this.root, `partial-${randomUUID()}`);
+    #stage() {
+        return join(this.root, `partial-${randomUUID()}`);
+    }
+
+    async #saveSelection(id) {
+        const next = this.#stage();
 
         try {
             await writeFile(next, id ?? "", { flag: "wx", mode: 0o600 });
@@ -57,23 +72,46 @@ export class SpeechModels {
         }
     }
 
-    async install(model, signal, progress) {
-        if (this.installed.includes(model.id)) {
+    async select(id, signal = AbortSignal.timeout(90_000)) {
+        if (!this.installed.includes(id)) {
+            throw new Error("Download the model first.");
+        }
+
+        const { modelById, ModelCache } = this.extension;
+        const cache = new ModelCache(this.folder(id));
+
+        for (const pin of modelById(id).files) {
+            await cache.installedFile(pin, signal);
+        }
+
+        signal.throwIfAborted();
+        await this.#saveSelection(id);
+    }
+
+    async install(id, signal, progress) {
+        if (this.installed.includes(id)) {
             return;
         }
 
         const { modelById, modelSize, ModelCache } = this.extension;
-        const total = modelSize(model);
-        const used = this.installed.reduce((bytes, id) => bytes + modelSize(modelById(id)), 0);
-        const fs = await statfs(this.root);
+        const model = modelById(id);
 
-        if (total > ENGINE_MODEL_LIMIT || total + used > LIMIT || fs.bavail * fs.bsize < total) {
-            throw new Error(
-                "Not enough space, or the model is too large. Remove an unused model or choose a smaller one.",
-            );
+        if (!model) {
+            throw new Error("Unknown speech model");
         }
 
-        const stage = join(this.root, `partial-${randomUUID()}`);
+        await this.ensureFolder();
+        const total = modelSize(model);
+        const { bavail, bsize } = await this.#disk(this.root);
+
+        // The immutable catalogue bounds the store. Leave room on this volume for other app data.
+        if (bavail * bsize < total + DISK_RESERVE) {
+            throw new ModelSpaceError();
+        }
+
+        signal.throwIfAborted();
+        const stage = this.#stage();
+        const destination = this.folder(id);
         const cache = new ModelCache(stage, { limit: total });
         let written = 0;
 
@@ -88,27 +126,55 @@ export class SpeechModels {
             }
 
             signal.throwIfAborted();
-            await rename(stage, join(this.root, model.id));
-            this.installed.push(model.id);
+            await rename(stage, destination);
 
-            if (!this.selected) {
-                await this.select(model.id);
+            try {
+                if (!this.selected) {
+                    await this.#saveSelection(id);
+                }
+            } catch (error) {
+                await rename(destination, stage);
+
+                throw error;
             }
+
+            this.installed.push(id);
+        } catch (error) {
+            // Free space can change during a download. ModelCache also reports a disk shortage as 507.
+            if (error?.code === "ENOSPC" || error?.status === 507) {
+                throw new ModelSpaceError();
+            }
+
+            throw error;
         } finally {
             await rm(stage, { recursive: true, force: true }).catch(() => {});
         }
     }
 
     async remove(id) {
-        await rm(join(this.root, id), { recursive: true, force: true });
-        this.installed = this.installed.filter((item) => item !== id);
-
-        if (id === this.selected) {
-            const next = this.installed[0] ?? null;
-
-            this.selected = next;
-            await this.select(next);
+        if (!this.installed.includes(id)) {
+            throw new Error("Download the model first.");
         }
+
+        const folder = this.folder(id);
+        const stage = this.#stage();
+        const remaining = this.installed.filter((item) => item !== id);
+
+        // Do not partly delete an installed slot. Failed selection writes leave the old slot in place.
+        await rename(folder, stage);
+
+        try {
+            if (id === this.selected) {
+                await this.#saveSelection(remaining[0] ?? null);
+            }
+        } catch (error) {
+            await rename(stage, folder);
+
+            throw error;
+        }
+
+        this.installed = remaining;
+        await rm(stage, { recursive: true, force: true });
     }
 
     folder(id) {
