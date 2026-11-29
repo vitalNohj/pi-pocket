@@ -745,10 +745,15 @@ test("A queued message's Edit during a send: kept through a reload or a move", r
                 const debounce = options.debounceRendering;
                 const microtask = window.queueMicrotask;
                 const redraws = [];
+                window.editFrameAppRedraws = 0;
                 options.debounceRendering = (run) => { redraws.push(run); };
                 window.queueMicrotask = (run) => {
-                    if (String(run).includes('render(html')) redraws.push(run);
-                    else microtask(run);
+                    // The app's redraw in web/app.js, known by its source: it calls draw().
+                    const text = String(run);
+                    if (text.includes('render(html') || text.includes('draw()')) {
+                        window.editFrameAppRedraws += 1;
+                        redraws.push(run);
+                    } else microtask(run);
                 };
                 window.releaseEditFrame = () => {
                     storage.set = set;
@@ -772,6 +777,12 @@ test("A queued message's Edit during a send: kept through a reload or a move", r
             await page.evaluate(`window.releaseEditFrame?.()`);
         }
 
+        // Without this, a change to how web/app.js queues its redraw lets the redraw through, and
+        // the test fails later with a message that does not name the cause.
+        assert.ok(
+            (await inPage<number>(`window.editFrameAppRedraws`)) > 0,
+            "the app's redraw was held: the test knows it by its source in web/app.js",
+        );
         assert.equal(
             await inPage(`window.editFrameButtonEnabled`),
             true,
