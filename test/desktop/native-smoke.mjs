@@ -166,12 +166,18 @@ async function openDictationSettings() {
     await gui("expect-text", settingsTitle, "Recent dictations");
 }
 
-async function speechTake(interrupt = false) {
+async function speechTake({ interrupt = false, focusedKey = false } = {}) {
     const expected = interrupt ? "canceled" : "pass";
     const before = speechCount(expected);
     const errors = speechCount("error") + speechCount("mismatch");
 
-    await gui("click", "Pi Pocket", interrupt ? 460 : 172, 199);
+    if (focusedKey) {
+        await gui("focus-field", "Pi Pocket", "Draft");
+        await gui("dictation-space", "Pi Pocket", "Draft"); // The driver verifies focus before Space.
+    } else {
+        await gui("click", "Pi Pocket", interrupt ? 460 : 172, 199);
+    }
+
     await until(
         "the installed capture sent its scoped result",
         () =>
@@ -205,7 +211,7 @@ async function testRecentDictations() {
 
     await until("the fixture attached the native dictation capability", () => speechCount("ready"));
     await speechTake();
-    await speechTake(true);
+    await speechTake({ interrupt: true });
     await openDictationSettings();
     const completed = await copyFromSettings(2);
     const interrupted = await copyFromSettings(1);
@@ -329,7 +335,7 @@ async function testRecentDictations() {
         await gui("press-button", settingsTitle, "← Back to Pi Pocket");
     }
 
-    await speechTake(); // Leave a nonempty list for the restart check.
+    await speechTake({ focusedKey: !windows }); // Leave a nonempty list for the restart check.
     await openDictationSettings();
     await gui("expect-text", settingsTitle, "Copy dictation 1");
     await gui("close", settingsTitle);
