@@ -4,7 +4,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { basename, delimiter, dirname, join } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { stateFolderName } from "../../packaging/desktop/controller/updates/desktop-updates.mjs";
@@ -273,7 +273,9 @@ async function exerciseUpdates(pid, fixture, downloaded, bad) {
         if (win) {
             gui(pid, "select-file", "Select the downloaded desktop installer", file);
         } else {
-            gui(pid, "select-file", settingsTitle, file);
+            // The picker opens Downloads. Select the file there without a second sheet or clipboard paste.
+            gui(pid, "press", settingsTitle, basename(file));
+            gui(pid, "click-button", settingsTitle, "Open");
         }
     }
 
@@ -388,8 +390,9 @@ try {
     const name = installerName(process.platform, next);
     const bytes = await readFile(join(temp, "desktop-update-next", name));
     const fixture = await updateFixture(process.platform, current, bytes);
-    const downloaded = join(temp, name);
-    const bad = join(temp, `wrong-${name}`);
+    const downloadFolder = win ? temp : join(home, "Downloads");
+    const downloaded = join(downloadFolder, name);
+    const bad = join(downloadFolder, `wrong-${name}`);
     const kept = [
         runtime,
         manifest,
@@ -411,8 +414,9 @@ try {
         assert.ok(response.ok);
         const selected = Buffer.from(await response.arrayBuffer());
 
+        await mkdir(downloadFolder, { recursive: true });
         await writeFile(downloaded, selected);
-        selected[0] ^= 1; // Same size, wrong digest.
+        selected[selected.length - 1] ^= 1; // Same size and file header, wrong digest.
         await writeFile(bad, selected);
         await writeFile(feedChecks, "");
         await controlFeed(0);
