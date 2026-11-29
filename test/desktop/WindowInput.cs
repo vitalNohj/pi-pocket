@@ -18,6 +18,13 @@ static class WindowInput
     struct Point { public int X, Y; }
     [StructLayout(LayoutKind.Sequential)]
     struct Rect { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct GuiThread
+    {
+        public uint Size, Flags;
+        public IntPtr Active, Focus, Capture, MenuOwner, MoveSize, Caret;
+        public Rect CaretRect;
+    }
     delegate bool Visitor(IntPtr window, IntPtr ignored);
 
     [DllImport("user32.dll")] static extern bool EnumWindows(Visitor visit, IntPtr ignored);
@@ -27,6 +34,10 @@ static class WindowInput
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr window, StringBuilder text, int max);
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr window);
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint threadId, ref GuiThread info);
+    [DllImport("user32.dll")] static extern bool GetCursorPos(out Point point);
+    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point point);
+    [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr window, uint flags);
     [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr window, ref Point point);
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window, out Rect rect);
     [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr window);
@@ -109,6 +120,12 @@ static class WindowInput
 
             int pid = int.Parse(args[0], CultureInfo.InvariantCulture);
             string operation = args[1];
+            if (operation == "window-state")
+            {
+                LogWindowState(pid);
+                if (args.Length > 2) { Capture(SystemInformation.VirtualScreen, args[2]); }
+                return 0;
+            }
             if (operation == "tray-shot")
             {
                 RunnerTray(pid, args[2], args[3]);
@@ -152,6 +169,12 @@ static class WindowInput
             }
 
             SetForegroundWindow(window);
+            if (operation == "press-ready")
+            {
+                PressReady(window, args[3]);
+                Thread.Sleep(250);
+                return 0;
+            }
             Thread.Sleep(180);
             if (GetForegroundWindow() != window) { throw new InvalidOperationException("The installed window is not in the foreground."); }
 
@@ -200,6 +223,7 @@ static class WindowInput
                 case "new": SendKeys.SendWait("^n"); break;
                 case "reload": SendKeys.SendWait("^r"); break;
                 case "settings": SendKeys.SendWait("^,"); break;
+                case "escape-window": SendKeys.SendWait("{ESC}"); break;
                 case "chooseNext": SendKeys.SendWait("{DOWN}{ENTER}"); break;
                 case "selectAll": SendKeys.SendWait("^a"); break;
                 case "select-file":
@@ -301,6 +325,72 @@ static class WindowInput
         System.Windows.Point point;
         if (!item.TryGetClickablePoint(out point)) { throw new InvalidOperationException("The control cannot be clicked."); }
         if (!SetCursorPos((int)point.X, (int)point.Y)) { throw new InvalidOperationException("Cannot move the pointer to the control."); }
+        mouse_event(2, 0, 0, 0, UIntPtr.Zero);
+        mouse_event(4, 0, 0, 0, UIntPtr.Zero);
+    }
+
+    static IntPtr WindowAt(Point point)
+    {
+        return GetAncestor(WindowFromPoint(point), 2); // GA_ROOT, not the owner of a dialog.
+    }
+
+    static string DescribeWindow(IntPtr window)
+    {
+        if (window == IntPtr.Zero) { return "none"; }
+        int pid;
+        Rect rect;
+        var title = new StringBuilder(256);
+        var kind = new StringBuilder(128);
+        GetWindowThreadProcessId(window, out pid);
+        GetWindowText(window, title, title.Capacity);
+        GetClassName(window, kind, kind.Capacity);
+        GetWindowRect(window, out rect);
+        return string.Format("0x{0:x} pid={1} class={2} title='{3}' bounds={4},{5},{6},{7}",
+            window.ToInt64(), pid, kind, LogValue(title.ToString()), rect.Left, rect.Top, rect.Right, rect.Bottom);
+    }
+
+    static void LogWindowState(int pid)
+    {
+        Console.WriteLine("Foreground: " + DescribeWindow(GetForegroundWindow()));
+        var gui = new GuiThread { Size = (uint)Marshal.SizeOf(typeof(GuiThread)) };
+        if (GetGUIThreadInfo(0, ref gui))
+        {
+            Console.WriteLine("GUI flags: 0x{0:x}; keyboard focus: {1}; menu owner: {2}",
+                gui.Flags, DescribeWindow(gui.Focus), DescribeWindow(gui.MenuOwner));
+        }
+        Point point;
+        if (GetCursorPos(out point))
+        {
+            Console.WriteLine("Pointer at {0},{1}: {2}", point.X, point.Y, DescribeWindow(WindowAt(point)));
+        }
+        var windows = VisibleWindows(pid);
+        Console.WriteLine("Open windows of app PID {0}: {1}", pid, windows.Count);
+        foreach (IntPtr window in windows) { Console.WriteLine("  " + DescribeWindow(window)); }
+    }
+
+    static void PressReady(IntPtr window, string name)
+    {
+        Point at = new Point();
+        string blocked = null;
+        WaitForNamed(() =>
+        {
+            var item = Named(AutomationElement.FromHandle(window), name);
+            System.Windows.Point point;
+            if (item == null || item.Current.IsOffscreen || !item.Current.IsEnabled || !item.TryGetClickablePoint(out point)) { return null; }
+            at.X = (int)point.X;
+            at.Y = (int)point.Y;
+            if (GetForegroundWindow() != window || WindowAt(at) != window)
+            {
+                blocked = "foreground " + DescribeWindow(GetForegroundWindow()) + "; click point " + DescribeWindow(WindowAt(at));
+                return null;
+            }
+            return item;
+        }, name);
+        if (blocked != null) { Console.WriteLine("Waited before '{0}': {1}", name, blocked); }
+        if (!SetCursorPos(at.X, at.Y) || GetForegroundWindow() != window || WindowAt(at) != window)
+        {
+            throw new InvalidOperationException("The target changed before clicking '" + name + "'. No click sent.");
+        }
         mouse_event(2, 0, 0, 0, UIntPtr.Zero);
         mouse_event(4, 0, 0, 0, UIntPtr.Zero);
     }

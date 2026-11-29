@@ -28,15 +28,31 @@ async function verifyDownloads(exe, input, out, panelDriver) {
     const keep = "Keep the original\n";
     const files = new Set();
     let app;
+    let lastAction = "prepare the download fixture";
+    let failureRecorded = false;
 
     const invoke = (program, ...args) =>
         exec(program, args.map(String), { timeout: 25_000, windowsHide: true });
 
     const gui = async (operation, title, ...args) => {
-        const command = () => invoke(input, app, operation, title, ...args);
+        if (!["expect-field", "expect-text", "find", "wait-closed"].includes(operation)) {
+            const detail = ["press", "focus-field"].includes(operation) ? ": " + args[0] : "";
+
+            lastAction = `${operation} in ${title}${detail}`;
+        }
+
+        const controlClick = windows && operation === "press";
+        const command = () =>
+            invoke(input, app, controlClick ? "press-ready" : operation, title, ...args);
 
         try {
-            return await command();
+            const result = await command();
+
+            if (controlClick && result.stdout.trim()) {
+                console.log(result.stdout.trim());
+            }
+
+            return result;
         } catch (error) {
             // Finder can briefly keep focus after Reveal. This error occurs before input is sent.
             if (windows || error.stderr?.trim() !== "The installed app is not in the foreground.") {
@@ -50,7 +66,15 @@ async function verifyDownloads(exe, input, out, panelDriver) {
     };
 
     const press = (name) => gui("press", page, name);
-    const panel = (operation, ...args) => invoke(panelDriver, app, operation, ...args);
+
+    function panel(operation, ...args) {
+        if (["key", "escape", "cancel-save"].includes(operation)) {
+            lastAction = "use the macOS panel input: " + operation;
+        }
+
+        return invoke(panelDriver, app, operation, ...args);
+    }
+
     const exists = (name) =>
         stat(name).then(
             () => true,
@@ -103,6 +127,44 @@ async function verifyDownloads(exe, input, out, panelDriver) {
         }
     }
 
+    async function recordFailure(error) {
+        if (failureRecorded) {
+            return;
+        }
+
+        failureRecorded = true;
+        const evidence = [
+            error.stderr?.trim() || error.message,
+            "Last UI action: " + lastAction,
+            "Download requests observed: " + [...fixture.seen].join(", "),
+        ];
+
+        try {
+            if (windows) {
+                const { stdout } = await invoke(
+                    input,
+                    app || 0,
+                    "window-state",
+                    join(out, "d4-failure.png"),
+                );
+
+                evidence.push(stdout.trim());
+            } else {
+                await capture("d4-failure");
+            }
+        } catch (captureError) {
+            evidence.push(
+                captureError.stdout?.trim(),
+                "Window failure evidence: " + (captureError.stderr?.trim() || captureError.message),
+            );
+        }
+
+        const summary = evidence.filter(Boolean).join("\n") + "\n";
+
+        console.error(summary.trim());
+        await writeFile(join(out, "d4-failure.txt"), summary).catch(() => {});
+    }
+
     async function direct(kind) {
         const existing = filePath(kind);
         const completed = existing.replace(/\.txt$/, " (2).txt");
@@ -146,7 +208,7 @@ async function verifyDownloads(exe, input, out, panelDriver) {
         }
 
         if (windows) {
-            await invoke(input, "escape");
+            await gui("escape-window", "Save As");
             await gui("wait-closed", "Save As");
         } else {
             await panel("escape");
@@ -199,6 +261,8 @@ async function verifyDownloads(exe, input, out, panelDriver) {
                 },
             }),
         );
+
+        lastAction = "start the installed app on the download fixture";
 
         if (windows) {
             app = Number(
@@ -307,36 +371,41 @@ async function verifyDownloads(exe, input, out, panelDriver) {
             ].join("\n") + "\n",
         );
     } catch (error) {
-        await capture("d4-failure").catch(() => {});
-        console.error(error.stderr?.trim() || error.message);
-        console.error("Download requests observed:", [...fixture.seen].join(", "));
+        await recordFailure(error);
 
         throw error;
     } finally {
-        fixture.close();
-        await writeFile(
-            join(out, "d4-requests.jsonl"),
-            fixture.requests.map((request) => JSON.stringify(request) + "\n").join(""),
-        );
+        try {
+            fixture.close();
+            await writeFile(
+                join(out, "d4-requests.jsonl"),
+                fixture.requests.map((request) => JSON.stringify(request) + "\n").join(""),
+            );
 
-        if (app) {
-            await exec(exe, ["--quit"], { env: environment, timeout: 10_000 }).catch(() => {});
-            await until("quit after the download test", () => {
-                try {
-                    process.kill(app, 0);
+            if (app) {
+                lastAction = "request Pi Pocket to quit after the download test";
+                await exec(exe, ["--quit"], { env: environment, timeout: 10_000 }).catch(() => {});
+                await until("quit after the download test", () => {
+                    try {
+                        process.kill(app, 0);
 
-                    return false;
-                } catch (error) {
-                    if (error.code !== "ESRCH") {
-                        throw error;
+                        return false;
+                    } catch (error) {
+                        if (error.code !== "ESRCH") {
+                            throw error;
+                        }
+
+                        return true;
                     }
+                });
+            }
 
-                    return true;
-                }
-            });
+            await Promise.all([...files].map((name) => rm(name, { force: true })));
+        } catch (error) {
+            await recordFailure(error);
+
+            throw error;
         }
-
-        await Promise.all([...files].map((name) => rm(name, { force: true })));
     }
 }
 

@@ -95,8 +95,8 @@ function Set-Transparency($value) {
     [NativeWindowFixture]::RefreshDesktopColors()
 }
 
-function Close-Settings($app) {
-    [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
+function Close-Settings($app, $handle) {
+    Send-WindowKeys '{ESC}' $handle
     Wait-For 'return to Pi Pocket' { [NativeWindowFixture]::Windows($app.Id).Length -eq 1 }
 }
 
@@ -105,18 +105,18 @@ function Check-OpaqueFallbacks($app, $main) {
     [NativeWindowFixture]::Click($handle, 75, 290) # Window
     Settings-Select $handle 369 '{END}'
     Wait-For 'switch to a System title bar' { (Saved 'window' 'titleBar' 'system') -and [NativeWindowFixture]::FrameTop($main) -gt 20 }
-    Close-Settings $app
+    Close-Settings $app $handle
     Backdrop-Capture 'fallback-system-title-bar' $main 1
     $handle = Open-Settings $app $main
     [NativeWindowFixture]::Click($handle, 75, 290)
     Settings-Select $handle 369 '{HOME}'
     Wait-For 'restore Seamless' { (Saved 'window' 'titleBar' 'seamless') -and [NativeWindowFixture]::Backdrop($main) -eq 3 }
-    Close-Settings $app
+    Close-Settings $app $handle
 
     Focus-BackdropWindow $main
-    [System.Windows.Forms.SendKeys]::SendWait('{F11}')
+    Send-WindowKeys '{F11}' $main
     Backdrop-Capture 'fallback-full-screen' $main 1
-    [System.Windows.Forms.SendKeys]::SendWait('{F11}')
+    Send-WindowKeys '{F11}' $main
     Wait-For 'restore Acrylic when leaving full screen' { [NativeWindowFixture]::Backdrop($main) -eq 3 }
 
     # The existing window must react, without a new Settings write, resize or app restart.
@@ -145,9 +145,14 @@ function Check-AlternateOrigin {
         $state.preferences.home.remoteAddress = $address.remoteAddress
         $state.preferences.home.allowedOrigins = $address.allowedOrigins
         $state | ConvertTo-Json -Depth 20 -Compress | Set-Content $preferences -Encoding utf8NoBOM
+        [NativeWindowFixture]::MarkAction('start Pi Pocket on the alternate origin', [IntPtr]::Zero)
         $remoteApp = Start-Process -FilePath $appExe -PassThru
+        $fixtureState.appId = $remoteApp.Id
         Wait-For 'display the allowed sign-in origin in the installed app' { (Session-Window $remoteApp) -and (Test-Path "$addressFile.displayed") }
         Backdrop-Capture 'fallback-alternate-origin' (Session-Window $remoteApp) 1
+    } catch {
+        Record-WindowFailure $_.Exception.Message
+        throw
     } finally {
         if ($remoteApp -and -not $remoteApp.HasExited) {
             Request-Quit
@@ -190,7 +195,9 @@ try {
         node "$PSScriptRoot/window-evidence.mjs" theme $index $mode
         if ($LASTEXITCODE -ne 0) { throw 'Could not select the screenshot theme' }
         if (Test-Path $log) { Move-Item -Force $log (Join-Path $env:RUNNER_TEMP "settings-before-$mode.log") }
+        [NativeWindowFixture]::MarkAction("start Pi Pocket for $mode Settings evidence", [IntPtr]::Zero)
         $app = Start-Process -FilePath $appExe -PassThru
+        $fixtureState.appId = $app.Id
         Wait-For 'open the real Pi Pocket page' { Signed-In $app }
         $main = Session-Window $app
         [void][NativeWindowFixture]::SetWindowPos($main, [IntPtr]::Zero, $left, $top, $width, $height, 0x14)
@@ -227,16 +234,14 @@ try {
             [NativeWindowFixture]::Click($handle, 266, 253)
             Wait-For 'enable Acrylic' { (Saved 'appearance' 'transparent' $true) -and [NativeWindowFixture]::Backdrop($main) -eq 3 }
             [NativeWindowFixture]::Click($handle, 350, 323)
-            [System.Windows.Forms.SendKeys]::SendWait('^a28{TAB}')
+            Send-WindowKeys '^a28{TAB}' $handle
             Wait-For 'save opacity' { Saved 'appearance' 'opacity' 28 }
             Screenshot 'desktop-settings-appearance'
-            [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
-            Wait-For 'return to Pi Pocket' { [NativeWindowFixture]::Windows($app.Id).Length -eq 1 }
+            Close-Settings $app $handle
 
-            [void][NativeWindowFixture]::SetForegroundWindow($main)
-            [System.Windows.Forms.SendKeys]::SendWait('^+p')
+            Send-WindowKeys '^+p' $main
             Wait-For 'hide Pi Pocket with the global shortcut' { [NativeWindowFixture]::Windows($app.Id).Length -eq 0 }
-            [System.Windows.Forms.SendKeys]::SendWait('^+p')
+            Send-WindowKeys '^+p'
             Wait-For 'show Pi Pocket with the global shortcut' { [NativeWindowFixture]::Windows($app.Id).Length -eq 1 }
         }
         if ([NativeWindowFixture]::FrameTop($main) -ge 20) { throw 'The restored window does not use Seamless' }
@@ -254,8 +259,7 @@ try {
         [NativeWindowFixture]::Click($handle, 75, 327) # Appearance
         Settings-Select $handle 398 '{END}'
         Wait-For 'save Mica' { Saved 'appearance' 'material' 'mica' }
-        [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
-        Wait-For 'return to Pi Pocket' { [NativeWindowFixture]::Windows($app.Id).Length -eq 1 }
+        Close-Settings $app $handle
         Backdrop-Capture "seamless-mica-$mode" $main 2
         $handle = Open-Settings $app $main
         [NativeWindowFixture]::Click($handle, 75, 327)
@@ -263,14 +267,13 @@ try {
         Wait-For 'save Acrylic' { Saved 'appearance' 'material' 'acrylic' }
         [NativeWindowFixture]::Click($handle, 266, 253)
         Wait-For 'save See-through off' { Saved 'appearance' 'transparent' $false }
-        [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
-        Wait-For 'return to Pi Pocket' { [NativeWindowFixture]::Windows($app.Id).Length -eq 1 }
+        Close-Settings $app $handle
         Backdrop-Capture "seamless-opaque-$mode" $main 1
         $handle = Open-Settings $app $main
         [NativeWindowFixture]::Click($handle, 75, 327)
         [NativeWindowFixture]::Click($handle, 266, 253)
         Wait-For 'restore See-through for the next capture' { Saved 'appearance' 'transparent' $true }
-        Close-Settings $app
+        Close-Settings $app $handle
         Wait-For 'restore Acrylic after the opaque capture' { [NativeWindowFixture]::Backdrop($main) -eq 3 }
         if ($mode -eq 'dark') { Check-OpaqueFallbacks $app $main }
         Request-Quit
@@ -278,16 +281,18 @@ try {
     }
 
     if (Test-Path $log) { Move-Item -Force $log (Join-Path $env:RUNNER_TEMP 'before-hidden-login.log') }
+    [NativeWindowFixture]::MarkAction('start Pi Pocket with Start hidden on', [IntPtr]::Zero)
     $app = Start-Process -FilePath $appExe -ArgumentList '--login' -PassThru
+    $fixtureState.appId = $app.Id
     Wait-For 'start the local server at login' { Local-Ready }
     Start-Sleep -Seconds 2 # The native controller also checks the new listener before it opens a session.
     if ([NativeWindowFixture]::Windows($app.Id).Length -ne 0) { throw 'Start hidden showed a window at login' }
-    [System.Windows.Forms.SendKeys]::SendWait('^+p')
+    Send-WindowKeys '^+p'
     Wait-For 'open the signed-in session with the saved global shortcut after login' { Signed-In $app }
     $main = Session-Window $app
     if (-not [NativeWindowFixture]::Close($main)) { throw 'Could not request a title-bar close' }
     Wait-For 'hide the session instead of closing the app' { -not $app.HasExited -and -not (Session-Window $app) }
-    [System.Windows.Forms.SendKeys]::SendWait('^+p')
+    Send-WindowKeys '^+p'
     Wait-For 'restore the same session window with the global shortcut' { (Session-Window $app) -eq $main }
     $handle = Open-Settings $app (Session-Window $app)
     [NativeWindowFixture]::Click($handle, 75, 290)
@@ -300,7 +305,9 @@ try {
     Request-Quit
     Wait-For 'quit after changing login preferences' { $app.Refresh(); $app.HasExited }
     if (Test-Path $log) { Move-Item -Force $log (Join-Path $env:RUNNER_TEMP 'before-visible-login.log') }
+    [NativeWindowFixture]::MarkAction('start Pi Pocket with Start hidden off', [IntPtr]::Zero)
     $app = Start-Process -FilePath $appExe -ArgumentList '--login' -PassThru
+    $fixtureState.appId = $app.Id
     Wait-For 'show the signed-in session at login with Start hidden off' { Signed-In $app }
     if (-not [NativeWindowFixture]::Close((Session-Window $app))) { throw 'Could not request a title-bar close' }
     Wait-For 'quit on close with Close to tray off' { $app.Refresh(); $app.HasExited }
@@ -308,7 +315,7 @@ try {
     'Installed Settings persisted across Quit. Checked Windows Startup, both title bars, and the global shortcut. DWM selected Acrylic and Mica for Seamless; System, full screen, effects off, High Contrast, and the alternate origin used the opaque fallback.' |
         Set-Content (Join-Path $out 'settings-assertions.txt')
 } catch {
-    Screenshot 'settings-failure'
+    Record-WindowFailure $_.Exception.Message
     if (Test-Path $log) { Select-String -Pattern 'Desktop Settings|shortcut|/api/me' $log | Out-Host }
     throw
 } finally {
