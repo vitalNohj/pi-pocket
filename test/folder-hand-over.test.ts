@@ -500,7 +500,7 @@ test("folder changes go one at a time, and one that fails does not hold up the n
     assert.deepEqual(given(wim), [first, second]);
 });
 
-test("two folder changes at once by who is in charge both hold: neither saves a list read before its turn", async () => {
+test("two folder changes at once by who is in charge both hold: neither saves a list read before its turn", async (t) => {
     const third = folder("hand-over-third");
     const boss = owner(app);
 
@@ -534,14 +534,42 @@ test("two folder changes at once by who is in charge both hold: neither saves a 
         assert.deepEqual(given(lea), [second], order);
     }
 
-    // One folder at a time with the whole list at once: the one folder is in the result when its turn is last.
+    // One folder with the whole list at once. The whole list replaces what is there at its turn, so which is last
+    // decides if the one folder stays; the list is whole either way, and nothing else is lost.
     const noor = await add("Noor");
 
     await Promise.all([
         app.giveFolders(boss, THIS_SERVER, noor.id, [first, second]),
         app.giveFolder(boss, THIS_SERVER, noor.id, third, true),
     ]);
-    assert.deepEqual([...given(noor)].sort(), [first, second, third].sort());
+    assert.deepEqual(
+        given(noor).filter((each) => each !== third),
+        [first, second],
+    );
+
+    // A give whose folder takes a while to look up keeps what was given meanwhile.
+    const laptop = app.config.addRunner("Slow laptop", boss.id, newIdentity().publicKey);
+    const looking = gate();
+
+    await app.choosePerson(laptop.id, noor.id, true);
+    t.mock.method(app.runners, "checkFolder", async (_id: string, path: string) => {
+        if (path === "/srv/slow") {
+            looking.reach();
+            await looking.held;
+        }
+
+        return path;
+    });
+
+    const slow = app.giveFolder(boss, laptop.id, noor.id, "/srv/slow", true);
+
+    await looking.reached;
+    await app.giveFolder(boss, laptop.id, noor.id, "/srv/quick", true);
+    looking.go();
+    await slow;
+    assert.deepEqual(given(noor, laptop.id), ["/srv/quick", "/srv/slow"]);
+    t.mock.restoreAll();
+    assert.deepEqual(owed(laptop.id), []);
     assert.deepEqual(owed(), []);
 
     // Still refused as before: a path that is no folder here, and a person who is not chosen.
