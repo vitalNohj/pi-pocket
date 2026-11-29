@@ -19,7 +19,7 @@ import { after, before, test } from "node:test";
 import { THIS_SERVER } from "../src/server/access.ts";
 import { ConfigStore, type StoredRunner, type User } from "../src/server/config.ts";
 import { createHandler } from "../src/server/http.ts";
-import { newIdentity } from "../src/server/runner-link/secure-link.ts";
+import { linkInProcess, newIdentity } from "../src/server/runner-link/secure-link.ts";
 import { STEP_MS, totp } from "../src/server/totp.ts";
 
 let app: App;
@@ -238,6 +238,55 @@ test("6: the Pi Pocket owner and the linker can unlink but a manager cannot", as
     await call(owner(app), `runners/${second.id}`, 200, undefined, "DELETE");
     assert.equal(app.config.runnerById(first.id), undefined);
     assert.equal(app.config.runnerById(second.id), undefined);
+});
+
+test("6b: only its linker links a runner again; a manager with Link runners does not", async () => {
+    const spare = app.config.addRunner("Relinked", linker.id, newIdentity().publicKey);
+    const user = await manager("Relink manager", spare.id, linker);
+    const key = () => app.config.runnerById(spare.id)?.publicKey;
+    const first = key();
+    const again = { runner: spare.id };
+    const refusal = "Only who linked this computer can link it again.";
+    const flag = (reader: User) =>
+        app.runners.list(reader).find((row) => row.id === spare.id)?.mayRelink;
+
+    // The manager links computers of their own, and still not this one again: a new key decides which machine its
+    // sessions run on.
+    app.setRight(owner(app), { person: user.id, right: "linksRunners", on: true });
+    await call(user, "runners/code", 200, { name: "The manager's own" });
+    assert.equal((await call(user, "runners/code", 403, again)).error, refusal);
+    assert.equal(flag(user), undefined);
+    // Nor the owner of Pi Pocket, who unlinks it and did not link it.
+    assert.equal((await call(owner(app), "runners/code", 403, again)).error, refusal);
+    assert.equal(flag(owner(app)), undefined);
+
+    // A code in the manager's name links nothing when it is used: the same question is asked again there.
+    app.config.addRunnerCode("AAAA-BBBB-CCCC", spare.name, user.id, Date.now() + 60_000, spare.id);
+    assert.throws(() => linkInProcess((each) => app.runners.redeem(each), "AAAA-BBBB-CCCC"));
+    assert.equal(key(), first);
+
+    // Its linker, only while they may link computers.
+    assert.equal(
+        (await call(linker, "runners/code", 403, again)).error,
+        "You do not have the Link runners permission.",
+    );
+    assert.equal(flag(linker), undefined);
+    app.setRight(owner(app), { person: linker.id, right: "linksRunners", on: true });
+    assert.equal(flag(linker), true);
+
+    const made = await call<{ code: string }>(linker, "runners/code", 200, again);
+
+    assert.equal(linkInProcess((each) => app.runners.redeem(each), made.code).id, spare.id);
+    assert.notEqual(key(), first);
+    assert.equal(app.config.runnerById(spare.id)?.createdBy, linker.id);
+
+    // A code the linker made is worth nothing once their right to link is taken back.
+    const late = await call<{ code: string }>(linker, "runners/code", 200, again);
+    const second = key();
+
+    app.setRight(owner(app), { person: linker.id, right: "linksRunners", on: false });
+    assert.throws(() => linkInProcess((each) => app.runners.redeem(each), late.code));
+    assert.equal(key(), second);
 });
 
 test("7: linking limits belong to people in charge of this server", async () => {

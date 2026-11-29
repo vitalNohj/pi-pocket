@@ -37,7 +37,7 @@ The link has its own keys, like SSH, on top of HTTPS (`secure-link.ts`, in `pack
 - Only the server the computer linked to can stop its runner for good, and it proves that each time: inside the encrypted link, or with a signed refusal when the computer was removed or linked again. An HTTP error, a close code, or another program at the server's address never stops a runner. It tries again.
 - `pi-pocket-runner status` shows both keys' fingerprints. **Access** shows the server's where it makes the code, and each computer's on its page in **Settings**. They should match.
 
-A computer linked by an older runner shows **Link again** in **Access** → **Settings**. It makes a code for that computer: link it with that code, and it keeps its sessions and people. Linking a computer again ends every connection of its old key, also one that was still connecting. Replacing the server's data folder makes a new server key: every computer must link again.
+A computer linked by an older runner shows **Link again** in **Access** → **Settings**, to who linked it. It makes a code for that computer: link it with that code, and it keeps its sessions and people. Only who linked a computer links it again, while they may link computers: a user who manages it does not, because the new key decides which machine its sessions run on. Linking a computer again ends every connection of its old key, also one that was still connecting. Replacing the server's data folder makes a new server key: every computer must link again.
 
 ## Commands
 

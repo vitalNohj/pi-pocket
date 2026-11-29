@@ -433,7 +433,7 @@ function ComputerNotes({ computer }) {
             computer.relink &&
             html`<div class="runner-relink small" role="alert">
                 ${
-                    mine
+                    computer.mayRelink
                         ? "Linked by an older runner: link it again in Settings to connect. It keeps its sessions and people."
                         : "Linked by an older runner: who linked it links it again to connect."
                 }
@@ -878,9 +878,9 @@ function ComputerSettings({ computer }) {
             <h3 class="sheet-page-title">${computer.name}</h3>
             ${
                 !server &&
-                (computer.relink || computer.mayUnlink) &&
+                ((computer.relink && computer.mayRelink) || computer.mayUnlink) &&
                 html`<div class="sheet-page-actions">
-                    ${computer.relink && html`<button class="button small" onClick=${relink}>Link again</button>`}
+                    ${computer.relink && computer.mayRelink && html`<button class="button small" onClick=${relink}>Link again</button>`}
                     ${computer.mayUnlink && html`<button class="button small ghost danger" onClick=${remove}>Unlink</button>`}
                 </div>`
             }
@@ -891,7 +891,11 @@ function ComputerSettings({ computer }) {
         ${
             computer.relink &&
             html`<div class="runner-relink small" role="alert">
-                Linked by an older runner: link it again to connect. It keeps its sessions and people.
+                ${
+                    computer.mayRelink
+                        ? "Linked by an older runner: link it again to connect. It keeps its sessions and people."
+                        : "Linked by an older runner: who linked it links it again to connect."
+                }
             </div>`
         }
         <div class="group-title">Approvals last</div>

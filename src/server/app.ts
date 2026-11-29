@@ -914,8 +914,10 @@ export class PocketApp {
             blocked: (id) => this.policy.blocked(id),
             managers: (id) => this.#managersOf(id),
             mayLink: (by, runner) =>
-                this.policy.mayLink({ id: by }) &&
-                (runner === undefined || this.policy.mayManage({ id: by }, runner)),
+                runner === undefined
+                    ? this.policy.mayLink({ id: by })
+                    : this.policy.mayRelink({ id: by }, runner),
+            mayRelink: (id, user) => this.policy.mayRelink(user, id),
         });
         this.cacheKeeper = new CacheKeeper({
             log: (line) => this.#log(line),

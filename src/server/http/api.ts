@@ -1333,7 +1333,7 @@ export function createApi(options: HttpOptions, auth: Auth) {
         }
 
         // Who may link computers: the owner, and the guests the owner lets (`access.ts` `mayLink`). Linking one again is
-        // its linker's.
+        // its linker's alone (`mayRelink`), not a manager's.
         if (first === "runners" && second === "code" && method === "POST") {
             if (!app.policy.mayLink(user)) {
                 throw new HttpError(403, "You do not have the Link runners permission.");
@@ -1343,7 +1343,7 @@ export function createApi(options: HttpOptions, auth: Auth) {
 
             if (typeof body.runner === "string") {
                 app.runners.require(body.runner);
-                app.policy.requireManage(user, body.runner);
+                app.policy.requireRelink(user, body.runner);
             }
 
             return json(

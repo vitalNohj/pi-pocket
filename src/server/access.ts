@@ -472,6 +472,20 @@ export class AccessPolicy {
     }
 
     /**
+     * May `person` link runner `id` again, which gives it a new key: its linker alone, while in charge of it and while
+     * they may link computers. Never someone who only manages it: the new key decides which machine its sessions run
+     * on, so linking it again is as much as unlinking it and linking another in its place.
+     */
+    mayRelink(person: Pick<Person, "id">, id: string): boolean {
+        return (
+            id !== THIS_SERVER &&
+            this.mayLink(person) &&
+            this.#facts.computer(id)?.linker === person.id &&
+            this.inCharge(person, id)
+        );
+    }
+
+    /**
      * Does `person` manage people: the owner, and the users the owner lets (`managesUsers`). Never a viewer, and never
      * someone invited to one session. They see on a person's page what the owner sees.
      */
@@ -1401,6 +1415,12 @@ export class AccessPolicy {
 
         if (!this.mayMessage(a, b)) {
             throw new HttpError(403, NO_CHAT);
+        }
+    }
+
+    requireRelink(person: Pick<Person, "id">, id: string): void {
+        if (!this.mayRelink(person, id)) {
+            throw new HttpError(403, "Only who linked this computer can link it again.");
         }
     }
 
