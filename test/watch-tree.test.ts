@@ -67,11 +67,12 @@ test("a watched tree tells of added, written, and removed files, and not of read
         renameSync(saved, app);
         await until(() => changes.slice(before).includes("app.js"), "the rename is told");
 
+        // Use a file that was not just replaced; watch backends need not follow a file across a rename.
+        const deleted = join("fonts", "new.woff2");
         const told = changes.length;
 
-        rmSync(app);
-        await until(() => changes.length === told + 1, "the removal is told");
-        assert.equal(changes.at(-1), "app.js");
+        rmSync(join(directory, deleted));
+        await until(() => changes.slice(told).includes(deleted), "the removal is told");
     } finally {
         stop();
     }

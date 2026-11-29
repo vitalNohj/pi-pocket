@@ -1,4 +1,4 @@
-import { cleanUp, newSession, openApp, root, scriptedModel, work } from "./helpers.ts";
+import { addPerson, cleanUp, newSession, openApp, root, scriptedModel, work } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -12,7 +12,7 @@ test("the same protected-name classification applies to previews and reads", asy
 
     try {
         const id = await newSession(app);
-        const guest = app.config.addUser("Gale", "guest").user;
+        const guest = (await addPerson(app, "Gale", "guest")).user;
         const spelled = [
             join(root, "AGENT", "sample.txt"),
             join(root, "READABLE-DATA", "sample.txt"),

@@ -1333,7 +1333,21 @@ export class SessionCleanup {
             const place = await this.#place(id, user);
 
             if (place.at === "away") {
-                return { id: Number(id), done: false, why: place.why };
+                // A laptop can go offline after the plan. Keep a session with work there, but do not make
+                // removal of an empty archived session wait for a computer it no longer needs.
+                const hasTasks = await Promise.all(
+                    conversations.map(async (each) => {
+                        const doc = await app.harness.snapshot(BackgroundDoc, each, context);
+
+                        return Object.values(doc?.items ?? {}).some(
+                            (task) => task.status === "running" || task.status === "starting",
+                        );
+                    }),
+                );
+
+                if (app.sessionMeta(id)?.worktree !== undefined || hasTasks.some(Boolean)) {
+                    return { id: Number(id), done: false, why: place.why };
+                }
             }
 
             if (place.at === "there") {

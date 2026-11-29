@@ -16,7 +16,7 @@ import {
     until,
 } from "./helpers.ts";
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import type { FauxResponseStep } from "@earendil-works/pi-ai";
@@ -28,7 +28,6 @@ import {
     type SubmissionId,
 } from "@earendil-works/pi-durable";
 import { ChatDoc, SessionsDoc } from "../src/server/docs.ts";
-import { issueUpload } from "../src/server/upload-references.ts";
 
 /** What each model request saw: the model, the system prompt's sections, and the newest message. */
 const requests: { model: string; sections: Record<string, string>; text: string }[] = [];
@@ -326,11 +325,13 @@ test("Undo restores available uploads and reports a missing file", async () => {
     const missing = join(uploads, "id-missing.txt");
 
     writeFileSync(path, "some notes");
+    writeFileSync(missing, "x");
     await say(app, id, "read these notes", [
         { path, name: "notes (copy).txt", mime: "text/plain", size: 10 },
         { path: missing, name: "missing.txt", mime: "text/plain", size: 1 },
     ]);
-    const [message] = await ofKind(id, "pi.user");
+    unlinkSync(missing);
+    const [message] = await ofKind(id, "pocket.upload-input");
     const back = await app.commands.undo(id, owner(app), { entryId: Number(message!.id) });
     const restored = join(app.workspace.uploadDirectory(back.id), "id-notes (copy).txt");
 
@@ -349,7 +350,7 @@ test("Undo of a message sent again restores the uploads of the session it came f
 
     writeFileSync(path, "the plan");
     await say(app, id, "read the plan", [{ path, name: "plan.txt", mime: "text/plain", size: 8 }]);
-    const [message] = await ofKind(id, "pi.user");
+    const [message] = await ofKind(id, "pocket.upload-input");
     const { id: retry } = await app.commands.resend(id, owner(app), {
         entryId: Number(message!.id),
     });
@@ -358,7 +359,7 @@ test("Undo of a message sent again restores the uploads of the session it came f
         async () => (await ofKind(retry, "pi.assistant")).length === 1,
         "the retry to be answered",
     );
-    const [resent] = await ofKind(retry, "pi.user");
+    const [resent] = await ofKind(retry, "pocket.upload-input");
     const back = await app.commands.undo(retry, owner(app), { entryId: Number(resent!.id) });
     const restored = join(app.workspace.uploadDirectory(back.id), "id-plan.txt");
 
@@ -457,7 +458,6 @@ test("an edited message keeps the files attached to the original", async () => {
     const file = { path, name: "notes.txt", mime: "text/plain", size: 10 };
 
     writeFileSync(path, "some notes");
-    await issueUpload(app, id, file);
     await say(app, id, "read my notes", [file]);
     const [message] = await ofKind(id, "pocket.upload-input");
     const { id: fork } = await app.commands.resend(id, owner(app), {

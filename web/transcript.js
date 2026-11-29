@@ -1442,8 +1442,8 @@ function ToolStep({
 
 /**
  * Which memory calls show a lesson's card. Pi can name one lesson in several calls (it saves it, then changes it), and
- * each call shows the lesson as it is now: by default (`newestOnly` false) every one does, and any of them approves it.
- * Set `newestOnly` to true to show it at the newest call that names it alone, folded or open.
+ * By default, only the newest call that names a lesson shows it, folded or open. Set `newestOnly` to false to
+ * show the current lesson at each call and let a person approve it from any of them.
  */
 export const LESSON_CARDS = { newestOnly: true };
 /** Each lesson's newest call in the transcript shown, by the lesson's id: `Transcript` fills it from the results. */

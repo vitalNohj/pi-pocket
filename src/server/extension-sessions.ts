@@ -70,13 +70,18 @@ export class ExtensionSessions implements SessionsApi {
         // A repeat acts for the person the first call acted for: the message is theirs, and goes once.
         const requester =
             previous === undefined ? app.attribution.requesterOf(source) : previous.by;
-        const user = app.steeringUser(source, requester);
+        const person = requester === undefined ? undefined : app.config.userById(requester);
 
-        if (meta === undefined || meta.pip !== undefined || user === undefined) {
+        if (meta === undefined || meta.pip !== undefined || person === undefined) {
             throw new HttpError(403, "A session starts only where Pi works for someone.");
         }
 
-        app.requireSee(user, source);
+        app.requireSee(person, source);
+        const user = app.steeringUser(source, person.id);
+
+        if (user === undefined) {
+            throw new HttpError(403, "The original requester can no longer steer here.");
+        }
 
         // A repeat returns the session the first call made, even when a check below would refuse a new call now.
         let session = previous?.conversationId as ConversationId | undefined;

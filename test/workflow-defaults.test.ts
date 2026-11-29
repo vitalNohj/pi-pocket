@@ -105,6 +105,7 @@ test("upgrades keep legacy implicit off, explicit on, explicit off, and mixed ch
         const token = `isolated-legacy-token-${index}`;
         const saved = JSON.stringify({
             version: 1,
+            access: 1, // The fork's access migration is independent of these extension defaults.
             ownerToken: token,
             users: [
                 {

@@ -6,6 +6,7 @@
  */
 import type { JsonValue } from "@earendil-works/chord/json";
 import { pointer, readPath } from "../../../web/surfaces-expr.js";
+import { isOwner, isViewer } from "../roles.ts";
 import { type Component, LIMITS, type Surface, type Who } from "./types.ts";
 import { extensionComponent } from "./components.ts";
 import { isObject, optionValues } from "./validate.ts";
@@ -163,7 +164,7 @@ export function whoOf(surface: Surface, control: string): Who {
 
 /** Whether a person may act: the owner always; `requester` also the person Pi worked for; `steer` guests; `anyone` viewers. */
 export function mayAct(person: { id: string; role: string }, who: Who, by: string): boolean {
-    if (person.role === "owner") {
+    if (isOwner(person)) {
         return true;
     }
 
@@ -171,7 +172,7 @@ export function mayAct(person: { id: string; role: string }, who: Who, by: strin
         return true;
     }
 
-    if (person.role === "viewer") {
+    if (isViewer(person)) {
         return false;
     }
 

@@ -17,6 +17,7 @@ import {
     until,
     work,
 } from "./helpers.ts";
+import { clickNavigation } from "./navigation-click.ts";
 import assert from "node:assert/strict";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync } from "node:fs";
 import { createServer, type Server } from "node:http";
@@ -2043,7 +2044,7 @@ test(
             assert.equal(app.config.userById(user.id)?.name, "Nora B");
             assert.equal(await saveOff(), true, "saved: nothing more to save");
 
-            // The round button at the bottom of the rail opens People on their own page.
+            // Account > Access from the rail starts on their own page too.
             await inPage(
                 `const { closeSheet } = await import("/store.js"); closeSheet(); return JSON.stringify(true);`,
             );
@@ -2054,15 +2055,8 @@ test(
                     ),
                 "People to close",
             );
-            assert.equal(
-                await inPage<string>(
-                    `return JSON.stringify(document.querySelector(".rail-me").getAttribute("aria-label"))`,
-                ),
-                "Your account",
-            );
-            await inPage(
-                `document.querySelector(".rail-me").click(); return JSON.stringify(true);`,
-            );
+            await clickNavigation(page, { selector: '.desktop-rail [data-nav="account"]' });
+            await clickNavigation(page, { row: "Access" });
             await until(
                 async () => (await rows()).includes("sign out"),
                 "their own page from the rail",

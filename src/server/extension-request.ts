@@ -61,7 +61,7 @@ export class ExtensionRequest implements RequestActor {
     }
 
     async archiveSession(id: number, archived = true): Promise<void> {
-        if (this.#access !== "owner" || this.current().role !== "owner") {
+        if (this.#access !== "owner" || !this.#app.policy.isOwner(this.current())) {
             throw new HttpError(403, "Only the owner can archive a session here.");
         }
 
@@ -76,7 +76,7 @@ export class ExtensionRequest implements RequestActor {
     }
 
     async folders(): Promise<{ defaultCwd: string; favorites: string[] }> {
-        if (this.#access !== "owner" || this.current().role !== "owner") {
+        if (this.#access !== "owner" || !this.#app.policy.isOwner(this.current())) {
             throw new HttpError(403, "Only the owner can list folders here.");
         }
 

@@ -863,7 +863,7 @@ test(
             );
 
             assert.doesNotMatch(detail, /Share…|Reload|Uninstall/);
-            assert.match(detail, /Only the owner can change this/);
+            assert.match(detail, /You cannot change this/);
         } finally {
             app.config.removeUser(guest.user.id);
         }

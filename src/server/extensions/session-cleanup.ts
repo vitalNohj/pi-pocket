@@ -1,6 +1,7 @@
 /** Session cleanup: people in charge of a computer remove archived sessions and worktrees on it. */
 // Types only: what it does is core's (`session-cleanup.ts`), through the host's internal `sessionCleanup`.
 import type { ExtensionWeb, PocketHost, WebRequest } from "../host.ts";
+import { isOwner } from "../roles.ts";
 
 const DAY = 24 * 60 * 60 * 1000;
 /** As many sessions as one request to core may name (`MAX_SESSIONS` in `session-cleanup.ts`). */
@@ -63,10 +64,10 @@ export default function createSessionCleanup(host: PocketHost, web?: ExtensionWe
 
     web.route("POST", "plan", async (request) => ({
         sessions: await cleanup.plan(request.user.id, chosen(request)),
-        ...(request.user.role === "owner" && typeof cleanup.storageStatus === "function"
+        ...(isOwner(request.user) && typeof cleanup.storageStatus === "function"
             ? { storage: await cleanup.storageStatus(request.user.id) }
             : {}),
-        ...(request.user.role === "owner" && typeof cleanup.jobStatus === "function"
+        ...(isOwner(request.user) && typeof cleanup.jobStatus === "function"
             ? { job: cleanup.jobStatus(request.user.id) }
             : {}),
     }));

@@ -4,7 +4,7 @@
  * undo or send a message again; set plan mode, a goal, or scheduled messages; and remove a session's worktree. Every
  * command checks who may do it, and changes others should know about become activity lines in the session's chat.
  */
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { existsSync, statSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
@@ -4727,8 +4727,8 @@ export class Commands {
         );
         const conversation = await app.conversation(forked);
         const grants = await this.#resendGrants(forked, resend);
-        const submissionId = await app.harness.commit(async (tx) => {
-            const fork = (await tx.doc(SessionsDoc)).items[String(forked)];
+        const submissionId = await app.commit(async (tx) => {
+            const fork = (await app.sessionsIn(tx)).items[String(forked)];
 
             this.#requireRequester(forked, user.id);
             const placed = await conversation.admit(tx, resendDraft(resend, images, grants, fork));
@@ -4782,6 +4782,7 @@ export class Commands {
         starts();
         await app.requireDriver(id, user);
         const entryId = entryIdOf(request.entryId);
+        const inheritedUploadContent = await this.#forkUploads(id, entryId - 1);
 
         // Where it is saved: the session is still theirs to steer, with the wheel, its approval live, and they may
         // still start sessions here.
@@ -4852,6 +4853,7 @@ export class Commands {
                 title: source.title,
                 cwd,
                 worktree: source.worktree === undefined ? undefined : { ...source.worktree },
+                inheritedUploadContent,
                 // It takes the session's place, so it stays its starter's, shared with the same people.
                 keeps: {
                     createdBy: source.createdBy,
@@ -4878,32 +4880,53 @@ export class Commands {
         const lines = files?.split("\n") ?? [];
 
         if (lines.length > 0) {
-            try {
-                const refs = uploadRefs(entry);
-                const descriptors = await checkedUploads(app, id, { refs });
-                const verified = await checkedUploads(app, id, { attachments: descriptors });
+            const allows = await this.#approvedUploads(id);
 
-                for (const file of verified) {
+            for (const ref of uploadRefs(entry)) {
+                try {
+                    const source = Number(ref.split("/", 1)[0]) as ConversationId;
+                    const content = await allows(ref);
+
+                    if (content === undefined || app.steeringUser(id, user.id) === undefined) {
+                        continue;
+                    }
+
+                    const [file] = await checkedUploads(app, source, { refs: [ref] });
+
+                    if (file === undefined) {
+                        continue;
+                    }
+
                     const upload = await createUpload(app, forked, basename(file.path));
 
                     try {
-                        const restored = await withUploadBytes(file, async (bytes) => {
-                            await upload.handle.writeFile(bytes);
+                        const restored = await withUploadBytes(
+                            { path: file.path, content },
+                            async (bytes) => {
+                                await upload.handle.writeFile(bytes);
 
-                            return upload.accept(
-                                user.id,
-                                { name: file.name, mime: file.mime, size: file.size },
-                                createHash("sha256").update(bytes).digest("hex"),
-                            );
-                        });
+                                if (app.steeringUser(id, user.id) === undefined) {
+                                    throw new HttpError(
+                                        403,
+                                        "You can no longer steer the original session.",
+                                    );
+                                }
+
+                                return upload.accept(
+                                    user.id,
+                                    { name: file.name, mime: file.mime, size: file.size },
+                                    content.sha256,
+                                );
+                            },
+                        );
 
                         attachments.push(restored);
                     } finally {
                         await upload.close();
                     }
+                } catch {
+                    // One missing or changed file does not prevent recovering the others and the draft.
                 }
-            } catch {
-                // Keep the draft text even if the original upload cannot be verified.
             }
         }
 
@@ -4939,7 +4962,9 @@ export class Commands {
 
         do {
             const page = await tx.scanEntries({ conversationId, minEntryId }, 64, cursor);
-            const entry = page.items.find((each) => each.kind === "pi.user");
+            const entry = page.items.find(
+                (each) => each.kind === "pi.user" || each.kind === UPLOAD_INPUT,
+            );
 
             if (entry !== undefined) {
                 return entry;

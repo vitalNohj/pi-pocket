@@ -1,3 +1,4 @@
+import { isOwner } from "../roles.js";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { browserModuleState, leaveSafeMode, moduleEntryPoints, safeMode } from "../extension-ui.js";
 import { useBack } from "../back.js";
@@ -374,7 +375,7 @@ export function ModuleInspector(props) {
 }
 
 function Inspector({ module, data, onChanged, installed, galleryManaged = false }) {
-    const owner = store.state.me?.role === "owner";
+    const owner = isOwner(store.state.me);
     const canManage = module.canManage ?? owner;
     const [busy, setBusy] = useState(false);
     const [confirm, setConfirm] = useState(false);

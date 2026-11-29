@@ -70,7 +70,11 @@ function delivery(kind: Delivery) {
         attribution: { requesterOf: () => user.id },
         steeringUser: (id: ConversationId, by: string) =>
             allowed.has(id) && by === user.id ? user : undefined,
-        requireSee: (_user: unknown, id: ConversationId) => assert.ok(allowed.has(id)),
+        requireSee: (_user: unknown, id: ConversationId) => {
+            if (!allowed.has(id)) {
+                throw new HttpError(404, "This session is not shared with you.");
+            }
+        },
         requireSteer: () => {},
         requireDriver: async (
             id: ConversationId,
@@ -240,7 +244,9 @@ for (const kind of ["send", "report", "extension first message"] as const) {
             f.annotation.resolve("fixture note");
 
             if (rejected && kind !== "report") {
-                await assert.rejects(result, { status: change === "source access" ? 403 : 409 });
+                await assert.rejects(result, {
+                    status: change === "source access" ? (kind === "send" ? 404 : 403) : 409,
+                });
             } else {
                 await result;
             }
@@ -255,7 +261,7 @@ for (const kind of ["send", "report", "extension first message"] as const) {
                     change === "source plan"
                         ? /plan mode/i
                         : change === "source access"
-                          ? /where Pi works for someone/
+                          ? /not shared/
                           : /drive|wheel/i,
                 );
             } else if (kind === "report") {

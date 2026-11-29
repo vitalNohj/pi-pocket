@@ -1,5 +1,6 @@
 // Model providers: signing in and out, the models subagents may use, and the dialog a
 // sign-in uses to ask for a code or a key.
+import { isOwner } from "../roles.js";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import {
     api,
@@ -726,7 +727,7 @@ export function ProvidersSheet() {
             }
             <div class="providers-main">
                 ${auth && !authInList && html`<${AuthDialog} inline=${true} />`}
-                ${store.state.me?.role === "owner" && html`<${ClassifierModel} providers=${providers} />`}
+                ${isOwner(store.state.me) && html`<${ClassifierModel} providers=${providers} />`}
                 ${canManageServer && html`<${LimitWait} />`}
                 <label class="search">
                     <${Icon} name="search" size=${16} />

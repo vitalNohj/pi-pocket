@@ -150,7 +150,7 @@ import {
 } from "./host.ts";
 import { type GuardStatus, LancetGuard } from "./lancet.ts";
 import { withReveal } from "./local-browser.ts";
-import { isGivenRole, rolePrompts, type GivenRole, type RoleSaid } from "./roles.ts";
+import { isGivenRole, isOwner, rolePrompts, type GivenRole, type RoleSaid } from "./roles.ts";
 import {
     LOCAL_CLASSIFIER_SPEC,
     LocalClassifier,
@@ -3520,7 +3520,7 @@ export class PocketApp {
 
     /** The owner's usage, or undefined for anyone else: those who may open Providers may see it. */
     usageFor(user: User): UsageSnapshot | undefined {
-        return user.role === "owner" ? this.usageSnapshot() : undefined;
+        return isOwner(user) ? this.usageSnapshot() : undefined;
     }
 
     /** Fetch fresh usage on demand for configured subscription providers (or one named provider), subject to cooldown. */
@@ -3546,7 +3546,7 @@ export class PocketApp {
             let snapshot: UsageSnapshot | undefined;
 
             for (const client of this.#clients) {
-                if (client.user.role === "owner") {
+                if (isOwner(client.user)) {
                     snapshot ??= this.usageSnapshot();
                     this.#sendUsage(client, snapshot);
                 }
@@ -3560,7 +3560,7 @@ export class PocketApp {
         client: Client,
         snapshot: UsageSnapshot | undefined = this.usageFor(client.user),
     ): void {
-        if (snapshot === undefined || client.user.role !== "owner") {
+        if (snapshot === undefined || !isOwner(client.user)) {
             return;
         }
 
@@ -9134,7 +9134,7 @@ export class PocketApp {
 
     /** Status of the optional local Pulse Nano classifier bundle and ONNX runtime. */
     localClassifierStatus(user: User): LocalClassifierStatus {
-        if (user.role !== "owner") {
+        if (!isOwner(user)) {
             throw new HttpError(403, "Only the owner can do that");
         }
 
@@ -9146,7 +9146,7 @@ export class PocketApp {
      * owner tabs hear each step via `hello.server.localClassifier`, and completion triggers a notice.
      */
     async setupLocalClassifier(user: User): Promise<LocalClassifierStatus> {
-        if (user.role !== "owner") {
+        if (!isOwner(user)) {
             throw new HttpError(403, "Only the owner can do that");
         }
 
@@ -9182,7 +9182,7 @@ export class PocketApp {
 
     /** Remove the downloaded Pulse Nano weights and clear `classifierModel` if it pointed to them. */
     async removeLocalClassifier(user: User): Promise<LocalClassifierStatus> {
-        if (user.role !== "owner") {
+        if (!isOwner(user)) {
             throw new HttpError(403, "Only the owner can do that");
         }
 
@@ -9203,7 +9203,7 @@ export class PocketApp {
      * Pi Pocket names none itself.
      */
     classifierModels(user: User): { spec: string; name: string; provider: string }[] {
-        if (user.role !== "owner") {
+        if (!isOwner(user)) {
             throw new HttpError(403, "Only the owner can do that");
         }
 
@@ -9235,7 +9235,7 @@ export class PocketApp {
      * for none. It must be either the installed local Pulse Nano bundle or a classifier of a provider the owner signed in to.
      */
     async setClassifierModel(user: User, spec: unknown): Promise<void> {
-        if (user.role !== "owner") {
+        if (!isOwner(user)) {
             throw new HttpError(403, "Only the owner can do that");
         }
 

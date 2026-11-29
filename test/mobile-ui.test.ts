@@ -29,7 +29,6 @@ import { findBrowser } from "../src/server/browser/discovery.ts";
 import type { BrowserPage } from "../src/server/browser/page.ts";
 import { VIEWPORTS } from "../src/server/browser/viewport.ts";
 import { createHandler } from "../src/server/http.ts";
-import { issueUpload } from "../src/server/upload-references.ts";
 
 const chromium = findBrowser();
 const real = {
@@ -773,7 +772,8 @@ test("failed replies show the stored message time", real, async () => {
     await until(
         () =>
             inPage<boolean>(`
-                return JSON.stringify(document.querySelector(".reply .error-box")?.textContent === "Scripted request failed.");
+                const error = document.querySelector(".reply .error-box > div:first-child");
+                return JSON.stringify(error?.textContent === "Scripted request failed.");
             `),
         "the failed reply",
     );
@@ -1321,7 +1321,7 @@ test(
 );
 
 test(
-    "a lesson named by two calls shows at both by default, and at the newest alone with LESSON_CARDS.newestOnly",
+    "a lesson named by two calls shows at the newest by default, and at both with newestOnly off",
     real,
     async () => {
         const id = await newSession(app);
@@ -1365,8 +1365,6 @@ test(
             })()`);
 
         try {
-            await until(async () => (await cards()) === 2, "a card under each folded group");
-            await newestOnly(true);
             await until(async () => (await cards()) === 1, "one card, at the newest call");
             assert.equal(
                 await inPage<string>(`
@@ -1376,8 +1374,10 @@ test(
                 `),
                 "newest",
             );
-        } finally {
             await newestOnly(false);
+            await until(async () => (await cards()) === 2, "a card under each folded group");
+        } finally {
+            await newestOnly(true);
             await app.memory
                 .change(
                     id,
@@ -2793,7 +2793,7 @@ test(
 
         const requests = await inPage<{ before: number; after: number }>(`
         const { store } = await import("/store.js");
-        const { DiffReview } = await import("/diff.js");
+        const { DiffReview, reloadChanges } = await import("/diff.js");
         const { h, render } = await import("preact");
         const box = document.createElement("div");
         const fetched = window.fetch;
@@ -2815,17 +2815,33 @@ test(
         };
         document.body.append(box);
         store.set({ conversationId: ${Number(first)} });
-        render(h(DiffReview, { active: false }), box);
-        store.subscribe(() => render(h(DiffReview, { active: false }), box));
-        await new Promise((resolve) => setTimeout(resolve, 1000));
+        // The real app loads the list after the session view arrives. This fixture mounts only the review.
+        await reloadChanges();
+        const draw = () => render(h(DiffReview, { active: false }), box);
+        const unsubscribe = store.subscribe(draw);
+        const waitForDiff = async (expected) => {
+            const end = Date.now() + 6000;
 
-        const before = diffs;
+            while (diffs < expected && Date.now() < end) {
+                await new Promise((resolve) => setTimeout(resolve, 40));
+            }
 
-        box.querySelector('[aria-label="Refresh"]').click();
-        await new Promise((resolve) => setTimeout(resolve, 700));
-        window.fetch = fetched;
+            return diffs;
+        };
 
-        return JSON.stringify({ before, after: diffs });
+        try {
+            draw();
+            const before = await waitForDiff(1);
+
+            box.querySelector('[aria-label="Refresh"]').click();
+
+            return JSON.stringify({ before, after: await waitForDiff(2) });
+        } finally {
+            unsubscribe();
+            render(null, box);
+            box.remove();
+            window.fetch = fetched;
+        }
     `);
 
         assert.equal(requests.before, 1);
@@ -2844,7 +2860,6 @@ test("a sent HEIC photo shows the JPEG the model got", real, async () => {
     const file = { path, name: "photo.heic", mime: "image/heic", size: photo.length };
 
     writeFileSync(path, photo);
-    await issueUpload(app, id, file);
     await say(app, id, "look at this", [file]);
 
     await fresh();

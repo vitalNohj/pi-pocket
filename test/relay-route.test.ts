@@ -4,6 +4,7 @@ import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { type ConversationId, InboxDoc, LiveDoc } from "@earendil-works/pi-durable";
 import type { PocketApp } from "../src/server/app.ts";
 import { Commands } from "../src/server/commands.ts";
@@ -462,8 +463,9 @@ test("inbox delivery checks the current route after lookup and gives admission t
         commands: {
             submit: async (...args: Parameters<PocketApp["commands"]["submit"]>) => {
                 phase = "admission";
-                assert.equal(args[5], checkCurrent);
-                args[5]!();
+                assert.equal(args[5], true, "delivery uses task admission");
+                assert.equal(args[6], checkCurrent);
+                args[6]!();
             },
         },
     } as unknown as PocketApp);
@@ -517,6 +519,8 @@ for (const annotated of [false, true]) {
             now: () => 1,
             pip: { ownerOf: () => undefined },
             parentOf: () => undefined,
+            runnerOf: () => undefined,
+            admission: () => BACKGROUND_CONTEXT,
             log: (line: string) => log.push(line),
             conversation: async () => ({
                 id: 1,

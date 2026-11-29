@@ -1,5 +1,6 @@
 // The open sheet: which component shows it. The sheets themselves are in web/sheets/, and a few beside their features
 // (chat.js, share.js).
+import { isOwner } from "./roles.js";
 import { ChatSheet } from "./chat.js";
 import { ComposerMoreSheet } from "./composer-more.js";
 import { ExtensionSheet, onExtensionsGone } from "./extension-ui.js";
@@ -266,7 +267,7 @@ function sheetBody(sheet) {
             break;
         // Provider usage is the owner's, not a shared server setting.
         case "usage":
-            body = store.state.me?.role === "owner" ? html`<${UsageSheet} />` : null;
+            body = isOwner(store.state.me) ? html`<${UsageSheet} />` : null;
             break;
         case "extensions":
         case "gallery":

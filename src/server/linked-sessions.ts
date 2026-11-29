@@ -119,15 +119,18 @@ export class LinkedSessions implements LinkedSessionsApi {
         const app = this.#app;
         const meta = app.sessionMeta(source);
         const requester = by ?? app.attribution.requesterOf(source);
-        const user = app.steeringUser(source, requester);
+        const person = requester === undefined ? undefined : app.config.userById(requester);
 
-        if (meta === undefined || meta.pip !== undefined || user === undefined) {
-            throw new HttpError(403, "Linked sessions need a session where Pi works for someone.");
+        if (meta !== undefined && meta.pip === undefined && person !== undefined) {
+            app.requireSee(person, source);
+            const user = app.steeringUser(source, person.id);
+
+            if (user !== undefined) {
+                return user;
+            }
         }
 
-        app.requireSee(user, source);
-
-        return user;
+        throw new HttpError(403, "Linked sessions need a session where Pi works for someone.");
     }
 
     #caller(source: ConversationId, previous?: { by?: string }): User {

@@ -2,6 +2,7 @@
 // values. Park and signal across a restart, the layout checks, atomic patches, the act route's checks (who, pv, bound
 // paths), the message for a card nobody waits on, a deadline and Stop, and the text forms.
 import {
+    addPerson,
     type App,
     cleanUp,
     context,
@@ -333,8 +334,9 @@ test("a person's action is checked: an unbound path and a value that does not fi
 test("who may act: a viewer and a guest are refused on an owner card; steer opens it to guests and invited guests; a stranger's session is hidden", async () => {
     const { id, card } = await show(cleanup);
     const steer = await show({ ...cleanup, title: "Steer", who: "steer" });
-    const guest = app.config.addUser("Riley", "guest");
-    const viewer = app.config.addUser("Vera", "viewer");
+    const anyone = await show({ ...cleanup, title: "Anyone", who: "anyone" });
+    const guest = await addPerson(app, "Riley", "guest");
+    const viewer = await addPerson(app, "Vera", "viewer");
     const invited = app.config.addUser("Ines", "guest", [String(steer.id)]);
     const elsewhere = app.config.addUser("Sam", "guest", [String(id)]);
     const set = (token: string, on: { id: ConversationId; card: Surface }) =>
@@ -351,9 +353,6 @@ test("who may act: a viewer and a guest are refused on an owner card; steer open
     assert.equal((await set(invited.token, steer)).status, 200, "a guest invited to that session");
     assert.equal((await set(elsewhere.token, steer)).status, 404, "a session not shared with them");
     assert.equal((await set(me(), { id, card })).status, 200);
-
-    const anyone = await show({ ...cleanup, title: "Anyone", who: "anyone" });
-
     assert.equal((await set(viewer.token, anyone)).status, 200, "a viewer on an anyone card");
 });
 
@@ -517,7 +516,7 @@ test("expressions: sum, pick, bytes, formatString, and the limit on depth", () =
 
 test("a tab gets each surface projected for its person, with no task or wait key", async () => {
     const { id, card } = await show({ ...cleanup, title: "Projected", who: "steer" });
-    const guest = app.config.addUser("Gil", "guest");
+    const guest = await addPerson(app, "Gil", "guest");
     const tabs = [fakeTab(id, owner(app)), fakeTab(id, guest.user)];
 
     for (const tab of tabs) {

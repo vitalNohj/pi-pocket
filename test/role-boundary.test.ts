@@ -48,9 +48,14 @@ const ASK: Record<string, string> = {
     "extension-web.ts": "the default when no policy is given (a module's parts tested alone)",
     "extensions/design.ts":
         "an extension: it has the public request, with the current role, and no policy",
+    "extensions/gondolin.ts": "an extension: its tool context has the current role and no policy",
+    "extensions/session-cleanup.ts":
+        "an extension: the public request supplies the role for showing owner-only fields",
     "http/api.ts": "reads the role a page sent for an invite",
     "http/sign-in.ts":
         "the sign-in pages: the words for the person a link signs in, and an invite's role",
+    "surfaces/bindings.ts": "checks a card's own audience after its callers check session access",
+    "surfaces/relay.ts": "assigns and checks the role of a chat actor who has no person record",
 };
 
 /** The `.ts` files in `folder` and below. */

@@ -48,6 +48,11 @@ function fixture() {
         },
         canSee: (person: { id: string }, id: ConversationId) =>
             id === session && allowed.has(person.id),
+        policy: {
+            maySteer: (person: { id: string; role: string }, id: string) =>
+                id === String(session) && allowed.has(person.id) && person.role !== "viewer",
+        },
+        blockedOf: () => undefined,
         steeringUser: PocketApp.prototype.steeringUser,
         now: () => 1,
         inbox: {} as Inbox,

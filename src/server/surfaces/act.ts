@@ -400,7 +400,11 @@ export async function actAs(
                         text: said,
                         by: surface.by,
                         actorChecked: true,
-                        sender: { name: actor.name, id: actor.id, trusted: actor.role === "owner" },
+                        sender: {
+                            name: actor.name,
+                            id: actor.id,
+                            trusted: app.policy.isOwner(actor),
+                        },
                     },
                 ];
                 queued = true;

@@ -724,7 +724,7 @@ test("A queued message's Edit during a send: kept through a reload or a move", r
         await page.press("Enter");
         await see(queued, "queued again");
 
-        // With no send on its way, also when one begins in the frame it comes back in.
+        // With no send on its way, the confirmed edit joins the draft before a send in the next task.
         await type(BOX, "x");
         await page.evaluate(`const storage = (await import('/person-storage.js')).personStorage;
             const set = storage.set;
@@ -737,8 +737,18 @@ test("A queued message's Edit during a send: kept through a reload or a move", r
                 return set(key, value);
             };`);
         await edit();
-        await see(`${STORE}.store.state.view.inbox.some((item) => item.text === 'x')`, "x went");
-        await back("tell him hello from me\\nhello", "taken back, without x");
+
+        const combined = "tell him hello from me\nhello\nx";
+
+        await see(
+            `${STORE}.store.state.view.inbox.some((item) => item.text === ${JSON.stringify(combined)})`,
+            "the taken-back text and the draft went together",
+        );
+        await back("", "the combined draft went");
+        assert.deepEqual(await inPage(`${STORE}.store.state.view.inbox.map((item) => item.text)`), [
+            "hello",
+            combined,
+        ]);
         assert.deepEqual(
             await inPage(`${STORE}.store.state.notices.map((n) => n.message)`),
             ["HTTP 400"],

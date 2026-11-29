@@ -42,6 +42,14 @@ export function isOwner(record: { role?: unknown }): boolean {
     return record.role === "owner";
 }
 
+/** The role of an untrusted author on an otherwise authenticated relay. */
+export const VIEWER = "viewer" as const;
+
+/** Is this a view-only record. */
+export function isViewer(record: { role?: unknown }): boolean {
+    return record.role === VIEWER;
+}
+
 /** Does this record prompt: the owner's, or a user's. */
 export function prompts(record: { role: Role }): boolean {
     return rolePrompts(record.role);

@@ -286,7 +286,7 @@ export class RepoWatches {
             throw new HttpError(409, "Triggers are turned off in Extensions.");
         }
 
-        if (person.role === "viewer") {
+        if (!app.policy.prompts(person)) {
             throw new HttpError(403, "Viewers cannot set up watches.");
         }
 

@@ -1,5 +1,6 @@
 // The wide home screen, shown beside the session list when no session is open.
 
+import { isOwner } from "./roles.js";
 import { folderColor } from "./avatar.js";
 import { useEffect, useRef } from "preact/hooks";
 import { sessionMark } from "./sessions.js";
@@ -103,7 +104,7 @@ export function Splash() {
         "--o-fg",
     ];
     const starts = canStart();
-    const needsProvider = models.length === 0 && me?.role === "owner";
+    const needsProvider = models.length === 0 && isOwner(me);
     let line = 0;
 
     return html`<div class="splash" data-part="home" ref=${splash}>

@@ -601,27 +601,27 @@
     font-weight: 500;
 }
 
-/* The state mark: 10px, the shapes the app draws, the state's own color, and quiet when read. */
-.state-mark {
+/* The local square: 10px, the state's own color, and quiet when read. Remote triangles keep the computer's color. */
+.state-mark:not(.remote) {
     --q: 4px;
     width: 10px;
     height: 10px;
 }
 
-.state-mark.fresh {
+.state-mark.fresh:not(.remote) {
     color: var(--text);
 }
 
-.state-mark.seen {
+.state-mark.seen:not(.remote) {
     color: var(--glyph);
     opacity: 1;
 }
 
-.state-mark.working {
+.state-mark.working:not(.remote) {
     color: var(--accent);
 }
 
-.state-mark.working::before {
+.state-mark.working:not(.remote)::before {
     animation-name: bold-quadrant;
 }
 
@@ -640,17 +640,17 @@
     }
 }
 
-.state-mark.waiting {
+.state-mark.waiting:not(.remote) {
     color: var(--warn);
     background: linear-gradient(90deg, currentColor 0 4px, transparent 0 6px, currentColor 0);
 }
 
-.state-mark.limited {
+.state-mark.limited:not(.remote) {
     color: var(--warn);
     background: radial-gradient(circle at center, currentColor 0 1.5px, transparent 1.75px);
 }
 
-.state-mark.failed {
+.state-mark.failed:not(.remote) {
     color: var(--err);
 }
 

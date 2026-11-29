@@ -254,22 +254,15 @@ test("a long message folds, and Show all opens it", real, async () => {
 
 test("Show raw opens the exact text Pi received", real, async () => {
     const row = `.acard[data-kind=relay] .acard-raw`;
+    const preview = `document.querySelector('[data-sheet="message"] .copy-preview')`;
 
     await page.click({ selector: row });
-    await see(
-        `return JSON.stringify(document.querySelector(".message-preview") !== null)`,
-        "the message sheet",
-    );
-    const raw = await inPage<string>(
-        `return JSON.stringify(document.querySelector(".message-preview").textContent)`,
-    );
+    await see(`return JSON.stringify(${preview} !== null)`, "the message sheet");
+    const raw = await inPage<string>(`return JSON.stringify(${preview}.textContent)`);
 
     assert.equal(raw.replace(/\r/g, ""), sent().relay);
     await page.evaluate(`(await import("/store.js")).closeSheet(); return "true"`);
-    await see(
-        `return JSON.stringify(document.querySelector(".message-preview") === null)`,
-        "the sheet closed",
-    );
+    await see(`return JSON.stringify(${preview} === null)`, "the sheet closed");
 });
 
 test("Open goes to the linked session that sent the message", real, async () => {

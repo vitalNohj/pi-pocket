@@ -207,7 +207,10 @@ export class ExtensionCommands {
         const current = () => {
             const user = this.#app.steeringUser(runtime.conversationId, input.by);
 
-            if (user === undefined || (input.scope === "global" && user.role !== "owner")) {
+            if (
+                user === undefined ||
+                (input.scope === "global" && !this.#app.policy.runsGlobalCommands(user))
+            ) {
                 throw new HttpError(403, "The person who ran this command no longer has access.");
             }
 

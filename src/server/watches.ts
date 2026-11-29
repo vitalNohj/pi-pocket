@@ -802,6 +802,16 @@ export class Watches {
             return runtime.commit(() => finished, context);
         }
 
+        if (app.pausedPerson(watch.by)) {
+            if (app.now() - watch.lastNewsAt > QUIET_MS) {
+                return this.#end(runtime, "expired", context);
+            }
+
+            return this.#again(runtime, this.timing.retry, {}, context, {
+                note: "Waits until its person links an authenticator.",
+            });
+        }
+
         if (app.steeringUser(id, watch.by) === undefined) {
             return this.#end(runtime, "failed", context, "its person can no longer steer here");
         }

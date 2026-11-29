@@ -1095,7 +1095,10 @@ async function nearFixture(withLateContent = false, conversation?: ConversationI
         : null;
 
     await app.harness.commit(async (tx) => {
-        for (let n = 0; n < 55; n++) {
+        // Keep room below the late content for the reading anchor, even with a denser theme.
+        const count = withLateContent ? 57 : 55;
+
+        for (let n = 0; n < count; n++) {
             const row = await tx.appendEntry(UserEntry, id, {
                 model: [
                     {
@@ -1541,7 +1544,7 @@ test(
             const reading = await scrollerState();
 
             assert.equal(reading.row, `entry-${ids[50]}`);
-            assert.ok(reading.spacer && reading.gap >= 60);
+            assert.ok(reading.spacer && reading.gap >= 60, JSON.stringify(reading));
 
             const assertPlace = async () => {
                 const after = await scrollerState();
