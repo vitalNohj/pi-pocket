@@ -75,11 +75,19 @@ async function desktop(t, existingInstall = false, folder = undefined, localHost
                     delete local.address;
                 }
 
-                void controller.receive({
-                    id: 2000 + packet.id,
-                    command: "host.result",
-                    value: { id: packet.id, ok: true, value: localHost?.(packet.action) ?? local },
-                });
+                const reply = (value) =>
+                    controller.receive({
+                        id: 2000 + packet.id,
+                        command: "host.result",
+                        value: { id: packet.id, ok: true, value },
+                    });
+                const response = localHost?.(packet.action) ?? local;
+
+                if (response instanceof Promise) {
+                    void response.then(reply);
+                } else {
+                    void reply(response);
+                }
             }
         },
     });
@@ -802,6 +810,33 @@ test("owned recovery in the background leaves the remote page and runner unchang
     assert.deepEqual(hosts, ["local.open", "local.open", "local.stop"]);
     assert.deepEqual(state().home.active, home.active);
     assert.deepEqual(state().runner, runner);
+});
+
+test("an owned launcher exit during startup records diagnostics before the stale open result", async (t) => {
+    const host = Promise.withResolvers();
+    const { action, call, controller, folder } = await desktop(t, false, undefined, (command) =>
+        command === "local.open" ? host.promise : undefined,
+    );
+    const opening = action("home.local.open");
+    const exit = {
+        event: "local.launcherExit",
+        data: { launch: 1, status: 78, signal: false },
+    };
+
+    assert.equal(controller.snapshot().home.local.status, "starting");
+    assert.equal(await call("host.report", exit), true);
+    host.resolve({ status: "error", owned: false, verified: false, message: "Late open result" });
+    await opening;
+    assert.match(controller.snapshot().home.local.message, /stopped unexpectedly \(exit code 78\)/);
+    assert.equal(await call("host.report", exit), false);
+    await controller.close();
+
+    const diagnostics = await readFile(join(folder, "diagnostics.log"), "utf8");
+
+    assert.deepEqual(diagnostics.match(/local\.(exit|start): [^\n]+/g)?.sort(), [
+        "local.exit: unexpected",
+        "local.start: failed",
+    ]);
 });
 
 test("configuration failure, Quit and borrowed launchers do not start a retry", async (t) => {

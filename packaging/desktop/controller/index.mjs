@@ -915,6 +915,13 @@ export class DesktopController {
 
         const wasReady = launch === this.#localLaunch && this.#localReadyAt !== null;
 
+        this.#log("local.exit", "unexpected");
+
+        if (!wasReady && this.#localOpening && this.#state.home.local.status === "starting") {
+            // This exit makes the pending open result stale, so it must record the failed start.
+            this.#log("local.start", "failed");
+        }
+
         if (wasReady && performance.now() - this.#localReadyAt >= localStableMs) {
             this.#clearLocalRecovery();
         }
@@ -1065,7 +1072,7 @@ export class DesktopController {
 
             return await this.#activate(selection, "local", config.address, localView, stale);
         } catch (error) {
-            if (!this.#closed && error.code !== "canceled") {
+            if (!this.#closed && before === this.#localExitId && error.code !== "canceled") {
                 this.#log("local.start", "failed");
             }
 
