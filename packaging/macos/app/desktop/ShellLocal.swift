@@ -117,6 +117,7 @@ extension AppDelegate {
             "verified": server?.verified ?? false]
 
         if let server = server { result["address"] = server.address.absoluteString }
+        if result["owned"] as? Bool == true { result["launch"] = localLaunch }
         if let message = message { result["message"] = message }
         else if server?.verified == false { result["message"] = "The app could not verify the listener. Sign in inside the app." }
         return result
@@ -128,6 +129,10 @@ extension AppDelegate {
     }
 
     func openLocal() -> [String: Any] {
+        guard !quitting else { return localSnapshot("stopped") }
+        if let process = launcher, process.isRunning, process === stoppingLauncher {
+            return localProblem("The local launcher is still stopping.")
+        }
         if let server = runningServer() {
             local = server
             return localSnapshot("running", server: server)
@@ -144,7 +149,7 @@ extension AppDelegate {
         let start = Date()
         while !quitting && Date().timeIntervalSince(start) < 6 * 60 {
             guard let process = launcher, process.isRunning else { break }
-            if let server = runningServer(pid: process.processIdentifier) {
+            if let server = runningServer(pid: process.processIdentifier), process.isRunning {
                 local = server
                 return localSnapshot("running", server: server)
             }
@@ -158,15 +163,36 @@ extension AppDelegate {
         return localSnapshot("error", message: message)
     }
 
+    // Both explicit Stop and termination callbacks run on localQueue. Keep a timed-out
+    // Stop intentional even if its launcher takes longer than expected to finish.
+    func launcherEnded(_ process: Process, launch: Int) {
+        guard process === launcher else { return }
+        let expected = quitting || process === stoppingLauncher
+        clearLauncher()
+        guard !expected else { return }
+        let status = process.terminationStatus
+        let signal = process.terminationReason == .uncaughtSignal
+        log("The local launcher stopped unexpectedly (\(signal ? "signal" : "exit code") \(status)).")
+        DispatchQueue.main.async { [weak self] in self?.warnLauncherExit(launch: launch, status: status, signal: signal) }
+    }
+
     func stopLocal() throws {
+        DispatchQueue.main.async { [weak self] in self?.sessionBridge.notices.clearLauncherWarning() }
         guard let process = launcher else { return }
+        stoppingLauncher = process
         if process.isRunning {
             try? lifeline?.fileHandleForWriting.close()
             let started = Date()
             while process.isRunning && Date().timeIntervalSince(started) < 20 { Thread.sleep(forTimeInterval: 0.1) }
             if process.isRunning { throw shellError("The local launcher is still stopping.") }
         }
+        clearLauncher()
+    }
+
+    private func clearLauncher() {
+        try? lifeline?.fileHandleForWriting.close()
         launcher = nil
+        stoppingLauncher = nil
         lifeline = nil
         local = nil
     }

@@ -79,6 +79,9 @@ namespace PiPocket
         public static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
 
         [DllImport("kernel32.dll")]
+        public static extern bool CloseHandle(IntPtr handle);
+
+        [DllImport("kernel32.dll")]
         public static extern IntPtr GetCurrentProcess();
 
         [DllImport("user32.dll")]
@@ -541,57 +544,82 @@ namespace PiPocket
             start.EnvironmentVariables["PATH"] = Path.Combine(appDir, "node") + ";" + Path.Combine(appDir, "app") + ";" +
                 start.EnvironmentVariables["PATH"];
 
+            localJob = CreateProcessJob();
+            int launch = ++localLaunch;
+            pendingLocalExit = 0;
             launcher = new Process();
             launcher.StartInfo = start;
             launcher.EnableRaisingEvents = true;
             launcher.Exited += delegate (object sender, EventArgs args)
             {
                 Process ended = (Process)sender;
-                OnUi(delegate { LauncherExited(ended); });
+                // Exited can fire synchronously while HasExited is read. Do not re-enter launcherGate.
+                Task.Run(() => LauncherExited(ended, launch));
             };
-            launcher.Start();
-            // At once, before the launcher starts the server: the server and every command that it runs join the job.
-            AddToJob(launcher);
+            try { launcher.Start(); }
+            catch
+            {
+                ClearLauncher();
+                throw;
+            }
+            // Each launcher gets its own job. A retry must not inherit any processes left by the old one.
+            AssignToJob(localJob, launcher);
             StreamReader standardOutput = launcher.StandardOutput, standardError = launcher.StandardError;
             new Thread(() => ReadLauncher(standardOutput)) { IsBackground = true }.Start();
             new Thread(() => ReadLauncher(standardError)) { IsBackground = true }.Start();
         }
 
-/// Ends every process in it when this app ends, also when it crashes. This app is not in it: the default browser stays.
-        void AddToJob(Process process)
+        static IntPtr CreateProcessJob()
         {
-            if (job == IntPtr.Zero)
+            IntPtr handle = Native.CreateJobObject(IntPtr.Zero, null);
+            if (handle == IntPtr.Zero) { throw new Win32Exception(); }
+            Native.JOBOBJECT_EXTENDED_LIMIT_INFORMATION info = new Native.JOBOBJECT_EXTENDED_LIMIT_INFORMATION();
+            info.BasicLimitInformation.LimitFlags = Native.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+
+            if (!Native.SetInformationJobObject(handle, Native.JobObjectExtendedLimitInformation, ref info,
+                Marshal.SizeOf(typeof(Native.JOBOBJECT_EXTENDED_LIMIT_INFORMATION))))
             {
-                job = Native.CreateJobObject(IntPtr.Zero, null);
-
-                if (job == IntPtr.Zero)
-                {
-                    throw new Win32Exception();
-                }
-
-                Native.JOBOBJECT_EXTENDED_LIMIT_INFORMATION info = new Native.JOBOBJECT_EXTENDED_LIMIT_INFORMATION();
-                info.BasicLimitInformation.LimitFlags = Native.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-
-                if (!Native.SetInformationJobObject(job, Native.JobObjectExtendedLimitInformation, ref info,
-                    Marshal.SizeOf(typeof(Native.JOBOBJECT_EXTENDED_LIMIT_INFORMATION))))
-                {
-                    throw new Win32Exception();
-                }
+                var error = new Win32Exception();
+                Native.CloseHandle(handle);
+                throw error;
             }
+            return handle;
+        }
 
-            if (!Native.AssignProcessToJobObject(job, process.Handle))
+        void AssignToJob(IntPtr handle, Process process)
+        {
+            if (!Native.AssignProcessToJobObject(handle, process.Handle))
             {
                 Log("Could not add process " + process.Id + " to the job (error " + Marshal.GetLastWin32Error() + ").");
             }
         }
 
-        void LauncherExited(Process ended)
+        // Edge's fallback window has a separate lifetime from the local launcher.
+        void AddToJob(Process process)
         {
-            if (quitting || stoppingLocal || ended != launcher) { return; }
-            int code = ended.ExitCode;
-            string message = "The local launcher stopped (exit code " + code + "). Check the server log.";
-            Log(message);
-            Report("local", Local("error", false, false, null, message));
+            if (job == IntPtr.Zero) { job = CreateProcessJob(); }
+            AssignToJob(job, process);
+        }
+
+        async void WarnLauncherExit(int launch, int code)
+        {
+            if (quitting || pendingLocalExit != launch || controller == null) { return; }
+            try
+            {
+                var notice = await controller.Call("host.report", new
+                {
+                    @event = "local.launcherExit",
+                    data = new { launch = launch, status = code, signal = false },
+                });
+                if (!quitting && pendingLocalExit == launch && true.Equals(notice))
+                {
+                    Bridge.Notices.LauncherStopped(
+                        () => ShellAction("local.log"),
+                        () => ShellAction("home.local.startNow", new { launch = launch }),
+                        () => OpenSettings("home"));
+                }
+            }
+            catch (InvalidOperationException) { }
         }
 
         void Quit(bool unattended = false)
@@ -829,9 +857,10 @@ namespace PiPocket
             Bridge.ResetConnection(keepUnboundNewSession);
             if (window != null)
             {
-                window.SaveBounds();
-                window.Dispose();
+                PocketWindow closing = window;
                 window = null;
+                closing.SaveBounds();
+                closing.Dispose();
             }
 
             foreach (PocketWindow popup in popups.ToArray())

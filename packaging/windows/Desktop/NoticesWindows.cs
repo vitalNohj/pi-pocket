@@ -81,7 +81,7 @@ namespace PiPocket
         public void Configure(bool show, bool playSound, string mode, int limit)
         {
             // Remove cards and invalidate action tickets made under the previous policy.
-            if ((enabled && !show) || mode != allowMode || limit != commandLimit) { Clear(!show); }
+            if ((enabled && !show) || mode != allowMode || limit != commandLimit) { Clear(!show, launcher: !show); }
             enabled = show;
             sound = playSound;
             allowMode = mode;
@@ -150,6 +150,21 @@ namespace PiPocket
             Show(new NoticeData { Title = "Pi Pocket", Body = body, Path = "/" }, "local", null, 0, false);
         }
 
+        const string LauncherSlot = "launcher-exit";
+        readonly Dictionary<string, Action> launcherActions = new Dictionary<string, Action>();
+
+        public void LauncherStopped(Action showLog, Action startNow, Action openHome)
+        {
+            if (!enabled) { return; }
+            Show(new NoticeData { Title = "Local Pi Pocket stopped", Body = "The local launcher stopped unexpectedly. Open Desktop Settings for recovery status.", Path = "/" },
+                LauncherSlot, null, 0, false);
+            launcherActions["log"] = showLog;
+            launcherActions["start"] = startNow;
+            launcherActions["open"] = openHome;
+        }
+
+        public void ClearLauncherWarning() { Remove(LauncherSlot); }
+
         void Recheck()
         {
             if (!disposed && held && !Away()) { ShowFinishes(); }
@@ -184,6 +199,10 @@ namespace PiPocket
                     if (ticket.Allow) { buttons.Add(Button("Allow", "allow:", ticket.Token)); }
                     buttons.Add(Button("Deny", "deny:", ticket.Token));
                     toast.Add(buttons);
+                }
+                if (slot == LauncherSlot)
+                {
+                    toast.Add(new XElement("actions", Button("Show log", "log:", ticket.Token), Button("Start now", "start:", ticket.Token)));
                 }
                 if (!sound) { toast.Add(new XElement("audio", new XAttribute("silent", "true"))); }
                 if (data.Approval != null)
@@ -249,9 +268,20 @@ namespace PiPocket
         {
             if (disposed || !enabled || arguments == null || arguments.Length > 40) { return; }
             var parts = arguments.Split(':');
-            if (parts.Length != 2 || (parts[0] != "open" && parts[0] != "allow" && parts[0] != "deny") || parts[1].Length != 32) { return; }
+            if (parts.Length != 2 || parts[1].Length != 32) { return; }
             Prune();
             NoticeTicket ticket = tickets.Values.FirstOrDefault(each => each.Token == parts[1]);
+            if (ticket != null && ticket.Slot == LauncherSlot)
+            {
+                Action work;
+                if (launcherActions.TryGetValue(parts[0], out work))
+                {
+                    Remove(LauncherSlot);
+                    work();
+                }
+                return;
+            }
+            if (parts[0] != "open" && parts[0] != "allow" && parts[0] != "deny") { return; }
             if (ticket != null)
             {
                 if (ticket.Slot == Finishes) { Seen(); } else { Remove(ticket.Slot); }
@@ -269,6 +299,7 @@ namespace PiPocket
 
         void Remove(string slot)
         {
+            if (slot == LauncherSlot) { launcherActions.Clear(); }
             if (tickets.Remove(slot))
             {
                 try { ToastNotificationManager.History.Remove(slot, Group, AppId); }
@@ -283,18 +314,22 @@ namespace PiPocket
             foreach (string key in seen.Where(pair => pair.Value <= now).Select(pair => pair.Key).ToArray()) { seen.Remove(key); }
         }
 
-        public void Clear(bool forget)
+        public void Clear(bool forget, bool launcher = false)
         {
             Seen();
             latestLease = null;
-            foreach (string slot in tickets.Keys.ToArray()) { Remove(slot); }
+            // A local launcher warning belongs to the app, not the page or the signed-in account.
+            foreach (string slot in tickets.Keys.ToArray())
+            {
+                if (launcher || slot != LauncherSlot) { Remove(slot); }
+            }
             if (forget) { seen.Clear(); }
         }
 
         public void Dispose()
         {
             disposed = true;
-            Clear(true);
+            Clear(true, launcher: true);
             timer.Dispose();
             SystemEvents.SessionSwitch -= SessionChanged;
             SystemEvents.PowerModeChanged -= PowerChanged;

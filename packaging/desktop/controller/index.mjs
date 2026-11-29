@@ -39,6 +39,15 @@ import {
 } from "./window-preferences.mjs";
 
 const localStates = ["stopped", "starting", "running", "error"];
+const localRetrySeconds = [2, 4, 8, 16, 32];
+const localStableMs = 60_000;
+const validLauncherExit = (data) =>
+    onlyKeys(data, ["launch", "status", "signal"]) &&
+    isId(data.launch) &&
+    Number.isInteger(data.status) &&
+    data.status >= -2147483648 &&
+    data.status <= 2147483647 &&
+    typeof data.signal === "boolean";
 const unavailable = () => connectionError("unavailable", "This action is not available yet.");
 const invalid = () => connectionError("invalid", "Check the values and try again.");
 const previewRequired = () =>
@@ -53,7 +62,8 @@ const pinFeed = (value) =>
 
 function validLocal(data) {
     return (
-        onlyKeys(data, ["status", "owned", "verified", "address", "message"]) &&
+        onlyKeys(data, ["status", "owned", "verified", "address", "message", "launch"]) &&
+        (data.launch === undefined || (data.owned && isId(data.launch))) &&
         localStates.includes(data.status) &&
         typeof data.owned === "boolean" &&
         typeof data.verified === "boolean" &&
@@ -104,6 +114,12 @@ export class DesktopController {
     #timer = null;
     #failures = 0;
     #localOpening = false;
+    #localStopping = false;
+    #localSelection = null;
+    #localLaunch = 0;
+    #localExitId = 0;
+    #localRecovery = null;
+    #localReadyAt = null;
     #closed = false;
 
     constructor({ folder, platform, version, existingInstall, write }) {
@@ -154,9 +170,23 @@ export class DesktopController {
             this.#connect(serverAddress(data.address), true),
         );
         this.registerAction("home.retry", noData, () => this.#retry());
-        this.registerAction("home.local.open", noData, () => this.#localOpen());
+        this.registerAction("home.local.open", noData, () => {
+            const recovery = this.#localRecovery;
+
+            return recovery && this.#state.home.local.status === "error"
+                ? this.#startLocalNow(recovery.launch)
+                : this.#localOpen();
+        });
         this.registerAction("home.local.stop", noData, () => this.#localStop());
         this.registerAction("home.local.restart", noData, () => this.#localRestart());
+        this.registerAction(
+            "home.local.startNow",
+            (data) => onlyKeys(data, ["launch"]) && isId(data.launch),
+            (data) => this.#startLocalNow(data.launch),
+        );
+        this.registerHostReport("local.launcherExit", validLauncherExit, (data) =>
+            this.#localExited(data),
+        );
     }
 
     async load() {
@@ -212,8 +242,14 @@ export class DesktopController {
             if (mode === "local") {
                 await this.#localOpen();
             } else {
+                const initial = this.#state.home.local;
+
                 void this.callHost("local.inspect")
-                    .then((local) => this.#local(local))
+                    .then((local) => {
+                        if (this.#state.home.local === initial && !this.#closed) {
+                            this.#local(local);
+                        }
+                    })
                     .catch(() => {});
 
                 if (mode === "remote" && connectAtStartup) {
@@ -792,9 +828,9 @@ export class DesktopController {
         return this.#activate(attempt, "remote", address, match);
     }
 
-    async #activate(attempt, mode, address, match) {
+    async #activate(attempt, mode, address, match, stale = () => false) {
         const checkCanceled = () => {
-            if (attempt.signal.aborted || this.#closed) {
+            if (attempt.signal.aborted || this.#closed || stale()) {
                 throw connectionError("canceled", "A different connection was selected.");
             }
         };
@@ -844,18 +880,152 @@ export class DesktopController {
         return this.#state.home.active;
     }
 
-    async #localOpen() {
-        if (this.#localOpening) {
-            throw connectionError("busy", "Pi Pocket is still starting.");
+    #clearLocalRecovery() {
+        clearTimeout(this.#localRecovery?.timer);
+        this.#localRecovery = null;
+    }
+
+    #retireLocalPage() {
+        if (this.#state.home.active?.mode !== "local") {
+            return;
         }
 
-        const attempt = this.#switchAttempt();
+        this.#state.home.active = null;
+        // Keep the remembered local theme visible in offline Settings.
+        Object.assign(this.#state.page, {
+            pins: [],
+            pinFeed: null,
+            badge: 0,
+            committedOrigin: null,
+            hung: false,
+            recovery: "none",
+        });
+        this.#monitor();
+    }
+
+    #localExited({ launch, status, signal }) {
+        if (
+            this.#closed ||
+            this.#localStopping ||
+            launch < this.#localLaunch ||
+            launch <= this.#localExitId
+        ) {
+            return false;
+        }
+
+        const wasReady = launch === this.#localLaunch && this.#localReadyAt !== null;
+
+        this.#log("local.exit", "unexpected");
+
+        if (!wasReady && this.#localOpening && this.#state.home.local.status === "starting") {
+            // This exit makes the pending open result stale, so it must record the failed start.
+            this.#log("local.start", "failed");
+        }
+
+        if (wasReady && performance.now() - this.#localReadyAt >= localStableMs) {
+            this.#clearLocalRecovery();
+        }
+
+        this.#localReadyAt = null;
+        this.#localExitId = launch;
+        this.#retireLocalPage();
+
+        // Keep the budget across quick crashes, even if each attempt reached readiness.
+        // The notice keeps the first launch ID, so Start now works during a later delay.
+        const warn = !this.#localRecovery;
+        const recovery = (this.#localRecovery ??= { launch, attempts: 0 });
+
+        clearTimeout(recovery.timer);
+        recovery.timer = null;
+
+        // 78 is a configuration/port error. Do not retry it, and let the launcher handle
+        // its own update rollback. A generic exit code 1 can also mean a forced Windows exit.
+        const fatal = !signal && status === 78;
+        const delay = fatal ? 0 : (localRetrySeconds[recovery.attempts] ?? 0);
+        const reason = signal ? `signal ${status}` : `exit code ${status}`;
+        const next = fatal
+            ? "Fix the startup problem before trying again."
+            : delay
+              ? `Pi Pocket will try to start it again in ${delay} seconds.`
+              : `Automatic retries stopped after ${localRetrySeconds.length} attempts.`;
+
+        recovery.delay = delay;
+        this.#local({
+            status: "error",
+            owned: false,
+            verified: false,
+            message: `The local launcher stopped unexpectedly (${reason}). ${next} Select Show server log for details.`,
+        });
+        this.#scheduleLocalRetry();
+
+        return warn;
+    }
+
+    #scheduleLocalRetry() {
+        const recovery = this.#localRecovery;
+
+        if (this.#closed || this.#localOpening || !recovery?.delay || recovery.timer) {
+            return;
+        }
+
+        recovery.timer = setTimeout(() => {
+            if (this.#localRecovery === recovery) {
+                recovery.attempts++;
+                void this.#localOpen(recovery).catch(() => {});
+            }
+        }, recovery.delay * 1000).unref();
+    }
+
+    #startLocalNow(launch) {
+        const recovery = this.#localRecovery;
+
+        if (
+            recovery?.launch !== launch ||
+            this.#state.home.local.status !== "error" ||
+            this.#localOpening ||
+            this.#localStopping
+        ) {
+            return;
+        }
+
+        this.#clearLocalRecovery();
+
+        // A manual retry is a new recovery episode, but it must not switch away from remote.
+        return this.#localOpen(recovery);
+    }
+
+    async #localOpen(recovery = null) {
+        if (this.#closed || this.#localOpening || this.#localStopping) {
+            throw connectionError("busy", "Pi Pocket is still starting or stopping.");
+        }
+
+        const before = this.#localExitId;
+
+        if (recovery) {
+            clearTimeout(recovery.timer);
+            recovery.timer = null;
+            recovery.delay = 0;
+        } else {
+            this.#clearLocalRecovery();
+            this.#localSelection = this.#switchAttempt();
+        }
+
+        const selection = this.#localSelection;
 
         this.#localOpening = true;
         this.#local({ status: "starting", owned: this.#state.home.local.owned, verified: false });
 
         try {
             const config = await this.callHost("local.open", undefined, 370000);
+            const stale = () =>
+                this.#closed ||
+                (config?.launch
+                    ? config.launch <= this.#localExitId
+                    : before !== this.#localExitId);
+
+            if (stale()) {
+                return;
+            }
 
             if (!this.#local(config) || config.status !== "running") {
                 throw connectionError(
@@ -864,16 +1034,49 @@ export class DesktopController {
                 );
             }
 
-            return await this.#activate(attempt, "local", config.address, {
-                kind: "pocket",
-                bridge: 1,
-            });
+            if (!config.owned) {
+                this.#clearLocalRecovery();
+                this.#localReadyAt = null;
+            } else if (config.launch && config.launch !== this.#localLaunch) {
+                this.#localLaunch = config.launch;
+                this.#localReadyAt = performance.now();
+            }
+
+            const localView = { kind: "pocket", bridge: 1 };
+
+            if (recovery) {
+                // A background recovery must not replace a remote page, change the saved
+                // choice, or take ownership of a console launcher that arrived meanwhile.
+                if (
+                    config.owned &&
+                    selection &&
+                    selection === this.#switched &&
+                    !selection.signal.aborted &&
+                    !this.#state.home.active
+                ) {
+                    if (this.#state.preferences.home.mode === "local") {
+                        return this.#openConnection("local", config.address, localView);
+                    }
+
+                    return await this.#activate(
+                        selection,
+                        "local",
+                        config.address,
+                        localView,
+                        stale,
+                    );
+                }
+
+                return;
+            }
+
+            return await this.#activate(selection, "local", config.address, localView, stale);
         } catch (error) {
-            if (!this.#closed && error.code !== "canceled") {
+            if (!this.#closed && before === this.#localExitId && error.code !== "canceled") {
                 this.#log("local.start", "failed");
             }
 
-            if (this.#state.home.local.status === "starting") {
+            if (!this.#closed && this.#state.home.local.status === "starting") {
                 this.#local({
                     status: "error",
                     owned: false,
@@ -885,33 +1088,36 @@ export class DesktopController {
             throw error;
         } finally {
             this.#localOpening = false;
+            this.#scheduleLocalRetry();
         }
     }
 
     async #localStop() {
-        if (!this.#state.home.local.owned || this.#localOpening) {
+        if (
+            (!this.#state.home.local.owned && !this.#localRecovery) ||
+            this.#localOpening ||
+            this.#localStopping
+        ) {
             throw unavailable();
         }
 
-        const local = await this.callHost("local.stop", undefined, 30000);
+        this.#localStopping = true;
+        this.#clearLocalRecovery();
+        this.#localExitId = Math.max(this.#localExitId, this.#localLaunch);
+        this.#localReadyAt = null;
+        this.#localSelection = null;
 
-        if (!this.#local(local) || local.status !== "stopped") {
-            throw unavailable();
-        }
+        try {
+            const local = await this.callHost("local.stop", undefined, 30000);
 
-        if (this.#state.home.active?.mode === "local") {
-            this.#state.home.active = null;
-            // Leave the remembered local theme visible in offline Settings.
-            Object.assign(this.#state.page, {
-                pins: [],
-                pinFeed: null,
-                badge: 0,
-                committedOrigin: null,
-                hung: false,
-                recovery: "none",
-            });
-            this.#publish();
-            this.#monitor();
+            if (!validLocal(local) || local.status !== "stopped") {
+                throw unavailable();
+            }
+
+            this.#retireLocalPage();
+            this.#local(local);
+        } finally {
+            this.#localStopping = false;
         }
     }
 
@@ -1096,6 +1302,7 @@ export class DesktopController {
     close() {
         this.#closed = true;
         this.#stopDiagnostics();
+        this.#clearLocalRecovery();
         this.#cancelStartup();
         this.#checks?.abort();
         this.#switched?.abort();
