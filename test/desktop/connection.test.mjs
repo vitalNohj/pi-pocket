@@ -763,10 +763,10 @@ async function localDesktop(t, { owned = true } = {}) {
         ...app,
         launches: () => launch,
         state: () => controller.snapshot(),
-        exit: (id = launch, status = 1) =>
+        exit: (id = launch, status = 1, problem) =>
             call("host.report", {
                 event: "local.launcherExit",
-                data: { launch: id, status, signal: false },
+                data: { launch: id, status, signal: false, problem },
             }),
     };
 }
@@ -796,9 +796,12 @@ test("short-lived owned launchers get one warning and exactly five retries, even
         await until(() => state().home.active?.generation > generation);
         assert.equal(launches(), index + 2);
         assert.equal(state().home.active.generation, ++generation);
-        assert.equal(await exit(), false, "do not post another notice during this recovery");
+        const problem = index === 4 ? "startup-failed" : undefined;
+
+        assert.equal(await exit(undefined, 1, problem), false, "do not post another notice");
     }
 
+    assert.match(state().home.local.message, /^The local launcher stopped unexpectedly/);
     assert.match(state().home.local.message, /Automatic retries stopped after 5 attempts/);
     t.mock.timers.tick(120_000);
     assert.equal(launches(), 6);
@@ -892,7 +895,8 @@ test("an owned launcher exit during startup records diagnostics before the stale
 test("configuration failure, Quit and borrowed launchers do not start a retry", async (t) => {
     const owned = await localDesktop(t);
 
-    assert.equal(await owned.exit(1, 78), true);
+    assert.equal(await owned.exit(1, 78, "startup-failed"), true);
+    assert.match(owned.state().home.local.message, /^Pi Pocket did not get ready/);
     assert.match(owned.state().home.local.message, /Fix the startup problem/);
     t.mock.timers.tick(120_000);
     assert.equal(owned.launches(), 1);

@@ -1027,7 +1027,8 @@ export class DesktopController {
             (!signal && status === 78) || (problem !== undefined && problem !== "startup-failed");
         const delay = fatal ? 0 : (localRetrySeconds[recovery.attempts] ?? 0);
         const reason = signal ? `signal ${status}` : `exit code ${status}`;
-        const guidance = problem ? `${localStartupProblems[problem]} ` : "";
+        // Keep actionable setup guidance, but do not label a retryable crash a settings error.
+        const guidance = fatal && problem ? `${localStartupProblems[problem]} ` : "";
         const next = fatal
             ? "Fix the startup problem before trying again."
             : delay
