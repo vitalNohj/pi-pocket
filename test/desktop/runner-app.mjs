@@ -456,7 +456,7 @@ try {
     signIn = await browserSignIn(app, address, owner);
     await openSettings();
     await connect(address);
-    await page("By computer");
+    await expect("Computer", serverWindow);
     assert.equal(
         openAccessOnSignIn,
         false,
@@ -475,7 +475,7 @@ try {
     // The regular Access sheet issues the code. The test copies that response, not a separate programmatic link.
     openAccessOnSignIn = true;
     await connect(address);
-    await page("By computer");
+    await page("Computer");
     await page("Link a computer");
     await fill("Name", name, serverWindow);
     await page("Get a link code");

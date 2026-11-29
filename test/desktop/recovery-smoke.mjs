@@ -30,6 +30,7 @@ const previousLog = (await read(logFile)).length;
 const log = async () => (await read(logFile)).slice(previousLog);
 const requests = [];
 let outage = false;
+let startOutageOnNavigation = false;
 let persistentBoot = true;
 let pid;
 
@@ -43,6 +44,11 @@ const fixture = createServer((req, res) => {
 
     requests.push({ path, cookie, browser });
     res.setHeader("Cache-Control", "no-store");
+
+    if (startOutageOnNavigation && browser && path === `${base}/s/8`) {
+        startOutageOnNavigation = false;
+        outage = true;
+    }
 
     if (path.endsWith("/api/pocket/info")) {
         res.writeHead(outage && path.startsWith(base) ? 503 : 200, {
@@ -242,7 +248,8 @@ try {
     await gui("expect-text", pageTitle, "Open next fixture session");
     const mainVisits = visits(base).length;
 
-    outage = true;
+    // Let the navigation start before the health poll can put a notice over the view.
+    startOutageOnNavigation = true;
     await gui("press", pageTitle, "Open next fixture session");
     await until("the extra view hit the outage", () => visits(`${base}/s/8`).length === 1);
     await until("the same server entered reconnecting", async () =>

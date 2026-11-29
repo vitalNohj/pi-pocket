@@ -67,7 +67,7 @@ A server on a Unix socket (`--socket`) has no address for the window. The app ca
 ## Use this computer as a runner
 
 In **Desktop Settings → Runner**, enter a server address and a one-time code from
-**Menu → Access → By computer → Link a computer** on that server. Link only to a server you trust:
+**Account → Access → Computer → Link a computer** on that server. Link only to a server you trust:
 its sessions can run commands and change files as your OS user, without a sandbox. Leave plain HTTP
 clear unless the CLI needs it and you trust the network.
 
