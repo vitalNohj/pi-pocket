@@ -321,7 +321,14 @@ async function testRecentDictations() {
     await pressSettings("Clear recent dictations");
     await gui("expect-text", settingsTitle, "No recent dictations.");
     await shot(settingsTitle, "dictation-recent-cleared");
-    await gui("close", settingsTitle);
+
+    if (windows) {
+        await gui("close", settingsTitle);
+    } else {
+        // Restore the Pocket window as key before capture. Closing Settings alone can leave no key window.
+        await gui("press-button", settingsTitle, "← Back to Pi Pocket");
+    }
+
     await speechTake(); // Leave a nonempty list for the restart check.
     await openDictationSettings();
     await gui("expect-text", settingsTitle, "Copy dictation 1");
