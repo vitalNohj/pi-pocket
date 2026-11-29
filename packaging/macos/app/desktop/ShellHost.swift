@@ -385,6 +385,7 @@ extension AppDelegate {
     func openSettings(_ section: String?) {
         if quitting { return }
         report("diagnostics.action", "settings.open")
+        report("settings.opened", true)
         refreshWindowLogin()
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)

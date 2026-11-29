@@ -12,16 +12,22 @@ import {
     prepareDesktopUpdate,
 } from "./desktop-updates.mjs";
 
+const settingsRecheckMs = 60_000;
 const noData = (data) => data === undefined;
 const downloadLink =
     /^https:\/\/github\.com\/vitalNohj\/pi-pocket\/actions\/runs\/[1-9]\d*\/artifacts\/[1-9]\d*$/;
 
-export async function registerDesktopUpdates(desktop, { version, platform, folder, request }) {
+export async function registerDesktopUpdates(
+    desktop,
+    { version, platform, folder, request, now = () => performance.now() },
+) {
     const enabled =
         Boolean(folder) && isDesktopVersion(version) && ["win32", "darwin"].includes(platform);
     let status;
     let latest = null;
     let working = false;
+    let refreshOnOpen = false;
+    let checkedAt;
     let candidate;
 
     function publish(phase, message = null) {
@@ -33,6 +39,7 @@ export async function registerDesktopUpdates(desktop, { version, platform, folde
         const saved = await desktopUpdateState(version, platform, folder);
         const failure = lastUpdateError(saved.last, version);
 
+        refreshOnOpen = saved.phase === "idle" && !failure;
         latest =
             saved.version ??
             (failure && isNewerDesktopVersion(saved.last.version, version)
@@ -74,9 +81,12 @@ export async function registerDesktopUpdates(desktop, { version, platform, folde
         return attempt(
             "Pi Pocket could not check GitHub. Check your connection and try again.",
             async () => {
+                refreshOnOpen = true;
                 candidate = undefined;
                 publish("checking");
-                const result = await checkDesktopUpdate(version, platform, request);
+                const result = await checkDesktopUpdate(version, platform, request).finally(() => {
+                    checkedAt = now();
+                });
 
                 latest = result.version ?? null;
                 candidate = result.phase === "available" ? result : undefined;
@@ -90,6 +100,18 @@ export async function registerDesktopUpdates(desktop, { version, platform, folde
         );
     }
 
+    desktop.registerHostReport(
+        "settings.opened",
+        (data) => data === true,
+        () => {
+            if (
+                refreshOnOpen &&
+                (checkedAt === undefined || now() - checkedAt >= settingsRecheckMs)
+            ) {
+                void check();
+            }
+        },
+    );
     desktop.registerAction("updates.check", noData, check);
     desktop.registerAction("updates.download", noData, () => {
         if (status !== "available") {
@@ -97,6 +119,8 @@ export async function registerDesktopUpdates(desktop, { version, platform, folde
         }
 
         return attempt("Pi Pocket could not open the download link in your browser.", async () => {
+            // Keep the download handoff or its error visible until Check now.
+            refreshOnOpen = false;
             publish("opening");
             const opened = await desktop.callHost("updates.openDownload", {
                 url: candidate.downloadUrl,
