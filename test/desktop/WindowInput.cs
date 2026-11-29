@@ -33,6 +33,8 @@ static class WindowInput
     [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] static extern bool PostMessage(IntPtr window, uint message, IntPtr first, IntPtr second);
     [DllImport("user32.dll")] static extern void mouse_event(uint flags, uint x, uint y, uint data, UIntPtr extra);
+    [DllImport("user32.dll")] static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
+    [DllImport("user32.dll")] static extern uint MapVirtualKey(uint code, uint map);
 
     [STAThread]
     static int Main(string[] args)
@@ -136,6 +138,7 @@ static class WindowInput
                     PointAt(WaitForUI(pid, args[4], true), 2);
                     break;
                 case "dictation-menu": DictationMenu(pid, window, args[3]); break;
+                case "dictation-keys": DictationKeys(args); break;
                 case "click": Click(window, int.Parse(args[3], CultureInfo.InvariantCulture), int.Parse(args[4], CultureInfo.InvariantCulture)); break;
                 case "type": SendKeys.SendWait(args[3]); break;
                 case "paste":
@@ -170,6 +173,23 @@ static class WindowInput
             Console.Error.WriteLine(error.Message);
             return 1;
         }
+    }
+
+    static void DictationKeys(string[] args)
+    {
+        int duration = int.Parse(args[3], CultureInfo.InvariantCulture);
+        byte[] keys = Array.ConvertAll(args[4].Split(','), item => byte.Parse(item, CultureInfo.InvariantCulture));
+        if (duration < 0 || duration > 2000 || keys.Length > 5) { throw new ArgumentException("Invalid dictation input."); }
+        foreach (byte key in keys) { PostDictationKey(key, false); }
+        Thread.Sleep(duration);
+        for (int i = keys.Length - 1; i >= 0; i--) { PostDictationKey(keys[i], true); }
+    }
+
+    static void PostDictationKey(byte key, bool released)
+    {
+        uint scan = MapVirtualKey(key, 4); // Preserve the extended scan code for right Ctrl and Alt.
+        keybd_event(key, (byte)scan, (scan > 255 ? 1u : 0u) | (released ? 2u : 0u), UIntPtr.Zero);
+        Thread.Sleep(30);
     }
 
     static AutomationElement Named(AutomationElement root, string name, ControlType type = null)

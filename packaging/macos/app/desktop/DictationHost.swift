@@ -44,7 +44,10 @@ final class DictationHost {
 
     func installKeys() {
         key = DictationKey(
-            target: { [weak self] in self?.foreground()?.view },
+            target: { [weak self] in
+                guard let target = self?.foreground(), let view = target.view else { return nil }
+                return (view, target.scope)
+            },
             prefs: { [weak self] in self?.owner.prefs["dictation"] as? [String: Any] ?? [:] },
             send: { [weak self] view, op in
                 guard let self = self, let target = self.targets[ObjectIdentifier(view)] else { return }
@@ -58,8 +61,7 @@ final class DictationHost {
                         RunLoop.main.add(dismiss, forMode: .default)
                         item.button?.performClick(nil)
                     }
-                } else if op == "cancel" { self.cancel() }
-                else { self.lastView = view; self.send(target, op) }
+                } else { self.lastView = view; self.send(target, op) }
             }
         )
         resign = NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification, object: nil, queue: .main) { [weak self] note in

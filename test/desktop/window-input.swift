@@ -193,6 +193,31 @@ func key(_ code: CGKeyCode, flags: CGEventFlags = [], text: String? = nil) {
     }
 }
 
+func dictationKeys(hold: Int, chord: [CGKeyCode]) {
+    let modifiers: [CGKeyCode: UInt64] = [
+        59: CGEventFlags.maskControl.rawValue | 0x01, 62: CGEventFlags.maskControl.rawValue | 0x2000,
+        58: CGEventFlags.maskAlternate.rawValue | 0x20, 61: CGEventFlags.maskAlternate.rawValue | 0x40,
+        55: CGEventFlags.maskCommand.rawValue | 0x08, 54: CGEventFlags.maskCommand.rawValue | 0x10,
+        56: CGEventFlags.maskShift.rawValue | 0x02, 60: CGEventFlags.maskShift.rawValue | 0x04,
+    ]
+    var depressed: Set<CGKeyCode> = []
+    func post(_ code: CGKeyCode, down: Bool) {
+        guard let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down) else { fail("Cannot create key event.") }
+        if modifiers[code] != nil {
+            event.type = .flagsChanged
+            if down { depressed.insert(code) }
+            else { depressed.remove(code) }
+        }
+        event.flags = CGEventFlags(rawValue: depressed.reduce(0) { $0 | (modifiers[$1] ?? 0) })
+        event.post(tap: .cghidEventTap)
+        Thread.sleep(forTimeInterval: 0.03)
+    }
+    guard (0...2000).contains(hold), (1...5).contains(chord.count) else { fail("Invalid dictation input.") }
+    for code in chord { post(code, down: true) }
+    Thread.sleep(forTimeInterval: Double(hold) / 1000)
+    for code in chord.reversed() { post(code, down: false) }
+}
+
 func selectFile(_ path: String) {
     guard AXIsProcessTrusted() else { fail("The file picker driver needs Accessibility permission.") }
     let app = AXUIElementCreateApplication(pid)
@@ -371,6 +396,13 @@ case "menu":
     let group = waitForNamed([bar], args[4], role: kAXMenuBarItemRole)
     press(group)
     press(waitForNamed([group], args[5], role: kAXMenuItemRole))
+case "dictation-keys":
+    prepareInput()
+    guard let hold = Int(args[4]) else { fail("Invalid dictation input.") }
+    dictationKeys(hold: hold, chord: args[5].split(separator: ",").map {
+        guard let code = CGKeyCode($0) else { fail("Invalid dictation key code.") }
+        return code
+    })
 case "dictation-menu":
     prepareInput()
     key(109, flags: [.maskControl, .maskShift]) // Ctrl+Shift+F10 in the isolated fixture profile.
@@ -397,7 +429,9 @@ case "press", "press-button", "expect-text", "expect-prefix", "focus-field", "cl
         clickCenter(waitForNamed([owner], args[4], role: kAXButtonRole))
     } else if operation == "focus-field" {
         // Match the editable control, not the adjacent static text with the same name.
-        let field = waitForNamed([app], args[4], role: kAXTextFieldRole)
+        let field = waitForElement("the editable field '\(args[4])'", timeout: 15) {
+            named([app], args[4], role: kAXTextFieldRole) ?? named([app], args[4], role: kAXTextAreaRole)
+        }
         clickCenter(field)
         if let focused = elementAttribute(app, kAXFocusedUIElementAttribute), CFEqual(focused, field) { break }
         guard AXUIElementSetAttributeValue(field, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success else {

@@ -166,10 +166,26 @@ jobs:
               run: |
                   "$APP/node/bin/node" --experimental-vm-modules test/desktop/dictation-smoke.mjs "$MANIFEST" "$RUNNER_TEMP/dictation-models"
 
+            - name: Build the macOS desktop input driver
+              run: swiftc test/desktop/window-input.swift -o "$RUNNER_TEMP/desktop-input"
+
+            - name: Test learned dictation keys in the installed app
+              timeout-minutes: 5
+              run: |
+                  "$APP/node/bin/node" test/desktop/dictation-keys-smoke.mjs "$BUNDLE/Contents/MacOS/Pi Pocket" \
+                      "$RUNNER_TEMP/desktop-input" "$RUNNER_TEMP/macos-dictation-keys" "$RUNNER_TEMP/dictation-models"
+
+            - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+              if: always()
+              with:
+                  name: macos-dictation-keys-${{ matrix.arch }}
+                  path: ${{ runner.temp }}/macos-dictation-keys/*.png
+                  if-no-files-found: ignore
+                  retention-days: 7
+
             - name: Test remembered themes and native right-click menus in the installed app
               timeout-minutes: 5
               run: |
-                  swiftc test/desktop/window-input.swift -o "$RUNNER_TEMP/desktop-input"
                   node test/desktop/theme-menus.mjs "$BUNDLE/Contents/MacOS/Pi Pocket" \
                       "$RUNNER_TEMP/desktop-input" "$RUNNER_TEMP/theme-menu-evidence"
 
