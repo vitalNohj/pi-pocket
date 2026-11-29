@@ -500,6 +500,62 @@ test("folder changes go one at a time, and one that fails does not hold up the n
     assert.deepEqual(given(wim), [first, second]);
 });
 
+test("two folder changes at once by who is in charge both hold: neither saves a list read before its turn", async () => {
+    const third = folder("hand-over-third");
+    const boss = owner(app);
+
+    const add = async (name: string): Promise<User> => {
+        const { user } = app.config.addUser(name, "guest");
+
+        await app.choosePerson(THIS_SERVER, user.id, true);
+
+        return user;
+    };
+
+    // Two gives at once: both folders are given.
+    const gina = await add("Gina");
+
+    await Promise.all([
+        app.giveFolder(boss, THIS_SERVER, gina.id, first, true),
+        app.giveFolder(boss, THIS_SERVER, gina.id, second, true),
+    ]);
+    assert.deepEqual([...given(gina)].sort(), [first, second]);
+
+    // A take-back at once with a give: the take-back is not undone, in either order.
+    for (const order of ["take first", "give first"]) {
+        const lea = await add(`Lea, ${order}`);
+
+        await app.giveFolders(boss, THIS_SERVER, lea.id, [first]);
+
+        const take = () => app.giveFolder(boss, THIS_SERVER, lea.id, first, false);
+        const give = () => app.giveFolder(boss, THIS_SERVER, lea.id, second, true);
+
+        await Promise.all(order === "take first" ? [take(), give()] : [give(), take()]);
+        assert.deepEqual(given(lea), [second], order);
+    }
+
+    // One folder at a time with the whole list at once: the one folder is in the result when its turn is last.
+    const noor = await add("Noor");
+
+    await Promise.all([
+        app.giveFolders(boss, THIS_SERVER, noor.id, [first, second]),
+        app.giveFolder(boss, THIS_SERVER, noor.id, third, true),
+    ]);
+    assert.deepEqual([...given(noor)].sort(), [first, second, third].sort());
+    assert.deepEqual(owed(), []);
+
+    // Still refused as before: a path that is no folder here, and a person who is not chosen.
+    await assert.rejects(app.giveFolder(boss, THIS_SERVER, noor.id, join(third, "none"), true), {
+        status: 400,
+        message: /is not a folder here/,
+    });
+    await app.choosePerson(THIS_SERVER, noor.id, false);
+    await assert.rejects(app.giveFolder(boss, THIS_SERVER, noor.id, third, false), {
+        status: 400,
+        message: /Choose them for this computer first/,
+    });
+});
+
 test("a folder is given only by who is still in charge, to who is still chosen, where it is saved", async (t) => {
     const lin = app.config.addUser("Lin", "guest").user;
     const laptop = app.config.addRunner("Laptop", lin.id, newIdentity().publicKey);

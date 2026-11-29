@@ -3808,7 +3808,14 @@ export class PocketApp {
     ): Promise<void> {
         this.#requireGiving(by, id, person);
 
-        const real = await Promise.all(
+        const real = await this.#foldersOn(id, folders);
+
+        await this.#saveFolders(by, id, person, () => real);
+    }
+
+    /** The real paths of `folders` on computer `id`, links followed; refused when one is not a folder there. */
+    #foldersOn(id: string, folders: readonly string[]): Promise<string[]> {
+        return Promise.all(
             folders
                 .map((each) => each.trim())
                 .filter((each) => each !== "")
@@ -3827,11 +3834,27 @@ export class PocketApp {
                     return found;
                 }),
         );
+    }
 
+    /**
+     * Who is in charge of computer `id` saves `person`'s folders there: `next` gives the new list from the list as it
+     * is when its turn comes (`#inTurn`), never from one read before. Two changes at once each keep the other's.
+     */
+    async #saveFolders(
+        by: User,
+        id: string,
+        person: string,
+        next: (had: readonly string[]) => readonly string[],
+    ): Promise<void> {
         await this.#inTurn(async () => {
             // Checked again where it is saved: the folders were looked up meanwhile.
             this.#requireGiving(by, id, person);
-            this.config.setGivenFolders(id, person, real, by.id);
+            this.config.setGivenFolders(
+                id,
+                person,
+                next(this.config.givenFolders(id, person)),
+                by.id,
+            );
             await this.#finishHandOvers(id, person);
         });
         this.accessChanged();
@@ -3886,13 +3909,13 @@ export class PocketApp {
         }
 
         if (this.policy.inCharge(by, id)) {
-            const had = this.config.givenFolders(id, person);
+            this.#requireGiving(by, id, person);
 
-            await this.giveFolders(
-                by,
-                id,
-                person,
-                on ? [...had, folder] : had.filter((each) => each !== folder),
+            // Only the folder that is new is looked up. The list is changed from what it is at its turn.
+            const added = on ? await this.#foldersOn(id, [folder]) : [];
+
+            await this.#saveFolders(by, id, person, (had) =>
+                on ? [...had, ...added] : had.filter((each) => each !== folder),
             );
 
             return;
