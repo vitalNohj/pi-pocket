@@ -352,7 +352,18 @@ function mentionQuery(value, caret) {
  * message's id) is shown instead. Returns the ref for the log's element.
  */
 export function useFollowLog(newest, highlight) {
+    return useFollowingLog(newest, highlight).log;
+}
+
+/**
+ * `useFollowLog`, with what a log needs for its "New messages" button: `hasNew`, true when a message came while the
+ * reader was scrolled away, and `jump()`, which follows the newest message again.
+ */
+function useFollowingLog(newest, highlight) {
     const log = useRef(null);
+    const [hasNew, setHasNew] = useState(false);
+    const seenNewest = useRef(newest);
+    const highlighted = useRef(false);
     // Whether the log follows its newest message, and where it last put itself: a scroll to anywhere else is the reader's.
     const follow = useRef({ on: !highlight, at: -1 });
 
@@ -372,15 +383,22 @@ export function useFollowLog(newest, highlight) {
             return;
         }
 
-        const target = highlight && element.querySelector(`[data-chat="${CSS.escape(highlight)}"]`);
+        const target =
+            highlight &&
+            !highlighted.current &&
+            element.querySelector(`[data-chat="${CSS.escape(highlight)}"]`);
 
         if (target) {
+            highlighted.current = true;
             follow.current.on = false;
             target.scrollIntoView({ block: "center" });
-        } else {
-            follow.current.on = true;
+        } else if (follow.current.on) {
             stick();
+        } else if (newest !== undefined && newest !== seenNewest.current) {
+            setHasNew(true);
         }
+
+        seenNewest.current = newest;
     }, [newest]);
     // Following, it stays at the bottom while things settle: the panel opening, a pin showing above it, the box under it
     // growing, a message taking its room.
@@ -397,8 +415,13 @@ export function useFollowLog(newest, highlight) {
                 return;
             }
 
-            follow.current.on =
-                element.scrollHeight - element.scrollTop - element.clientHeight < 24;
+            const atBottom = element.scrollHeight - element.scrollTop - element.clientHeight < 24;
+
+            follow.current.on = atBottom;
+
+            if (atBottom) {
+                setHasNew(false);
+            }
         };
 
         const sizes = new ResizeObserver(stick);
@@ -425,7 +448,13 @@ export function useFollowLog(newest, highlight) {
         };
     }, []);
 
-    return log;
+    const jump = () => {
+        follow.current.on = true;
+        setHasNew(false);
+        stick();
+    };
+
+    return { log, hasNew, jump };
 }
 
 /** The chat. `focus` puts the caret in its box on desktops: not when a reload brings back the People panel. */
@@ -493,6 +522,7 @@ function ChatView({ project, highlight, focus }) {
     const [sending, setSending] = useState(false);
     const [selected, setSelected] = useState(highlight ?? null);
     const [mention, setMention] = useState(null);
+    const [mentionPick, setMentionPick] = useState(0);
     const box = useRef(null);
     const pinned = new Set((view.pins ?? []).map((pin) => pin.chatId).filter(Boolean));
 
@@ -501,7 +531,7 @@ function ChatView({ project, highlight, focus }) {
 
     useEffect(() => (project ? markProjectChatRead() : markChatRead()), [newest]);
     useEffect(() => (project ? undefined : chatLogShown()), []);
-    const log = useFollowLog(newest, highlight);
+    const { log, hasNew, jump } = useFollowingLog(newest, highlight);
 
     useEffect(() => {
         if (focus && !coarse) {
@@ -530,6 +560,7 @@ function ChatView({ project, highlight, focus }) {
         }
 
         setMention(project || collab() ? mentionQuery(value, caret) : null);
+        setMentionPick(0);
     };
 
     const candidates = mention
@@ -541,6 +572,8 @@ function ChatView({ project, highlight, focus }) {
               )
               .slice(0, 5)
         : [];
+    const activeMention =
+        candidates.length > 0 ? Math.max(0, Math.min(mentionPick, candidates.length - 1)) : 0;
 
     const pick = (user) => {
         const element = box.current;
@@ -570,6 +603,7 @@ function ChatView({ project, highlight, focus }) {
         setSending(false);
 
         if (ok) {
+            jump();
             update("");
 
             if (!project) {
@@ -609,6 +643,12 @@ function ChatView({ project, highlight, focus }) {
             />`;
         })}
     </div>
+    ${
+        hasNew &&
+        html`<button type="button" class="chat-jump button small" onClick=${jump}>
+            New messages ↓
+        </button>`
+    }
     ${!project && html`<${TypingLine} where="chat" />`}
     ${
         chatQuote &&
@@ -625,11 +665,16 @@ function ChatView({ project, highlight, focus }) {
     }
     ${
         candidates.length > 0 &&
-        html`<div class="mention-list">
+        html`<div class="mention-list" role="listbox" aria-label="Mention someone">
             ${candidates.map(
-                (user) =>
+                (user, index) =>
                     html`<button
-                        class="list-item"
+                        key=${user.id}
+                        type="button"
+                        role="option"
+                        aria-selected=${index === activeMention}
+                        class=${`list-item ${index === activeMention ? "on" : ""}`}
+                        onMouseMove=${() => index !== activeMention && setMentionPick(index)}
                         onMouseDown=${(event) => event.preventDefault()}
                         onClick=${() => pick(user)}
                     >
@@ -650,14 +695,24 @@ function ChatView({ project, highlight, focus }) {
             placeholder=${project || collab() ? "Message… @ to mention" : "Message the people here…"}
             onInput=${(event) => update(event.currentTarget.value, event.currentTarget.selectionStart)}
             onKeyDown=${(event) => {
-                if (
-                    candidates.length > 0 &&
-                    (event.key === "Tab" || (event.key === "Enter" && !event.shiftKey))
-                ) {
-                    event.preventDefault();
-                    pick(candidates[0]);
+                if (candidates.length > 0 && !event.isComposing) {
+                    const move = { ArrowDown: 1, ArrowUp: -1 }[event.key];
 
-                    return;
+                    if (move !== undefined) {
+                        event.preventDefault();
+                        setMentionPick(
+                            (activeMention + move + candidates.length) % candidates.length,
+                        );
+
+                        return;
+                    }
+
+                    if (event.key === "Tab" || (event.key === "Enter" && !event.shiftKey)) {
+                        event.preventDefault();
+                        pick(candidates[activeMention]);
+
+                        return;
+                    }
                 }
 
                 if (event.key === "Escape" && mention) {

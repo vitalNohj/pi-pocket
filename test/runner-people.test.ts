@@ -1039,31 +1039,30 @@ describe("review drill fixes for people on a computer", () => {
             assert.equal(app.cannotAllow(fellow, call(there, host.id)), undefined);
             assert.equal(app.cannotAllow(owner(app), call(there, fellow.id)), undefined);
 
-            // A call nobody is known to have asked for is the host's there, by name; here it is the owner's.
-            const nobody =
-                /^Nobody is known to have asked for this call, so only Guard host, who is in charge of Guard laptop, can allow it\.$/;
+            // A call nobody is known to have asked for is nobody's to allow, in charge or not, there or here.
+            const nobody = "Nobody is known to have asked for this call. It can only be declined.";
 
-            assert.equal(app.cannotAllow(host, call(there)), undefined);
-            assert.match(app.cannotAllow(fellow, call(there)) ?? "", nobody);
-            assert.match(app.cannotAllow(owner(app), call(there)) ?? "", nobody);
-            assert.equal(app.cannotAllow(owner(app), call(here)), undefined);
-            assert.equal(
-                app.cannotAllow(host, call(here)),
-                "Nobody is known to have asked for this call, so only the owner, or someone who manages this server, can allow it.",
-            );
+            for (const each of [host, fellow, owner(app)]) {
+                assert.equal(app.cannotAllow(each, call(there)), nobody);
+            }
+
+            for (const each of [owner(app), host]) {
+                assert.equal(app.cannotAllow(each, call(here)), nobody);
+            }
+
             // On this server the host is no one special: their own call waits for someone else.
             assert.match(app.cannotAllow(host, call(here, host.id)) ?? "", own);
             assert.equal(app.cannotAllow(owner(app), call(here, owner(app).id)), undefined);
 
-            // An ask with nobody known is answered by who is in charge of that computer.
-            assert.equal(app.cannotAllow(host, call(there, undefined, true)), undefined);
+            // An ask with nobody known is nobody's to answer either; one of a known person is theirs alone.
+            for (const each of [host, owner(app)]) {
+                assert.equal(app.cannotAllow(each, call(there, undefined, true)), nobody);
+                assert.equal(app.cannotAllow(each, call(here, undefined, true)), nobody);
+            }
+
+            assert.equal(app.cannotAllow(fellow, call(there, fellow.id, true)), undefined);
             assert.equal(
-                app.cannotAllow(owner(app), call(there, undefined, true)),
-                "Only the person Pi works for here can answer this.",
-            );
-            assert.equal(app.cannotAllow(owner(app), call(here, undefined, true)), undefined);
-            assert.equal(
-                app.cannotAllow(host, call(here, undefined, true)),
+                app.cannotAllow(host, call(there, fellow.id, true)),
                 "Only the person Pi works for here can answer this.",
             );
 

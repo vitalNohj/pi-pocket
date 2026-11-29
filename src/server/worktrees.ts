@@ -127,6 +127,7 @@ export async function createWorktree(
     folder: string,
     label: string,
     access: WorktreeAccess = localWorktrees,
+    guard?: { root(): void; created(tree: Worktree): void; check(tree: Worktree): void },
 ): Promise<{ worktree: Worktree; cwd: string; skipped: string[] }> {
     if (workspaceScheme(cwd) !== undefined) {
         throw new HttpError(400, "Remote workspaces do not support worktrees.");
@@ -180,8 +181,14 @@ export async function createWorktree(
         source: cwd,
     };
 
-    await access.mkdir(folder);
+    if (guard === undefined) {
+        await access.mkdir(folder);
+    } else {
+        guard.root();
+    }
+
     await access.git(root, ["worktree", "add", "-b", worktree.branch, worktree.path, "HEAD"]);
+    guard?.created(worktree);
 
     try {
         // Uncommitted changes to tracked files, as a commit object that changes nothing here; empty when there are none.
@@ -195,7 +202,9 @@ export async function createWorktree(
 
         return { worktree, cwd: access.path.resolve(worktree.path, within), skipped };
     } catch (error) {
-        await discardWorktree(worktree, access).catch(() => undefined);
+        await discardWorktree(worktree, access, () => guard?.check(worktree)).catch(
+            () => undefined,
+        );
 
         throw new HttpError(500, `The worktree could not be set up: ${describe(error)}`);
     }
@@ -262,7 +271,10 @@ export async function removeWorktree(
     worktree: Worktree,
     force: boolean,
     access: FolderAccess = localAccess,
+    check?: () => void,
 ): Promise<void> {
+    check?.();
+
     if (
         !(await access.info(worktree.path).then(
             () => true,
@@ -285,6 +297,8 @@ export async function removeWorktree(
     if (root === undefined) {
         throw new HttpError(409, `${worktree.source} is not in a git repository anymore.`);
     }
+
+    check?.();
 
     try {
         await access.git(root, [
@@ -309,8 +323,9 @@ export async function removeWorktree(
 export async function discardWorktree(
     worktree: Worktree,
     access: FolderAccess = localAccess,
+    check?: () => void,
 ): Promise<void> {
-    await removeWorktree(worktree, true, access);
+    await removeWorktree(worktree, true, access, check);
     const root = await repositoryOf(worktree.source, access);
 
     if (root !== undefined) {

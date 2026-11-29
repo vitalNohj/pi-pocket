@@ -198,8 +198,11 @@ describe("files from a session's computer", () => {
         assert.deepEqual(Buffer.from(await response.arrayBuffer()), PNG);
         const copy = await app.workspace.imageFile(owner(app), id, join(there, "pixel.png"));
 
-        assert.ok(copy.file.startsWith(join(app.dataDir, "uploads", String(id), "runner")));
-        assert.deepEqual(readFileSync(copy.file), PNG);
+        assert.equal(typeof copy.file, "string");
+        assert.ok(
+            (copy.file as string).startsWith(join(app.dataDir, "uploads", String(id), "runner")),
+        );
+        assert.deepEqual(readFileSync(copy.file as string), PNG);
         assert.equal((await route("view?path=pixel.png")).status, 200);
         assert.equal((await (await route("view?path=pixel.png")).json()).kind, "image");
         const again = await route("file?path=pixel.png", undefined, {
@@ -277,7 +280,7 @@ describe("files from a session's computer", () => {
         );
         const restored = await new Workspace(app).imageFile(owner(app), id, "pixel.png");
 
-        assert.deepEqual(readFileSync(restored.file), PNG);
+        assert.deepEqual(readFileSync(restored.file as string), PNG);
         assert.equal((await image("never-seen.png")).status, 409);
     });
 });

@@ -754,6 +754,8 @@ export function createApi(options: HttpOptions, auth: Auth) {
         }
 
         if (first === "logout" && method === "POST") {
+            // First: when this fails, they stay signed in and can try again.
+            auth.endBrowserPush(user, request);
             // Another device of theirs has a token of its own, which ends with it. Their first one stays: it is all
             // that the link they signed in with carries.
             app.config.removeDevice(parseCookies(request.headers.cookie)[COOKIE] ?? "");
@@ -844,7 +846,8 @@ export function createApi(options: HttpOptions, auth: Auth) {
         }
 
         if (first === "users" && second !== undefined && third === undefined && method === "POST") {
-            app.setAccess(user, second, await readJson(request));
+            // A refusal is thrown; then it waits until the work they may no longer steer has stopped.
+            await app.setAccess(user, second, await readJson(request));
             // Made a viewer, or limited to sessions: their charge of computers ends, and what they had by it moves on.
             await app.settle();
 
@@ -1133,6 +1136,25 @@ export function createApi(options: HttpOptions, auth: Auth) {
 
         if (first === "running" && method === "GET") {
             return json(response, 200, await runningNow(app, user));
+        }
+
+        // Usage left of each provider: for whoever may open the Providers sheet, the owner.
+        if (first === "usage" && second === undefined && method === "GET") {
+            requireOwner(user);
+
+            return json(response, 200, app.usageSnapshot());
+        }
+
+        if (first === "usage" && second === "refresh" && method === "POST") {
+            requireOwner(user);
+
+            const body = await readJson<{ provider?: unknown }>(request);
+            const provider =
+                typeof body.provider === "string" && body.provider.trim() !== ""
+                    ? body.provider.trim()
+                    : undefined;
+
+            return json(response, 200, await app.refreshUsage(provider));
         }
 
         if (first === "spend" && method === "GET") {
@@ -1784,7 +1806,19 @@ export function createApi(options: HttpOptions, auth: Auth) {
         }
 
         if (first === "approvals" && second !== undefined && method === "POST") {
-            const body = await readJson<{ allow?: boolean; values?: unknown }>(request);
+            const body = await readJson<{
+                allow?: boolean;
+                values?: unknown;
+                source?: unknown;
+                device?: unknown;
+            }>(request);
+
+            if (body.source === "push") {
+                auth.requirePushDevice(user, request, body.device);
+            } else if (body.source !== "app" && parseCookies(request.headers.cookie)[COOKIE]) {
+                // Older workers send only { allow }. Never mistake one for an in-app decision.
+                throw new HttpError(409, "Reload Pi Pocket to answer this approval.");
+            }
 
             // An id may hold a slash, which the path decoded into a part of its own: a codemode script's calls are
             // named `<call>/<n>`. `values` answer an ask's fields (`host.ask`), and go to the asker alone.
@@ -1903,6 +1937,7 @@ export function createApi(options: HttpOptions, auth: Auth) {
                 pipCompactAt?: unknown;
                 subagentModels?: unknown;
                 limitWaitHours?: unknown;
+                classifierModel?: unknown;
             }>(request);
 
             // One at a time: a second that fails must not leave the first changed.
@@ -1913,6 +1948,7 @@ export function createApi(options: HttpOptions, auth: Auth) {
                     body.pipCompactAt,
                     body.subagentModels,
                     body.limitWaitHours,
+                    body.classifierModel,
                 ].filter((value) => value !== undefined).length > 1
             ) {
                 throw new HttpError(400, "Change one setting at a time.");
@@ -1921,6 +1957,11 @@ export function createApi(options: HttpOptions, auth: Auth) {
             // The models subagents may run on (access checked in `app.ts`).
             if (body.subagentModels !== undefined) {
                 await app.setSubagentModels(user, body.subagentModels);
+            }
+
+            // The classifier model modules share: the owner's (checked in `app.ts`). Null: none.
+            if (body.classifierModel !== undefined) {
+                await app.setClassifierModel(user, body.classifierModel);
             }
 
             if (body.pipCompactAt !== undefined) {
@@ -1953,6 +1994,27 @@ export function createApi(options: HttpOptions, auth: Auth) {
             await app.keepWarm.setSettings(user, await readJson<unknown>(request));
 
             return json(response, 200, app.keepWarm.overview(user));
+        }
+
+        // The classifier models to choose from, of providers signed in to (plus installed Pulse Nano); for who manages
+        // this server (checked in `app.ts`).
+        if (first === "classifier-models" && second === undefined && method === "GET") {
+            return json(response, 200, app.classifierModels(user));
+        }
+
+        // Optional local Pulse Nano classifier bundle status, on-demand download, and removal (checked in `app.ts`).
+        if (first === "classifier" && second === "local") {
+            if (third === undefined && method === "GET") {
+                return json(response, 200, app.localClassifierStatus(user));
+            }
+
+            if (third === "setup" && parts[3] === undefined && method === "POST") {
+                return json(response, 200, await app.setupLocalClassifier(user));
+            }
+
+            if (third === undefined && method === "DELETE") {
+                return json(response, 200, await app.removeLocalClassifier(user));
+            }
         }
 
         // One model allowed for subagents, or no longer: the rest stay as they are (access checked in `app.ts`).

@@ -12,6 +12,8 @@ export const FILE_BLOCK = '<file name="';
 export const CONTEXT_BLOCK = "<pocket-context";
 /** The entry kind of a note about what a person did (`Commands.note`). */
 export const NOTE_ENTRY = "pocket.note";
+/** A user input with server-validated upload references. */
+export const UPLOAD_INPUT = "pocket.upload-input";
 /** The entry kind of a turn note (`turn-notes.ts`): not the person's words. */
 export const TURN_NOTE_ENTRY = "pocket.turn-note";
 
@@ -47,6 +49,18 @@ export function splitAttachments(
     return match === null
         ? [whole, undefined, undefined]
         : [whole.slice(0, match.index), whole.slice(match.index + match[0].length), match[0]];
+}
+
+/**
+ * As `splitAttachments`, at the last heading: the list of files ends a message, and what a person wrote before it can
+ * hold a heading's words. For what must name the files exactly (`commands.ts` `editableInput`).
+ */
+export function lastAttachments(text: string): [written: string, files: string | undefined] {
+    const last = [...text.matchAll(new RegExp(HEADING, "g"))].at(-1);
+
+    return last === undefined
+        ? [text, undefined]
+        : [text.slice(0, last.index), text.slice(last.index + last[0].length)];
 }
 
 /** The entry kind of a command someone ran. */

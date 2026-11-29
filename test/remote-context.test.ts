@@ -25,6 +25,7 @@ import { Runner, type RunnerOptions } from "../packages/runner/src/runner.ts";
 import { attachedFile } from "../src/server/commands.ts";
 import { attachmentsHeading, splitAttachments } from "../src/server/entry-format.ts";
 import { SessionsDoc } from "../src/server/docs.ts";
+import { issueUpload } from "../src/server/upload-references.ts";
 import {
     parseScan,
     powershellScanCommand,
@@ -687,10 +688,12 @@ describe("a session on another computer", () => {
         const uploads = app.workspace.uploadDirectory(id as never);
         const stored = join(uploads, "abc-12345678-plan.txt");
 
+        const plan = { path: stored, name: "plan.txt", mime: "text/plain", size: 9 };
+
         writeFileSync(stored, "the plan\n");
-        await say(app, id as never, "read the plan", [
-            { path: stored, name: "plan.txt", mime: "text/plain", size: 9 },
-        ]);
+        // A message takes only files the server issued to its session (0.31).
+        await issueUpload(app, id as never, plan);
+        await say(app, id as never, "read the plan", [plan]);
 
         const copy = join(
             tmpdir(),
@@ -723,10 +726,11 @@ describe("a session on another computer", () => {
         const image = join(uploads, "def-12345678-shot.png");
         const folder = join(tmpdir(), "pi-pocket-uploads", app.runnerScope(id as never).id);
 
+        const shot = { path: image, name: "shot.png", mime: "image/png", size: 16 };
+
         writeFileSync(image, "not really a png");
-        await say(app, id as never, "look at this", [
-            { path: image, name: "shot.png", mime: "image/png", size: 16 },
-        ]);
+        await issueUpload(app, id as never, shot);
+        await say(app, id as never, "look at this", [shot]);
 
         assert.equal(
             readFileSync(join(folder, "def-12345678-shot.png"), "utf8"),
@@ -768,13 +772,16 @@ describe("a session on another computer", () => {
         );
         const before = (await modelTexts(app, id as never)).length;
 
+        const later = { path: stored, name: "later.txt", mime: "text/plain", size: 6 };
+
         writeFileSync(stored, "later\n");
+        await issueUpload(app, id as never, later);
 
         // Sent at once, with the path there; Pi does not start until the computer is back.
         const { submissionId } = await app.commands.submit(id as never, owner(app), {
             text: "read this",
             requestId: crypto.randomUUID(),
-            attachments: [{ path: stored, name: "later.txt", mime: "text/plain", size: 6 }],
+            attachments: [later],
         });
         const done = (await app.harness.submission(submissionId, context))!.wait(context);
         let answered = false;

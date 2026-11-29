@@ -15,7 +15,7 @@ import { join, relative } from "node:path";
 import { after, test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import type { Context } from "@earendil-works/chord/context";
-import type { ConversationId, SubmissionDraft } from "@earendil-works/pi-durable";
+import type { ConversationId } from "@earendil-works/pi-durable";
 import { THIS_SERVER } from "../src/server/access.ts";
 import type { User } from "../src/server/config.ts";
 
@@ -65,35 +65,22 @@ test("2. Removing a share refuses a real submit queued next", async (t) => {
     const id = await newSession(app);
 
     await app.commands.shareSession(id, boss, [bob.id]);
-    const conversation = app.conversation.bind(app);
+    const commit = app.harness.commit.bind(app.harness);
     let removing: Promise<void> | undefined;
 
-    app.conversation = async (requested) => {
-        const found = await conversation(requested);
-
-        if (requested !== id) {
-            return found;
+    // Since 0.31 the message is saved by a commit of the app's own (`commands.ts` `#submitInput`), with the context
+    // that checks the person again where the save happens (`admission.ts` `checkedContext`): the one commit of a
+    // submit that has it.
+    app.harness.commit = ((change: never, saving: Context) => {
+        if (String(saving).endsWith(".Checked")) {
+            // Both saves join the line in this tick, after submit has prepared the message.
+            removing ??= app.commit(async (tx) => {
+                delete (await app.sessionsIn(tx)).items[String(id)]!.sharedWith;
+            }, context);
         }
 
-        return new Proxy(found, {
-            get(target, key) {
-                if (key === "submit") {
-                    return (input: SubmissionDraft, saving: Context) => {
-                        // Both saves join the line in this tick, after submit has prepared the message.
-                        removing ??= app.commit(async (tx) => {
-                            delete (await app.sessionsIn(tx)).items[String(id)]!.sharedWith;
-                        }, context);
-
-                        return target.submit(input, saving);
-                    };
-                }
-
-                const value: unknown = Reflect.get(target, key, target);
-
-                return typeof value === "function" ? value.bind(target) : value;
-            },
-        });
-    };
+        return commit(change, saving);
+    }) as typeof app.harness.commit;
 
     try {
         await assert.rejects(
@@ -104,12 +91,12 @@ test("2. Removing a share refuses a real submit queued next", async (t) => {
             { status: 404 },
         );
     } finally {
-        app.conversation = conversation;
+        app.harness.commit = commit;
         await removing;
     }
 
     assert.ok(removing, "the removal reached the line before submit");
-    const entries = await (await conversation(id)).entries({}, 64, undefined, context);
+    const entries = await (await app.conversation(id)).entries({}, 64, undefined, context);
 
     assert.ok(!entries.items.some((entry) => entry.kind === "pi.user"));
 });
@@ -226,11 +213,15 @@ test("7. A throwing callback holds nothing, and a raw commit cannot take a track
     );
 });
 
-test("8. Only the helpers, new session initializers, and wheel checks take raw documents", () => {
+test("8. Only the helpers, new session initializers, wheel checks, and a resend's read of its fork take raw documents", () => {
     const source = fileURLToPath(new URL("../src/server/", import.meta.url));
+    // A raw take that writes would change who sees what unrecorded (`app.ts` `sessionsIn`, `turnsIn`). The ones here
+    // write a new session's record, or only read: the wheel inside a save (`app.ts` `requireDriverIn`), and the record
+    // of the fork a message is sent again in (`commands.ts` `resend`, `resend.ts`), for the uploads it inherited.
     const expected = new Map([
-        ["app.ts", [1, 1]],
-        ["commands.ts", [4, 0]],
+        ["app.ts", [1, 2]],
+        ["commands.ts", [5, 0]],
+        ["resend.ts", [1, 0]],
         ["pip.ts", [1, 0]],
         ["linked-sessions.ts", [0, 3]],
         ["extension-request.ts", [0, 1]],

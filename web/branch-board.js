@@ -829,25 +829,38 @@ function BranchSwitcher({ query, setQuery, data, picked, setPicked, setAskingGit
         }
     };
 
-    const row = (each, index, body) => html`<button
-        key=${each.key}
-        class=${`pop-menu-row ${index === active ? "on" : ""} ${each.branch?.worktree && !isCurrent(each.branch) ? "elsewhere" : ""}`}
-        role="option"
-        aria-selected=${each.kind === "local" && isCurrent(each.branch)}
-        disabled=${switching}
-        onMouseMove=${() => index !== active && setAt(index)}
-        onClick=${() => pick(each)}
-    >
-        ${body}
-    </button>`;
+    const row = (each, index, body) => {
+        const current = each.kind === "local" && isCurrent(each.branch);
+        // Who cannot switch here still closes the board on the branch that is checked out.
+        const refused = Boolean(blocked) && !current;
+
+        return html`<button
+            key=${each.key}
+            class=${`pop-menu-row ${index === active ? "on" : ""} ${each.branch?.worktree && !isCurrent(each.branch) ? "elsewhere" : ""} ${refused ? "blocked" : ""}`}
+            role="option"
+            aria-selected=${current}
+            disabled=${switching || refused}
+            onMouseMove=${() => index !== active && setAt(index)}
+            onClick=${() => pick(each)}
+        >
+            ${body}
+        </button>`;
+    };
 
     onKeyRef.current = onKeyDown;
 
     return html`<div class="work-own">
         <div class="pop-menu-label">
             This folder · ${view.branch?.detached ? "no branch, at " : "on "}<b class="mono">${headLabel(view.branch) || "…"}</b>
+            ${
+                switching &&
+                html` <span class="branch-switching muted small" role="status">
+                    <${Spinner} /> Switching…
+                </span>`
+            }
         </div>
-        <div ref=${list} role="listbox" aria-label="Branches">
+        ${blocked && html`<div class="branch-blocked warn small" role="status">${blocked}</div>`}
+        <div class=${blocked ? "blocked" : ""} ref=${list} role="listbox" aria-label="Branches">
             ${error && html`<p class="muted pop-menu-note">${error}</p>`}
             ${!branches && !error && html`<div class="pop-menu-note"><${Loader} label="Asking git" /></div>`}
             ${
@@ -864,9 +877,8 @@ function BranchSwitcher({ query, setQuery, data, picked, setPicked, setAskingGit
         </div>
         ${
             branches &&
-            (blocked || branches.changed > 0 || branches.more > 0) &&
+            ((!blocked && branches.changed > 0) || branches.more > 0) &&
             html`<div class="pop-menu-foot small">
-                ${blocked && html`<p class="warn">${blocked}</p>`}
                 ${
                     !blocked &&
                     branches.changed > 0 &&

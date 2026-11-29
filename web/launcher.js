@@ -17,7 +17,8 @@ import { useDragToClose } from "./gestures.js";
 import { togglePeeks } from "./peeks.js";
 import { modelRefreshAvailable, refreshModels } from "./model-refresh.js";
 import { openPip, pipAvailable } from "./pip.js";
-import { setArchived, toggleBoard } from "./sessions.js";
+import { finishedUnseen } from "./seen.js";
+import { markRead, setArchived, toggleBoard } from "./sessions.js";
 import { headLabel, workAvailable } from "./branch-board.js";
 import { recentLabels } from "./sheets/folder.js";
 import { canShare, sharedHint } from "./sheets/session-share.js";
@@ -33,6 +34,7 @@ import {
     canSteer,
     canToggleTurns,
     collab,
+    isUnread,
     managesServer,
     navigate,
     notify,
@@ -40,7 +42,7 @@ import {
     openSheet,
     runnersOffered,
     scoped,
-    sessionOrder,
+    sessionUnread,
     setUnread,
     signOut,
     openId,
@@ -142,6 +144,15 @@ function actionItems() {
     const driving = !view.turns?.on || view.turns.driver === me?.id;
     // As the New button: a person this server has not chosen starts nothing here (`store.js` `canStart`).
     const canStart = startsHere();
+    const sessionEntry = session
+        ? store.state.sessions.find((each) => each.id === conversation.id)
+        : null;
+    const hasUnread =
+        Boolean(sessionEntry) &&
+        !sessionEntry.archived &&
+        (isUnread(conversation.id) ||
+            finishedUnseen(sessionEntry) ||
+            (collab() && sessionUnread(sessionEntry)));
     // The folder a session starts in "here": the one the open session works in. Issue #96, reported by @poncardasm.
     const here = view.agent?.cwd ?? conversation?.cwd ?? null;
     // As the folder picker names them: folders of one name get their parent's too.
@@ -309,6 +320,15 @@ function actionItems() {
                 run: () => openSheet({ type: "rename" }),
             },
         session &&
+            // As the session menu's Fork…: its sheet picks the computer and folder the copy runs in (`copy.js`).
+            steer &&
+            !scoped() && {
+                label: "Fork session",
+                detail: "up to the last reply",
+                icon: "fork",
+                run: () => openSheet({ type: "fork", id: conversation.id }),
+            },
+        session &&
             collab() &&
             canShare(store.state.sessions.find((each) => each.id === conversation.id)) && {
                 label: "Share session",
@@ -330,15 +350,22 @@ function actionItems() {
             icon: "pin",
             run: () => togglePin(conversation.id),
         },
-        session && {
-            label: "Mark unread",
-            detail: "this browser; opening it again clears it",
-            icon: "chat",
-            run: () => {
-                setUnread(conversation.id, true);
-                navigate(null);
-            },
-        },
+        hasUnread
+            ? {
+                  label: "Mark read",
+                  detail: "this browser",
+                  icon: "check",
+                  run: () => markRead([sessionEntry]),
+              }
+            : session && {
+                  label: "Mark unread",
+                  detail: "this browser; opening it again clears it",
+                  icon: "chat",
+                  run: () => {
+                      setUnread(conversation.id, true);
+                      navigate(null);
+                  },
+              },
         conversation?.worktree && steer
             ? {
                   label: "Worktree",
@@ -428,6 +455,17 @@ function actionItems() {
             label: "Copy link to this session",
             icon: "external",
             run: () => copyText(location.href).then(() => notify("info", "Link copied.")),
+        },
+        here !== null && {
+            label: "Copy folder path",
+            detail: shortPath(here, server?.home),
+            keywords: "cwd directory",
+            icon: "copy",
+            run: () =>
+                copyText(here).then(
+                    () => notify("info", "Copied the folder path."),
+                    () => notify("error", "Could not copy the folder path."),
+                ),
         },
         conversation && {
             label: "Session menu",
@@ -579,12 +617,10 @@ function actionItems() {
 
 function sessionItems() {
     const { sessions, server } = store.state;
-    // Every session, folded ones too; the numbers are Alt's, which skip what a fold hides.
-    const order = sessionOrder();
-    const archived = sessions.filter((session) => session.archived);
+    // The launcher includes every visible session, even without a numbered sidebar shortcut.
     const numbers = new Map(workspaceOrder().map((session, index) => [session.id, index]));
 
-    return [...order, ...archived].map((session) => {
+    return sessions.map((session) => {
         const number = numbers.get(session.id) ?? -1;
         // Words extensions give it (`pocket.sessionSearch`), such as tags: matched after the title and folder.
         const words = sessionWords(session);
@@ -605,7 +641,7 @@ function sessionItems() {
             text: `${session.title ?? "New session"} ${shortPath(session.cwd, server?.home)}${words.length > 0 ? ` ${words.join(" ")}` : ""}`,
             words,
             keys: number >= 0 && number < 9 ? `Alt ${number + 1}` : undefined,
-            rank: session.archived ? -20 : -number * 0.01,
+            rank: session.archived ? -20 : number < 0 ? -10 : -number * 0.01,
             run: () => navigate(session.id),
             folder: folderColor(session.cwd, session.runner),
             tone: session.waiting ? "waiting" : session.busy ? "working" : "quiet",
@@ -720,7 +756,7 @@ export function Launcher({ leaving, returnTo }) {
         const all = [
             ...(prefix === undefined || prefix === "session" ? sessionItems() : []),
             ...(prefix === undefined || prefix === "action" ? actionItems() : []),
-            ...(prefix === undefined || prefix === "theme" ? themeItems() : []),
+            ...((prefix === undefined && needle !== "") || prefix === "theme" ? themeItems() : []),
         ];
         const scored = [];
 
@@ -771,7 +807,7 @@ export function Launcher({ leaving, returnTo }) {
             }
 
             const limit =
-                needle === "" && prefix === undefined ? (kind === "session" ? 6 : 99) : 40;
+                needle === "" && prefix === undefined ? (kind === "session" ? 6 : 10) : 40;
 
             return {
                 kind,
@@ -797,6 +833,10 @@ export function Launcher({ leaving, returnTo }) {
         view.branch,
         conversationId,
         store.state.pinned,
+        store.state.unread,
+        store.state.peekSeen,
+        store.state.chatRead,
+        store.state.chatReads,
         store.state.browserOpen,
         store.state.filesOpen,
         store.state.filesTab,
@@ -1059,18 +1099,10 @@ export function Launcher({ leaving, returnTo }) {
             return;
         }
 
-        if (
-            key === "ArrowDown" ||
-            (event.ctrlKey && (key === "n" || key === "j")) ||
-            (key === "Tab" && !event.shiftKey)
-        ) {
+        if (key === "ArrowDown" || (event.ctrlKey && (key === "n" || key === "j"))) {
             event.preventDefault();
             move(1);
-        } else if (
-            key === "ArrowUp" ||
-            (event.ctrlKey && key === "p") ||
-            (key === "Tab" && event.shiftKey)
-        ) {
+        } else if (key === "ArrowUp" || (event.ctrlKey && key === "p")) {
             event.preventDefault();
             move(-1);
         } else if (key === "PageDown") {

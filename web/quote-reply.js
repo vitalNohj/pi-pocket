@@ -33,6 +33,8 @@ export function reportFrameSelection(frame, { text, rect }, source) {
     );
 }
 
+const QUOTE_ROOT = ".reply, .step-body, .shell-card, .prompt-body";
+
 function selected() {
     const selection = getSelection();
 
@@ -45,7 +47,7 @@ function selected() {
     const within = (node) => {
         const el = node.nodeType === 1 ? node : node.parentElement;
 
-        return el?.closest(".file-view .ln") ? null : el?.closest(`.reply, ${FILE_TEXT}`);
+        return el?.closest(".file-view .ln") ? null : el?.closest(`${QUOTE_ROOT}, ${FILE_TEXT}`);
     };
 
     // A triple-click can end the range at the start of the next block: that end does not count.
@@ -92,7 +94,17 @@ function selected() {
         line: `From ${mentionText(path.replaceAll("\r", "\\r").replaceAll("\n", "\\n"))}:`,
     };
 
-    return { from, file, text, source, first: rects[0], last: rects.at(-1), view };
+    const first = rects[0];
+    const last = rects.at(-1);
+    let selectionTop = first.top;
+    let selectionBottom = first.bottom;
+
+    for (const rect of rects) {
+        selectionTop = Math.min(selectionTop, rect.top);
+        selectionBottom = Math.max(selectionBottom, rect.bottom);
+    }
+
+    return { from, file, text, source, first, last, view, selectionTop, selectionBottom };
 }
 
 /** A frame's rectangle is relative to its own viewport, not the app's. */
@@ -116,6 +128,12 @@ function place(passage, shown, session) {
     const { first, last, view, file, frame } = passage;
     const topEdge = Math.max(0, view?.top ?? 0);
     const bottomEdge = Math.min(view?.bottom ?? innerHeight, visualViewport?.height ?? innerHeight);
+    const { selectionTop = first.top, selectionBottom = last.bottom } = passage;
+
+    if (selectionBottom <= topEdge || selectionTop >= bottomEdge) {
+        return null;
+    }
+
     // The button stays inside the scroll box, not over its top bar or the message box.
     const above = first.top - HEIGHT - 8;
     // On a touch screen the system's selection handle hangs under the last line: sit below it.
@@ -128,13 +146,15 @@ function place(passage, shown, session) {
         top = above;
     }
 
-    if (
-        top < topEdge ||
-        top + HEIGHT > bottomEdge ||
-        last.bottom < topEdge ||
-        first.top > bottomEdge
-    ) {
-        return null;
+    if (top < topEdge || top + HEIGHT > bottomEdge) {
+        const minTop = topEdge + 8;
+        const maxTop = bottomEdge - HEIGHT - 8;
+
+        if (maxTop < minTop) {
+            return null;
+        }
+
+        top = Math.max(minTop, Math.min(top, maxTop));
     }
 
     const anchor = below ? last.right : first.left;

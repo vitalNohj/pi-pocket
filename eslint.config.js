@@ -6,7 +6,13 @@ import tseslint from "typescript-eslint";
 // check TypeScript gives the rest (`tsconfig.json` `noUnusedLocals`): no import, variable, or parameter left unused.
 export default [
     {
-        ignores: ["node_modules/**", "data/**", "docs-site/dist/**", "docs-site/.astro/**"],
+        ignores: [
+            "**/node_modules/**",
+            "**/.venv/**",
+            "data/**",
+            "docs-site/dist/**",
+            "docs-site/.astro/**",
+        ],
     },
     {
         files: ["**/*.ts"],

@@ -348,23 +348,30 @@ test("with approvals that need someone else, a user allows their own call only o
         assert.equal(await app.answerApproval(second.request.id, true, alex), true);
         await second.answered;
 
-        // A call nobody is known to have asked for stays with who is in charge, right or no right.
+        // A call nobody is known to have asked for is nobody's to allow, right or no right, in charge or not.
         const quiet = await newSession(app);
         const third = ask(quiet, "rm -rf cache");
 
         assert.equal(app.approvals.forConversation(quiet)[0]?.requestedBy, undefined);
-        await assert.rejects(app.answerApproval(third.request.id, true, alex), {
-            status: 403,
-            message:
-                "Nobody is known to have asked for this call, so only the owner, or someone who manages this server, can allow it.",
-        });
-        assert.equal(await app.answerApproval(third.request.id, true, owner(app)), true);
+
+        for (const each of [alex, owner(app)]) {
+            await assert.rejects(app.answerApproval(third.request.id, true, each), {
+                status: 403,
+                message: "Nobody is known to have asked for this call. It can only be declined.",
+            });
+        }
+
+        assert.equal(await app.answerApproval(third.request.id, false, owner(app)), true);
         await third.answered;
 
-        // A manager of this server can allow it too.
+        // A manager of this server is in charge here: they allow their own call, as the owner does.
         const mona = await person("Mona", "guest");
+
+        await sayAs(mona, quiet, "clear the logs");
+
         const unasked = ask(quiet, "rm -rf logs");
 
+        assert.equal(app.approvals.forConversation(quiet)[0]?.requestedBy, mona.id);
         await assert.rejects(app.answerApproval(unasked.request.id, true, mona), { status: 403 });
         await app.choosePerson(THIS_SERVER, mona.id, true);
         app.setRight(owner(app), {

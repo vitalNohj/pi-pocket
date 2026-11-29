@@ -16,7 +16,7 @@ import {
     until,
 } from "./helpers.ts";
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import type { FauxResponseStep } from "@earendil-works/pi-ai";
@@ -28,6 +28,7 @@ import {
     type SubmissionId,
 } from "@earendil-works/pi-durable";
 import { ChatDoc, SessionsDoc } from "../src/server/docs.ts";
+import { issueUpload } from "../src/server/upload-references.ts";
 
 /** What each model request saw: the model, the system prompt's sections, and the newest message. */
 const requests: { model: string; sections: Record<string, string>; text: string }[] = [];
@@ -323,13 +324,22 @@ test("Undo restores available uploads and reports a missing file", async () => {
     const uploads = app.workspace.uploadDirectory(id);
     const path = join(uploads, "id-notes (copy).txt");
     const missing = join(uploads, "id-missing.txt");
-
-    writeFileSync(path, "some notes");
-    await say(app, id, "read these notes", [
+    const files = [
         { path, name: "notes (copy).txt", mime: "text/plain", size: 10 },
         { path: missing, name: "missing.txt", mime: "text/plain", size: 1 },
-    ]);
-    const [message] = await ofKind(id, "pi.user");
+    ];
+
+    writeFileSync(path, "some notes");
+    writeFileSync(missing, "x");
+
+    // A message takes only files the server issued to its session (0.31): both are, and one is gone afterwards.
+    for (const file of files) {
+        await issueUpload(app, id, file);
+    }
+
+    await say(app, id, "read these notes", files);
+    rmSync(missing);
+    const [message] = await ofKind(id, "pocket.upload-input");
     const back = await app.commands.undo(id, owner(app), { entryId: Number(message!.id) });
     const restored = join(app.workspace.uploadDirectory(back.id), "id-notes (copy).txt");
 
@@ -340,15 +350,44 @@ test("Undo restores available uploads and reports a missing file", async () => {
     ]);
     assert.equal(readFileSync(restored, "utf8"), "some notes");
     assert.equal(readFileSync(path, "utf8"), "some notes");
+    // The restored file is issued to the new session: the draft can be sent as it came back.
+    await say(app, back.id, back.text, back.attachments);
+    assert.equal((await ofKind(back.id, "pocket.upload-input")).length, 1);
+});
+
+test("Undo restores no file that changed after it was sent, and none the message only names in its text", async () => {
+    const id = await newSession(app);
+    const uploads = app.workspace.uploadDirectory(id);
+    const path = join(uploads, "id-report.txt");
+    const other = join(uploads, "id-other.txt");
+    const file = { path, name: "report.txt", mime: "text/plain", size: 6 };
+
+    writeFileSync(path, "report");
+    writeFileSync(other, "secret");
+    await issueUpload(app, id, file);
+    await issueUpload(app, id, { path: other, name: "other.txt", mime: "text/plain", size: 6 });
+    // The text names a second file as an attachment line; the message itself carries the first alone.
+    await say(app, id, `read it\n- ${other} (other.txt, text/plain, 6 bytes)`, [file]);
+    // Same size, other content: no longer the file that was sent.
+    writeFileSync(path, "REPORT");
+    const [message] = await ofKind(id, "pocket.upload-input");
+    const back = await app.commands.undo(id, owner(app), { entryId: Number(message!.id) });
+
+    assert.deepEqual(back.attachments, []);
+    assert.equal(back.attachmentsOmitted, true);
+    assert.deepEqual(readdirSync(app.workspace.uploadDirectory(back.id)), []);
 });
 
 test("Undo of a message sent again restores the uploads of the session it came from", async () => {
     const id = await newSession(app);
     const path = join(app.workspace.uploadDirectory(id), "id-plan.txt");
 
+    const file = { path, name: "plan.txt", mime: "text/plain", size: 8 };
+
     writeFileSync(path, "the plan");
-    await say(app, id, "read the plan", [{ path, name: "plan.txt", mime: "text/plain", size: 8 }]);
-    const [message] = await ofKind(id, "pi.user");
+    await issueUpload(app, id, file);
+    await say(app, id, "read the plan", [file]);
+    const [message] = await ofKind(id, "pocket.upload-input");
     const { id: retry } = await app.commands.resend(id, owner(app), {
         entryId: Number(message!.id),
     });
@@ -357,7 +396,7 @@ test("Undo of a message sent again restores the uploads of the session it came f
         async () => (await ofKind(retry, "pi.assistant")).length === 1,
         "the retry to be answered",
     );
-    const [resent] = await ofKind(retry, "pi.user");
+    const [resent] = await ofKind(retry, "pocket.upload-input");
     const back = await app.commands.undo(retry, owner(app), { entryId: Number(resent!.id) });
     const restored = join(app.workspace.uploadDirectory(back.id), "id-plan.txt");
 
@@ -367,6 +406,8 @@ test("Undo of a message sent again restores the uploads of the session it came f
         { path: restored, name: "plan.txt", mime: "text/plain", size: 8 },
     ]);
     assert.equal(readFileSync(restored, "utf8"), "the plan");
+    await say(app, back.id, back.text, back.attachments);
+    assert.equal((await ofKind(back.id, "pocket.upload-input")).length, 1);
 });
 
 test("a message can be edited and sent again in a fork that ends just before it", async () => {
@@ -404,8 +445,10 @@ test("a message sent again reaches its fork even when the server stops before se
             ? conversation.call(app, cid)
             : new Proxy(await conversation.call(app, cid), {
                   get: (found, key) => {
-                      if (key === "submit") {
-                          return () => new Promise(() => {});
+                      if (key === "admit") {
+                          return () => {
+                              throw new Error("fixture: request stopped before submission");
+                          };
                       }
 
                       const value: unknown = Reflect.get(found, key, found);
@@ -416,10 +459,13 @@ test("a message sent again reaches its fork even when the server stops before se
     let fork: ConversationId | undefined;
 
     try {
-        void app.commands.resend(id, owner(app), {
-            entryId: Number(message!.id),
-            text: "hello again",
-        });
+        await assert.rejects(
+            app.commands.resend(id, owner(app), {
+                entryId: Number(message!.id),
+                text: "hello again",
+            }),
+            /fixture: request stopped before submission/,
+        );
         await until(async () => {
             const items = (await app.harness.snapshot(SessionsDoc, context))?.items ?? {};
 
@@ -448,12 +494,12 @@ test("a message sent again reaches its fork even when the server stops before se
 test("an edited message keeps the files attached to the original", async () => {
     const id = await newSession(app);
     const path = join(app.workspace.uploadDirectory(id), "notes.txt");
+    const file = { path, name: "notes.txt", mime: "text/plain", size: 10 };
 
     writeFileSync(path, "some notes");
-    await say(app, id, "read my notes", [
-        { path, name: "notes.txt", mime: "text/plain", size: 10 },
-    ]);
-    const [message] = await ofKind(id, "pi.user");
+    await issueUpload(app, id, file);
+    await say(app, id, "read my notes", [file]);
+    const [message] = await ofKind(id, "pocket.upload-input");
     const { id: fork } = await app.commands.resend(id, owner(app), {
         entryId: Number(message!.id),
         text: "summarize my notes",
@@ -463,7 +509,7 @@ test("an edited message keeps the files attached to the original", async () => {
         async () => (await ofKind(fork, "pi.assistant")).length === 1,
         "the edit to be answered",
     );
-    const [edited] = await ofKind(fork, "pi.user");
+    const [edited] = await ofKind(fork, "pocket.upload-input");
     const text = JSON.stringify(edited!.model);
 
     assert.match(text, /summarize my notes/);

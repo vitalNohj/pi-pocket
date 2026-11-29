@@ -7,6 +7,7 @@
  * `alerts.ts`, provider sign-ins in `providers.ts`, and each conversation's shared live view in `room.ts`.
  */
 import { realpath, stat } from "node:fs/promises";
+import { type ManagedFolderProof, ManagedStorage } from "./managed-storage.ts";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { isAbsolute, join, posix, resolve as resolvePath, win32 } from "node:path";
@@ -51,7 +52,10 @@ import {
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
-import { openNodeSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/node";
+import {
+    type NodeSqliteDatabase,
+    openNodeSqliteDatabase,
+} from "@earendil-works/pi-durable/storage/sqlite/node";
 import { createNodePhotonImages } from "@earendil-works/pi-durable/images/node";
 import { CodingTools, createCodingTools } from "@earendil-works/pi-durable/tools";
 import { withRunnerEdit, withRunnerRead } from "./runner-read.ts";
@@ -67,6 +71,7 @@ import { Commands } from "./commands.ts";
 import { Direct } from "./direct.ts";
 import { ProjectChat } from "./project-chat.ts";
 import { ExtensionSessions } from "./extension-sessions.ts";
+import { isolatedToolBlock } from "./isolated-workspace.ts";
 import { LinkedSessions } from "./linked-sessions.ts";
 import { removeAvatar, saveAvatar } from "./avatars.ts";
 import {
@@ -124,6 +129,7 @@ import {
     ScheduleDoc,
     SubagentsDoc,
     type Turns,
+    SurfacesDoc,
     TurnsDoc,
     WatchDoc,
 } from "./docs.ts";
@@ -145,10 +151,18 @@ import {
 import { type GuardStatus, LancetGuard } from "./lancet.ts";
 import { withReveal } from "./local-browser.ts";
 import { isGivenRole, rolePrompts, type GivenRole, type RoleSaid } from "./roles.ts";
+import {
+    LOCAL_CLASSIFIER_SPEC,
+    LocalClassifier,
+    type LocalClassifierStatus,
+} from "./local-classifier.ts";
 import { takeLock } from "./lock.ts";
 import { pendingApprovalsFor } from "./pending-approvals.ts";
 import { Memory } from "./memory.ts";
+import { classifyThrough } from "./classify.ts";
+import type { RunOutcomes } from "./extensions/run-outcomes.ts";
 import { isThinkingLevel, modelInfo, modelList, resolveModel, THINKING_LEVELS } from "./models.ts";
+import { readPending as readPendingUpdate } from "./update-state.ts";
 import { Updates } from "./updates.ts";
 import { pocketPackage, pocketVersion } from "./versions.ts";
 import { serverBuild } from "./build.ts";
@@ -162,13 +176,35 @@ import { PinnedSessions } from "./pinned-sessions.ts";
 import { Hooks } from "./hooks.ts";
 import { Inbox, type InboxDelivery } from "./inbox.ts";
 import { Pip, PIP_EXTENSION } from "./pip.ts";
+import { setComponentSource } from "./surfaces/components.ts";
+import { PendingActions } from "./surfaces/pending.ts";
+import {
+    fromRelay,
+    prepareRelay,
+    recordEcho,
+    recordSent,
+    type PreparedRelay,
+    type RelayEcho,
+    type RelayMessage,
+    type RelayReceipt,
+    type SurfaceWhere,
+} from "./surfaces/relay.ts";
+import type { Surface } from "./surfaces/types.ts";
 import { PIP_COMPACT_CHOICES, PipCompaction } from "./pip-compact.ts";
 import { RepoWatches } from "./repo-watches.ts";
 import { snippet } from "./projection.ts";
 import { loadPromptTemplates, type PromptTemplate, type SkillCommand } from "./prompts.ts";
-import { BASE_THEME, Themes } from "./themes.ts";
+import { BASE_THEME, DEFAULT_COLORS, Themes } from "./themes.ts";
 import { THEME_ID } from "./themes/format.ts";
 import { LimitGate, type LimitTuning } from "./limit-gate.ts";
+import {
+    canRefreshUsage,
+    UsageRefresher,
+    UsageStore,
+    type UsageProvider,
+    type UsageRefreshResult,
+    type UsageSnapshot,
+} from "./usage.ts";
 import { CacheKeeper } from "./cache-keeper.ts";
 import { idleFiles } from "./keep-warm-store.ts";
 import { measureModelStreams } from "./timing.ts";
@@ -176,8 +212,13 @@ import { Providers } from "./providers.ts";
 import { CustomProviders } from "./custom-providers.ts";
 import { type EmbedderMessage, PushStore } from "./push.ts";
 import { writeDropInConfig } from "./dropin-config.ts";
-import { type ExtensionInfo, ExtensionLoader, linkTypes, prepareDropInFolder } from "./reload.ts";
-import { ResendTask } from "./resend.ts";
+import {
+    type ExtensionInfo,
+    ExtensionLoader,
+    linkTypes,
+    prepareDropInFolder,
+    watchTree,
+} from "./reload.ts";
 import {
     type Client,
     reportingOf,
@@ -192,7 +233,9 @@ import { CoreSecrets } from "./secrets.ts";
 import type { RunnerTools } from "./runner-link/protocol.ts";
 import { ServerTools } from "./server-tools.ts";
 import { BackgroundTasks } from "./background.ts";
+import { readJobSupervision } from "./job-supervision.ts";
 import { SessionCleanup } from "./session-cleanup.ts";
+import { runStartupPurgeIfScheduled } from "./sqlite-purge.ts";
 import { Shares } from "./share.ts";
 import { CommandEnvs, HiddenValues, wrapEnv } from "./hidden.ts";
 import { TurnNotes } from "./turn-notes.ts";
@@ -577,10 +620,13 @@ export interface OpenOptions {
     defaultCwd: string;
     supervised: boolean;
     log?: (line: string) => void;
+    rotateOwnerToken?: boolean;
     /** Tests register scripted providers here. */
     configureModels?: (models: ModelRuntime) => void;
     /** Tests shorten the limit gate's waits (`limit-gate.ts`). */
     limits?: Partial<LimitTuning>;
+    /** Tests inject a fetch for on-demand subscription usage refreshes (`usage.ts`). */
+    usageFetch?: typeof fetch;
     /** The clock durable work runs by, such as scheduled messages. Tests move it ahead. */
     now?: () => number;
     /** The browser to run for the Browser panel and tool; null for none. Undefined finds one on this machine. */
@@ -633,9 +679,16 @@ export class PocketApp {
     readonly runners: Runners;
     /** Push subscriptions and their keys; undefined until the server opened. */
     pushStore: PushStore | undefined;
-    readonly approvals = new Approvals((id) => this.attribution.requesterOf(id));
-    readonly guard = new LancetGuard();
+    readonly approvals = new Approvals(
+        (id) => this.attribution.requesterOf(id),
+        (id, by) => this.steeringUser(id, by) !== undefined,
+    );
+    readonly guard: LancetGuard;
+    readonly localClassifier: LocalClassifier;
     readonly dataDir: string;
+    /** The data directory this server opened. Do not authorize or collect uploads under a replacement link. */
+    readonly canonicalDataDir: string;
+    readonly managedStorage: ManagedStorage;
     readonly defaultCwd: string;
     readonly supervised: boolean;
     readonly startedAt = Date.now();
@@ -663,11 +716,17 @@ export class PocketApp {
     readonly direct = new Direct(this);
     readonly projectChat = new ProjectChat(this);
     readonly alerts = new Alerts(this);
+    /** Surface actions recorded but not yet delivered to their session (`surfaces/pending.ts`). */
+    readonly surfacePending = new PendingActions(this);
     readonly providers = new Providers(this);
     /** OpenAI-compatible endpoints the owner adds in the Providers sheet, kept in Pi's `models.json`. */
     readonly customProviders = new CustomProviders(this);
     /** Model requests that hit a limit wait for it to clear, then go on (`limit-gate.ts`). */
     readonly limits: LimitGate;
+    /** What each provider's last response said about its limits (`usage.ts`); only who manages this server sees it. */
+    readonly usage: UsageStore;
+    /** On-demand subscription usage refresher with per-provider cooldowns (`usage.ts`). */
+    readonly usageRefresher: UsageRefresher;
     /** Keeps the prompt cache warm while a run waits on a tool call, and with keep warm once it ends (`cache-keeper.ts`). */
     readonly cacheKeeper: CacheKeeper;
     readonly schedules = new Schedules(this);
@@ -762,7 +821,7 @@ export class PocketApp {
         string,
         { token: symbol; provider: WorkspaceProvider }[]
     >();
-    readonly #busy = new Set<ConversationId>();
+    readonly #busy = new Map<ConversationId, NonNullable<LiveState["run"]>["taskId"]>();
     /** Copies of attached files on their way to a session's computer (`uploadsCopied`), by conversation. */
     readonly #uploads = new Map<ConversationId, Promise<void>>();
     /** When each conversation's last run ended, since this server started: peek tiles show sessions done since a look. */
@@ -788,10 +847,10 @@ export class PocketApp {
     /** Each conversation's subagents, and those with a report on its way to it: for the board and the session list. */
     readonly #subagents = new Map<ConversationId, SubagentsOf>();
     #sessions: Record<string, SessionMeta> = {};
-    /** The conversations of sessions removed from the app: nobody sees them again. */
-    #removed = new Set<string>();
+    /** Removed conversations and the only background folders their watches or sweeper may still use. */
+    #removed = new Map<string, ManagedFolderProof | undefined>();
     /** The session each removed session was forked from: a live fork still reads its uploads through it. */
-    #removedForks = new Map<string, NonNullable<SessionMeta["forkedFrom"]>>();
+    #removedForks = new Map<string, SessionMeta["forkedFrom"]>();
     #sessionsTimer: NodeJS.Timeout | undefined;
     /** Changes made on the commit line, for the second pass of `recheck` only. */
     readonly #lineSessions = new Map<string, { meta: AccessMeta | null; token: object }>();
@@ -803,17 +862,22 @@ export class PocketApp {
     #atSave = false;
     #accountExpiryTimer: NodeJS.Timeout | undefined;
     #expiringAccounts: Promise<number | void> | undefined;
+    #usageTimer: NodeJS.Timeout | undefined;
     /** The extensions installed now: every conversation runs with them, except PiP's own, which PiP alone selects. */
     #registry: Registry | undefined;
     #unsubscribeCommits: (() => void) | undefined;
     /** The change of a computer's people that runs now, or the last one: the next waits for it (`#choose`). */
     #choosing: Promise<void> = Promise.resolve();
+    #unsetComponents: (() => void) | undefined;
     #unsubscribeRunEnds: (() => void) | undefined;
     #unsubscribeApprovals: (() => void) | undefined;
     #unsubscribeBrowsers: (() => void) | undefined;
     #lockFile: string;
     #releaseLock: (() => void) | undefined;
+    #db: NodeSqliteDatabase | undefined;
+    #dbPath: string | undefined;
     #openingStorage: Storage | undefined;
+    #restoredThrough = 0;
     #closing: Promise<void> | undefined;
     /** A pending `#tuneRemote` after extensions changed (`#tuneRemoteSoon`). */
     #tuneTimer: NodeJS.Timeout | undefined;
@@ -826,19 +890,21 @@ export class PocketApp {
      * Pi's runtime, and removing it puts back the one before.
      */
     readonly #modelProviders = new Map<string, { token: symbol; config: ProviderConfig }[]>();
+    readonly #appRoot: string;
     readonly #home: string;
     /** The clock durable work runs by. */
     readonly now: () => number;
 
     private constructor(options: OpenOptions) {
         this.#configureModels = options.configureModels;
+        this.#appRoot = options.appRoot ?? APP_ROOT;
         this.#home = options.home ?? (process.env.HOME || homedir());
         this.now = options.now ?? Date.now;
         this.dataDir = options.dataDir;
         this.defaultCwd = options.defaultCwd;
         this.supervised = options.supervised;
         this.updates = new Updates({
-            appRoot: options.appRoot ?? APP_ROOT,
+            appRoot: this.#appRoot,
             version: pocketVersion(),
             supervised: options.supervised && options.restart !== undefined,
             // The launcher says so when it goes back to the version before a new one that does not start.
@@ -846,6 +912,8 @@ export class PocketApp {
             npmRollback: process.env.PI_POCKET_NPM_ROLLBACK === "1",
             restart: () => options.restart?.(),
             quiesce: (paused) => this.pauseReloads(paused),
+            // An npm update renames the live package while this server runs: its own watchers must let go of it first.
+            closeOwnWatchers: (closed) => this.closeOwnWatchers(closed),
             busy: () => this.#busy.size,
             log: (line) => this.#log(line),
             // Releases from somewhere else: a fork's, or a copy of Pi Pocket's repository to try updates on.
@@ -854,6 +922,8 @@ export class PocketApp {
                 : {}),
         });
         this.config = new ConfigStore(options.dataDir);
+        this.managedStorage = new ManagedStorage(options.dataDir);
+        this.canonicalDataDir = this.managedStorage.canonicalDataDir;
         this.authenticators = new Authenticators(this.config.authenticators, {
             now: () => this.now(),
             locked: (lockout) => this.alerts.lockout(lockout),
@@ -954,7 +1024,26 @@ export class PocketApp {
             store: idleFiles(join(options.dataDir, "keep-warm"), (line) => this.#log(line)),
             changed: (conversationId) => this.#keepWarmChanged(conversationId as ConversationId),
         });
+        this.usage = new UsageStore({
+            changed: () => this.#usageChanged(),
+            file: join(options.dataDir, "provider-usage.json"),
+            log: (line) => this.#log(line),
+        });
+        this.usageRefresher = new UsageRefresher({
+            store: this.usage,
+            getToken: async (providerId, signal) => {
+                if (!this.models.isUsingOAuth(providerId)) {
+                    return undefined;
+                }
+
+                const resolved = await this.models.getAuth(providerId, { signal });
+
+                return resolved?.auth.apiKey;
+            },
+            ...(options.usageFetch === undefined ? {} : { fetch: options.usageFetch }),
+        });
         this.limits = new LimitGate({
+            seen: (provider, facts) => this.usage.record(provider, facts),
             hours: () => this.config.limitWaitHours,
             epoch: (provider) => this.providers.signInEpoch(provider),
             conversationOf: (sessionId) => this.#conversationOfSession(sessionId),
@@ -1082,6 +1171,7 @@ export class PocketApp {
             links: this.publicLinks,
             settings: (module) => this.config.extensionSettings(module),
         });
+        this.#unsetComponents = setComponentSource(() => this.webs.surfaceComponents());
         this.secrets = new CoreSecrets({
             hidden: this.hidden,
             config: this.config,
@@ -1091,7 +1181,9 @@ export class PocketApp {
             log: (line) => this.#log(line),
         });
         watchChatKey(this);
+        this.guard = new LancetGuard(this.dataDir);
         this.guard.protect = (tool, args, cwd) => this.secrets.blocked(tool, args, cwd);
+        this.localClassifier = new LocalClassifier(this.dataDir);
     }
 
     /**
@@ -1233,6 +1325,51 @@ export class PocketApp {
         this.themes?.pause(paused);
     }
 
+    /** The stop of the `web/` watcher that `watchLiveFiles` made; the loader, the themes, and the browser modules
+     * hold their own watchers. */
+    #stopWebWatch: (() => void) | undefined;
+
+    /** Whether the live-edit watchers were started (`watchLiveFiles`), so `closeOwnWatchers` makes them again only
+     * then. */
+    #watchingLive = false;
+
+    /**
+     * Start the live-edit watchers: the web files a browser reloads, the extension modules' folder, the themes, and
+     * the browser modules' folders. `main.ts` calls this once the server serves; each watcher's owner is here, so
+     * `closeOwnWatchers` below can close them all.
+     */
+    watchLiveFiles(): void {
+        if (this.#stopWebWatch) {
+            return;
+        }
+
+        this.#stopWebWatch = watchTree(
+            join(APP_ROOT, "web"),
+            (file) => {
+                if (!this.reloadsPaused) {
+                    this.reloadClients(file);
+                }
+            },
+            (message) => this.ownerNotice("warning", message),
+        );
+        this.#watchingLive = true;
+        this.loader?.watch();
+        this.themes?.watch();
+    }
+
+    /** Release handles before the package swap; restore them only if this server watched files before. */
+    closeOwnWatchers(closed: boolean): void {
+        if (closed) {
+            this.#stopWebWatch?.();
+            this.#stopWebWatch = undefined;
+            this.webs.stopWatching();
+            this.loader?.stopWatching();
+            this.themes?.close();
+        } else if (this.#watchingLive) {
+            this.watchLiveFiles();
+        }
+    }
+
     /** Write a line to the server log. */
     log(line: string): void {
         this.#log(line);
@@ -1242,7 +1379,7 @@ export class PocketApp {
         const app = new PocketApp(options);
 
         try {
-            await app.#open();
+            await app.#open(options.rotateOwnerToken);
         } catch (error) {
             if (app.#releaseLock !== undefined) {
                 await app.close();
@@ -1254,11 +1391,15 @@ export class PocketApp {
         return app;
     }
 
-    async #open(): Promise<void> {
+    async #open(rotateOwnerToken = false): Promise<void> {
         this.#releaseLock = takeLock(this.#lockFile);
 
+        if (rotateOwnerToken) {
+            this.config.rotateOwnerToken();
+        }
+
         try {
-            this.pushStore = new PushStore(this.dataDir);
+            this.pushStore = new PushStore(this.dataDir, (id) => this.config.pushCredential(id));
         } catch (error) {
             this.#log(`Push notifications are off: ${describe(error)}`);
         }
@@ -1295,15 +1436,32 @@ export class PocketApp {
             defineExtension({
                 name: "pocket-core",
                 tasks: [
-                    ResendTask,
+                    this.commands.resendTask,
                     this.commands.interruptTask,
                     this.shell.task,
                     this.commands.followTask,
                     this.extensionCommands.task,
                 ],
-                // Values extensions hide (`host.hide`) leave every tool's result before it is stored.
+                // Core security hooks: isolate untrusted workspaces before tool execution, and hide secrets on results.
                 hooks: [
                     hook(ToolTask, {
+                        beforeTool: async (call, api, context) => {
+                            const agent = await api.snapshot(AgentDoc, api.conversationId, context);
+                            const cwd = agent?.cwd ?? this.cwdOf(api.conversationId);
+
+                            if (
+                                this.isIsolatedWorkspace(cwd) ||
+                                this.isIsolatedConversation(api.conversationId)
+                            ) {
+                                const block = isolatedToolBlock(call.name, call.arguments);
+
+                                if (block !== undefined) {
+                                    return { block };
+                                }
+                            }
+
+                            return undefined;
+                        },
                         afterTool: async (call, result, api) => {
                             // A secret that changed while the tool ran is hidden from its result too.
                             this.secrets.sync();
@@ -1354,6 +1512,14 @@ export class PocketApp {
             resolveModel: (spec) => resolveModel(this.models, spec, this.signInNeeded),
             subagentModels: () => this.config.subagentModels,
             modelProblem: (ref, fresh) => this.providers.problem(ref, fresh),
+            classifierModel: () => this.config.classifierModel,
+            classify: (request) =>
+                classifyThrough(
+                    this.models,
+                    request,
+                    this.config.classifierModel,
+                    this.localClassifier,
+                ),
             registerModelProvider: (provider, config) =>
                 this.#registerModelProvider(provider, config),
             registerWorkspaceProvider: (scheme, provider) =>
@@ -1375,27 +1541,38 @@ export class PocketApp {
             runnerOf: (conversationId) => this.runnerOf(conversationId),
             envFor: (conversationId) => this.envFor(conversationId),
             roleOf: (personId) => this.config.userById(personId)?.role,
+            canSteer: (id, personId) => this.steeringUser(id, personId) !== undefined,
             on: (event, listener) => this.events.on(event, listener),
-            ask: (request, askContext) => ask(this.approvals, request, askContext),
+            ask: (request, askContext) => ask(this, request, askContext, this.#restoredThrough),
             hide: (value) => this.hidden.add(value),
             commandEnv: (provider) => this.commandEnvs.add(provider),
             annotateTurns: (name, annotate) => this.turnNotes.add(name, annotate),
             browser: (conversationId, options) =>
-                browserFor(
-                    this.browsers,
-                    () => this.browserOn(),
-                    Number(conversationId),
-                    options?.open === true,
-                ),
+                this.isIsolatedConversation(conversationId)
+                    ? Promise.resolve(undefined)
+                    : browserFor(
+                          this.browsers,
+                          () => this.browserOn(),
+                          Number(conversationId),
+                          options?.open === true,
+                      ),
             notice: (level, message, conversationId) => this.notice(level, message, conversationId),
             stopToolCall: (conversationId, callId) => this.stopToolCall(conversationId, callId),
             waitsForLimit: (conversationId) => this.waitsOutside(conversationId),
+            classifyRunOutcome: (id, answerId, answer) =>
+                this.classifyRunOutcome(id, answerId, answer),
+            redactHidden: (text, id) => this.hidden.replace(text, id),
             alertOwner: (conversationId, title, body) =>
                 this.alerts.ownerAlert(conversationId, title, body),
             heldBack: (conversationId) => this.spend.heldBack(conversationId),
             inbox: Object.freeze({
                 deliver: (target: ConversationId, delivery: InboxDelivery) =>
                     this.inbox.deliver(target, delivery),
+                deliverCurrent: (
+                    target: ConversationId,
+                    delivery: InboxDelivery,
+                    checkCurrent: () => void,
+                ) => this.inbox.deliver(target, delivery, checkCurrent),
             }),
             onLimitsChanged: (listener) => this.spend.onLimitsChanged(listener),
             linkedSessions: this.linkedSessions,
@@ -1404,6 +1581,7 @@ export class PocketApp {
             schedules: this.schedules,
             sessionCleanup: this.sessionCleanup,
             background: this.background,
+            jobSupervision: (id, after) => readJobSupervision(this, id, undefined, after),
             goals: this.goals,
             browsers: this.browsers,
             pip: this.pip,
@@ -1411,6 +1589,21 @@ export class PocketApp {
             watches: this.watches,
             repoWatches: this.repoWatches,
             memory: this.memory,
+            surfaces: Object.freeze({
+                prepare: (id: ConversationId, surface: string, where: SurfaceWhere) =>
+                    prepareRelay(this, id, surface, where),
+                confirm: (
+                    id: ConversationId,
+                    surface: string,
+                    prepared: PreparedRelay,
+                    receipt: RelayReceipt,
+                    isCurrent: () => boolean,
+                ) => recordSent(this, id, surface, prepared, receipt, isCurrent),
+                echoed: (id: ConversationId, surface: string, messageId: string, echo: RelayEcho) =>
+                    recordEcho(this, id, surface, messageId, echo),
+                fromRelay: (id: ConversationId, message: RelayMessage) =>
+                    fromRelay(this, id, message),
+            }),
             gallery: this.gallery,
             updates: this.updates,
             text: Object.freeze({ quoted, defang }),
@@ -1479,9 +1672,18 @@ export class PocketApp {
         await this.#themeDefaultStillHere();
         await this.loader.loadAll();
 
-        const database = await openNodeSqliteDatabase(join(this.dataDir, "pocket.sqlite"));
-        const storage = await SqliteStorage.open(database);
+        const dbPath = join(this.dataDir, "pocket.sqlite");
+        const db = await openNodeSqliteDatabase(dbPath);
 
+        // Run any owner-scheduled SQLite purge/compaction BEFORE Pi Durable opens so Harness never holds stale caches.
+        // Defer when an app update is starting so VACUUM cannot trip the launcher's startup rollback timeout.
+        await runStartupPurgeIfScheduled(db, dbPath, this.dataDir, (line) => this.#log(line), {
+            defer: readPendingUpdate(this.#appRoot) !== undefined,
+        });
+        const storage = await SqliteStorage.open(db);
+
+        this.#db = db;
+        this.#dbPath = dbPath;
         this.#openingStorage = storage;
         this.harness = await Harness.open(
             storage,
@@ -1515,9 +1717,10 @@ export class PocketApp {
         );
 
         this.#openingStorage = undefined;
-        await sealChats(this, storage, database);
+        await sealChats(this, storage, db);
         const conversations = await this.#recover(storage);
 
+        this.background.startSweeping();
         await this.spend.load(conversations);
         // Sessions kept warm before a restart go on, while their caches live.
         void this.cacheKeeper
@@ -1562,6 +1765,16 @@ export class PocketApp {
                 (room) => room.schedule(),
                 () => {},
             );
+            const parent = this.parentOf(id);
+
+            // A subagent's waiting state shows in its parent's subagents bar too.
+            if (parent !== undefined) {
+                void this.#rooms.get(parent)?.then(
+                    (room) => room.schedule(),
+                    () => {},
+                );
+            }
+
             const root = this.rootOf(id);
 
             // A subagent's call waits on its session's peek tile too.
@@ -1599,6 +1812,10 @@ export class PocketApp {
             void this.guard.warm().catch(() => {});
         }
 
+        if (this.config.classifierModel === LOCAL_CLASSIFIER_SPEC) {
+            void this.localClassifier.warm().catch(() => {});
+        }
+
         // Core's secrets are hidden before any work goes on, with the settings the modules that loaded declare.
         this.secrets.sync();
         await this.pip.tuneAll((line) => this.#log(line));
@@ -1609,6 +1826,8 @@ export class PocketApp {
             });
 
         await expire();
+        // A restart must not resume work for a person who no longer has steering access.
+        await this.#cancelRevoked(conversations);
         // Work a previous process left unfinished continues now.
         this.harness.resume();
         this.#accountExpiryTimer = setInterval(() => {
@@ -1616,6 +1835,7 @@ export class PocketApp {
                 this.#expiringAccounts = undefined;
             });
         }, 60_000).unref();
+        this.surfacePending.resume();
         void this.sessionCleanup
             .resume()
             .catch((error: unknown) => this.#log(`Removals could not go on: ${describe(error)}`));
@@ -1631,8 +1851,11 @@ export class PocketApp {
      * written back, in one commit. Returns every conversation's id.
      */
     async #recover(storage: Storage): Promise<ConversationId[]> {
-        this.#sessions = { ...((await this.harness.snapshot(SessionsDoc, context))?.items ?? {}) };
+        const newest = await storage.scanTasks({ order: "descending" }, 1, undefined, context);
+
+        this.#restoredThrough = Number(newest.items[0]?.id ?? 0);
         this.#noteRemoved((await this.harness.snapshot(DeletedDoc, context))?.items);
+        this.#sessions = { ...((await this.harness.snapshot(SessionsDoc, context))?.items ?? {}) };
         this.direct.load(await this.harness.snapshot(DirectIndexDoc, context));
         const conversations: ConversationId[] = [];
         const unrecorded = new Map<ConversationId, Missing[]>();
@@ -1649,7 +1872,7 @@ export class PocketApp {
                 const live = await this.harness.snapshot(LiveDoc, id, context);
 
                 if (live?.run !== undefined) {
-                    this.#busy.add(id);
+                    this.#busy.set(id, live.run.taskId);
                 }
 
                 if (this.#sessions[String(id)] !== undefined) {
@@ -1686,6 +1909,11 @@ export class PocketApp {
 
                 this.#noteSubagents(id, await this.harness.snapshot(SubagentsDoc, id, context));
                 this.#noteBackground(id, await this.harness.snapshot(BackgroundDoc, id, context));
+                // An action a restart cut off between its record and its delivery.
+                this.surfacePending.note(
+                    id,
+                    (await this.harness.snapshot(SurfacesDoc, id, context))?.items,
+                );
             }
 
             cursor = page.next;
@@ -1841,7 +2069,15 @@ export class PocketApp {
         }
 
         if (kind === "pi.live" && id !== undefined) {
-            const busy = (value as LiveState | null)?.run !== undefined;
+            const run = (value as LiveState | null)?.run;
+            const wasBusy = this.#busy.has(id);
+            const busy = run !== undefined;
+
+            if (run !== undefined) {
+                this.#busy.set(id, run.taskId);
+            } else {
+                this.#busy.delete(id);
+            }
 
             // A compaction asks the model too (an idle session's manual one has no run): it may wait for a limit.
             if (((value as LiveState | null)?.compactions?.length ?? 0) > 0) {
@@ -1855,7 +2091,7 @@ export class PocketApp {
                 this.#compacting.delete(id);
             }
 
-            if (busy !== this.#busy.has(id)) {
+            if (busy !== wasBusy) {
                 const session = Number(this.rootOf(id));
                 const failure = busy ? undefined : (failedNow.get(id) ?? this.#failed.get(id));
                 const outcome =
@@ -1876,7 +2112,6 @@ export class PocketApp {
                 }
 
                 if (busy) {
-                    this.#busy.add(id);
                     this.cacheKeeper.runStarted(Number(id));
                     // A new run starts over: whether it fails is its own to say.
                     this.#failed.delete(id);
@@ -1885,14 +2120,13 @@ export class PocketApp {
                     if (this.#sessions[String(id)] !== undefined) {
                         this.#movedUp(id, Date.now());
                     }
-                } else {
-                    this.#busy.delete(id);
                 }
 
                 sessionsChanged = true;
-                this.alerts.runChanged(id, busy, failure);
+                this.alerts.runChanged(id, busy, failure, outcome === "aborted");
 
                 if (!busy) {
+                    this.surfacePending.free(id);
                     this.spend.runEnded(id);
                     // No request follows the last tool call of a run that ended or was stopped (PiP's runs too).
                     this.cacheKeeper.runEnded(Number(id));
@@ -2013,6 +2247,15 @@ export class PocketApp {
                 if (this.#noteChat(id, (value as { messages?: ChatMessage[] } | null)?.messages)) {
                     sessionsChanged = true;
                 }
+            } else if (kind === SurfacesDoc.definition.kind) {
+                this.alerts.announceSurfaces(
+                    id,
+                    (value as { items?: Record<string, Surface> } | null)?.items,
+                );
+                this.surfacePending.note(
+                    id,
+                    (value as { items?: Record<string, Surface> } | null)?.items,
+                );
             } else if (kind === SubagentsDoc.definition.kind) {
                 this.#noteSubagents(id, value as SubagentsValue | null);
                 // The list counts each session's subagents, and the board lists them.
@@ -2122,9 +2365,15 @@ export class PocketApp {
 
     /** What changed in the session list, as events for extensions (`host.on`). PiP's conversations send none. */
     #sessionEvents(before: Record<string, SessionMeta>, after: Record<string, SessionMeta>): void {
+        const deactivated = new Set<string>();
+
         for (const [key, meta] of Object.entries(before)) {
             if (after[key] === undefined && meta.pip === undefined) {
                 this.events.emit("session.removed", { conversationId: Number(key) });
+
+                if (meta.cwd !== undefined) {
+                    deactivated.add(meta.cwd);
+                }
             }
         }
 
@@ -2163,15 +2412,57 @@ export class PocketApp {
                     conversationId,
                     archived: meta.archived === true,
                 });
+
+                if (meta.archived === true && meta.cwd !== undefined) {
+                    deactivated.add(meta.cwd);
+                }
             }
         }
+
+        if (deactivated.size > 0) {
+            const activeCwds = new Set(
+                Object.values(after)
+                    .filter((meta) => meta.pip === undefined && meta.archived !== true)
+                    .map((meta) => meta.cwd),
+            );
+
+            for (const cwd of deactivated) {
+                if (!activeCwds.has(cwd)) {
+                    this.#disposeWorkspace(cwd);
+                }
+            }
+        }
+    }
+
+    #disposeWorkspace(cwd: string): void {
+        const scheme = this.workspaceScheme(cwd);
+
+        if (scheme === undefined) {
+            return;
+        }
+
+        const provider = this.#workspaceProviders.get(scheme)?.at(-1)?.provider;
+
+        if (provider?.disposeWorkspace === undefined) {
+            return;
+        }
+
+        void Promise.resolve()
+            .then(() => provider.disposeWorkspace!(cwd))
+            .catch((error: unknown) => {
+                this.#log(`Workspace dispose failed for ${cwd}: ${describe(error)}`);
+            });
     }
 
     registerWorkspaceProvider(scheme: string, provider: WorkspaceProvider): () => void {
         if (
             !/^[a-z][a-z0-9+.-]+$/i.test(scheme) ||
             typeof provider?.env !== "function" ||
-            typeof provider?.resolveCwd !== "function"
+            typeof provider?.resolveCwd !== "function" ||
+            (provider.isolated !== undefined && typeof provider.isolated !== "boolean") ||
+            (provider.disposeWorkspace !== undefined &&
+                typeof provider.disposeWorkspace !== "function") ||
+            (provider.unavailable !== undefined && typeof provider.unavailable !== "function")
         ) {
             throw new Error("Invalid workspace provider registration");
         }
@@ -2182,6 +2473,7 @@ export class PocketApp {
 
         registrations.push({ token, provider });
         this.#workspaceProviders.set(key, registrations);
+        this.refreshViews();
 
         return () => {
             const live = this.#workspaceProviders.get(key);
@@ -2193,12 +2485,62 @@ export class PocketApp {
                 if (live!.length === 0) {
                     this.#workspaceProviders.delete(key);
                 }
+
+                this.refreshViews();
             }
         };
     }
 
     workspaceScheme(cwd: string): string | undefined {
         return workspaceScheme(cwd);
+    }
+
+    /**
+     * Why a session on `cwd` cannot accept new work now (e.g. a deleted sandbox or disabled workspace provider),
+     * or undefined when the workspace is available.
+     */
+    workspaceUnavailable(cwd: string): string | undefined {
+        const scheme = this.workspaceScheme(cwd);
+
+        if (scheme === undefined) {
+            return undefined;
+        }
+
+        const provider = this.#workspaceProviders.get(scheme)?.at(-1)?.provider;
+
+        if (provider === undefined) {
+            return scheme === "gondolin"
+                ? "Gondolin sandboxes are turned off in Extensions."
+                : undefined;
+        }
+
+        return typeof provider.unavailable === "function" ? provider.unavailable(cwd) : undefined;
+    }
+
+    /**
+     * Whether `cwd` belongs to an isolated sandbox workspace. Unregistered URI schemes fail closed as isolated so
+     * disabling or reloading a sandbox provider never exposes host tools.
+     */
+    isIsolatedWorkspace(cwd: string): boolean {
+        const scheme = this.workspaceScheme(cwd);
+
+        if (scheme === undefined) {
+            return false;
+        }
+
+        const provider = this.#workspaceProviders.get(scheme)?.at(-1)?.provider;
+
+        return provider === undefined || provider.isolated === true;
+    }
+
+    /** Whether a conversation (or its root session, for subagents) runs in an isolated sandbox workspace. */
+    isIsolatedConversation(id: ConversationId): boolean {
+        const root = this.rootOf(id);
+
+        return (
+            this.isIsolatedWorkspace(this.cwdOf(id)) ||
+            (root !== id && this.isIsolatedWorkspace(this.cwdOf(root)))
+        );
     }
 
     /** A workspace URI reaches a provider's machines and keys: they are the owner's. */
@@ -2419,7 +2761,13 @@ export class PocketApp {
                 : this.runners.env(runner, cwd, this.runnerScope(id));
 
         return withQuietLimit(
-            wrapEnv(base, Number(id), cwd, this.commandEnvs, this.hidden),
+            wrapEnv(
+                base,
+                Number(id),
+                cwd,
+                this.isIsolatedWorkspace(cwd) ? undefined : this.commandEnvs,
+                this.hidden,
+            ),
             () => this.background.commandQuietMs,
             // An offline computer's command waits (`runners.ts`): that wait is no quiet time.
             runner === undefined ? undefined : () => !this.runners.link(runner).online,
@@ -2565,7 +2913,7 @@ export class PocketApp {
 
     /** The conversation whose generation or compaction sends requests under a provider session id: only those wait. */
     async #conversationOfSession(sessionId: string): Promise<number | undefined> {
-        for (const id of new Set([...this.#busy, ...this.#compacting])) {
+        for (const id of new Set([...this.#busy.keys(), ...this.#compacting])) {
             const mine = await this.harness
                 .snapshot(ProviderDoc, id, context)
                 .catch(() => undefined);
@@ -2590,6 +2938,8 @@ export class PocketApp {
     }
 
     #limitsChanged(): void {
+        this.#usageChanged();
+
         const now = new Set(this.limits.waits().map((wait) => wait.conversationId));
         const changed = new Set([...this.#limitWaiting, ...now]);
 
@@ -2622,6 +2972,11 @@ export class PocketApp {
         }
     }
 
+    /** A provider came or went, or its sign-in changed: the owner's tabs get the usage list again. */
+    providersChanged(): void {
+        this.#usageChanged();
+    }
+
     /** Every connected tab. */
     get clients(): ReadonlySet<Client> {
         return this.#clients;
@@ -2652,6 +3007,7 @@ export class PocketApp {
         this.#sendSessions(client, this.sessions(client.user));
         this.#sendPip(client);
         this.direct.tell(client);
+        this.#sendUsage(client);
 
         if (this.policy.managesServer(client.user) && this.themes.failure !== undefined) {
             client.send("notice", { level: "warning", message: this.themes.failure });
@@ -3081,6 +3437,135 @@ export class PocketApp {
         }
     }
 
+    /**
+     * The usage the owner sees: each connected provider (a sign-in or a key) with what its last response said about its
+     * limits, and whether the limit gate holds it. Nothing is asked of any provider.
+     */
+    usageSnapshot(): UsageSnapshot {
+        const now = Date.now();
+        const known = new Map<
+            string,
+            { id: string; name: string; kind: UsageProvider["kind"]; refreshable?: true }
+        >();
+        const kindOf = (id: string): UsageProvider["kind"] =>
+            this.models.isUsingOAuth(id) ? "subscription" : "key";
+
+        const entryOf = (id: string, name: string) => {
+            const kind = kindOf(id);
+
+            return {
+                id,
+                name,
+                kind,
+                ...(canRefreshUsage(id, kind) ? { refreshable: true as const } : {}),
+            };
+        };
+
+        for (const provider of this.providers.list(true)) {
+            if (provider.configured) {
+                known.set(provider.id, entryOf(provider.id, provider.name));
+            }
+        }
+
+        // A provider that answered but is not listed as signed in (a key in the environment) still has numbers.
+        for (const id of this.usage.seen()) {
+            if (!known.has(id)) {
+                known.set(id, entryOf(id, this.models.getProvider(id)?.name ?? id));
+            }
+        }
+
+        const gates = this.limits.gates().filter((gate) => gate.scope !== "request");
+
+        return {
+            at: now,
+            providers: [...known.values()].map((provider) => {
+                const mine = gates.filter((gate) => gate.provider === provider.id);
+                const reach = (gate: (typeof mine)[number]) => gate.resetAt ?? gate.until;
+                const whole = mine
+                    .filter((gate) => gate.scope !== "model" || gate.modelId === undefined)
+                    .sort((a, b) => b.until - a.until)[0];
+                const single = new Map<
+                    string,
+                    { modelId: string; until: number; reason: string }
+                >();
+
+                for (const gate of mine) {
+                    if (gate.scope === "model" && gate.modelId !== undefined) {
+                        const before = single.get(gate.modelId);
+
+                        if (before === undefined || reach(gate) > before.until) {
+                            single.set(gate.modelId, {
+                                modelId: gate.modelId,
+                                until: reach(gate),
+                                reason: gate.reason,
+                            });
+                        }
+                    }
+                }
+
+                return this.usage.view(
+                    provider,
+                    whole === undefined ? undefined : { until: reach(whole), reason: whole.reason },
+                    [...single.values()],
+                );
+            }),
+        };
+    }
+
+    /** The usage, for who manages this server; undefined for anyone else: those who may open Providers may see it. */
+    usageFor(user: User): UsageSnapshot | undefined {
+        return this.policy.managesServer(user) ? this.usageSnapshot() : undefined;
+    }
+
+    /** Fetch fresh usage on demand for configured subscription providers (or one named provider), subject to cooldown. */
+    async refreshUsage(providerId?: string, signal?: AbortSignal): Promise<UsageRefreshResult> {
+        const refreshable = this.usageSnapshot()
+            .providers.filter((provider) => provider.refreshable === true)
+            .map((provider) => provider.id);
+        const targets =
+            providerId === undefined ? refreshable : refreshable.filter((id) => id === providerId);
+        const outcome = await this.usageRefresher.refresh(targets, signal);
+
+        return { ...this.usageSnapshot(), ...outcome };
+    }
+
+    /** Something about usage changed: the owner's tabs get it, at most once each 1.5 seconds. */
+    #usageChanged(): void {
+        if (this.#usageTimer !== undefined || this.#closing !== undefined) {
+            return;
+        }
+
+        this.#usageTimer = setTimeout(() => {
+            this.#usageTimer = undefined;
+            let snapshot: UsageSnapshot | undefined;
+
+            for (const client of this.#clients) {
+                if (this.policy.managesServer(client.user)) {
+                    snapshot ??= this.usageSnapshot();
+                    this.#sendUsage(client, snapshot);
+                }
+            }
+        }, 1_500);
+        this.#usageTimer.unref();
+    }
+
+    /** Send a server manager's tab the usage, unless it is what the tab last got (apart from the time). */
+    #sendUsage(
+        client: Client,
+        snapshot: UsageSnapshot | undefined = this.usageFor(client.user),
+    ): void {
+        if (snapshot === undefined || !this.policy.managesServer(client.user)) {
+            return;
+        }
+
+        const json = JSON.stringify(snapshot.providers);
+
+        if (json !== client.usageSent) {
+            client.usageSent = json;
+            client.send("usage", snapshot);
+        }
+    }
+
     /** Send a tab its person's PiP state, unless it is what the tab last got. */
     #sendPip(client: Client): void {
         const json = JSON.stringify(this.pip.state(client.user));
@@ -3144,10 +3629,13 @@ export class PocketApp {
         return sent;
     }
 
-    /** Whether any embedder that shows notifications is connected now. */
-    hasEmbedders(): boolean {
+    /** Whether an embedder that shows notifications is connected, optionally for one person. */
+    hasEmbedders(userId?: string): boolean {
         for (const client of this.#clients) {
-            if (client.embedder !== undefined) {
+            if (
+                client.embedder !== undefined &&
+                (userId === undefined || client.user.id === userId)
+            ) {
                 return true;
             }
         }
@@ -5279,6 +5767,21 @@ export class PocketApp {
         return this.policy.maySee(user, String(id));
     }
 
+    /**
+     * Resolve the recorded person again before deferred work acts: who they are now, while they may still steer
+     * session `id` (`access.ts` `maySteer`: they see it, and are no viewer, so not paused either). A removed session or
+     * person grants no access.
+     */
+    steeringUser(id: ConversationId, personId: string | undefined): User | undefined {
+        const person = personId ? this.config.userById(personId) : undefined;
+
+        return person !== undefined &&
+            this.sessionMeta(this.rootOf(id)) !== undefined &&
+            this.policy.maySteer(person, String(id))
+            ? person
+            : undefined;
+    }
+
     requireSee(user: User, id: ConversationId): void {
         this.policy.requireSee(user, String(id));
     }
@@ -5335,6 +5838,16 @@ export class PocketApp {
         }
 
         this.#requireWheel(turns ?? undefined, user);
+    }
+
+    /**
+     * `requireDriver` inside the save `tx`, for a save that must not go through once `user` lost the session or the
+     * wheel: what `recheck` refuses, and the wheel as that save reads it. Nobody waits or is asked here: a session
+     * whose approval ended is refused (`requireDriver`, before the save, is where a renewal is asked for).
+     */
+    async requireDriverIn(tx: Tx, id: ConversationId, user: User, task?: boolean): Promise<void> {
+        this.recheck(id, user, task);
+        this.#requireWheel(await tx.doc(TurnsDoc, this.rootOf(id)), user);
     }
 
     /** Refuse who does not have the wheel while take turns is on. */
@@ -5833,8 +6346,15 @@ export class PocketApp {
                 defaultModel: this.config.defaultModel ?? null,
                 // The theme and colors of browsers that have not chosen their own, or null for the app's own.
                 themeDefault: this.config.themeDefault ?? null,
-                // The models Pi may start subagents on: server managers may see and change them.
-                ...(managesServer ? { subagentModels: [...this.config.subagentModels] } : {}),
+                // The models Pi may start subagents on, and the one that judges a run's end: server managers may see and
+                // change them.
+                ...(managesServer
+                    ? {
+                          subagentModels: [...this.config.subagentModels],
+                          classifierModel: this.config.classifierModel ?? null,
+                          localClassifier: this.localClassifier.status(),
+                      }
+                    : {}),
                 // This person may have a PiP, the assistant over every screen (`pip.ts`).
                 pip: this.pip.available(user),
                 // Tokens of context above which PiP compacts itself once idle; 0: only as sessions do.
@@ -6094,8 +6614,8 @@ export class PocketApp {
                     ...(user !== undefined && this.policy.mayShare(user, id)
                         ? { mayShare: true as const }
                         : {}),
-                    // Is this person in charge of its computer (`access.ts` `inCharge`): they allow any call there, and
-                    // answer what nobody is known to have asked for (`cannotAllow`).
+                    // Is this person in charge of its computer (`access.ts` `inCharge`): they allow any call there that
+                    // someone is known to have asked for (`cannotAllow`).
                     ...(user !== undefined && this.policy.inCharge(user, meta.runner ?? THIS_SERVER)
                         ? { inCharge: true as const }
                         : {}),
@@ -6160,9 +6680,31 @@ export class PocketApp {
         return this.#busy.has(id) ? undefined : this.#failed.get(id);
     }
 
+    async classifyRunOutcome(id: ConversationId, answerId: number, answer: string) {
+        const service = this.webs.serviceOf("run-outcomes") as RunOutcomes | undefined;
+
+        if (service === undefined) {
+            return undefined;
+        }
+
+        try {
+            return await service.label(
+                `${String(id)}:${answerId}`,
+                this.hidden.replace(answer, id),
+            );
+        } catch {
+            return undefined;
+        }
+    }
+
     /** The conversations with a run going. */
     busyConversations(): ConversationId[] {
-        return [...this.#busy];
+        return [...this.#busy.keys()];
+    }
+
+    /** Whether a fork parent has a catalogue entry or a removal record. A missing link cannot grant file access. */
+    knownForkParent(id: ConversationId): boolean {
+        return this.#sessions[String(id)] !== undefined || this.#removedForks.has(String(id));
     }
 
     /** Open a commit that can change what admission reads before publication. */
@@ -6283,20 +6825,42 @@ export class PocketApp {
     }
 
     #noteRemoved(items: Record<string, RemovedSession> | undefined): void {
-        this.#removed = new Set();
+        this.#removed = new Map();
         this.#removedForks = new Map();
 
         for (const [key, record] of Object.entries(items ?? {})) {
-            this.#removed.add(key);
+            this.#removed.set(key, record.folders?.background?.[key]);
 
             for (const each of record.conversations) {
-                this.#removed.add(String(each));
+                this.#removed.set(String(each), record.folders?.background?.[String(each)]);
             }
 
-            if (record.forkedFrom !== undefined) {
-                this.#removedForks.set(key, record.forkedFrom);
-            }
+            this.#removedForks.set(key, record.forkedFrom);
         }
+    }
+
+    /** Removed conversations never create log folders. A missing catalogue entry grants no access before recovery. */
+    backgroundFolder(id: ConversationId, create = false): string | undefined {
+        const name = String(id);
+
+        if (this.#removed.has(name)) {
+            return create
+                ? undefined
+                : this.managedStorage.verifiedFolder("background", name, this.#removed.get(name));
+        }
+
+        const meta = this.sessionMeta(id);
+
+        return meta !== undefined && meta.pip === undefined
+            ? this.managedStorage.folder("background", name, create)
+            : undefined;
+    }
+
+    /** Internal read-only SQLite handle shared with `SqliteStorage` (for `SessionCleanup` size & disk-space queries). */
+    sqliteDatabase(): { db: NodeSqliteDatabase; path: string } | undefined {
+        return this.#db !== undefined && this.#dbPath !== undefined
+            ? { db: this.#db, path: this.#dbPath }
+            : undefined;
     }
 
     /** The catalogue entry of a session; undefined for subagents and other conversations. */
@@ -6452,8 +7016,8 @@ export class PocketApp {
                 : { worktree: { branch: meta.worktree.branch, source: meta.worktree.source } }),
             // Keep warm: the session's choice and what its cache keeper does now.
             ...(meta === undefined ? {} : { keepWarm: this.keepWarm.session(room.id) }),
-            // Is this person in charge of its computer (`access.ts` `inCharge`): they allow any call here, and answer
-            // what nobody is known to have asked for (`cannotAllow`).
+            // Is this person in charge of its computer (`access.ts` `inCharge`): they allow any call here that someone
+            // is known to have asked for (`cannotAllow`).
             ...(viewer !== undefined &&
             this.policy.inCharge(viewer, this.runnerOf(room.id) ?? THIS_SERVER)
                 ? { inCharge: true as const }
@@ -6498,25 +7062,31 @@ export class PocketApp {
      * Why this person may not allow a call, or undefined when they may. With the "others" rule, nobody can allow a call
      * their own message led to, but who is in charge of the session's computer (`access.ts` `inCharge`: the owner here,
      * a runner's linker there), who always can, and the people they let there (`allowsOwn`). A call nobody is known to
-     * have asked for stays with who is in charge. A command a person typed (`!`) that the guard holds is allowed by who
-     * is in charge, and by its own person where they are let (`allowsOwn`), whatever the rule. Denying is open to anyone
-     * who can steer.
+     * have asked for is allowed by nobody, whoever they are and whatever the rule: work has the access of the person it
+     * is for, and here there is none (`host.ts` `Approvals.answer` refuses it too). A command a person typed (`!`) that
+     * the guard holds is allowed by who is in charge, and by its own person where they are let (`allowsOwn`), whatever
+     * the rule. Denying is open to anyone who can steer.
      */
     cannotAllow(user: User, request: ApprovalRequest): string | undefined {
         if (!this.policy.prompts(user)) {
             return "You can view this session but not prompt.";
         }
 
+        if (request.requestedBy === undefined) {
+            return "Nobody is known to have asked for this call. It can only be declined.";
+        }
+
         const computer = this.runnerOf(request.conversationId) ?? THIS_SERVER;
 
-        // An ask (`host.ask`) is answered by the person Pi works for: what it asks for is theirs. With nobody known, who
-        // is in charge of the computer answers it. Anyone who can steer can decline it.
-        if (request.form !== undefined) {
-            const answerer =
-                request.requestedBy ??
-                this.policy.inChargeOf(String(this.rootOf(request.conversationId)));
+        // Whose call it is must still steer here: nobody allows work for a person who lost the session meanwhile.
+        if (this.steeringUser(request.conversationId, request.requestedBy) === undefined) {
+            return "The person who requested this call can no longer steer here.";
+        }
 
-            return answerer === user.id
+        // An ask (`host.ask`) is answered by the person Pi works for: what it asks for is theirs. Anyone who can steer
+        // can decline it.
+        if (request.form !== undefined) {
+            return request.requestedBy === user.id
                 ? undefined
                 : "Only the person Pi works for here can answer this.";
         }
@@ -6541,13 +7111,6 @@ export class PocketApp {
             return undefined;
         }
 
-        // Not knowing who asked is not knowing that it was someone else.
-        if (request.requestedBy === undefined) {
-            return computer === THIS_SERVER
-                ? "Nobody is known to have asked for this call, so only the owner, or someone who manages this server, can allow it."
-                : `Nobody is known to have asked for this call, so only ${this.#inChargeName(request.conversationId)}, who is in charge of ${this.#computerName(computer)}, can allow it.`;
-        }
-
         return request.requestedBy === user.id && !this.policy.allowsOwn(user, computer)
             ? "Someone else has to allow a call that your message led to."
             : undefined;
@@ -6559,15 +7122,21 @@ export class PocketApp {
         user: User,
         values?: unknown,
     ): Promise<boolean> {
-        const request = this.approvals.all().find((each) => each.id === id);
+        const current = this.config.userById(user.id);
 
-        if (request === undefined || !this.canSee(user, request.conversationId)) {
+        if (current === undefined) {
             return false;
         }
 
-        this.requireSteer(user, request.conversationId);
+        const request = this.approvals.all().find((each) => each.id === id);
 
-        const refused = allow ? this.cannotAllow(user, request) : undefined;
+        if (request === undefined || !this.canSee(current, request.conversationId)) {
+            return false;
+        }
+
+        this.requireSteer(current, request.conversationId);
+
+        const refused = allow ? this.cannotAllow(current, request) : undefined;
 
         if (refused !== undefined) {
             throw new HttpError(403, refused);
@@ -6630,6 +7199,41 @@ export class PocketApp {
     }
 
     /**
+     * Stop the work of people who may no longer steer where it runs (`steeringUser`), `personId`'s alone when given:
+     * their runs in `conversations` end, what they queued or held there goes, and their open Surfaces cards close. Only
+     * the captured task is stopped: a later run in the same session, for someone who may steer, goes on.
+     */
+    async #cancelRevoked(
+        conversations: Iterable<ConversationId>,
+        personId?: string,
+    ): Promise<void> {
+        const queues = this.commands.pruneQueued(conversations, personId);
+        const stops = this.attribution
+            .revokedRuns(this.#busy, personId)
+            .map((task) => this.harness.abortTask(task, context));
+
+        await Promise.all([queues, this.surfacePending.cancelRevoked(personId), ...stops]);
+    }
+
+    /**
+     * `personId` was removed, or what they may do was changed (`setAccess`): their work stops in every session they no
+     * longer steer (`#cancelRevoked`). It resolves when that is saved; a failure is logged here, so a caller that does
+     * not wait leaves nothing unhandled.
+     */
+    #stopRevoked(personId: string): Promise<void> {
+        const denied = [...this.#agents.keys()].filter(
+            (id) => this.steeringUser(id, personId) === undefined,
+        );
+        const cleanup = this.#cancelRevoked(denied, personId);
+
+        cleanup.catch((error: unknown) =>
+            this.log(`Cannot cancel work after an access change: ${describe(error)}`),
+        );
+
+        return cleanup;
+    }
+
+    /**
      * `by` may change what `target` may do, or remove them (`access.ts` `mayManagePerson`): the owner, or a user the
      * owner lets manage people, who changes neither themselves nor another who manages people. What is said of the
      * owner as a target is each caller's own.
@@ -6662,12 +7266,15 @@ export class PocketApp {
         this.#requireManages(by, this.config.userById(person));
     }
 
-    /** Who manages them changes what someone may do: their role, or which session they may open. */
+    /**
+     * Who manages them changes what someone may do: their role, or which session they may open. A refusal is thrown at
+     * once. What it returns ends when the work they may no longer steer has stopped (`#stopRevoked`).
+     */
     setAccess(
         by: User,
         userId: string,
         patch: { role?: unknown; sessions?: unknown; temporary?: unknown; expiresAt?: unknown },
-    ): void {
+    ): Promise<void> {
         const target = this.config.userById(userId);
 
         this.#requireManages(by, target);
@@ -6769,9 +7376,14 @@ export class PocketApp {
             this.config.giveRole(userId, role, change);
         }
 
+        // They may steer less now: what Pi did for them where they no longer steer stops, and what they queued there goes.
+        const cleanup = this.#stopRevoked(userId);
+
         void this.#refreshUser(userId);
         this.accessChanged();
         this.#peopleChanged();
+
+        return cleanup;
     }
 
     /**
@@ -7383,6 +7995,8 @@ export class PocketApp {
     async #forget(userId: string): Promise<void> {
         // The computers they linked go to the owner; their sessions and tasks, to who is in charge of each computer.
         this.config.removeUser(userId);
+        // What Pi did for them stops, and what they queued goes: nobody is left to answer for it.
+        const cleanup = this.#stopRevoked(userId);
 
         // Their open tabs end now, before anything is saved: no event reaches them meanwhile. Reconnecting fails, so
         // they land on the sign-in screen.
@@ -7411,6 +8025,8 @@ export class PocketApp {
         this.pushStore?.removeUser(userId);
         await this.direct.forget(userId);
         this.#peopleChanged();
+
+        return cleanup;
     }
 
     /** Take a tab out of a conversation it may no longer see; it keeps app-wide events. */
@@ -8066,9 +8682,10 @@ export class PocketApp {
 
     /** Lancet Guard as it applies here: Pi's own setting, unless the guard extension is off in Pi Pocket. */
     async guardStatus(): Promise<GuardStatus> {
-        const status = await this.guard.status();
+        const on = this.guardOn();
+        const status = await this.guard.status({ verifyClassifier: on });
 
-        if (this.guardOn()) {
+        if (on) {
             return status;
         }
 
@@ -8076,6 +8693,7 @@ export class PocketApp {
             available: status.available,
             enabled: false,
             detail: "Lancet Guard is off in Pi Pocket: bash, background, write, and edit calls run unchecked here.",
+            ...(status.model === undefined ? {} : { model: status.model }),
         };
     }
 
@@ -8107,7 +8725,7 @@ export class PocketApp {
         // The guard row shows Pi's own setting, so the owner can tell "off here" from "off everywhere".
         return {
             modules,
-            guard: await this.guard.status(),
+            guard: await this.guard.status({ verifyClassifier: this.guardOn() }),
             ...(managesServer ? { dropIns: join(this.dataDir, "extensions") } : {}),
         };
     }
@@ -8182,35 +8800,44 @@ export class PocketApp {
     }
 
     /**
-     * Start the LANCET model download. It runs in the background; every tab hears each step in the guard's
-     * status, and everyone in the app is told how it ended.
+     * Start the on-demand LANCET Guard setup (installing `specpi-lancet-guard` if missing and downloading the pinned
+     * LANCET Nano model). It runs in the background; every tab hears each step in the guard's status, and everyone in
+     * the app is told how it ended.
      */
     async setupGuardModel(user: User): Promise<void> {
         this.policy.requireManagesServer(user);
 
-        if (this.guard.directory === undefined) {
-            throw new HttpError(400, "specpi-lancet-guard is not installed in Pi");
+        const current = await this.guard.model();
+
+        if (current === undefined || current.state === "unavailable") {
+            throw new HttpError(400, current?.detail ?? "specpi-lancet-guard is not available");
         }
 
-        if ((await this.guard.model())?.state === "ready") {
+        if (current.state === "ready" || current.state === "downloading") {
             return;
         }
 
+        const needsInstall = this.guard.directory === undefined;
         const refresh = () => void this.#refreshClients().catch(() => {});
         const run = this.guard.setupModel(refresh);
 
-        this.notice("info", `${user.name} started the LANCET model download.`);
+        this.notice(
+            "info",
+            needsInstall
+                ? `${user.name} started setting up LANCET Guard.`
+                : `${user.name} started the LANCET model download.`,
+        );
         refresh();
         run.then(
             () => {
-                this.notice("info", "The LANCET model is installed.");
+                this.notice("info", "LANCET Guard is installed and ready.");
 
                 if (this.guardOn()) {
                     void this.guard.warm().catch(() => {});
                 }
             },
             (error: unknown) =>
-                this.notice("warning", `The LANCET model download failed: ${describe(error)}`),
+                this.notice("warning", `LANCET Guard setup failed: ${describe(error)}`),
         ).finally(refresh);
     }
 
@@ -8376,8 +9003,8 @@ export class PocketApp {
 
     /**
      * The owner's default after a theme went (removed in Appearance or the gallery, or its folder deleted): a theme that
-     * is gone gives way to Pocket, and colors that went with it (its own) to the desktop's; with both gone, no default.
-     * Everyone's tabs hear it.
+     * is gone gives way to Pocket, and colors that went with it (its own) to the app's own (Pocket neutral); with both
+     * gone, no default. Everyone's tabs hear it.
      */
     async #themeDefaultStillHere(): Promise<void> {
         const before = this.config.themeDefault;
@@ -8391,19 +9018,21 @@ export class PocketApp {
             const lookGone =
                 before.look !== BASE_THEME &&
                 !this.themes.list().some((each) => each.id === before.look);
-            // The desktop's colors are the app's own default: they never go.
+            // The desktop's colors and the app's own default never go.
             const colorsGone =
-                before.colors !== "desktop" && !(await this.themes.hasColors(before.colors));
+                before.colors !== "desktop" &&
+                before.colors !== DEFAULT_COLORS &&
+                !(await this.themes.hasColors(before.colors));
 
             if (!lookGone && !colorsGone) {
                 return;
             }
 
             const look = lookGone ? BASE_THEME : before.look;
-            const colors = colorsGone ? "desktop" : before.colors;
+            const colors = colorsGone ? DEFAULT_COLORS : before.colors;
 
             this.config.themeDefault =
-                look === BASE_THEME && colors === "desktop" ? undefined : { look, colors };
+                look === BASE_THEME && colors === DEFAULT_COLORS ? undefined : { look, colors };
             await this.#refreshClients();
         } catch (error) {
             this.#log(`The default theme could not be checked: ${describe(error)}`);
@@ -8522,6 +9151,162 @@ export class PocketApp {
         await this.#saveSubagentModels(chosen);
     }
 
+    /** Status of the optional local Pulse Nano classifier bundle and ONNX runtime. */
+    localClassifierStatus(user: User): LocalClassifierStatus {
+        this.policy.requireManagesServer(user);
+
+        return this.localClassifier.status();
+    }
+
+    /**
+     * The owner starts the on-demand Pulse Nano local classifier download. Runs in the background;
+     * owner tabs hear each step via `hello.server.localClassifier`, and completion triggers a notice.
+     */
+    async setupLocalClassifier(user: User): Promise<LocalClassifierStatus> {
+        this.policy.requireManagesServer(user);
+
+        const current = this.localClassifier.status();
+
+        if (!current.runtimeAvailable) {
+            throw new HttpError(400, current.detail);
+        }
+
+        if (current.state === "ready" || current.state === "downloading") {
+            return current;
+        }
+
+        const refresh = () => void this.#refreshClients().catch(() => {});
+        const run = this.localClassifier.setupModel(refresh);
+
+        this.ownerNotice("info", `${user.name} started the Pulse Nano local classifier download.`);
+        refresh();
+        run.then(
+            () => {
+                this.ownerNotice("info", "Pulse Nano local classifier is installed and ready.");
+
+                if (this.config.classifierModel === LOCAL_CLASSIFIER_SPEC) {
+                    void this.localClassifier.warm().catch(() => {});
+                }
+            },
+            (error: unknown) =>
+                this.ownerNotice("warning", `The Pulse Nano download failed: ${describe(error)}`),
+        ).finally(refresh);
+
+        return this.localClassifier.status();
+    }
+
+    /** Remove the downloaded Pulse Nano weights and clear `classifierModel` if it pointed to them. */
+    async removeLocalClassifier(user: User): Promise<LocalClassifierStatus> {
+        this.policy.requireManagesServer(user);
+
+        await this.localClassifier.removeModel();
+
+        if (this.config.classifierModel === LOCAL_CLASSIFIER_SPEC) {
+            this.config.classifierModel = undefined;
+        }
+
+        await this.#refreshClients();
+
+        return this.localClassifier.status();
+    }
+
+    /**
+     * The classifier models the owner may choose: those of providers with a stored sign-in or key,
+     * plus the optional local Pulse Nano model once downloaded, as `{ spec, name, provider }`.
+     * Pi Pocket names none itself.
+     */
+    classifierModels(user: User): { spec: string; name: string; provider: string }[] {
+        this.policy.requireManagesServer(user);
+
+        const remote = this.models
+            .getModelsOfType("classifier")
+            .filter((model) => this.models.hasConfiguredAuth(model.provider))
+            .map((model) => ({
+                spec: `${model.provider}/${model.id}`,
+                name: model.name,
+                provider: model.provider,
+            }));
+
+        if (this.localClassifier.isReady()) {
+            return [
+                {
+                    spec: LOCAL_CLASSIFIER_SPEC,
+                    name: "Pulse Nano (Local CPU, Experimental)",
+                    provider: "local",
+                },
+                ...remote,
+            ];
+        }
+
+        return remote;
+    }
+
+    /**
+     * The owner chooses the classifier model modules use when their own setting is empty (`provider/modelId`), or null
+     * for none. It must be either the installed local Pulse Nano bundle or a classifier of a provider the owner signed in to.
+     */
+    async setClassifierModel(user: User, spec: unknown): Promise<void> {
+        this.policy.requireManagesServer(user);
+
+        if (spec === null || spec === "") {
+            if (this.config.classifierModel !== undefined) {
+                this.config.classifierModel = undefined;
+                await this.#refreshClients();
+            }
+
+            return;
+        }
+
+        if (spec === LOCAL_CLASSIFIER_SPEC) {
+            if (!this.localClassifier.isReady()) {
+                throw new HttpError(
+                    400,
+                    `Download Pulse Nano first: ${this.localClassifier.status().detail}`,
+                );
+            }
+
+            if (this.config.classifierModel !== LOCAL_CLASSIFIER_SPEC) {
+                this.config.classifierModel = LOCAL_CLASSIFIER_SPEC;
+                await this.#refreshClients();
+            }
+
+            void this.localClassifier.warm().catch(() => {});
+
+            return;
+        }
+
+        const slash = typeof spec === "string" ? spec.indexOf("/") : -1;
+        const model =
+            typeof spec === "string" && slash > 0
+                ? this.models.getModelOfType(
+                      "classifier",
+                      spec.slice(0, slash),
+                      spec.slice(slash + 1),
+                  )
+                : undefined;
+
+        if (model === undefined) {
+            throw new HttpError(
+                400,
+                "classifierModel must be null, or a classifier model as provider/modelId.",
+            );
+        }
+
+        if (!this.models.hasConfiguredAuth(model.provider)) {
+            throw new HttpError(
+                400,
+                `Sign in to ${model.provider} first: ${model.provider}/${model.id} is not available.`,
+            );
+        }
+
+        const key = `${model.provider}/${model.id}`;
+
+        if (this.config.classifierModel !== key) {
+            this.config.classifierModel = key;
+            await this.#refreshClients();
+        }
+    }
+
     /**
      * The owner allows one model for subagents, or stops allowing it, and keeps the rest as they are now: what the
      * Providers sheet sends, so two quick taps, or two tabs, never undo each other. The list is read and written with no
@@ -8638,17 +9423,22 @@ export class PocketApp {
             clearTimeout(this.#sessionsTimer);
             // Runners reconnect to the next server; their daemons keep running meanwhile (offline is offline).
             this.runners.close();
+            clearTimeout(this.#usageTimer);
+            this.#stopWebWatch?.();
             this.alerts.close();
+            this.surfacePending.close();
             this.themes.close();
             await this.cacheKeeper.close();
             this.spend.close();
             this.limits.close();
             this.background.close();
+            this.#unsetComponents?.();
             this.#unsubscribeCommits?.();
             this.#unsubscribeRunEnds?.();
             this.#unsubscribeApprovals?.();
             this.#unsubscribeBrowsers?.();
             this.guard.close();
+            this.localClassifier.close();
 
             // Modules' cleanups may wait (closing a connection), but not for long: the rest must close too.
             const cleaned = this.loader?.close();

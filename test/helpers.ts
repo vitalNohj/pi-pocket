@@ -7,6 +7,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { FauxResponseStep } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxProvider, fauxText } from "@earendil-works/pi-ai/providers/faux";
 import { type ConversationId, UsageDoc } from "@earendil-works/pi-durable";
+import type { PocketApp } from "../src/server/app.ts";
 import type { Attachment } from "../src/server/commands.ts";
 import { THIS_SERVER } from "../src/server/access.ts";
 import type { User } from "../src/server/config.ts";
@@ -96,9 +97,6 @@ export const home = mkdtempSync(join(temporary, `pi-pocket-test-home-${process.p
 
 process.once("exit", cleanUp);
 
-const { PocketApp } = await import("../src/server/app.ts");
-const { SessionsDoc } = await import("../src/server/docs.ts");
-
 export type App = Awaited<ReturnType<typeof PocketApp.open>>;
 
 /** The text of the newest message a model request carries, and who sent it. */
@@ -147,9 +145,9 @@ export function scriptedModel(route: FauxResponseStep = echo) {
 
 /** Open the app on `dataDir` with the scripted model. Opening the same folder again is a restart; `now` moves its clock. */
 /**
- * Open the app for a test. The owner is never asked for an approval (`config.ts` `approvalDays` 0), so tests of
- * something else start sessions on runners without waiting; tests of approvals set the time they need. The owner's
- * first-start prompt is dismissed (`setupDismissed`), so no browser test finds it over the app; its own test clears it.
+ * The owner is never asked for an approval (`config.ts` `approvalDays` 0), so tests of something else start sessions on
+ * runners without waiting; tests of approvals set the time they need. The owner's first-start prompt is dismissed
+ * (`setupDismissed`), so no browser test finds it over the app; its own test clears it.
  */
 export async function openApp(
     model: ReturnType<typeof scriptedModel>,
@@ -158,6 +156,8 @@ export async function openApp(
     limits?: Partial<LimitTuning>,
     checkTools?: OpenOptions["checkTools"],
 ): Promise<App> {
+    const { PocketApp } = await import("../src/server/app.ts");
+
     const app = await PocketApp.open({
         ...(checkTools === undefined ? {} : { checkTools }),
         dataDir,
@@ -349,6 +349,7 @@ export async function addPerson(
     allowNeverAsked(app);
 
     const shared: string[] = [];
+    const { SessionsDoc } = await import("../src/server/docs.ts");
 
     await app.harness.commit(async (tx) => {
         for (const [id, meta] of Object.entries((await tx.doc(SessionsDoc)).items)) {

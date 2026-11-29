@@ -27,6 +27,12 @@ export type GivenRole = Exclude<Role, "owner">;
  */
 export const STARTS_AS: GivenRole = "viewer";
 
+/**
+ * The role of an actor who is no person of this server (someone who answers a card through a chat connector,
+ * `surfaces/relay.ts` `relayActor`): the least there is. It is never written to a record.
+ */
+export const LEAST_ROLE: GivenRole = "viewer";
+
 /** Is `value` a role a person can be given. */
 export function isGivenRole(value: unknown): value is GivenRole {
     return value === "guest" || value === "viewer";

@@ -66,6 +66,7 @@ export function createHandler(options: HttpOptions) {
     const { app } = options;
     const auth = new Auth(
         app.config,
+        app.pushStore,
         (creator, session) => app.policy.mayInvite(creator, session),
         app.authenticators,
         (maker, target) => app.policy.maySignInAs(maker, target),

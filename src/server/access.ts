@@ -426,7 +426,7 @@ export class AccessPolicy {
 
     /**
      * May `person` allow a call their own message led to on computer `id` while approvals need someone else: who is in
-     * charge of it, and the users they let. A call nobody is known to have asked for stays with who is in charge.
+     * charge of it, and the users they let. A call nobody is known to have asked for is allowed by nobody.
      */
     allowsOwn(person: Pick<Person, "id">, id: string): boolean {
         return this.has(person, "allows", id);

@@ -15,7 +15,7 @@ import {
     openSheet,
     store,
 } from "../store.js";
-import { copyText, html, replyText, Sheet, writtenText } from "../ui.js";
+import { copyText, html, replyText, Sheet, Spinner, writtenText } from "../ui.js";
 import {
     choosePresentationMode,
     onPresentationMode,
@@ -34,6 +34,7 @@ import {
     usePlace,
 } from "./copy.js";
 import { KeepWarmCard } from "./keep-warm.js";
+import { parseAgentMessage } from "../agent-messages.js";
 import { memoryAvailable } from "./memory.js";
 
 /** What each mode is called where a person chooses it. */
@@ -231,7 +232,7 @@ export function MessageSheet({ entryId }) {
         actions.fullEntry(entryId).then(
             (full) => {
                 if (!gone && full?.kind === "user") {
-                    setWhole(writtenText(full));
+                    setWhole({ written: writtenText(full), raw: full.text });
                 }
             },
             () => {},
@@ -255,10 +256,24 @@ export function MessageSheet({ entryId }) {
         return html`<${ReplySheet} entry=${entry} canBranch=${canBranch} />`;
     }
 
+    // What an agent or the app sent shows as a card; here is the exact text Pi received.
+    const fromAgent =
+        parseAgentMessage({
+            text: entry.text,
+            written: writtenText(entry),
+            named: entry.from !== undefined,
+            authored: view.authors?.[entry.id] !== undefined,
+        }) !== null;
+
     return html`<${OwnMessageSheet}
         entry=${entry}
         canBranch=${canBranch}
-        text=${whole ?? writtenText(entry)}
+        fromAgent=${fromAgent}
+        text=${
+            // The exact text for a card's Show raw: nothing cut, not even after a heading that looks like an
+            // attachment list.
+            fromAgent ? (whole?.raw ?? entry.text) : (whole?.written ?? writtenText(entry))
+        }
         waiting=${clipped && whole === undefined}
     />`;
 }
@@ -295,7 +310,7 @@ function ReplySheet({ entry, canBranch }) {
             canBranch &&
             html`<${PlaceRows} sessionId=${sessionId} draft=${draft} choices=${choices} verb="Fork" />
                 <${CopyAction}
-                    label="Fork from here"
+                    label=${busy ? html`<${Spinner} hidden /> Opening the fork…` : "Fork from here"}
                     choices=${choices}
                     disabled=${busy || !copyReady(draft)}
                     onClick=${go}
@@ -324,7 +339,7 @@ function ReplySheet({ entry, canBranch }) {
  * A message to Pi: its text, editable at once, send it again in a new session with its place rows, then Copy. An input
  * a module stored as its own kind is shown and copied, never sent again.
  */
-function OwnMessageSheet({ entry, canBranch, text, waiting }) {
+function OwnMessageSheet({ entry, canBranch, fromAgent, text, waiting }) {
     const { view } = store.state;
     const sessionId = view.conversation.id;
     const again = canBranch && resendable(entry) && !waiting;
@@ -365,7 +380,11 @@ function OwnMessageSheet({ entry, canBranch, text, waiting }) {
 
     useMainKey("message", go);
 
-    return html`<${Sheet} title="Your message" onClose=${closeSheet} className="copy-sheet">
+    return html`<${Sheet}
+        title=${fromAgent ? "As Pi received it" : "Your message"}
+        onClose=${closeSheet}
+        className="copy-sheet"
+    >
         ${
             again && choices.length > 0
                 ? html`<textarea
@@ -375,6 +394,7 @@ function OwnMessageSheet({ entry, canBranch, text, waiting }) {
                       aria-label="Your message"
                       placeholder=${filesAlone ? "(attachments only)" : ""}
                       value=${written}
+                      disabled=${busy}
                       onInput=${(event) => updateDraft({ text: event.currentTarget.value })}
                   ></textarea>`
                 : html`<div class="copy-what copy-preview">
@@ -386,7 +406,13 @@ function OwnMessageSheet({ entry, canBranch, text, waiting }) {
             again &&
             html`<${PlaceRows} sessionId=${sessionId} draft=${draft} choices=${choices} verb="Send again" />
                 <${CopyAction}
-                    label=${edited ? "Send edited in a new session" : "Send again in a new session"}
+                    label=${
+                        busy
+                            ? html`<${Spinner} hidden /> Opening new session…`
+                            : edited
+                              ? "Send edited in a new session"
+                              : "Send again in a new session"
+                    }
                     choices=${choices}
                     disabled=${busy || !copyReady(draft) || written.trim() === ""}
                     onClick=${go}

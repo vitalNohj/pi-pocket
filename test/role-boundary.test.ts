@@ -48,6 +48,12 @@ const ASK: Record<string, string> = {
     "extension-web.ts": "the default when no policy is given (a module's parts tested alone)",
     "extensions/design.ts":
         "an extension: it has the public request, with the current role, and no policy",
+    "extensions/gondolin.ts":
+        "an extension: the host gives it the requester's current role, and no policy",
+    "surfaces/relay.ts":
+        "an actor who is no person of this server gets the least role (`LEAST_ROLE`), on no record",
+    "surfaces/bindings.ts":
+        "pure rules of a card's controls: each caller gives the person's current record",
     "http/api.ts": "reads the role a page sent for an invite",
     "http/sign-in.ts":
         "the sign-in pages: the words for the person a link signs in, and an invite's role",

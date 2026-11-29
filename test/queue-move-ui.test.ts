@@ -23,6 +23,7 @@ import { findBrowser } from "../src/server/browser/discovery.ts";
 import type { BrowserPage } from "../src/server/browser/page.ts";
 import { createHandler } from "../src/server/http.ts";
 import { json } from "../src/server/http/io.ts";
+import { issueUpload } from "../src/server/upload-references.ts";
 
 const chromium = findBrowser();
 const real = { skip: chromium === undefined ? "no Chromium-based browser on this machine" : false };
@@ -928,12 +929,16 @@ test(
             mkdirSync(prompts, { recursive: true });
             mkdirSync(uploads, { recursive: true });
             writeFileSync(join(prompts, "fix.md"), expanded.replace("42", "$1"));
+            const file = { path, name, mime: "text/plain", size: 4 };
+
             writeFileSync(path, "note");
+            // A message takes only files the server issued to its session (0.31).
+            await issueUpload(app, id, file);
             await app.commands.submit(id, owner(app), {
                 text: "/fix 42",
                 requestId: "edit-template",
                 mode: "steer",
-                attachments: [{ path, name, mime: "text/plain", size: 4 }],
+                attachments: [file],
             });
         });
         const releaseViews = delayViews(t, id);

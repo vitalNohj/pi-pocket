@@ -616,13 +616,19 @@ export function InviteSheet({ session = null }) {
                     ? html`<${Loader} label="Making an invite" />`
                     : null
         }
-        ${!custom && html`<button class="button wide" onClick=${create}>New invite</button>`}
+        ${
+            !custom &&
+            html`<button class="button wide" disabled=${!invite && !failed} onClick=${() => create()}>
+                New invite
+            </button>`
+        }
         ${
             collab() &&
             html`<p class="muted small">
                 Your own device? Use Sign in another device on your page in People.
             </p>`
         }
+
     <//>`;
 }
 
@@ -668,6 +674,7 @@ function InviteShown({ invite, code = "Invite code", again = "invite" }) {
             <input
                 class="mono"
                 readonly
+                aria-label=${again === "invite" ? "Invite link" : "Sign-in link"}
                 value=${invite.url}
                 onFocus=${(event) => event.currentTarget.select()}
             />
