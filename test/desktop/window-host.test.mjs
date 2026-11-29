@@ -9,7 +9,12 @@ const code = readFileSync(
 );
 const origin = "http://127.0.0.1:1234";
 
-function documentStart({ frame = false, effectiveOrigin = origin } = {}) {
+function documentStart({
+    frame = false,
+    effectiveOrigin = origin,
+    legacy = false,
+    downloadBase = "",
+} = {}) {
     const attrs = new Map();
     const style = new Map();
     const html = {
@@ -64,8 +69,9 @@ function documentStart({ frame = false, effectiveOrigin = origin } = {}) {
     vm.runInNewContext(code, scope)(
         origin,
         "test-window",
-        { side: "left", width: 76, height: 32, tint: null },
+        legacy ? null : { side: "left", width: 76, height: 32, tint: null },
         (message) => messages.push(message),
+        downloadBase,
     );
 
     return { ...scope, attrs, style, messages, handlers };
@@ -112,6 +118,8 @@ test("only a user activation on an exact server route supplies direct-download p
         "/api/c/17/download?path=a&path=b",
         "/api/c/temp/download?path=file",
         "/api/c/17/download?path=file#view",
+        "/api/c/17/download?path=file&other=1",
+        "/api/c/%31%37/download?path=file",
         "https://example.test/api/c/17/download?path=file",
     ]) {
         target.href = new URL(href, origin).href;
@@ -121,9 +129,34 @@ test("only a user activation on an exact server route supplies direct-download p
     target.href = valid;
     click({ target, isTrusted: false });
     click({ target, isTrusted: true });
+    assert.equal(env.messages[0].type, "ready");
     assert.deepEqual(
-        env.messages.map(({ type }) => type),
-        ["ready", "download-link"],
+        env.messages.filter(({ url }) => url).map(({ url }) => url),
+        [valid],
     );
-    assert.equal(env.messages[1].url, valid);
+});
+
+test("the legacy listener does not need a bridge handshake and uses only the configured base path", () => {
+    const env = documentStart({ legacy: true, downloadBase: "/pocket/team" });
+    const click = env.handlers.get("click");
+    const target = new env.Element();
+    const valid = `${origin}/pocket/team/api/c/1/download?path=notes.txt`;
+
+    assert.equal(env.window.__piPocketWindow, undefined);
+    assert.equal(env.navigator.windowControlsOverlay, undefined);
+
+    for (const href of [
+        "/api/c/1/download?path=notes.txt",
+        "/pocket/teamwork/api/c/1/download?path=notes.txt",
+        valid,
+    ]) {
+        target.href = new URL(href, origin).href;
+        click({ target, isTrusted: true });
+    }
+
+    assert.deepEqual(
+        env.messages.filter(({ url }) => url).map(({ url }) => url),
+        [valid],
+    );
+    assert.equal(documentStart({ downloadBase: null }).handlers.has("click"), false);
 });

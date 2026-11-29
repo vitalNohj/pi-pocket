@@ -1,8 +1,344 @@
-// Prepare only the disposable installer smoke. The screenshot still shows the installed Pi Pocket page.
+// Prepare and drive only the disposable installer smoke.
+import assert from "node:assert/strict";
+import { execFile, spawn } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { promisify } from "node:util";
+import { downloadFixture } from "./window-fixture.mjs";
 
-const [command, file, mode] = process.argv.slice(2);
+const [command, file, mode, ...rest] = process.argv.slice(2);
+
+async function verifyDownloads(exe, input, out, panelDriver) {
+    const windows = process.platform === "win32";
+    const exec = promisify(execFile);
+    const state = await mkdtemp(join(process.env.RUNNER_TEMP, "window-downloads-"));
+    const folder = join(homedir(), "Downloads");
+    const fixture = await downloadFixture(process.pid);
+    const environment = {
+        ...process.env,
+        PI_POCKET_DESKTOP_STATE: state,
+        PI_POCKET_DIR: join(state, "data"),
+    };
+    const page = "Pi Pocket";
+    const settings = "Desktop Settings — Pi Pocket";
+    const keep = "Keep the original\n";
+    const files = new Set();
+    let app;
+
+    const invoke = (program, ...args) =>
+        exec(program, args.map(String), { timeout: 25_000, windowsHide: true });
+
+    const gui = async (operation, title, ...args) => {
+        const command = () => invoke(input, app, operation, title, ...args);
+
+        try {
+            return await command();
+        } catch (error) {
+            // Finder can briefly keep focus after Reveal. This error occurs before input is sent.
+            if (windows || error.stderr?.trim() !== "The installed app is not in the foreground.") {
+                throw error;
+            }
+
+            await sleep(500);
+
+            return command();
+        }
+    };
+
+    const press = (name) => gui("press", page, name);
+    const panel = (operation, ...args) => invoke(panelDriver, app, operation, ...args);
+    const exists = (name) =>
+        stat(name).then(
+            () => true,
+            (error) => (error.code === "ENOENT" ? false : Promise.reject(error)),
+        );
+    const read = (name) => readFile(name, "utf8");
+    const filePath = (tag) => join(folder, fixture.filename(tag));
+
+    async function until(label, ok) {
+        for (let i = 0; i < 60; i += 1) {
+            if (await ok()) {
+                return;
+            }
+
+            await sleep(250);
+        }
+
+        throw new Error(`The installed app did not ${label}.`);
+    }
+
+    async function capture(name) {
+        const image = join(out, name + ".png");
+
+        if (windows) {
+            await exec(
+                "powershell.exe",
+                [
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
+                    `
+                Add-Type -AssemblyName System.Drawing, System.Windows.Forms
+                $rect = [System.Windows.Forms.SystemInformation]::VirtualScreen
+                $bitmap = [System.Drawing.Bitmap]::new($rect.Width, $rect.Height)
+                $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+                try {
+                    $graphics.CopyFromScreen($rect.Location, [System.Drawing.Point]::Empty, $rect.Size)
+                    $bitmap.Save($env:POCKET_WINDOW_EVIDENCE, [System.Drawing.Imaging.ImageFormat]::Png)
+                } finally { $graphics.Dispose(); $bitmap.Dispose() }
+            `,
+                ],
+                {
+                    env: { ...process.env, POCKET_WINDOW_EVIDENCE: image },
+                    timeout: 10_000,
+                    windowsHide: true,
+                },
+            );
+        } else {
+            await invoke("/usr/sbin/screencapture", "-x", image);
+        }
+    }
+
+    async function direct(kind) {
+        const existing = filePath(kind);
+        const completed = existing.replace(/\.txt$/, " (2).txt");
+
+        files.add(existing);
+        files.add(completed);
+        fixture.seen.delete(kind);
+        await writeFile(existing, keep, { flag: "wx" });
+        await press(`Session file ${kind}`);
+        await until(`save and name the ${kind} session file`, () => exists(completed));
+        assert(
+            fixture.seen.has(kind),
+            `The ${kind} server received the signed-in download request.`,
+        );
+        assert.equal(await read(existing), keep);
+        assert.equal(await read(completed), fixture.contents);
+        await sleep(1200); // Allow Explorer or Finder to paint after it selects the completed file.
+        await capture(`d4-${kind}-reveal`);
+
+        return completed;
+    }
+
+    async function dialog(label, tag, start = () => press(label)) {
+        const before = windows ? null : (await panel("window-ids")).stdout.trim();
+
+        await start();
+
+        if (windows) {
+            await gui("find", "Save As");
+        } else {
+            await until(`open a Save sheet for ${label}`, () =>
+                panel("save-open", before).then(
+                    () => true,
+                    () => false,
+                ),
+            );
+        }
+
+        if (["ordinary", "preview", "signed-out", "stale"].includes(tag)) {
+            await capture(`d4-${tag}-dialog`);
+        }
+
+        if (windows) {
+            await invoke(input, "escape");
+            await gui("wait-closed", "Save As");
+        } else {
+            await panel("escape");
+            const closed = () =>
+                panel("save-closed", before).then(
+                    () => true,
+                    () => false,
+                );
+
+            if (!(await closed())) {
+                await panel("cancel-save", before);
+            }
+
+            await until(`close the Save sheet for ${label}`, closed);
+        }
+
+        assert(!(await exists(filePath(tag))), `${label} did not write directly to Downloads.`);
+    }
+
+    async function connect(address, preview = false) {
+        await gui("settings", page);
+        await gui("press", settings, "Home");
+        await gui("focus-field", settings, "Server address");
+        await gui("selectAll", settings);
+        await gui("type", settings, address);
+        await gui("expect-field", settings, address);
+        await gui("press", settings, preview ? "Check" : "Connect");
+
+        if (preview) {
+            await gui("press", settings, "Open webpage anyway");
+            await gui("press", settings, "Continue");
+        }
+    }
+
+    try {
+        await mkdir(folder, { recursive: true });
+        await writeFile(
+            join(state, "desktop.json"),
+            JSON.stringify({
+                schemaVersion: 1,
+                windowPreferencesVersion: 1,
+                preferences: {
+                    home: {
+                        mode: "remote",
+                        remoteAddress: fixture.current,
+                        allowedOrigins: [fixture.alternate],
+                        healthInterval: 0,
+                    },
+                    window: { titleBar: "seamless" },
+                },
+            }),
+        );
+
+        if (windows) {
+            app = Number(
+                (
+                    await exec(input, ["launch", exe], { env: environment, timeout: 15_000 })
+                ).stdout.trim(),
+            );
+        } else {
+            const child = spawn(exe, { env: environment, stdio: ["ignore", "ignore", "inherit"] });
+
+            await new Promise((resolve, reject) => {
+                child.once("spawn", resolve);
+                child.once("error", reject);
+            });
+            app = child.pid;
+        }
+
+        assert(Number.isSafeInteger(app) && app > 0, "the installed app started");
+        await gui("expect-text", page, "Download fixture current");
+        const completed = await direct("current");
+
+        // The macOS lifecycle check needs an attachment authorized before the document changes.
+        if (!windows) {
+            const staged = async () =>
+                (await readdir(folder)).filter((name) => name.startsWith(".pi-pocket-download-"));
+            const olderStages = new Set(await staged());
+            const reloaded = filePath("reload");
+
+            files.add(reloaded);
+            await press("File during reload");
+            await until("select a destination for the slow attachment", async () =>
+                (await staged()).some((name) => !olderStages.has(name)),
+            );
+            const loads = fixture.currentPageLoads();
+
+            await panel("key", 15, "command"); // Cmd+R after the native driver activates Pi Pocket.
+            await until(
+                "reload the same page while the file is still downloading",
+                () => fixture.currentPageLoads() > loads,
+            );
+            fixture.release("reload");
+            await until("finish a download that was authorized before reload", () =>
+                exists(reloaded),
+            );
+            assert.equal(await read(reloaded), fixture.slowContents);
+        }
+
+        await dialog("Ordinary file", "ordinary");
+        await dialog("Lookalike file", "lookalike");
+        await dialog("Redirected file", "redirected");
+        await press("Choose upload file");
+        await sleep(700); // Allow the OS picker to take focus before sending its filename shortcut.
+        await gui("select-file", windows ? "Open" : page, completed);
+        await until("upload the bytes selected in the system picker", () =>
+            fixture.seen.has("upload"),
+        );
+        await press("Sign out fixture");
+        await gui("expect-text", page, "Fixture signed out");
+        await dialog("Session file current", "signed-out");
+        assert(fixture.seen.has("signed-out"));
+        assert.equal(await read(completed), fixture.contents);
+
+        await connect(fixture.legacy);
+        await gui("expect-text", page, "Download fixture legacy");
+        await direct("legacy");
+        await press("Sign-in origin");
+        await gui("expect-text", page, "Fixture sign-in origin");
+        await dialog("Cross-origin file", "cross");
+        assert(fixture.seen.has("cross"));
+        await press("Return to legacy page");
+        await gui("expect-text", page, "Download fixture legacy");
+
+        await press("Wait for file");
+        await until("start the old server's delayed request", () => fixture.seen.has("stale"));
+        await connect(fixture.preview, true);
+        await gui("expect-text", page, "Download fixture preview");
+
+        if (windows) {
+            fixture.release("stale");
+        } else {
+            // WebKit presents the old request in a detached Save panel. Close it before starting the next one.
+            await dialog("the file from the old connection", "stale", () =>
+                fixture.release("stale"),
+            );
+        }
+
+        await dialog("Session file preview", "preview");
+        assert(fixture.seen.has("preview"));
+        assert(
+            !(await exists(filePath("stale"))),
+            "A download from the replaced page did not write to Downloads.",
+        );
+        await writeFile(
+            join(out, "d4-assertions.txt"),
+            [
+                "The current and verified legacy pages saved the exact authenticated route under the configured base path.",
+                "The existing files and the completed files had their expected names and bytes. See the Reveal captures.",
+                "The installed app showed Save dialogs for ordinary, lookalike, redirected, signed-out, cross-origin and preview downloads.",
+                "The old page did not save after a server switch. The system Open picker uploaded the selected file's bytes.",
+                ...(windows
+                    ? []
+                    : [
+                          "An authorized macOS download finished after an ordinary reload.",
+                          "A delayed response from the replaced server opened its own Save panel on macOS.",
+                      ]),
+            ].join("\n") + "\n",
+        );
+    } catch (error) {
+        await capture("d4-failure").catch(() => {});
+        console.error(error.stderr?.trim() || error.message);
+        console.error("Download requests observed:", [...fixture.seen].join(", "));
+
+        throw error;
+    } finally {
+        fixture.close();
+        await writeFile(
+            join(out, "d4-requests.jsonl"),
+            fixture.requests.map((request) => JSON.stringify(request) + "\n").join(""),
+        );
+
+        if (app) {
+            await exec(exe, ["--quit"], { env: environment, timeout: 10_000 }).catch(() => {});
+            await until("quit after the download test", () => {
+                try {
+                    process.kill(app, 0);
+
+                    return false;
+                } catch (error) {
+                    if (error.code !== "ESRCH") {
+                        throw error;
+                    }
+
+                    return true;
+                }
+            });
+        }
+
+        await Promise.all([...files].map((name) => rm(name, { force: true })));
+    }
+}
 
 if (command === "theme" && ["dark", "light"].includes(mode)) {
     const source = readFileSync(`${file}.evidence-original`, "utf8");
@@ -37,6 +373,7 @@ if (command === "theme" && ["dark", "light"].includes(mode)) {
     const width = 1600;
     const height = 1000;
     const bmp = Buffer.alloc(54 + width * height * 3);
+
     bmp.write("BM");
     bmp.writeUInt32LE(bmp.length, 2);
     bmp.writeUInt32LE(54, 10);
@@ -60,6 +397,7 @@ if (command === "theme" && ["dark", "light"].includes(mode)) {
             const stripe = Math.floor(wave / 330) % colors.length;
             const [r, g, b] = colors[(stripe + colors.length) % colors.length];
             const shade = 0.86 + 0.14 * Math.cos((x + y) / 310);
+
             bmp[i] = b * shade;
             bmp[i + 1] = g * shade;
             bmp[i + 2] = r * shade;
@@ -67,6 +405,8 @@ if (command === "theme" && ["dark", "light"].includes(mode)) {
     }
 
     writeFileSync(file, bmp);
+} else if (command === "downloads") {
+    await verifyDownloads(file, mode, ...rest);
 } else if (command === "alternate-origin") {
     async function listen(serve) {
         const server = createServer(serve);
@@ -100,6 +440,6 @@ if (command === "theme" && ["dark", "light"].includes(mode)) {
     writeFileSync(file, JSON.stringify({ remoteAddress, allowedOrigins: [signIn] }));
 } else {
     throw new Error(
-        "Use wallpaper <file>, theme <installed index.html> <dark|light>, or alternate-origin <file>",
+        "Use wallpaper <file>, theme <index.html> <dark|light>, downloads <app> <input> <out> [panel driver], or alternate-origin <file>",
     );
 }

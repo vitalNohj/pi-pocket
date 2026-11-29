@@ -53,7 +53,7 @@ final class WindowChrome: NSView {
     private var webBackground = WebBackground.solid
     private var tint: Int?
     var onEffect: ((String) -> Void)?
-    var firstDownload: URL?
+    var firstDownload: WindowDownloads.Link?
     var overlay: Bool { window?.styleMask.contains(.fullSizeContentView) == true && window?.styleMask.contains(.fullScreen) == false }
 
     init(view: WKWebView, prefs: WindowPreferences) {

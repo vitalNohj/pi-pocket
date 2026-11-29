@@ -284,7 +284,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     var windowHotkey: WindowHotkey?
     var windowEffect: String?
     var readingWindowLogin = false
-    lazy var windowDownloads = WindowDownloads { [weak self] in
+    lazy var windowDownloads = WindowDownloads(activeGeneration: { [weak self] in self?.page?.generation }) { [weak self] in
         self?.sessionBridge.notices.local("Download complete.")
     }
     let windowKey = UUID().uuidString
@@ -644,9 +644,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         guard let recovery = recovery(for: webView) else { decisionHandler(.cancel); return }
         let url = action.request.url
-        if action.targetFrame?.isMainFrame == true, let chrome = (webView.window as? PocketNativeWindow)?.chrome {
-            // Only the initiating top-frame link can establish download provenance.
-            chrome.firstDownload = eligibleDownload(action) ? url : nil
+        if action.targetFrame?.isMainFrame != false, let chrome = (webView.window as? PocketNativeWindow)?.chrome {
+            // Capture the first request while WebKit still knows the initiating document.
+            chrome.firstDownload = downloadLink(action, recovery: recovery)
         }
         // A file the active Pi Pocket page made can use the Save dialog without navigating to its blob URL.
         if action.shouldPerformDownload, page?.bridge == true, sameOrigin(webView.url),
@@ -737,22 +737,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             (origin.port == 0 ? port : origin.port) == (address.port ?? port)
     }
 
-    func eligibleDownload(_ action: WKNavigationAction) -> Bool {
-        return page?.bridge == true && action.navigationType == .linkActivated && isMainServerFrame(action.sourceFrame) &&
-            action.targetFrame?.isMainFrame != false && WindowDownloads.fileRoute(action.request.url, onServer: sameOrigin)
+    private func downloadLink(_ action: WKNavigationAction, recovery: PageRecovery) -> WindowDownloads.Link? {
+        guard let page = page, page.downloadVerified, recovery.committedOrigin == pageOrigin(page.address),
+            action.navigationType == .linkActivated, isMainServerFrame(action.sourceFrame),
+            let source = action.sourceFrame.request.url, sameOrigin(source),
+            BridgeProtocol.page(source, basePath: BridgeProtocol.basePath(page.address)),
+            let url = action.request.url else { return nil }
+        return WindowDownloads.fileLink(url, base: page.address, epoch: recovery.epoch, generation: page.generation)
+    }
+
+    private func attachDownload(_ download: WKDownload, from view: WKWebView, url: URL?, mainFrame: Bool, provisional: Bool) {
+        let chrome = (view.window as? PocketNativeWindow)?.chrome
+        let first = chrome?.firstDownload
+        chrome?.firstDownload = nil
+        let epoch = recovery(for: view)?.epoch
+        // A response converted to a download can have started its own provisional navigation.
+        let link = mainFrame ? first.flatMap { candidate in
+            candidate.url == url && (candidate.epoch == epoch || provisional && candidate.epoch + 1 == epoch) ? candidate : nil
+        } : nil
+        windowDownloads.attach(download, to: view.window, link: link) { [weak self, weak view] in
+            guard let self = self, let view = view, let epoch = epoch else { return false }
+            return self.recovery(for: view)?.epoch == epoch
+        }
     }
 
     func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
-        (webView.window as? PocketNativeWindow)?.chrome?.firstDownload = nil
-        let first = eligibleDownload(navigationAction) ? navigationAction.request.url : nil
-        windowDownloads.attach(download, to: webView.window, directFrom: first)
+        attachDownload(download, from: webView, url: navigationAction.request.url,
+            mainFrame: navigationAction.sourceFrame.isMainFrame && navigationAction.targetFrame?.isMainFrame != false, provisional: false)
     }
 
     func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
-        let chrome = (webView.window as? PocketNativeWindow)?.chrome
-        let first = navigationResponse.isForMainFrame ? chrome?.firstDownload : nil
-        chrome?.firstDownload = nil
-        windowDownloads.attach(download, to: webView.window, directFrom: first)
+        attachDownload(download, from: webView, url: navigationResponse.response.url, mainFrame: navigationResponse.isForMainFrame, provisional: true)
     }
 
     func webView(_ webView: WKWebView, didReceiveServerRedirectForProvisionalNavigation navigation: WKNavigation!) {

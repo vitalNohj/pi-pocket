@@ -25,23 +25,25 @@ namespace PiPocket
 
         async System.Threading.Tasks.Task InitializeChrome(CoreWebView2Environment environment)
         {
-            downloads = new WindowDownloads(this, origin, host.DownloadNotice);
+            downloads = new WindowDownloads(this, origin, basePath, host.DownloadNotice);
             Browser.DownloadStarting += downloads.Start;
+            Browser.WebResourceResponseReceived += downloads.ReceivedResponse;
             AddPageContextMenu(environment);
             SeedWindowPalette();
             view.ZoomFactorChanged += delegate { LayoutChrome(); };
             Browser.Settings.IsZoomControlEnabled = true;
             ApplyWindowPreferences();
 
-            if (!bridgeEnabled) { return; }
+            if (!bridgeEnabled && !host.PageDownloadVerified) { return; }
             Browser.WebMessageReceived += ReceiveWindowMessage;
             // Embedded with the installer, not fetched or evaluated from the server.
             using (Stream code = typeof(PocketWindow).Assembly.GetManifestResourceStream("PiPocket.Window.js"))
             using (var reader = new StreamReader(code))
             {
                 await Browser.AddScriptToExecuteOnDocumentCreatedAsync(reader.ReadToEnd().Trim().TrimEnd(';') + "(" + json.Serialize(origin) +
-                    "," + json.Serialize(windowKey) + "," + GeometryJson() +
-                    ", (message) => window.chrome.webview.postMessage(message));");
+                    "," + json.Serialize(windowKey) + "," + (bridgeEnabled ? GeometryJson() : "null") +
+                    ", (message) => window.chrome.webview.postMessage(message)," +
+                    json.Serialize(host.PageDownloadVerified ? basePath : null) + ");");
             }
         }
 
@@ -55,7 +57,16 @@ namespace PiPocket
             catch (ArgumentException) { return; }
             catch (InvalidOperationException) { return; }
             if (message == null || BridgeProtocol.Text(message, "key", 32) != windowKey) { return; }
-            WindowMessage(BridgeProtocol.Text(message, "type", 16), message);
+            string type = BridgeProtocol.Text(message, "type", 16);
+            if (type == "download-link")
+            {
+                if (host.PageDownloadVerified && args.Source == Browser.Source &&
+                    BridgeProtocol.IsPage(new Uri(args.Source).AbsolutePath, basePath))
+                {
+                    downloads.LinkActivated(BridgeProtocol.Text(message, "url", 8192));
+                }
+            }
+            else if (bridgeEnabled) { WindowMessage(type, message); }
         }
 
         void ResetWindowPage()
@@ -115,9 +126,6 @@ namespace PiPocket
                     break;
                 case "theme":
                     if (pageChrome) { ApplyPalette(message); }
-                    break;
-                case "download-link":
-                    if (pageChrome) { downloads.LinkActivated(BridgeProtocol.Text(message, "url", 8192)); }
                     break;
                 case "drag":
                     if (pageChrome && seamless) { DragFromPage(message); }

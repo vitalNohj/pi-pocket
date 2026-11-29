@@ -210,6 +210,8 @@ try {
     }
     Move-Item -Force "$page.saved" $page
     & "$PSScriptRoot/window-settings-windows.ps1"
+    node "$PSScriptRoot/window-evidence.mjs" downloads $appExe (Join-Path $env:RUNNER_TEMP 'window-input.exe') $out
+    if ($LASTEXITCODE -ne 0) { throw 'The installed session download tests failed' }
     'System and Seamless; light and dark; native maximize; a second window; existing name kept; Save dialog cancelled.' |
         Set-Content (Join-Path $out 'assertions.txt')
 } catch {

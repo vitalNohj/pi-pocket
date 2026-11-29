@@ -6,6 +6,7 @@ struct ShellPage {
     let address: URL
     let local: Bool
     let bridge: Bool
+    let downloadVerified: Bool
     let allowed: [String]
 
     init?(_ state: [String: Any]) {
@@ -13,7 +14,9 @@ struct ShellPage {
         self.generation = generation
         address = url
         local = state["mode"] as? String == "local"
-        bridge = state["kind"] as? String == "pocket"
+        let kind = state["kind"] as? String
+        bridge = kind == "pocket"
+        downloadVerified = bridge || kind == "legacy"
         allowed = state["allowedOrigins"] as? [String] ?? []
     }
 }

@@ -24,6 +24,7 @@ namespace PiPocket
 
         internal int PageGeneration { get { return pageGeneration; } }
         internal bool PageBridge { get { return pageBridge; } }
+        internal bool PageDownloadVerified { get; private set; }
         internal bool PageReconnecting { get { return pageStatus == "reconnecting"; } }
         internal string[] OtherOrigins { get { return otherOrigins; } }
         PocketWindow RecoveryTarget
@@ -122,7 +123,9 @@ namespace PiPocket
                 ready = pageAddress != null;
                 url = ready ? new Uri(pageAddress).GetLeftPart(UriPartial.Authority) : null;
                 localPage = ShellWire.Text(active, "mode") == "local";
-                pageBridge = ShellWire.Text(active, "kind") == "pocket";
+                string kind = ShellWire.Text(active, "kind");
+                pageBridge = kind == "pocket";
+                PageDownloadVerified = pageBridge || kind == "legacy";
                 List<string> origins = new List<string>();
                 foreach (object origin in ShellWire.Items(ShellWire.Get(active, "allowedOrigins")))
                 {

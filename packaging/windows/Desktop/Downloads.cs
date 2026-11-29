@@ -11,8 +11,8 @@ namespace PiPocket
 {
     internal sealed class WindowDownloads : IDisposable
     {
-        readonly Form owner;
-        readonly string origin;
+        readonly PocketWindow owner;
+        readonly string origin, basePath;
         readonly Action<string> report;
         readonly List<Transfer> active = new List<Transfer>();
         readonly Stopwatch clock = Stopwatch.StartNew();
@@ -28,43 +28,47 @@ namespace PiPocket
             public bool Direct;
         }
 
-        public WindowDownloads(Form owner, string origin, Action<string> report)
+        public WindowDownloads(PocketWindow owner, string origin, string basePath, Action<string> report)
         {
             this.owner = owner;
             this.origin = origin;
+            this.basePath = basePath;
             this.report = report;
         }
 
-        static string FileRouteName(string url, string origin)
+        string FileRouteName(string url)
         {
             if (!PocketWindow.IsServerAddress(url, origin)) { return null; }
             Uri address = new Uri(url);
-            if (address.Fragment.Length != 0 || !Regex.IsMatch(address.AbsolutePath, @"\A/api/c/[0-9]+/download\z")) { return null; }
+            string path = address.AbsolutePath;
+            if (address.Fragment.Length != 0 || !path.StartsWith(basePath + "/", StringComparison.Ordinal) ||
+                !Regex.IsMatch(path.Substring(basePath.Length), @"\A/api/c/[0-9]+/download\z")) { return null; }
 
-            string path = null;
-            foreach (string item in address.Query.TrimStart('?').Split('&'))
-            {
-                string[] pair = item.Split(new[] { '=' }, 2);
-                if (System.Net.WebUtility.UrlDecode(pair[0]) != "path") { continue; }
-                if (path != null || pair.Length != 2 || pair[1].Length == 0) { return null; }
-                path = System.Net.WebUtility.UrlDecode(pair[1]);
-            }
-            return path == null ? null : SafeName(path.Substring(Math.Max(path.LastIndexOf('/'), path.LastIndexOf('\\')) + 1));
+            string query = address.Query.TrimStart('?');
+            string[] pair = query.Split(new[] { '=' }, 2);
+            if (pair.Length != 2 || query.Contains("&") || System.Net.WebUtility.UrlDecode(pair[0]) != "path") { return null; }
+            string requested = System.Net.WebUtility.UrlDecode(pair[1]);
+            // Treat only the leaf as a name, never as an absolute path or a path relative to Downloads.
+            return string.IsNullOrWhiteSpace(requested) ? null :
+                SafeName(requested.Substring(Math.Max(requested.LastIndexOf('/'), requested.LastIndexOf('\\')) + 1));
         }
 
         public void LinkActivated(string address)
         {
-            if (address != null && FileRouteName(address, origin) != null)
-            {
-                nextLink = address;
-                expires = clock.ElapsedMilliseconds + 5000;
-            }
+            nextLink = address != null && FileRouteName(address) != null ? address : null;
+            expires = clock.ElapsedMilliseconds + 5000;
         }
+
+        public void ResetLink() { nextLink = null; }
 
         public void Navigating(CoreWebView2NavigationStartingEventArgs args)
         {
-            // If WebView2 cannot prove the original URL (for example, on a redirect), keep the dialog.
-            if (args.IsRedirected || args.Uri != nextLink) { nextLink = null; }
+            if (!args.IsUserInitiated || args.IsRedirected || args.Uri != nextLink) { ResetLink(); }
+        }
+
+        public void ReceivedResponse(object sender, CoreWebView2WebResourceResponseReceivedEventArgs args)
+        {
+            if (nextLink == args.Request.Uri && args.Response.StatusCode != 200) { ResetLink(); }
         }
 
         public void Start(object sender, CoreWebView2DownloadStartingEventArgs args)
@@ -77,10 +81,15 @@ namespace PiPocket
                 args.Handled = true;
                 try
                 {
-                    if (disposed) { args.Cancel = true; return; }
-                    string address = args.DownloadOperation.Uri;
-                    string name = nextLink == address && clock.ElapsedMilliseconds <= expires ? FileRouteName(address, origin) : null;
-                    nextLink = null;
+                    if (disposed || !owner.IsCurrent) { args.Cancel = true; return; }
+                    var download = args.DownloadOperation;
+                    string address = download.Uri;
+                    // On a verified Pi Pocket server, this route returns an attachment only after it grants
+                    // access to the file. An anchor's download attribute alone does not prove that.
+                    string disposition = download.ContentDisposition ?? "";
+                    bool attachment = disposition.Split(';')[0].Trim().Equals("attachment", StringComparison.OrdinalIgnoreCase);
+                    string name = nextLink == address && clock.ElapsedMilliseconds <= expires && attachment ? FileRouteName(address) : null;
+                    ResetLink();
                     ChooseDestination(args, name);
                 }
                 catch (IOException) { CannotSave(args); }

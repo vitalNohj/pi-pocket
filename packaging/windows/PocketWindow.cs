@@ -98,6 +98,7 @@ namespace PiPocket
             core.ContentLoading += delegate (object sender, CoreWebView2ContentLoadingEventArgs args)
             {
                 if (!IsCurrent || args.NavigationId != navigation) { return; }
+                if (downloads != null) { downloads.ResetLink(); }
                 committed = !args.IsErrorPage && IsServerAddress(core.Source, origin);
                 committedOrigin = args.IsErrorPage || !IsAppAddress(core.Source) ? null : new Uri(core.Source).GetLeftPart(UriPartial.Authority);
                 host.ReportPage(this);
@@ -128,6 +129,7 @@ namespace PiPocket
                     args.ProcessFailedKind != CoreWebView2ProcessFailedKind.BrowserProcessExited)) { return; }
                 DetachDictation();
                 ResetWindowPage();
+                if (downloads != null) { downloads.ResetLink(); }
                 committed = false;
                 committedOrigin = null;
                 epoch++;
