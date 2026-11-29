@@ -1,12 +1,14 @@
 # The Windows installer
 
-Each release has `Pi-Pocket-Setup-<version>.exe` on its [GitHub release page](https://github.com/TannerMidd/pi-pocket/releases), with a `.sha256` file beside it. It installs Pi Pocket for your Windows account, with no admin rights and no Node.js of your own. Windows 10 (1809) or newer on x64, or Windows 11 on Arm through x64 emulation.
+For the fork's unsigned `desktop-native` test builds, get the full Windows Setup from [Desktop builds](desktop-app.md#set-up-a-server-for-another-computer). You can copy the setup and connection steps from **Desktop Settings → Home → Another server → Get the Server**, even offline. For a regular upstream release, `Pi-Pocket-Setup-<version>.exe` and its `.sha256` file are on the [upstream release page](https://github.com/TannerMidd/pi-pocket/releases).
+
+Setup installs Pi Pocket for your Windows account only, with no admin rights and no Node.js of your own. Use Windows 10 (1809) or newer on x64, or Windows 11 on Arm through x64 emulation.
 
 The full installer holds Node.js, the `pi-pocket` package with its dependencies, and the desktop app. It also holds Microsoft's offline Evergreen WebView2 Runtime installers for x64 and Arm64. Setup keeps an existing WebView2 Runtime. If it is missing, Setup runs the bundled installer for the PC's architecture. Run Setup as your usual Windows user, not as administrator. Setup needs no internet or npm, and the new app can show Home and Desktop Settings offline before you start or connect to a server. Microsoft can update the Runtime separately when the PC is online.
 
 ## SmartScreen
 
-The installer is not code-signed yet, so Windows SmartScreen says "Windows protected your PC" the first time. To run it, select **More info**, then **Run anyway**. Download it only from the release page, and compare its SHA256 with the `.sha256` file if you want to be sure that it is the same file:
+For an unsigned installer, Windows SmartScreen can say "Windows protected your PC". To run an installer from the source above, select **More info**, then **Run anyway**. For a release with a `.sha256` file, compare the SHA256 to check that the download matches:
 
 ```powershell
 Get-FileHash .\Pi-Pocket-Setup-0.30.0.exe -Algorithm SHA256
@@ -59,7 +61,7 @@ Menu → **Update Pi Pocket** updates the package in `app\`, as for any global n
 
 The desktop app checks the package before it starts it: when `app\` holds an older `pi-pocket` than the app itself (an install that did not finish), it says so in a message and starts nothing. Run the same Setup again to put its package back.
 
-Desktop app-only updates do not install or change WebView2. Use the full Setup to install on a new PC or restore a missing Runtime.
+**Desktop Settings → Updates** updates only the desktop app from the fork's test builds. It does not update the server or runner and does not install or change WebView2. Use the full Setup to install on a new PC or restore a missing Runtime.
 
 ## Uninstall
 

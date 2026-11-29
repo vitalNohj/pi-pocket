@@ -22,9 +22,9 @@ const environment = {
     PI_POCKET_DIR: data,
     PI_POCKET_TEST_STATUS_MENU: "1",
 };
-const remote = await fixture({ dictation: Boolean(speechCache) });
 const exec = promisify(execFile);
 let app;
+let remote;
 
 async function start() {
     if (windows) {
@@ -138,6 +138,65 @@ async function stopApp() {
     await quit();
     await until("Quit ended the app", () => exited(app));
     app = undefined;
+}
+
+async function testServerSetupHelp() {
+    const press = (label) => gui(windows ? "press" : "click-button", settingsTitle, label);
+    const shown = (label) => gui("expect-text", settingsTitle, label);
+    const draft = "https://pocket.example.invalid/test";
+    const before = await prefs();
+
+    await gui("click", settingsTitle, 420, 193); // Another server
+
+    // Put a disposable address in the form and in the OS clipboard before Copy.
+    if (windows) {
+        await gui("paste", settingsTitle, draft, "Server address");
+    } else {
+        await gui("focus-field", settingsTitle, "Server address");
+        await gui("type", settingsTitle, draft);
+    }
+
+    await gui("expect-field", settingsTitle, draft);
+    await press("Get the Server");
+    await press("Copy setup steps");
+    await shown("Setup steps copied.");
+
+    const { stdout } = windows
+        ? await exec("pwsh", ["-NoProfile", "-NonInteractive", "-Command", "Get-Clipboard -Raw"])
+        : await exec("/usr/bin/pbpaste");
+    const copied = stdout.trim();
+
+    assert(
+        copied.includes(
+            "https://github.com/vitalNohj/pi-pocket/actions/workflows/desktop-builds.yml",
+        ) &&
+            copied.includes("Windows Setup") &&
+            copied.includes("macOS package"),
+        "the OS clipboard contains the fork's installer steps",
+    );
+    assert(
+        copied.includes("WebView2 Runtime") &&
+            copied.includes("private HTTPS") &&
+            copied.includes("Check, then Connect") &&
+            copied.includes("Update Pi Pocket"),
+        "the OS clipboard contains the prerequisite, connection and server update steps",
+    );
+    assert(!copied.includes(draft), "the guide does not copy the address draft");
+    await shot(settingsTitle, "home-server-setup-help");
+    await press("Back to Home");
+    await shown("No server open");
+    await gui("focus-field", settingsTitle, "Server address");
+    await gui("expect-field", settingsTitle, draft);
+    assert.deepEqual(
+        await prefs(),
+        before,
+        "opening, copying and closing help did not save preferences",
+    );
+    await noLocalServer();
+    await shot(settingsTitle, "home-server-setup-return");
+    console.log(
+        "Home: Copied the fork's server setup steps with no server running and returned to the unchanged address draft.",
+    );
 }
 
 async function testStartupRetry() {
@@ -539,6 +598,8 @@ try {
     assert.equal((await prefs()).window.titleBar, "seamless");
     await noLocalServer();
     await shot(settingsTitle, "home-fresh-install");
+    await testServerSetupHelp();
+    remote = await fixture({ dictation: Boolean(speechCache) });
 
     if (speechCache) {
         await gui("click", settingsTitle, 95, 217); // Dictation in the installed sidebar.
@@ -582,6 +643,7 @@ try {
 
     try {
         await gui("click", settingsTitle, 390, 384); // Server address
+        await gui("selectAll", settingsTitle);
         await gui("type", settingsTitle, remote.address);
         console.log("Home: Typed the fixture server address.");
         await gui("expect-field", settingsTitle, remote.address);
@@ -663,7 +725,7 @@ try {
         await until("app cleanup", () => exited(app), 10_000).catch(() => process.kill(app));
     }
 
-    await remote.close();
+    await remote?.close();
 
     if (windows) {
         console.log(await webViewLog());

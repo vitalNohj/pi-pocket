@@ -1,8 +1,19 @@
 # The desktop apps
 
-The Windows installer and the macOS package install a desktop app: **Pi Pocket**. It opens like any other app, with no console or Terminal window. It runs the server on this computer only, shows Pi Pocket in a window of its own that is already signed in, and puts an icon in the notification area (Windows) or the menu bar (macOS) with **Open**, **Restart server**, and **Quit**. [windows.md](windows.md) and [macos.md](macos.md) say how to install and remove it; this page says how it works.
+The Windows installer and the macOS package install a desktop app: **Pi Pocket**. It opens without a console or Terminal window. On a new install, **Desktop Settings → Home** lets you start the included server on this computer or connect to an existing server. The app uses the Windows notification area or the macOS menu bar. See [Windows](windows.md) or [macOS](macos.md) for installation and removal.
 
 The console launcher stays, as **Pi Pocket (console)**: it has the access menu (the local network, a Cloudflare tunnel, Tailscale), the keys, and the sign-in QR code.
+
+## Set up a server for another computer
+
+Open **Desktop Settings → Home → Another server → Get the Server**. The guide is included in the app and works offline. Select **Copy setup steps** to copy the guide as plain text, then **Back to Home**. Neither action saves a preference, connects to a server, or opens a browser.
+
+1. On the computer that will run the server, open the fork's [Desktop builds](https://github.com/vitalNohj/pi-pocket/actions/workflows/desktop-builds.yml). Choose a successful push run for `desktop-native`. Download and unzip the full `Pi-Pocket-Setup-….exe` or `Pi-Pocket-….pkg` artifact, not the `Pi-Pocket-Desktop-Update-…` file. These are unsigned test builds.
+2. Install the app for your own OS account. On Windows, native Desktop Settings needs the Microsoft Edge WebView2 Runtime. Full Setup includes the offline Runtime installer and uses it if the Runtime is missing.
+3. Open **Pi Pocket (console)** on the server computer. Choose **Local network** (plain HTTP on a trusted LAN) or **Tailscale Serve** (private HTTPS on a configured tailnet). Keep the console open. See [Remote access](../README.md#remote-access) for the access modes and their requirements.
+4. On the other computer, choose **Another server** in Home. Enter the server's HTTP or HTTPS address, including any port and entry path. Select **Check**, then **Connect**. Sign in in the app; do not put a sign-in link or token in **Server address**. If a server is already running, start at this step.
+
+**Desktop Settings → Updates** updates only the desktop app from the fork's test builds. To update a server, use its own **Menu → Update Pi Pocket**. To let a server run sessions on this computer, use **Open Runner settings** in the guide and see [Runners](runners.md). That is separate from connecting to a server in Home.
 
 ## How it opens
 

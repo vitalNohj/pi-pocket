@@ -1,6 +1,8 @@
 # The macOS package
 
-Each release has `Pi-Pocket-<version>.pkg` on its [GitHub release page](https://github.com/TannerMidd/pi-pocket/releases), with a `.sha256` file beside it. It installs Pi Pocket for your macOS account, with no admin password and no Node.js of your own. macOS 13.5 (Ventura) or newer, on Apple silicon or Intel: one package fits both.
+For the fork's unsigned `desktop-native` test builds, get the full macOS package from [Desktop builds](desktop-app.md#set-up-a-server-for-another-computer). You can copy the setup and connection steps from **Desktop Settings → Home → Another server → Get the Server**, even offline. For a regular upstream release, `Pi-Pocket-<version>.pkg` and its `.sha256` file are on the [upstream release page](https://github.com/TannerMidd/pi-pocket/releases).
+
+The package installs Pi Pocket for your macOS account only, with no admin password and no Node.js of your own. Use macOS 13.5 (Ventura) or newer, on Apple silicon or Intel: one package fits both.
 
 The package holds everything: Node.js, the `pi-pocket` package of its release with its dependencies, and the desktop app. The install needs no internet and no npm, so it works behind a company proxy or firewall that blocks npm, and as soon as the release is out, before npm has it.
 
@@ -11,7 +13,7 @@ The package is not signed or notarized yet, so macOS does not open it with a dou
 1. Double-click the package, and select **Done** (or **OK**) in the warning.
 2. Open **System Settings → Privacy & Security**. Near the bottom, it says that "Pi-Pocket-….pkg" was blocked. Select **Open Anyway**, and confirm with your password or Touch ID. This allows only this file; the install itself asks for no admin rights.
 
-On macOS 14 and older, Control-click the package in Finder, select **Open**, then **Open** again. Download it only from the release page, and compare its SHA256 with the `.sha256` file if you want to be sure that it is the same file:
+On macOS 14 and older, Control-click the package in Finder, select **Open**, then **Open** again. Use a package from the source above. For a release with a `.sha256` file, compare the SHA256 to check that the download matches:
 
 ```sh
 shasum -a 256 ~/Downloads/Pi-Pocket-0.30.0.pkg
@@ -37,7 +39,7 @@ Your data (sessions, sign-ins, settings, extensions) stays in `~/.pi-pocket`, as
 
 The package also makes:
 
-- **Pi Pocket.app** in the Applications folder of your home folder (`~/Applications`), the desktop app. It opens Pi Pocket in a window of its own, already signed in, with no Terminal window, and puts **π** in the menu bar with **Open Pi Pocket**, **Restart Server**, and **Quit Pi Pocket**. The server listens on this Mac only. To sign in your phone, use Menu → **Sign in another device** in the window. Close the window and Pi Pocket keeps running in the menu bar; open the app again to show it. A second server never starts. The window shows the Dock badge and notifications while the app runs. It starts the launcher in your login shell, so your `PATH` from `~/.zprofile` (Homebrew, for example) reaches the sessions. [desktop-app.md](desktop-app.md) says how it works.
+- **Pi Pocket.app** in the Applications folder of your home folder (`~/Applications`), the desktop app. On a new install it opens Home without a Terminal window. Start the included server on this Mac or connect to another server. Allow Pi Pocket to access the local network if macOS asks while you connect to a server on that network. The app puts **π** in the menu bar. Close the window and Pi Pocket keeps running in the menu bar; open the app again to show it. The window shows the Dock badge and notifications while the app runs. The app starts the local launcher in your login shell, so your `PATH` from `~/.zprofile` (Homebrew, for example) reaches the sessions. [desktop-app.md](desktop-app.md) says how it works.
 - **Pi Pocket (console).app** beside it, which opens the launcher in a Terminal window, as Pi Pocket.app did before: there you choose how other devices reach Pi Pocket (the local network, a Cloudflare tunnel, Tailscale), and it shows the sign-in link and its QR code. Press **q** in the Terminal window, or close it, to stop it. When it runs, Pi Pocket.app uses its server instead of starting one.
 - If another app of either name is in `~/Applications`, the installer leaves it, and Pi Pocket's app stays in the install folder. Spotlight and Launchpad find both. New sessions start in your home folder.
 - with the choice **Start Pi Pocket when I sign in** (off by default, and on when an earlier install has it on; select **Customize** on the Installation Type page), a LaunchAgent, `~/Library/LaunchAgents/io.github.tannermidd.pi-pocket.plist`. From the next sign-in, it starts Pi Pocket.app in the menu bar, without a window. macOS lists it in System Settings → General → Login Items. To turn it on or off later:
@@ -53,6 +55,8 @@ Inside sessions, `node` and `npm` are the package's own, and a global npm instal
 ## Updates
 
 Menu → **Update Pi Pocket** updates the package in `app/`, as for any global npm install, and restarts; it needs npm's registry. The Node.js in `node/` stays the one that the package installed. A newer package brings a newer Node.js and its own `pi-pocket`; install it over the old one. It stops a running Pi Pocket first (work in progress continues when Pi Pocket starts again), and it keeps a newer `pi-pocket` that the app already updated to.
+
+**Desktop Settings → Updates** updates only the desktop app from the fork's test builds. It does not update the server or runner.
 
 Pi Pocket.app checks the package before it starts it: when `app/` holds an older `pi-pocket` than the app itself (an install that did not finish), it says so in an alert and starts nothing. Install the same package again to put its `pi-pocket` back.
 
