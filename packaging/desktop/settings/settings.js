@@ -1513,7 +1513,6 @@
                 ? `Press a key or combination, then release it. Esc cancels.${conflict}`
                 : "In Pi Pocket only. Use a modifier, a function key, or a letter, number or Space with a modifier. System shortcuts cannot be used.";
             learn.textContent = recording ? "Cancel learning" : "Learn key…";
-            learn.setAttribute("aria-pressed", String(Boolean(recording)));
             learn.disabled = reset.disabled = none.disabled = saving;
             mode.value = keyMode;
             mode.disabled = key === "none";

@@ -46,9 +46,9 @@ const routes = {
         <script type="importmap">{"imports":{"preact/hooks":"/hooks.js"}}</script>
         <body style="font:18px system-ui;padding:3rem">
         <h1>Dictation key test</h1><p id="listening" role="status">Not listening</p>
-        <p><textarea id="draft" aria-label="Draft">Example draft</textarea></p>
+        <p><textarea id="draft" aria-label="Draft" spellcheck="false">Example draft</textarea></p>
         <p><button id="open-pip">Open PiP</button> <button id="settings">Dictation settings</button></p>
-        <textarea id="pip" aria-label="PiP draft" hidden></textarea>
+        <textarea id="pip" aria-label="PiP draft" spellcheck="false" hidden></textarea>
         ${windows ? "" : '<p><button id="native-escape">Test native Escape</button></p>'}
         <script type="module" src="/test.js"></script></body>`,
     ],
@@ -104,7 +104,12 @@ const shown = (title, text) => gui("expect-text", title, text);
 const chord = (title, duration, ...codes) =>
     gui("dictation-keys", title, duration, codes.join(","));
 const tap = (...codes) => chord(page, 35, ...codes);
-const learn = () => click(settings, "Learn key…");
+
+const learn = async () => {
+    await gui(windows ? "press" : "click-button", settings, "Learn key…");
+    await shown(settings, "Cancel learning");
+};
+
 const edit = () => click(page, "Dictation settings");
 const back = () => click(settings, "← Back to Pi Pocket");
 const focus = (target = "Draft") => gui("focus-field", page, target);
