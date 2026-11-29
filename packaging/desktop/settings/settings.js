@@ -1649,6 +1649,7 @@
 
     function dictation() {
         const unavailable = state.dictation.status !== "available";
+        const mac = state.platform === "macos";
         const keys = dictationKeys();
         const models = element("div");
         const selected = element("p", "", { className: "muted" });
