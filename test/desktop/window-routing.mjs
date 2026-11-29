@@ -278,11 +278,16 @@ async function modifiedSession(links) {
         );
 
         if (!windows) {
-            // WebKit resizes before AppKit finishes switching Spaces. AppKit ignores
-            // an Exit Full Screen shortcut during that transition.
-            await windowsShown(1);
+            // AppKit ignores Exit Full Screen during the Space animation. Quartz can
+            // still list windows from the other Space, so read the focused view instead.
+            await delay(1600);
             await front(second);
-            await delay(1200);
+            const settled = await measure(second);
+
+            assert(
+                Number(settled.height) > Number(zoomed.height),
+                "the active view stayed enlarged",
+            );
         }
 
         await shot("app-active-full-screen");
