@@ -245,10 +245,9 @@ test("restart: only managers can request a supervised restart", async (t) => {
 });
 
 test("server setters: managers can change task expiry, guard settings, and model settings", async (t) => {
-    const directory = app.guard.directory;
-
-    Object.defineProperty(app.guard, "directory", { value: root });
-    t.after(() => Object.defineProperty(app.guard, "directory", { value: directory }));
+    // `directory` is a getter of the class since 0.31: an own property stands in for it, and is removed after.
+    Object.defineProperty(app.guard, "directory", { value: root, configurable: true });
+    t.after(() => Reflect.deleteProperty(app.guard, "directory"));
     t.mock.method(app.guard, "model", async () => ({ state: "ready" as const, detail: "Ready" }));
 
     await managed("guard/model", {});

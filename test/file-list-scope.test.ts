@@ -1,5 +1,6 @@
 // Restricted mentions show the same files as the viewer, also where the working folder contains private storage.
 import {
+    addPerson,
     cleanUp,
     context,
     newSession,
@@ -64,7 +65,7 @@ test("in a folder that holds the store, a guest lists just the uploads conversat
         // Two uploads of one and the same stranger folder: both stay out, for a session-scoped guest and a global one.
         for (const guest of [
             app.config.addUser("Gale", "guest", [String(main)]).user,
-            app.config.addUser("Gabe", "guest").user,
+            (await addPerson(app, "Gabe", "guest")).user,
         ]) {
             const listing = await app.workspace.fileList(main, guest);
             const listed = await names(listing);
@@ -132,7 +133,7 @@ test("a name that does not resolve is not listed, in a folder that holds the sto
             join(dataDir, "uploads", String(other), "broken.png"),
         );
 
-        const guest = app.config.addUser("Gale", "guest").user;
+        const { user: guest } = await addPerson(app, "Gale", "guest");
         const listed = await names(await app.workspace.fileList(main, guest));
 
         assert.ok(listed.has("repos/sample/notes.txt"));
@@ -188,7 +189,7 @@ test("an ordinary folder, apart from the store, lists the same for a guest as fo
 
         files(project, ["README.md", "src/app.ts"]);
 
-        const guest = app.config.addUser("Gale", "guest").user;
+        const { user: guest } = await addPerson(app, "Gale", "guest");
         const ownerList = await app.workspace.fileList(session, owner(app));
         const guestList = await app.workspace.fileList(session, guest);
 
@@ -247,7 +248,7 @@ test("a git-tracked name under a store that is not there is listed for the owner
     try {
         // Git lists the tracked name although the store folder is gone: a guest does not get it.
         const session = await newSession(app, folder);
-        const guest = app.config.addUser("Gale", "guest").user;
+        const { user: guest } = await addPerson(app, "Gale", "guest");
         const owners = await names(await app.workspace.fileList(session, owner(app)));
         const listed = await names(await app.workspace.fileList(session, guest));
 

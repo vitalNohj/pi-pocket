@@ -324,8 +324,8 @@ test("provider list counts classifier models, owner picks shared model, and Clas
 
     const guest = app.config.addUser("classifier-guest", "guest").user;
 
-    await assert.rejects(app.setClassifierModel(guest, null), /Only the owner/);
-    assert.throws(() => app.classifierModels(guest), /Only the owner/);
+    await assert.rejects(app.setClassifierModel(guest, null), /Only someone who manages Pi Pocket/);
+    assert.throws(() => app.classifierModels(guest), /Only someone who manages Pi Pocket/);
 
     await app.setExtensionEnabled(owner(app), "classifier-hub.ts", true);
     const server = createServer(

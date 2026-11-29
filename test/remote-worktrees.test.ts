@@ -2,7 +2,15 @@
 import assert from "node:assert/strict";
 import { linkInProcess } from "../src/server/runner-link/secure-link.ts";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
+import {
+    existsSync,
+    mkdirSync,
+    readdirSync,
+    readFileSync,
+    rmSync,
+    truncateSync,
+    writeFileSync,
+} from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
@@ -182,7 +190,8 @@ test("starts and forks in worktrees on the computer, keeps each permission, and 
         "the 50 MiB limit is for all new files together",
     );
     assert.equal(existsSync(join(worktree.path, "ignored")), false);
-    assert.equal(existsSync(join(app.dataDir, "worktrees")), false, "no worktree on the server");
+    // The server makes its own worktrees folder when it starts (0.31, `managed-storage.ts`): nothing is in it.
+    assert.deepEqual(readdirSync(join(app.dataDir, "worktrees")), [], "no worktree on the server");
 
     await say(app, id, "write a file");
     assert.equal(readFileSync(join(worktree.path, "agent.txt"), "utf8"), "in my worktree\n");

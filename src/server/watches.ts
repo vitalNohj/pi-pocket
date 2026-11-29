@@ -802,6 +802,11 @@ export class Watches {
             return runtime.commit(() => finished, context);
         }
 
+        // Before the steering check: a paused person views until they link an authenticator, and their watch waits.
+        if (app.pausedPerson(watch.by)) {
+            return this.#waitForPerson(runtime, watch, context);
+        }
+
         if (app.steeringUser(id, watch.by) === undefined) {
             return this.#end(runtime, "failed", context, "its person can no longer steer here");
         }
@@ -956,14 +961,8 @@ export class Watches {
         const waitForAccess = (note: string) =>
             this.#again(runtime, this.timing.retry, {}, context, { note });
 
-        // Its person is paused (`app.ts` `pausedPerson`: their authenticator was removed): the watch waits for them to
-        // link one, and counts no failure, until they do or two weeks pass with nothing told, as for an approval.
         if (app.pausedPerson(watch.by)) {
-            if (app.now() - watch.lastNewsAt > QUIET_MS) {
-                return this.#end(runtime, "expired", context);
-            }
-
-            return waitForAccess("Waits until its person links an authenticator.");
+            return this.#waitForPerson(runtime, watch, context);
         }
 
         const person = app.steeringUser(id, watch.by);
@@ -1062,6 +1061,21 @@ export class Watches {
      * Look again in `after` ms, with what this look learned, and why it waits: no failure, as a waiting note follows a
      * look that worked, so `errors` goes back to 0.
      */
+    /**
+     * Its person is paused (`app.ts` `pausedPerson`: their authenticator was removed): the watch waits for them to link
+     * one, and counts no failure, until they do or two weeks pass with nothing told, as for an approval. Both the look
+     * and the send ask this before `steeringUser`, which a paused person fails: they view until they link one.
+     */
+    #waitForPerson(runtime: Runtime, watch: PrWatch, context: Context): Promise<void> {
+        if (this.#app.now() - watch.lastNewsAt > QUIET_MS) {
+            return this.#end(runtime, "expired", context);
+        }
+
+        return this.#again(runtime, this.timing.retry, {}, context, {
+            note: "Waits until its person links an authenticator.",
+        });
+    }
+
     #again(
         runtime: Runtime,
         after: number,

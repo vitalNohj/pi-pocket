@@ -282,7 +282,7 @@ test("preview and download stop at their workspace authorization check", async (
     const refused = new Error("workspace refused the file");
 
     for (const [route, check] of [
-        ["file", "conversationFile"],
+        ["file", "imageFile"],
         ["download", "readableFile"],
     ] as const) {
         const api = {
@@ -291,6 +291,7 @@ test("preview and download stop at their workspace authorization check", async (
             request: { method: "GET" },
             app: {
                 requireSteer() {},
+                runnerOf: () => undefined,
                 workspace: {
                     [check](person: unknown, session: unknown, path: unknown) {
                         assert.equal(person, user);

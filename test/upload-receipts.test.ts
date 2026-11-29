@@ -186,6 +186,9 @@ test("the upload route checks the current requester and target before issuing a 
         "remote workspace",
     ]) {
         const id = await newSession(app);
+
+        // A new session notes its repository in the background: that save is not the receipt's, which is mocked once.
+        await app.commands.reposNoted();
         const guest = app.config.addUser("Uploader", "guest", [String(id)]).user;
         const dir = app.workspace.uploadDirectory(id);
 
@@ -280,6 +283,8 @@ test("a failed receipt transaction publishes no file", async (t) => {
     const commit = app.harness.commit.bind(app.harness);
 
     writeFileSync(join(dir, "existing.txt"), "original");
+    // As above: the save that fails must be the receipt's, not the one that notes the new session's repository.
+    await app.commands.reposNoted();
     t.mock.method(
         app.harness,
         "commit",

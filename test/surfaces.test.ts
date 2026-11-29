@@ -2,6 +2,7 @@
 // values. Park and signal across a restart, the layout checks, atomic patches, the act route's checks (who, pv, bound
 // paths), the message for a card nobody waits on, a deadline and Stop, and the text forms.
 import {
+    addPerson,
     type App,
     cleanUp,
     context,
@@ -333,12 +334,20 @@ test("a person's action is checked: an unbound path and a value that does not fi
 test("who may act: a viewer and a guest are refused on an owner card; steer opens it to guests and invited guests; a stranger's session is hidden", async () => {
     const { id, card } = await show(cleanup);
     const steer = await show({ ...cleanup, title: "Steer", who: "steer" });
-    const guest = app.config.addUser("Riley", "guest");
-    const viewer = app.config.addUser("Vera", "viewer");
+    // Sessions are private: the guest and the viewer are chosen for this server, and both sessions are shared with
+    // them, so each refusal below is about the card, not about a session they may not see.
+    const guest = await addPerson(app, "Riley", "guest");
+    const viewer = await addPerson(app, "Vera", "viewer");
     const invited = app.config.addUser("Ines", "guest", [String(steer.id)]);
     const elsewhere = app.config.addUser("Sam", "guest", [String(id)]);
     const set = (token: string, on: { id: ConversationId; card: Surface }) =>
         act(token, on.id, on.card.id, { pv: on.card.pv, set: { "/note": "hi" } });
+
+    await Promise.all(
+        [id, steer.id].map((each) =>
+            app.commands.shareSession(each, owner(app), [guest.user.id, viewer.user.id]),
+        ),
+    );
 
     assert.equal((await set(viewer.token, { id, card })).status, 403);
     assert.equal(

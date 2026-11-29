@@ -9,6 +9,7 @@ import {
     PlanDoc,
     TurnsDoc,
 } from "../src/server/docs.ts";
+import { HttpError } from "../src/server/errors.ts";
 import { ExtensionSessions } from "../src/server/extension-sessions.ts";
 import { LinkedSessions } from "../src/server/linked-sessions.ts";
 import { TurnNotes } from "../src/server/turn-notes.ts";
@@ -30,7 +31,10 @@ function delivery(kind: Delivery) {
     const messages: string[] = [];
     const notices: string[] = [];
     const calls = { items: {} };
-    const sessions = [{ id: lead }, { id: child, linkedFrom: { id: lead } }];
+    const sessions = [
+        { id: lead, title: "Lead" },
+        { id: child, title: "Child", linkedFrom: { id: lead } },
+    ];
 
     const doc = (kind: unknown, id: ConversationId) => {
         if (kind === TurnsDoc) {
@@ -58,25 +62,49 @@ function delivery(kind: Delivery) {
         latestEntryId: () => 1,
         scanEntries: () => ({ items: [] }),
     };
+
+    const requireSteer = (_person: typeof user, id: ConversationId) => {
+        if (!allowed.has(id)) {
+            throw new HttpError(404, "This session is not shared with you.");
+        }
+    };
+
+    // Only the live access and wheel checks are under test. Read the fixture's turns, not a snapshot.
+    const requireTurn = (id: ConversationId, person: typeof user) => {
+        requireSteer(person, id);
+
+        if (drivers.has(id) && drivers.get(id) !== person.id) {
+            throw new HttpError(409, "Take turns is on: take the wheel first.");
+        }
+    };
+
     let inCommit = false;
     let report!: (event: object) => Promise<void>;
     const app = {
         now: () => 1,
         hidden: { replace: (text: string) => text },
         sessions: () => sessions,
+        sessionsIn: () => ({ items: Object.fromEntries(sessions.map((meta) => [meta.id, meta])) }),
         sessionMeta: (id: ConversationId) => sessions.find((session) => session.id === id),
         attribution: { requesterOf: () => user.id },
         steeringUser: (id: ConversationId, by: string) =>
             allowed.has(id) && by === user.id ? user : undefined,
         requireSee: (_user: unknown, id: ConversationId) => assert.ok(allowed.has(id)),
-        requireSteer: () => {},
-        requireDriver: PocketApp.prototype.requireDriver,
+        requireSteer,
+        requireTurn,
+        requireDriver: requireTurn,
+        requireDriverIn: (_tx: typeof tx, id: ConversationId, person: typeof user) =>
+            requireTurn(id, person),
+        recheck: requireTurn,
+        admission: PocketApp.prototype.admission,
         rootOf: (id: ConversationId) => id,
         parentOf: () => undefined,
+        runnerOf: () => undefined,
         isIsolatedWorkspace: () => false,
         isIsolatedConversation: () => false,
         spend: { check: () => {} },
         pip: { ownerOf: () => undefined },
+        policy: { starter: () => user.id },
         config: { subagentModels: [], users: [user], userById: () => undefined },
         agentState: () => ({ model: { provider: "fixture", modelId: "fixture" } }),
         models: { getModel: () => ({ input: ["text"] }) },
@@ -124,7 +152,7 @@ function delivery(kind: Delivery) {
     const notes = new TurnNotes(app);
     const commands = new Commands(app);
 
-    Object.assign(app, { commands, turnNotes: notes });
+    Object.assign(app, { commands, turnNotes: notes, commit: app.harness.commit });
     Object.assign(commands, {
         createSession: async (
             _user: unknown,

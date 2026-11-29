@@ -156,7 +156,11 @@ async function tree(
     id: ConversationId,
     command = 'sleep 300 & printf \'%s %s\\n\' "$$" "$!"; wait',
 ) {
-    const item = await app.background.start(id, { command, notify: false });
+    const item = await app.background.start(id, {
+        requestedBy: owner(app).id,
+        command,
+        notify: false,
+    });
     let found: number[] = [];
 
     await until(async () => {
@@ -178,6 +182,7 @@ async function tree(
 /** The shell has exited, but its redirected descendant still belongs to the runner. */
 async function endedTree(id: ConversationId) {
     const item = await app.background.start(id, {
+        requestedBy: owner(app).id,
         command: "sleep 300 >/dev/null 2>&1 & printf '%s\\n' \"$!\"",
         notify: false,
     });
@@ -252,6 +257,7 @@ test("the background tool reads segmented task logs and the real exit code throu
 test("a link drop and a real pi-env daemon restart do not stop a task or lose output", async () => {
     const id = await session();
     const item = await app.background.start(id, {
+        requestedBy: owner(app).id,
         command: "printf 'before reconnect\\n'; sleep 2; printf 'after reconnect\\n'; sleep 30",
         notify: false,
     });
@@ -332,6 +338,7 @@ test("server state can reopen while the runner and its task continue", async () 
     await app.harness.waitForIdle(context);
     const id = await session();
     const item = await app.background.start(id, {
+        requestedBy: owner(app).id,
         command:
             "printf 'before server reopen\\n'; sleep 3; printf 'after server reopen\\n'; exit 4",
     });
@@ -370,6 +377,7 @@ test("a start interrupted before recording is adopted from the runner task list"
     try {
         await assert.rejects(
             app.background.start(id, {
+                requestedBy: owner(app).id,
                 command: "printf 'once\\n'; sleep 30",
                 key: "once",
                 notify: false,
@@ -381,7 +389,11 @@ test("a start interrupted before recording is adopted from the runner task list"
     }
 
     await until(async () => (await items(id))[0]?.status === "running", "task adoption");
-    const item = await app.background.start(id, { command: "printf duplicate", key: "once" });
+    const item = await app.background.start(id, {
+        requestedBy: owner(app).id,
+        command: "printf duplicate",
+        key: "once",
+    });
 
     assert.equal((await items(id)).length, 1);
     assert.match((await app.background.output(id, item.id))!.text, /^once/);

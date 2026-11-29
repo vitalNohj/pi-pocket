@@ -272,7 +272,7 @@ test("every folder is a guest's to read through a session, but never this app's 
     // People, tokens, and the database stay the owner's.
     assert.throws(
         () => app.workspace.readableFile(person(guest), guestsSession, app.config.file),
-        /Not found/,
+        /not found/i,
     );
 });
 

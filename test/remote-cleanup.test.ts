@@ -16,7 +16,7 @@ import {
 } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
@@ -193,7 +193,11 @@ test("a session on another computer leaves with its worktree and its tasks there
     const id = await there("Work on the laptop", true);
     const worktree = app.sessionMeta(id)!.worktree!;
 
-    await app.background.start(id, { command: "sleep 60", notify: false });
+    await app.background.start(id, {
+        command: "sleep 60",
+        notify: false,
+        requestedBy: owner(app).id,
+    });
 
     await until(
         async () => ((await app.background.list(id))[0]?.pid ?? 0) > 0,
@@ -204,7 +208,8 @@ test("a session on another computer leaves with its worktree and its tasks there
     // This server's own session in a folder of the same path is on another computer: it does not share the worktree.
     const here = await newSession(app, worktree.path);
 
-    assert.equal(existsSync(join(app.dataDir, "worktrees")), false, "no worktree on the server");
+    // The server makes its own worktrees folder when it starts (0.31, `managed-storage.ts`): nothing is in it.
+    assert.deepEqual(readdirSync(join(app.dataDir, "worktrees")), [], "no worktree on the server");
     assert.equal(running(pid), true);
     await archive(id);
 
@@ -276,7 +281,11 @@ test("tasks on a computer that is not reached any more are given up, and no proc
 
     const id = await there("Remy's server", false, guest);
 
-    await app.background.start(id, { command: "sleep 60", notify: false });
+    await app.background.start(id, {
+        command: "sleep 60",
+        notify: false,
+        requestedBy: guest.id,
+    });
     await until(
         async () => ((await app.background.list(id))[0]?.pid ?? 0) > 0,
         "the task's process is known",

@@ -25,6 +25,7 @@ import { SubagentsDoc } from "../src/server/docs.ts";
 import { findBrowser } from "../src/server/browser/discovery.ts";
 import type { BrowserPage } from "../src/server/browser/page.ts";
 import { createHandler } from "../src/server/http.ts";
+import { issueUpload } from "../src/server/upload-references.ts";
 
 const real = {
     skip: findBrowser() === undefined ? "no Chromium-based browser on this machine" : false,
@@ -153,11 +154,13 @@ test(
         const user = owner(app);
         const path = join(app.workspace.uploadDirectory(id), "upload-notes.txt");
 
+        const notes = { path, name: "notes.txt", mime: "text/plain", size: 9 };
+
         writeFileSync(path, "the notes");
+        // A message brings only files uploaded to its session (0.31).
+        await issueUpload(app, id, notes);
         await say(app, id, "first prompt");
-        await say(app, id, "second prompt", [
-            { path, name: "notes.txt", mime: "text/plain", size: 9 },
-        ]);
+        await say(app, id, "second prompt", [notes]);
         await open(id);
         await openPrompt("first prompt");
         assert.equal(await shown(undoButton), false);

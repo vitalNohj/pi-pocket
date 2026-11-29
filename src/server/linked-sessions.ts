@@ -174,13 +174,18 @@ export class LinkedSessions implements LinkedSessionsApi {
         }
     }
 
-    /** `#requireAgentTurn` inside the save `tx`: nobody waits or is asked there (`app.ts` `requireDriverIn`). */
+    /**
+     * `#requireAgentTurn` inside the save `tx`: nobody waits or is asked there (`app.ts` `requireDriverIn`). First that
+     * Pi still works for `user` in `source` (`#person`): this refusal is told to Pi, which is nobody a session can be
+     * "not shared with".
+     */
     async #requireAgentTurnIn(
         tx: Tx,
         source: ConversationId,
         user: User,
         task: boolean,
     ): Promise<void> {
+        this.#person(source, user.id);
         await this.#app.requireDriverIn(tx, source, user, task);
 
         if ((await tx.doc(PlanDoc, source)).on) {

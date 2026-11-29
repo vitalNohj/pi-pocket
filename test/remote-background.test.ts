@@ -149,6 +149,7 @@ test("keeps the command environment on the computer", async () => {
 
     try {
         const item = await app.background.start(id, {
+            requestedBy: owner(app).id,
             command: "printf '%s\\n' \"$BACKGROUND_TEST\"; sleep 30",
             notify: false,
         });
@@ -203,6 +204,7 @@ test("the tool starts there, Running now lists it, and log reads use the compute
 test("a completed task sends its output and nonzero exit code to Pi", async () => {
     const id = await session();
     const item = await app.background.start(id, {
+        requestedBy: owner(app).id,
         command: "printf 'done on computer\\n'; exit 7",
     });
 
@@ -217,6 +219,7 @@ test("a completed task sends its output and nonzero exit code to Pi", async () =
 test("Running now's Stop forces a long task that ignores the polite signal", async () => {
     const id = await session();
     const item = await app.background.start(id, {
+        requestedBy: owner(app).id,
         command: "trap '' TERM; printf ready; sleep 300",
         notify: false,
     });
@@ -243,6 +246,7 @@ test("a server reopen resumes the watch without stopping or starting the task ag
     await app.harness.waitForIdle(context);
     const id = await session();
     const item = await app.background.start(id, {
+        requestedBy: owner(app).id,
         command:
             "printf 'before server reopen\\n'; sleep 4; printf 'after server reopen\\n'; exit 4",
     });
@@ -280,6 +284,7 @@ test("a start cut off before recording is adopted by marker without another laun
     try {
         await assert.rejects(
             app.background.start(id, {
+                requestedBy: owner(app).id,
                 command: "printf 'just once\\n'; sleep 30",
                 key: "same",
                 notify: false,
@@ -291,7 +296,11 @@ test("a start cut off before recording is adopted by marker without another laun
     }
 
     await until(async () => (await one(id)).status === "running", "marker adoption", 10_000);
-    const replay = await app.background.start(id, { command: "printf duplicate", key: "same" });
+    const replay = await app.background.start(id, {
+        requestedBy: owner(app).id,
+        command: "printf duplicate",
+        key: "same",
+    });
 
     assert.equal(replay.id, (await one(id)).id);
     assert.equal((await items(id)).length, 1);
@@ -302,7 +311,11 @@ test("a start cut off before recording is adopted by marker without another laun
 test("task files are limited to their session's permission folder", async () => {
     const id = await session();
     const other = await session();
-    const item = await app.background.start(id, { command: "printf private", notify: false });
+    const item = await app.background.start(id, {
+        requestedBy: owner(app).id,
+        command: "printf private",
+        notify: false,
+    });
     const ownScope = app.runnerScope(id);
     const own = new RemoteBackground(app.runners.env(computer, there, ownScope), ownScope.id);
 
@@ -337,6 +350,7 @@ test("log segments are trimmed on the computer and reads have the same bounds", 
     try {
         // A single bounded write, far below the runaway limits.
         const item = await app.background.start(id, {
+            requestedBy: owner(app).id,
             command: "printf '%050000d' 1",
             notify: false,
         });

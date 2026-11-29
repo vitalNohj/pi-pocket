@@ -2307,7 +2307,8 @@ export class Commands {
     ): Promise<{ submissionId: SubmissionId; requestId: string }> {
         const app = this.#app;
 
-        app.requireSee(user, id);
+        // First, so each is told why: who may not see the session, then a viewer (`access.ts` `requireSteer`).
+        app.requireSteer(user, id);
         // Who they are now, while they may still steer here (`app.ts` `steeringUser`).
         user = this.#requireRequester(id, user.id);
         // A task's run follows the session's tasks rule (`app.ts` `tasksMayRun`), not a person's use of it.
@@ -4919,6 +4920,10 @@ export class Commands {
         // Where it is saved: the session is still theirs to steer, with the wheel, its approval live, and they may
         // still start sessions here.
         const saving = app.admission(id, user, { also: starts });
+        // The uploads the history before the message refers to, which the fork may pass on as a copy does
+        // (`#forkUploads`): a second Undo restores the files of an earlier message from them. Read before the save:
+        // entries are only ever added, and the save refuses unless `entryId` is still the newest message.
+        const inheritedUploadContent = await this.#forkUploads(id, entryId - 1);
         // Check the queue and newest message on the same commit that makes the fork and archives its source.
         const { forked, entry, wasArchived } = await app.commit(async (tx) => {
             const live = await tx.doc(LiveDoc, id);
@@ -4993,6 +4998,8 @@ export class Commands {
                     sharedBy: source.sharedBy === undefined ? undefined : { ...source.sharedBy },
                     usedBy: source.usedBy === undefined ? undefined : { ...source.usedBy },
                 },
+                // A session that starts again from nothing has no history to refer to them.
+                ...(previous === undefined ? {} : { inheritedUploadContent }),
             });
             const wasArchived = source.archived === true;
 
@@ -5165,6 +5172,9 @@ export class Commands {
         }
     }
 
+    /** The repository lookups that have not saved their answer yet (`recordRepo`). */
+    readonly #noting = new Set<Promise<void>>();
+
     /**
      * Note session `id`'s repository (`SessionMeta.repo`) for its folder `cwd`, after it was made or moved: in the
      * background, so nothing waits for git. A folder that changed again meanwhile keeps the newer answer.
@@ -5173,7 +5183,7 @@ export class Commands {
         const app = this.#app;
         const runner = app.sessionMeta(id)?.runner;
 
-        return this.repoOf(runner, cwd, id)
+        const noting: Promise<void> = this.repoOf(runner, cwd, id)
             .then((repo) =>
                 app.commit(async (tx) => {
                     const meta = (await app.sessionsIn(tx)).items[String(id)];
@@ -5189,7 +5199,17 @@ export class Commands {
                     }
                 }, context),
             )
-            .catch((error: unknown) => app.log(`repository of ${cwd}: ${describe(error)}`));
+            .catch((error: unknown) => app.log(`repository of ${cwd}: ${describe(error)}`))
+            .finally(() => this.#noting.delete(noting));
+
+        this.#noting.add(noting);
+
+        return noting;
+    }
+
+    /** Every repository lookup started so far has saved its answer (`recordRepo`): no save of theirs is on its way. */
+    async reposNoted(): Promise<void> {
+        await Promise.all(this.#noting);
     }
 
     /**

@@ -95,6 +95,7 @@ test("sending held messages checks the original requester separately from the dr
         requireDriver: noop,
         pip: { ownerOf: () => undefined },
         spend: { check: noop },
+        admission: () => BACKGROUND_CONTEXT,
         collab: { activity: noop },
         conversation: () => ({
             admit: (_tx: unknown, draft: { requestId: string }) => sent.push(draft.requestId),
@@ -203,6 +204,8 @@ test("a prepared input requires current steering access at admission", async () 
         pip: { ownerOf: () => undefined },
         spend: { check: noop },
         parentOf: () => undefined,
+        runnerOf: () => undefined,
+        admission: () => BACKGROUND_CONTEXT,
         conversation: () => ({ id, admit: () => assert.fail("no submission") }),
         hidden: { replace: (text: string) => text },
         agentState: () => ({ model: {} }),

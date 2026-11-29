@@ -206,10 +206,24 @@ describe("who prompts", () => {
             subject: "ls",
             reason: "test",
             createdAt: app.now(),
+            requestedBy: guest.id,
         };
+        const unattributed: ApprovalRequest = { ...request };
+
+        delete unattributed.requestedBy;
 
         assert.equal(app.cannotAllow(owner(app), request), undefined);
         assert.equal(app.cannotAllow(viewer, request), "You can view this session but not prompt.");
+        // Work has the access of the person it is for (0.31): with nobody, or with someone who no longer steers here,
+        // a call can only be declined, also by who is in charge.
+        assert.equal(
+            app.cannotAllow(owner(app), unattributed),
+            "Nobody is known to have asked for this call. It can only be declined.",
+        );
+        assert.equal(
+            app.cannotAllow(owner(app), { ...request, requestedBy: "nobody-here" }),
+            "The person who requested this call can no longer steer here.",
+        );
     });
 
     it("shows a user typing to Pi, and a viewer only typing in the chat", async () => {

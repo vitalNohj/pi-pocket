@@ -49,7 +49,11 @@ function fakeHost(
 ) {
     const asked: ClassifyRequest[] = [];
     const host = {
-        browsers: { open: async () => page },
+        browsers: {
+            computerOf: () => undefined,
+            downloads: { report: () => [] },
+            open: async () => page,
+        },
         classifierModel: () => shared,
         classify: async (request: ClassifyRequest) => {
             asked.push(request);
@@ -207,7 +211,13 @@ test("with the setting off, no classify call is made at all", async () => {
 
 test("a host with no classify (an older server) attaches nothing", async () => {
     const { page, taken } = fakePage();
-    const host = { browsers: { open: async () => page } } as unknown as PocketHost;
+    const host = {
+        browsers: {
+            computerOf: () => undefined,
+            downloads: { report: () => [] },
+            open: async () => page,
+        },
+    } as unknown as PocketHost;
     const { web, values } = fakeWeb();
 
     values.triageScreenshots = true;

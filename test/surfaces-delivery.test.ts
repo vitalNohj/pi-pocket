@@ -43,6 +43,7 @@ function fixture() {
     let beforeSignal: (() => void) | undefined;
     let beforeDoc: (() => void) | undefined;
     const app = {
+        policy: { prompts: (person: { role: string }) => person.role !== "viewer" },
         steeringUser: (session: ConversationId, by: string) =>
             session === id && steering.has(by)
                 ? { id: by, name: by, role: by === "owner" ? "owner" : "guest" }

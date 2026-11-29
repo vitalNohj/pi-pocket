@@ -1398,7 +1398,8 @@ describe("linked sessions", () => {
         await withoutGuest(() =>
             assert.rejects(
                 app.linkedSessions.start(source, { message: "another" }, crypto.randomUUID()),
-                { status: 404 },
+                // Told to Pi, not to a person: there is nobody Pi works for here any more (0.31, `steeringUser`).
+                { status: 403 },
             ),
         );
     });

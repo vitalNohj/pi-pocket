@@ -84,6 +84,11 @@ for (const who of ["allowed", "revoked before commit", "missing"] as const) {
             config: { userById: () => person },
             steeringUser: (_id: unknown, by: string | undefined) =>
                 allowed && by === person.id ? person : undefined,
+            tasksMayRun: () => true,
+            pausedPerson: () => false,
+            policy: {
+                maySteer: (candidate: { id: string }) => allowed && candidate.id === person.id,
+            },
             sessionMeta: () => ({}),
             spend: { heldBack: () => undefined },
         } as never);
