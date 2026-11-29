@@ -365,6 +365,7 @@ namespace PiPocket
                 {
                     settings.Show();
                     settings.Activate();
+                    Report("settings.opened", true);
                     return;
                 }
             }

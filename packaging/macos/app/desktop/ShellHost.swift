@@ -501,8 +501,10 @@ extension AppDelegate {
     }
 
     private func takeSettingsStep(forward: Bool) {
-        if forward { settings?.window.makeKeyAndOrderFront(nil) }
-        else { backToPage() }
+        if forward {
+            settings?.window.makeKeyAndOrderFront(nil)
+            report("settings.opened", true)
+        } else { backToPage() }
     }
 
     private func navigateHistory(forward: Bool) {
