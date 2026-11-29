@@ -40,13 +40,17 @@ if args[1] == "dictation-editor" {
                 if action == "raise" {
                     // Make the title bar reachable without giving the editor keyboard focus.
                     editor.orderFrontRegardless()
-                } else if NSApp.isActive, let pid = Int32(action), let target = NSRunningApplication(processIdentifier: pid) {
-                    if #available(macOS 14.0, *) {
-                        NSApp.yieldActivation(to: target)
-                        _ = target.activate()
-                    } else {
-                        _ = target.activate(options: [.activateIgnoringOtherApps])
+                } else if let pid = Int32(action), let target = NSRunningApplication(processIdentifier: pid) {
+                    if NSApp.isActive {
+                        if #available(macOS 14.0, *) {
+                            NSApp.yieldActivation(to: target)
+                            _ = target.activate()
+                        } else {
+                            _ = target.activate(options: [.activateIgnoringOtherApps])
+                        }
                     }
+                    // Removing the request tells the fixture it is safe to send input to the target.
+                    guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return }
                 }
                 try? FileManager.default.removeItem(at: request)
             }
@@ -208,16 +212,12 @@ func requirePostEvent() {
 func prepareInput() {
     requirePostEvent()
     if NSWorkspace.shared.frontmostApplication?.processIdentifier != pid {
-        NSRunningApplication(processIdentifier: pid)?.activate(options: [.activateIgnoringOtherApps])
-        let deadline = ProcessInfo.processInfo.systemUptime + 5
-        while NSWorkspace.shared.frontmostApplication?.processIdentifier != pid &&
-            ProcessInfo.processInfo.systemUptime < deadline {
-            Thread.sleep(forTimeInterval: 0.1)
-        }
+        NSRunningApplication(processIdentifier: pid)?.activate(options: [])
+        Thread.sleep(forTimeInterval: 0.3)
     }
     guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else {
-        let front = NSWorkspace.shared.frontmostApplication.map { String($0.processIdentifier) } ?? "none"
-        fail("The installed app is not in the foreground (expected PID \(pid), got \(front)).")
+        // The download fixture retries this exact pre-input error after Finder takes focus.
+        fail("The installed app is not in the foreground.")
     }
 }
 
@@ -472,6 +472,11 @@ case "activate-fixture-editor":
     if NSWorkspace.shared.frontmostApplication?.processIdentifier != pid {
         // The editor moved its window forward without taking keyboard focus.
         pointAt(CGPoint(x: rect.maxX - 60, y: rect.minY + 13), click: true)
+        let deadline = ProcessInfo.processInfo.systemUptime + 5
+        while NSWorkspace.shared.frontmostApplication?.processIdentifier != pid &&
+            ProcessInfo.processInfo.systemUptime < deadline {
+            Thread.sleep(forTimeInterval: 0.1)
+        }
     }
     prepareInput()
 case "shot":
