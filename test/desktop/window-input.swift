@@ -19,9 +19,6 @@ if args[1] == "dictation-editor" {
     let editor = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 215),
         styleMask: [.titled, .closable], backing: .buffered, defer: false)
     editor.title = editorTitle
-    // Keep the fixture title bar reachable behind the larger Settings window.
-    editor.level = .floating
-    editor.hidesOnDeactivate = false
     let first = NSTextField(string: "Original: ")
     let second = NSTextField(string: "Unchanged")
     let password = NSSecureTextField(frame: .zero)
@@ -35,6 +32,26 @@ if args[1] == "dictation-editor" {
     editor.makeFirstResponder(first)
     (first.currentEditor() as? NSTextView)?.moveToEndOfLine(nil)
     app.activate(ignoringOtherApps: true)
+    if args.count == 3 {
+        let request = URL(fileURLWithPath: args[2])
+        _ = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { _ in
+            DispatchQueue.main.async {
+                guard let action = try? String(contentsOf: request, encoding: .utf8) else { return }
+                if action == "raise" {
+                    // Make the title bar reachable without giving the editor keyboard focus.
+                    editor.orderFrontRegardless()
+                } else if NSApp.isActive, let pid = Int32(action), let target = NSRunningApplication(processIdentifier: pid) {
+                    if #available(macOS 14.0, *) {
+                        NSApp.yieldActivation(to: target)
+                        _ = target.activate()
+                    } else {
+                        _ = target.activate(options: [.activateIgnoringOtherApps])
+                    }
+                }
+                try? FileManager.default.removeItem(at: request)
+            }
+        }
+    }
     app.run()
     exit(0)
 }
@@ -58,10 +75,9 @@ func fail(_ text: String) -> Never {
 
 func window() -> (Int, CGRect)? {
     let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
-    let layer = title == editorTitle ? NSWindow.Level.floating.rawValue : 0
     let windows: [(Int, CGRect)] = list.compactMap { item in
         guard item[kCGWindowOwnerPID as String] as? Int32 == pid,
-            item[kCGWindowLayer as String] as? Int == layer,
+            item[kCGWindowLayer as String] as? Int == 0,
             let bounds = item[kCGWindowBounds as String] as? [String: Any],
             let rect = CGRect(dictionaryRepresentation: bounds as CFDictionary), rect.width >= 420,
             let number = item[kCGWindowNumber as String] as? Int else { return nil }
@@ -192,11 +208,16 @@ func requirePostEvent() {
 func prepareInput() {
     requirePostEvent()
     if NSWorkspace.shared.frontmostApplication?.processIdentifier != pid {
-        NSRunningApplication(processIdentifier: pid)?.activate(options: [])
-        Thread.sleep(forTimeInterval: 0.3)
+        NSRunningApplication(processIdentifier: pid)?.activate(options: [.activateIgnoringOtherApps])
+        let deadline = ProcessInfo.processInfo.systemUptime + 5
+        while NSWorkspace.shared.frontmostApplication?.processIdentifier != pid &&
+            ProcessInfo.processInfo.systemUptime < deadline {
+            Thread.sleep(forTimeInterval: 0.1)
+        }
     }
     guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else {
-        fail("The installed app is not in the foreground.")
+        let front = NSWorkspace.shared.frontmostApplication.map { String($0.processIdentifier) } ?? "none"
+        fail("The installed app is not in the foreground (expected PID \(pid), got \(front)).")
     }
 }
 
@@ -441,13 +462,11 @@ if operation == "wait-closed" {
 let (number, rect) = waitForWindow()
 switch operation {
 case "find": break
-case "activate-fixture-window":
+case "activate-fixture-editor":
     requirePostEvent()
     if NSWorkspace.shared.frontmostApplication?.processIdentifier != pid {
-        // A command-line process cannot always activate a different app on macOS.
-        // Click the exposed right side of the fixture's title bar, then check the PID.
+        // The editor moved its window forward without taking keyboard focus.
         pointAt(CGPoint(x: rect.maxX - 60, y: rect.minY + 13), click: true)
-        Thread.sleep(forTimeInterval: 0.4)
     }
     prepareInput()
 case "shot":

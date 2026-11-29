@@ -29,6 +29,7 @@ const state = await mkdtemp(join(tmpdir(), "pocket-dictation-anywhere-"));
 const prefsFile = join(state, "desktop.json");
 const data = join(state, "server-data");
 const pcm = join(state, "speech.pcm");
+const editorAction = join(state, "editor-action.txt");
 const settingsTitle = "Desktop Settings — Pi Pocket";
 const editorTitle = "Offline dictation test editor";
 const pillTitle = "Pi Pocket Dictation";
@@ -65,9 +66,25 @@ function input(...args) {
 }
 
 const prefs = async () => JSON.parse(await readFile(prefsFile, "utf8")).preferences.dictation;
+
+async function requestEditor(action) {
+    await writeFile(`${editorAction}.next`, action);
+    await rename(`${editorAction}.next`, editorAction);
+    await until(
+        "the macOS fixture editor handled its window request",
+        async () => !(await stat(editorAction).catch(() => null)),
+        5000,
+    );
+}
+
 async function settings(op, ...args) {
-    if (!windows && ["press-button", "toggle-check", "escape", "choose-option"].includes(op)) {
-        await input(app, "activate-fixture-window", settingsTitle);
+    if (
+        !windows &&
+        editor &&
+        ["press-button", "toggle-check", "escape", "choose-option"].includes(op)
+    ) {
+        // macOS 14 and later can require the foreground app to allow activation.
+        await requestEditor(String(app));
     }
 
     return input(app, op, settingsTitle, ...args);
@@ -75,7 +92,8 @@ async function settings(op, ...args) {
 
 async function field(name) {
     if (!windows) {
-        await input(editor.pid, "activate-fixture-window", editorTitle);
+        await requestEditor("raise");
+        await input(editor.pid, "activate-fixture-editor", editorTitle);
     }
 
     return input(editor.pid, "focus-field", editorTitle, name);
@@ -224,7 +242,9 @@ try {
 
     await start();
     assert.equal((await prefs()).anywhere ?? false, false);
-    editor = spawn(driver, ["dictation-editor"], { stdio: ["ignore", "ignore", "inherit"] });
+    editor = spawn(driver, ["dictation-editor", ...(windows ? [] : [editorAction])], {
+        stdio: ["ignore", "ignore", "inherit"],
+    });
     await field("Original field");
     await input("clipboard-set", sentinel);
 
