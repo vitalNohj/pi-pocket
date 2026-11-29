@@ -436,12 +436,17 @@ if operation == "foreground" {
 }
 if operation == "peek-text" || operation == "peek-words" || operation == "shot-without-focus" {
     let app = AXUIElementCreateApplication(pid)
-    let panel = waitForElement("the floating dictation pill", timeout: 20) {
+    func pill() -> AXUIElement? {
         (attribute(app, kAXWindowsAttribute) as? [AXUIElement])?.first { hasName($0, title) }
     }
     if operation == "peek-text" || operation == "peek-words" {
-        _ = waitForNamed([panel], args[4], prefix: true, anywhere: operation == "peek-words")
+        // The panel can order out and back in when results arrive. Resolve its AX element each time.
+        _ = waitForElement("'\(args[4])' in the dictation pill", timeout: 20) {
+            guard let panel = pill() else { return nil }
+            return named([panel], args[4], prefix: true, anywhere: operation == "peek-words")
+        }
     } else {
+        let panel = waitForElement("the floating dictation pill", timeout: 20, observe: pill)
         guard let area = bounds(panel)?.insetBy(dx: -4, dy: -4).integral else { fail("The pill has no screen bounds.") }
         try capture(["-R", "\(Int(area.minX)),\(Int(area.minY)),\(Int(area.width)),\(Int(area.height))", args[4]])
     }
@@ -520,6 +525,13 @@ case "press", "press-button", "expect-text", "expect-prefix", "focus-field", "cl
         if let focused = elementAttribute(app, kAXFocusedUIElementAttribute), CFEqual(focused, field) { break }
         guard AXUIElementSetAttributeValue(field, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success else {
             fail("Could not focus '\(args[4])'.")
+        }
+        if title == editorTitle {
+            _ = waitForElement("focus in '\(args[4])'", timeout: 5) {
+                guard let focused = elementAttribute(app, kAXFocusedUIElementAttribute),
+                    CFEqual(focused, field) || hasName(focused, args[4]) else { return nil }
+                return focused
+            }
         }
     } else if operation == "press-button" {
         // Wait for a real button, not a menu item with the same title or a disabled button.

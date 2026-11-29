@@ -317,9 +317,21 @@ try {
     await input("clipboard-set", userCopy);
     await wordsHeard();
     await toggle(true);
-    await input(app, "peek-text", pillTitle, "Clipboard unchanged.");
-    assert.equal(await fieldValue("Other field"), "Unchanged");
-    assert.equal(await clipboard(), userCopy, "A newer user copy must stay on the clipboard.");
+
+    try {
+        await input(app, "peek-text", pillTitle, "Clipboard unchanged.");
+    } finally {
+        assert.equal(
+            await fieldValue("Other field"),
+            "Unchanged",
+            "The new field must not change.",
+        );
+        assert.equal(
+            (await clipboard()) === userCopy,
+            true,
+            "The newer copy must stay on the clipboard.",
+        );
+    }
     await menu("copyDictation", "Copy Last Dictation", join(artifacts, "anywhere-copy-menu.png"));
     assert.match(await clipboard(), recognized);
 

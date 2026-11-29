@@ -8,6 +8,7 @@ struct DictationTarget {
     private let app: AXUIElement
     private let field: AXUIElement
     private let pid: pid_t
+    private let frame: CGRect
 
     static func capture() -> DictationTarget? {
         guard AXIsProcessTrusted(), !IsSecureEventInputEnabled(),
@@ -15,17 +16,35 @@ struct DictationTarget {
         let pid = process.processIdentifier
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.15)
-        guard let field = focused(app), writable(field) else { return nil }
+        guard let field = focused(app) else { return nil }
         AXUIElementSetMessagingTimeout(field, 0.15)
-        return DictationTarget(app: app, field: field, pid: pid)
+        guard writable(field), let frame = bounds(field) else { return nil }
+        return DictationTarget(app: app, field: field, pid: pid, frame: frame)
     }
 
     func insert(_ text: String) -> Bool {
         guard AXIsProcessTrusted(), !IsSecureEventInputEnabled(),
             NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
             let current = Self.focused(app), CFEqual(current, field), Self.writable(field),
+            Self.bounds(current) == frame,
             NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return false }
         return AXUIElementSetAttributeValue(field, kAXSelectedTextAttribute as CFString, text as CFString) == .success
+    }
+
+    // Some native editors reuse a field editor for several controls. A moved or resized
+    // element is not proof of the original target, even if it has the same AX identity.
+    private static func bounds(_ field: AXUIElement) -> CGRect? {
+        var position: CFTypeRef?
+        var size: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(field, kAXPositionAttribute as CFString, &position) == .success,
+            AXUIElementCopyAttributeValue(field, kAXSizeAttribute as CFString, &size) == .success,
+            let position = position, let size = size,
+            CFGetTypeID(position) == AXValueGetTypeID(), CFGetTypeID(size) == AXValueGetTypeID() else { return nil }
+        var origin = CGPoint.zero
+        var extent = CGSize.zero
+        guard AXValueGetValue(position as! AXValue, .cgPoint, &origin),
+            AXValueGetValue(size as! AXValue, .cgSize, &extent), extent.width > 0, extent.height > 0 else { return nil }
+        return CGRect(origin: origin, size: extent)
     }
 
     private static func focused(_ app: AXUIElement) -> AXUIElement? {
