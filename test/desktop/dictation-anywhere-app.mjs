@@ -65,7 +65,7 @@ function input(...args) {
 
 const prefs = async () => JSON.parse(await readFile(prefsFile, "utf8")).preferences.dictation;
 async function settings(op, ...args) {
-    if (!windows && ["click", "toggle-check", "escape", "choose-option"].includes(op)) {
+    if (!windows && ["press-button", "toggle-check", "escape", "choose-option"].includes(op)) {
         await input(app, "activate-fixture-window", settingsTitle);
     }
 
@@ -110,7 +110,15 @@ function toggle(stop = false) {
     return windows ? input("dictation-tap") : menu("dictate", stop ? "Stop Dictation" : "Dictate");
 }
 
+async function settingsLoads() {
+    const log = await readFile(join(state, "webview2.log"), "utf8").catch(() => "");
+
+    return log.split("The bundled Desktop Settings page loaded.").length - 1;
+}
+
 async function start() {
+    const before = windows ? await settingsLoads() : 0;
+
     if (windows) {
         app = Number((await exec(driver, ["launch", exe], { env, timeout: 15_000 })).stdout.trim());
     } else {
@@ -123,10 +131,24 @@ async function start() {
         app = child.pid;
     }
 
-    await settings("find");
-    await sleep(1500);
-    await settings("click", 95, 217); // Dictation sidebar link in the installed Settings page.
-    await settings("expect-text", "Enable Dictate anywhere");
+    try {
+        if (windows) {
+            await until(
+                "the bundled Settings page loaded",
+                async () => (await settingsLoads()) > before,
+                65_000,
+            );
+        }
+
+        await settings("find");
+        await settings(windows ? "press" : "press-button", "Dictation");
+        await settings("expect-text", "Enable Dictate anywhere");
+    } catch (error) {
+        await settings("shot", join(artifacts, "anywhere-settings-navigation-failed.png")).catch(
+            () => {},
+        );
+        throw error;
+    }
 }
 
 async function quit() {
