@@ -4,8 +4,10 @@ Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 Add-Type @'
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 public static class NativeWindowFixture {
     [StructLayout(LayoutKind.Sequential)] public struct Point { public int X, Y; }
     [StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left, Top, Right, Bottom; }
@@ -16,6 +18,8 @@ public static class NativeWindowFixture {
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr w);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point p);
+    [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr w, uint flags);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr w, out Rect r);
     [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr w, IntPtr after, int x, int y, int width, int height, uint flags);
     [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr w, ref Point p);
@@ -23,7 +27,10 @@ public static class NativeWindowFixture {
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr w, int command);
     [DllImport("user32.dll")] static extern bool PostMessage(IntPtr w, uint message, IntPtr wParam, IntPtr lParam);
     // A raw WM_CLOSE can be classified as TaskManagerClosing, not a user title-bar close.
-    public static bool Close(IntPtr w) { return PostMessage(w, 0x0112, new IntPtr(0xf060), IntPtr.Zero); }
+    public static bool Close(IntPtr w) {
+        MarkAction("close with the native title bar", w);
+        return PostMessage(w, 0x0112, new IntPtr(0xf060), IntPtr.Zero);
+    }
     [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr w, int attribute, out Rect bounds, int size);
     [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr w, int attribute, out int value, int size);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr w, StringBuilder text, int size);
@@ -62,21 +69,46 @@ public static class NativeWindowFixture {
         int value;
         return DwmGetWindowAttribute(w, 38, out value, 4) == 0 ? value : 0;
     }
+    public static string LastAction { get; private set; }
+    public static string BeforeAction { get; private set; }
+    public static void MarkAction(string action, IntPtr target) {
+        LastAction = action;
+        IntPtr front = GetForegroundWindow();
+        BeforeAction = String.Format("target=0x{0:x} '{1}', foreground=0x{2:x} '{3}'",
+            target.ToInt64(), Title(target), front.ToInt64(), Title(front));
+    }
     public static void Click(IntPtr w, int x, int y) {
+        MarkAction(String.Format("click client position {0},{1}", x, y), w);
         var p = new Point { X = x, Y = y };
-        ClientToScreen(w, ref p);
-        ClickScreen(p.X, p.Y);
+        if (!ClientToScreen(w, ref p)) { throw new InvalidOperationException("Cannot locate the click target."); }
+        ClickScreen(w, p);
     }
     public static void ClickMaximize(IntPtr w) {
+        MarkAction("click the native maximize button", w);
         Rect window, buttons;
         if (!GetWindowRect(w, out window) || DwmGetWindowAttribute(w, 5, out buttons, Marshal.SizeOf(typeof(Rect))) != 0 ||
             buttons.Right <= buttons.Left || buttons.Bottom <= buttons.Top) {
             throw new InvalidOperationException("No native caption bounds");
         }
-        ClickScreen(window.Left + (buttons.Left + buttons.Right) / 2, window.Top + (buttons.Top + buttons.Bottom) / 2);
+        var point = new Point { X = window.Left + (buttons.Left + buttons.Right) / 2,
+            Y = window.Top + (buttons.Top + buttons.Bottom) / 2 };
+        ClickScreen(w, point);
     }
-    static void ClickScreen(int x, int y) {
-        SetCursorPos(x, y);
+    static void ClickScreen(IntPtr target, Point p) {
+        if (!SetCursorPos(p.X, p.Y)) { throw new InvalidOperationException("Cannot position the pointer."); }
+        var timer = Stopwatch.StartNew();
+        IntPtr hit;
+        string obstruction = null;
+        do {
+            hit = GetAncestor(WindowFromPoint(p), 2); // GA_ROOT
+            if (hit == target) { break; }
+            if (obstruction == null) { obstruction = String.Format("0x{0:x} '{1}'", hit.ToInt64(), Title(hit)); }
+            Thread.Sleep(100);
+        } while (timer.Elapsed.TotalSeconds < 15);
+        if (hit != target) {
+            throw new InvalidOperationException("The click point is covered by '" + Title(hit) + "'. No click sent.");
+        }
+        if (obstruction != null) { Console.WriteLine("Waited at {0},{1} for {2} to clear.", p.X, p.Y, obstruction); }
         mouse_event(2, 0, 0, 0, UIntPtr.Zero);
         mouse_event(4, 0, 0, 0, UIntPtr.Zero);
     }
@@ -85,16 +117,23 @@ public static class NativeWindowFixture {
 [void][NativeWindowFixture]::SetProcessDPIAware()
 
 function Wait-For($reason, $condition) {
-    foreach ($try in 1..60) {
-        if (& $condition) { return }
-        Start-Sleep -Seconds 1
+    try {
+        foreach ($try in 1..60) {
+            if (& $condition) { return }
+            Start-Sleep -Seconds 1
+        }
+        throw "The window fixture did not $reason."
+    } catch {
+        Record-WindowFailure $_.Exception.Message
+        throw
     }
-    throw "The window fixture did not $reason."
 }
 
 function Request-Quit {
+    [NativeWindowFixture]::MarkAction('request app Quit', [IntPtr]::Zero)
     $request = Start-Process -FilePath $appExe -ArgumentList '--quit' -PassThru
     if (-not $request.WaitForExit(10000)) {
+        Record-WindowFailure 'The window fixture could not send Quit.'
         Stop-Process -Id $request.Id -ErrorAction SilentlyContinue
         throw 'The window fixture could not send Quit.'
     }
@@ -111,13 +150,42 @@ function Screenshot($file) {
     } finally { $graphics.Dispose(); $bitmap.Dispose() }
 }
 
+function Record-WindowFailure($reason) {
+    if ($fixtureState.failure) { return }
+    $fixtureState.failure = $true
+    $file = "$($fixtureState.phase)-failure"
+    $summary = @(
+        "Failure: $reason"
+        "Last UI action: $([NativeWindowFixture]::LastAction)"
+        "Before the action: $([NativeWindowFixture]::BeforeAction)"
+    )
+    $summary | Set-Content (Join-Path $out "$file.txt")
+    $summary | Out-Host
+    try {
+        & $inputDriver $fixtureState.appId 'window-state' (Join-Path $out "$file.png") |
+            Tee-Object -FilePath (Join-Path $out "$file.txt") -Append | Out-Host
+        if ($LASTEXITCODE -ne 0) { Screenshot $file }
+    } catch { Write-Warning "Window failure evidence: $($_.Exception.Message)" }
+}
+
+function Send-WindowKeys($keys, $target = [IntPtr]::Zero) {
+    [NativeWindowFixture]::MarkAction("send $keys", $target)
+    if ($target -ne [IntPtr]::Zero -and [NativeWindowFixture]::GetForegroundWindow() -ne $target) {
+        [void][NativeWindowFixture]::SetForegroundWindow($target)
+        Wait-For 'bring the target window to the foreground' { [NativeWindowFixture]::GetForegroundWindow() -eq $target }
+        Write-Host "Focused '$([NativeWindowFixture]::Title($target))' before sending $keys ($([NativeWindowFixture]::BeforeAction))."
+    }
+    [System.Windows.Forms.SendKeys]::SendWait($keys)
+}
+
 function Open-Settings($app, $window) {
-    [void][NativeWindowFixture]::SetForegroundWindow($window)
-    [System.Windows.Forms.SendKeys]::SendWait('^{,}')
+    Send-WindowKeys '^{,}' $window
     Wait-For 'open Desktop Settings' { [NativeWindowFixture]::Windows($app.Id) | Where-Object { [NativeWindowFixture]::Title($_) -like 'Desktop Settings*' } }
     Start-Sleep -Seconds 1
     $settingsWindow = [NativeWindowFixture]::Windows($app.Id) | Where-Object { [NativeWindowFixture]::Title($_) -like 'Desktop Settings*' } | Select-Object -First 1
-    [void][NativeWindowFixture]::SetForegroundWindow($settingsWindow)
+    # The HWND exists before the Settings WebView has loaded its controls.
+    & $inputDriver $app.Id 'expect-text' ([NativeWindowFixture]::Title($settingsWindow)) 'Window' | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw 'The Desktop Settings controls did not load.' }
     return $settingsWindow
 }
 
@@ -133,13 +201,15 @@ function Saved($section, $name, $value) {
 
 function Settings-Select($handle, $y, $keys) {
     [NativeWindowFixture]::Click($handle, 450, $y)
-    [System.Windows.Forms.SendKeys]::SendWait($keys + '{ENTER}')
+    Send-WindowKeys ($keys + '{ENTER}') $handle
 }
 
 $appExe = Join-Path $env:APP 'Pi Pocket.exe'
 $log = Join-Path $env:APP 'launcher.log'
 $page = Join-Path (Split-Path $env:MANIFEST) 'web\app.js'
 $out = Join-Path $env:RUNNER_TEMP 'window-evidence'
+$inputDriver = Join-Path $env:RUNNER_TEMP 'window-input.exe'
+$fixtureState = @{ phase = 'window'; appId = 0; failure = $false }
 $env:PI_POCKET_DESKTOP_STATE = Join-Path $env:RUNNER_TEMP 'window-state'
 $env:PI_POCKET_DIR = Join-Path $env:RUNNER_TEMP 'window-data'
 New-Item -ItemType Directory -Force $out, $env:PI_POCKET_DESKTOP_STATE | Out-Null
@@ -148,18 +218,22 @@ $downloads = Join-Path $env:USERPROFILE 'Downloads'
 New-Item -ItemType Directory -Force $downloads | Out-Null
 $existing = Join-Path $downloads 'window-fixture.txt'
 $completed = Join-Path $downloads 'window-fixture (2).txt'
-Set-Content -Path $existing -Value 'Keep the existing file'
-Copy-Item $page "$page.saved"
 try {
+    [NativeWindowFixture]::MarkAction('prepare the native window fixture', [IntPtr]::Zero)
+    Set-Content -Path $existing -Value 'Keep the existing file'
+    Copy-Item $page "$page.saved"
     node "${PSScriptRoot}/window-fixture.mjs" $env:MANIFEST (Join-Path $env:RUNNER_TEMP 'window-files')
     if ($LASTEXITCODE -ne 0) { throw 'Could not prepare the window fixture' }
     foreach ($chrome in @('system', 'seamless')) {
+        $fixtureState.phase = $chrome
+        [NativeWindowFixture]::MarkAction("start Pi Pocket with $chrome title bar", [IntPtr]::Zero)
         # The existing chrome/download proof covers both styles. The Settings proof changes these with the UI.
         @{ schemaVersion = 1; windowPreferencesVersion = 1; preferences = @{
             home = @{ mode = 'local' }; window = @{ titleBar = $chrome }
         } } | ConvertTo-Json -Depth 4 -Compress | Set-Content $preferences -Encoding utf8NoBOM
         if (Test-Path $log) { Move-Item -Force $log (Join-Path $env:RUNNER_TEMP "window-before-$chrome.log") }
         $app = Start-Process -FilePath $appExe -PassThru
+        $fixtureState.appId = $app.Id
         Wait-For 'sign in' { (Test-Path $log) -and (Select-String -Quiet -SimpleMatch '/api/me answered 200.' $log) }
         Wait-For 'open the main window' { [NativeWindowFixture]::Windows($app.Id).Length -eq 1 }
         $window = [NativeWindowFixture]::Windows($app.Id)[0]
@@ -173,6 +247,7 @@ try {
             Wait-For 'maximize with the native button' { [NativeWindowFixture]::IsZoomed($window) }
             Start-Sleep -Seconds 1 # The browser paints the enlarged surface after the HWND changes state.
             Screenshot 'seamless-maximized'
+            [NativeWindowFixture]::MarkAction('restore the main window', $window)
             [void][NativeWindowFixture]::ShowWindow($window, 9) # SW_RESTORE
             Wait-For 'restore the window' { -not [NativeWindowFixture]::IsZoomed($window) }
             Start-Sleep -Seconds 1
@@ -185,13 +260,18 @@ try {
             # Explorer takes foreground when it reveals the file. A click in the exposed sidebar
             # restores real user focus even when Windows declines SetForegroundWindow.
             if ([NativeWindowFixture]::GetForegroundWindow() -ne $window) {
-                [NativeWindowFixture]::Click($window, 20, 72)
+                [void][NativeWindowFixture]::SetForegroundWindow($window)
+                if ([NativeWindowFixture]::GetForegroundWindow() -ne $window) {
+                    [NativeWindowFixture]::Click($window, 20, 72)
+                }
                 Wait-For 'return focus from Explorer to Pi Pocket' { [NativeWindowFixture]::GetForegroundWindow() -eq $window }
             }
             [NativeWindowFixture]::Click($window, 752, 212)
             Wait-For 'open the Save dialog' { [NativeWindowFixture]::Windows($app.Id).Length -ge 2 }
             Screenshot 'save-dialog'
-            [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
+            Wait-For 'show the Save As window' { [NativeWindowFixture]::Windows($app.Id) | Where-Object { [NativeWindowFixture]::Title($_) -eq 'Save As' } }
+            $dialog = [NativeWindowFixture]::Windows($app.Id) | Where-Object { [NativeWindowFixture]::Title($_) -eq 'Save As' } | Select-Object -First 1
+            Send-WindowKeys '{ESC}' $dialog
             Wait-For 'close the Save dialog' { [NativeWindowFixture]::Windows($app.Id).Length -eq 1 }
             if (Test-Path (Join-Path $downloads 'window-dialog.txt')) { throw 'A general download skipped the dialog' }
         }
@@ -209,13 +289,17 @@ try {
         Wait-For 'quit' { $app.Refresh(); $app.HasExited }
     }
     Move-Item -Force "$page.saved" $page
+    $fixtureState.phase = 'settings'
     & "$PSScriptRoot/window-settings-windows.ps1"
-    node "$PSScriptRoot/window-evidence.mjs" downloads $appExe (Join-Path $env:RUNNER_TEMP 'window-input.exe') $out
+    $fixtureState.phase = 'downloads'
+    $fixtureState.appId = 0 # The download fixture records its own process and input.
+    [NativeWindowFixture]::MarkAction('run the installed session download tests', [IntPtr]::Zero)
+    node "$PSScriptRoot/window-evidence.mjs" downloads $appExe $inputDriver $out
     if ($LASTEXITCODE -ne 0) { throw 'The installed session download tests failed' }
     'System and Seamless; light and dark; native maximize; a second window; existing name kept; Save dialog cancelled.' |
         Set-Content (Join-Path $out 'assertions.txt')
 } catch {
-    Screenshot 'failure'
+    Record-WindowFailure $_.Exception.Message
     Get-ChildItem -LiteralPath $downloads -Filter 'window-fixture*' | Select-Object Name, Length | Out-Host
     if (Test-Path $log) { Select-String -Pattern 'download|/api/me' $log | Out-Host }
     throw
