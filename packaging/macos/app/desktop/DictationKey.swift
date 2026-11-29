@@ -113,6 +113,11 @@ final class DictationKey {
         }
 
         let flags = event.modifierFlags.intersection([.command, .shift, .control, .option])
+        // Some AppKit responder paths handle Escape before the page sees it. Let the
+        // normal key-down proceed, then cancel any recording still active on release.
+        if event.type == .keyUp, event.keyCode == 53, flags.isEmpty, !Self.composing(front) {
+            send(front, "escape")
+        }
         if event.type == .keyDown, event.keyCode == 109, flags == [.control, .shift], !event.isARepeat {
             send(front, "fixture-menu")
         }

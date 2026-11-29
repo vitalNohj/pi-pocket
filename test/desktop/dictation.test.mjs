@@ -135,7 +135,14 @@ test("the native speech adapter is scoped to a bound, secure Pi Pocket page and 
     receive({ ...packet, op: "release" });
     receive({ ...packet, op: "interrupt" });
     assert.deepEqual(outgoing, [], "key release and interruption must not stop a manual recording");
-    receive({ ...packet, op: "end", id: manual });
+    listeners.get("compositionstart")();
+    receive({ ...packet, op: "escape" });
+    assert.deepEqual(outgoing, [], "Escape belongs to the active input method");
+    listeners.get("compositionend")();
+    receive({ ...packet, op: "escape" });
+    assert.deepEqual(outgoing.shift(), { ...packet, op: "cancel", id: manual });
+    receive({ ...packet, op: "escape" });
+    assert.deepEqual(outgoing, [], "Escape does not start recognition when idle");
     navigator.userActivation.isActive = false;
     receive({ ...packet, op: "hold" });
     const held = outgoing.shift().id;
@@ -146,7 +153,7 @@ test("the native speech adapter is scoped to a bound, secure Pi Pocket page and 
     outgoing.shift();
     listeners.get("pagehide")();
     assert.deepEqual(outgoing.shift(), { ...packet, op: "detach" });
-    assert.deepEqual(errors, ["aborted", "aborted"]);
+    assert.deepEqual(errors, ["aborted", "aborted", "aborted"]);
 });
 
 async function setup(t, reuse, platform = "windows") {

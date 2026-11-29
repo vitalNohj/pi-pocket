@@ -1,7 +1,7 @@
-// Use the installed Node, app, bridge and composer. The fixture replaces only the recognizer and UI around the composer.
+// Use the installed app, bridge and composer. Use a stand-in for key timing and the real capture bridge for macOS Escape.
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
-import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { cp, mkdtemp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -12,7 +12,7 @@ import { installedModules } from "./fixture.mjs";
 
 const windows = process.platform === "win32";
 const exec = promisify(execFile);
-const [exe, input, out] = process.argv.slice(2).map((arg) => resolve(arg));
+const [exe, input, out, speechCache] = process.argv.slice(2).map((arg) => resolve(arg));
 const settings = "Desktop Settings — Pi Pocket";
 const page = "Pi Pocket";
 const profile = await mkdtemp(join(tmpdir(), "pocket-dictation-keys-"));
@@ -49,6 +49,7 @@ const routes = {
         <p><textarea id="draft" aria-label="Draft">Example draft</textarea></p>
         <p><button id="open-pip">Open PiP</button> <button id="settings">Dictation settings</button></p>
         <textarea id="pip" aria-label="PiP draft" hidden></textarea>
+        ${windows ? "" : '<p><button id="native-escape">Test native Escape</button></p>'}
         <script type="module" src="/test.js"></script></body>`,
     ],
     "/test.js": ["text/javascript", script],
@@ -72,7 +73,7 @@ const routes = {
 const host = createServer(({ method, url }, reply) => {
     if (
         method === "POST" &&
-        /^\/signal\/(ready|ordinary-chord|hold|release|toggle|(Draft|PiP)-(start|stop|abort))$/.test(
+        /^\/signal\/(ready|ordinary-chord|hold|release|toggle|(Draft|PiP)-(start|stop|abort)|native-(start|abort|error))$/.test(
             url,
         )
     ) {
@@ -87,12 +88,17 @@ const host = createServer(({ method, url }, reply) => {
     }
 });
 let app;
+let lastWindow = page;
 
-const gui = (op, title, ...args) =>
-    exec(input, [String(app), op, title, ...args.map(String)], {
+const gui = (op, title, ...args) => {
+    lastWindow = title;
+
+    return exec(input, [String(app), op, title, ...args.map(String)], {
         timeout: 30_000,
         windowsHide: true,
     });
+};
+
 const click = (title, button) => gui(windows ? "press" : "press-button", title, button);
 const shown = (title, text) => gui("expect-text", title, text);
 const chord = (title, duration, ...codes) =>
@@ -164,7 +170,9 @@ async function expect(description, operation, ...expected) {
     const offset = events.length;
 
     await operation();
-    await until(description, () => events.length - offset >= expected.length);
+    await until(description, () => events.length - offset >= expected.length).catch(() => {
+        assert.deepEqual(events.slice(offset), expected, description);
+    });
     await sleep(200);
     assert.deepEqual(events.slice(offset), expected, description);
 }
@@ -189,6 +197,15 @@ async function screenshot(title, name) {
 
 try {
     await mkdir(out, { recursive: true });
+
+    if (!windows) {
+        // The installed speech smoke already fetched these pinned files. Use the same PCM fixture, not the microphone.
+        const cache = join(profile, "speech-models-v1");
+
+        await mkdir(cache);
+        await cp(speechCache, join(cache, "whisper-tiny"), { recursive: true });
+    }
+
     await new Promise((ready) => host.listen(0, "127.0.0.1", ready));
     await writeFile(
         settingsFile,
@@ -197,7 +214,11 @@ try {
             windowPreferencesVersion: 1,
             preferences: {
                 home: { mode: "remote", remoteAddress: `http://127.0.0.1:${host.address().port}/` },
-                dictation: { key: "default", keyMode: "both" },
+                dictation: {
+                    key: "default",
+                    keyMode: "both",
+                    ...(windows ? {} : { model: "whisper-tiny" }),
+                },
             },
         }),
     );
@@ -211,7 +232,12 @@ try {
         "ordinary-chord",
     );
     await expect("tap starts dictation", () => tap(defaultCode), "Draft-start", "toggle");
-    await expect("Esc cancels the focused composer", () => tap(keys.esc), "Draft-abort");
+
+    if (windows) {
+        await expect("Esc cancels the focused composer", () => tap(keys.esc), "Draft-abort");
+    } else {
+        await expect("tap stops dictation", () => tap(defaultCode), "Draft-stop", "toggle");
+    }
 
     await edit();
     await shown(settings, `Dictation key: Default (${windows ? "Right Ctrl" : "Right Option"})`);
@@ -274,7 +300,7 @@ try {
     );
     await shown(page, "PiP listening");
     await screenshot(page, "pip");
-    await expect("Esc cancels PiP's recognition", () => tap(keys.esc), "PiP-abort");
+    await expect("the learned key also stops PiP", () => tap(...combo), "PiP-stop", "toggle");
 
     await edit();
     await chooseNextMode("Hold", "hold");
@@ -319,13 +345,34 @@ try {
         "PiP-start",
         "toggle",
     );
-    await expect("Esc cancels after restoring Default", () => tap(keys.esc), "PiP-abort");
+
+    if (windows) {
+        await expect("Esc cancels after restoring Default", () => tap(keys.esc), "PiP-abort");
+    } else {
+        await expect(
+            "tap stops after restoring Default",
+            () => tap(defaultCode),
+            "PiP-stop",
+            "toggle",
+        );
+        await expect(
+            "the installed capture bridge starts in PiP",
+            () => gui("click-button", page, "Test native Escape"),
+            "native-start",
+        );
+        await expect(
+            "Esc aborts the installed capture bridge",
+            () => tap(keys.esc),
+            "native-abort",
+        );
+    }
+
     console.log(
         `Installed dictation keys passed (${process.platform}, ${process.arch}): learning, conflict, relaunch, sides, scope, Hold/Tap/Both, Escape and PiP.`,
     );
 } catch (error) {
     if (app && running(app)) {
-        await screenshot(settings, "failure").catch(() => {});
+        await screenshot(lastWindow, "failure").catch(() => {});
     }
 
     throw error;

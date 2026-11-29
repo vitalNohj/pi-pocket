@@ -44,6 +44,20 @@ const connection = window.pocketDictation?.attach((op) => {
 
 if (connection) {
     settings.onclick = () => window.pocketDictation.settings();
+    const nativeEscape = document.querySelector("#native-escape");
+
+    if (nativeEscape) {
+        nativeEscape.onclick = () => {
+            pip.focus();
+            const recognition = new connection.Recognition();
+
+            recognition.onerror = ({ error }) =>
+                report(error === "aborted" ? "native-abort" : "native-error");
+            recognition.start();
+            report("native-start");
+        };
+    }
+
     report("ready");
 }
 

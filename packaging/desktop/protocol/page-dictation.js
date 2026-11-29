@@ -53,10 +53,14 @@
         }
     }
 
+    function cancelRequest() {
+        send("cancel", attached.scope, request.id);
+        finish("aborted");
+    }
+
     function interruptHold() {
         if (request && request === keyRequest) {
-            send("cancel", attached.scope, request.id);
-            finish("aborted");
+            cancelRequest();
         }
     }
 
@@ -74,6 +78,14 @@
 
         if (event.op === "interrupt") {
             interruptHold();
+
+            return;
+        }
+
+        if (event.op === "escape") {
+            if (request && !composing && !document.hidden && document.hasFocus()) {
+                cancelRequest();
+            }
 
             return;
         }
