@@ -214,6 +214,12 @@ test("a completed task sends its output and nonzero exit code to Pi", async () =
     assert.match(await userTexts(id), /exited with code 7/);
     assert.match(await userTexts(id), /done on computer/);
     assert.equal((await app.background.list(id))[0]?.id, item.id);
+
+    // Finish this follow-up before a later test closes the app, without waiting for other sessions.
+    const conversation = await app.harness.conversation(id, context);
+
+    assert.ok(conversation);
+    await conversation.waitForIdle({ ...context, abortSignal: AbortSignal.timeout(15_000) });
 });
 
 test("Running now's Stop forces a long task that ignores the polite signal", async () => {
@@ -242,8 +248,6 @@ test("Running now's Stop forces a long task that ignores the polite signal", asy
 });
 
 test("a server reopen resumes the watch without stopping or starting the task again", async () => {
-    // Finish the previous task's Pi turn before closing its loaded model environment.
-    await app.harness.waitForIdle(context);
     const id = await session();
     const item = await app.background.start(id, {
         command:
