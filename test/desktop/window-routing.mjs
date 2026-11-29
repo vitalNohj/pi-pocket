@@ -30,6 +30,7 @@ const routes = new Map([
     ["/outside", "Routing fixture · external site"],
 ]);
 const events = [];
+const windowStates = [];
 let nextDocument = 0;
 let pid;
 let external;
@@ -110,6 +111,14 @@ function gui(operation, title, ...args) {
         timeout: 30_000,
         windowsHide: true,
     });
+}
+
+async function logWindowState(operation, label) {
+    const { stdout } = await gui(operation, appTitle, label);
+    const state = stdout.trim();
+
+    windowStates.push(state);
+    console.log(state);
 }
 
 const front = (label, title = appTitle) => gui("front-text", title, label);
@@ -278,10 +287,7 @@ async function modifiedSession(links) {
         );
 
         if (!windows) {
-            // AppKit ignores Exit Full Screen during the Space animation. Quartz can
-            // still list windows from the other Space, so read the focused view instead.
-            await delay(1600);
-            await front(second);
+            await logWindowState("wait-full-screen", second);
             const settled = await measure(second);
 
             assert(
@@ -304,10 +310,18 @@ async function modifiedSession(links) {
                         Number(event.height) < Number(enlarged.height),
                 ),
         );
-        await front(second);
+
+        if (windows) {
+            await front(second);
+        }
     }
 
-    await gui("close", appTitle);
+    if (!windows && links === "app") {
+        await logWindowState("close-after-full-screen", second);
+    } else {
+        await gui("close", appTitle);
+    }
+
     await windowsShown(1);
     await front(first);
 }
@@ -386,7 +400,7 @@ try {
     // The matrix can still be queued on another architecture while this job's artifact is ready.
     await writeFile(
         join(out, "routing-failure.txt"),
-        `${error.stack ?? error}\n${JSON.stringify(recent, null, 2)}\n`,
+        `${error.stack ?? error}\n${windowStates.join("\n")}\n${JSON.stringify(recent, null, 2)}\n`,
     ).catch(() => {});
     console.error("Fixture view events:", recent);
 

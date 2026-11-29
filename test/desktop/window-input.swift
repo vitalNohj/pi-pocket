@@ -241,6 +241,25 @@ func waitForFocusedField(_ expected: String) {
     fail("The focused Server address field did not contain the fixture address.")
 }
 
+func waitForWindowState(fullScreen expected: Bool, content: String) -> String {
+    guard AXIsProcessTrusted() else { fail("The app's input driver needs Accessibility permission.") }
+    let app = AXUIElementCreateApplication(pid)
+    let deadline = ProcessInfo.processInfo.systemUptime + 7
+    var state = "No window state available."
+    repeat {
+        // Read AppKit's window state from the installed process through Accessibility.
+        let frontmost = NSWorkspace.shared.frontmostApplication
+        let focused = elementAttribute(app, kAXFocusedWindowAttribute)
+        let fullScreen = focused.flatMap { attribute($0, "AXFullScreen") as? Bool }
+        let isKeyWindow = focused.map { hasName($0, title) && named([$0], content) != nil } ?? false
+        let flag = fullScreen.map { $0 ? "true" : "false" } ?? "unavailable"
+        state = "AXFullScreen=\(flag), isKeyWindow=\(isKeyWindow), frontmostApp=\(frontmost?.bundleIdentifier ?? "none") (pid \(frontmost?.processIdentifier ?? -1))"
+        if fullScreen == expected, isKeyWindow, frontmost?.processIdentifier == pid { return state }
+        Thread.sleep(forTimeInterval: 0.1)
+    } while ProcessInfo.processInfo.systemUptime < deadline
+    fail("Did not see the active '\(content)' window with Full Screen=\(expected). Last state: \(state)")
+}
+
 func key(_ code: CGKeyCode, flags: CGEventFlags = [], text: String? = nil) {
     for pressed in [true, false] {
         guard let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: pressed) else { fail("Cannot create key event.") }
@@ -493,6 +512,14 @@ if operation == "front-text" {
     }
     exit(0)
 }
+if operation == "wait-full-screen" || operation == "close-after-full-screen" {
+    let entering = operation == "wait-full-screen"
+    if !entering { requirePostEvent() }
+    let state = waitForWindowState(fullScreen: entering, content: args[4])
+    print("\(entering ? "Full Screen entered" : "Before Cmd+W"): \(state)")
+    if !entering { key(13, flags: .maskCommand) } // Cmd+W
+    exit(0)
+}
 
 let (number, rect) = waitForWindow()
 switch operation {
@@ -605,7 +632,9 @@ case "front-press", "modified":
     guard let front = elementAttribute(app, kAXFocusedWindowAttribute), hasName(front, title)
     else { fail("The requested window is not focused.") }
     if operation == "front-press" {
-        clickCenter(waitForNamed([front], args[4]))
+        // AppKit may resize the page when its native loading strip disappears. Press the
+        // focused accessibility control instead of clicking its earlier screen position.
+        press(waitForNamed([front], args[4]))
     } else {
         guard let link = bounds(waitForNamed([front], args[4], role: "AXLink")) else { fail("The link has no screen bounds.") }
         pointAt(CGPoint(x: link.midX, y: link.midY), click: true, flags: args[5] == "shift" ? .maskShift : .maskCommand)
