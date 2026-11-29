@@ -204,21 +204,25 @@ async function grid(): Promise<void> {
 test("the sheet opens from each opener at the right view", real, async () => {
     const openers: [string, string, string][] = [
         // [what is pressed, how, the view it opens]
-        [
-            "the rail's Access button",
-            `document.querySelector('[data-part="rail-button"][aria-label="Access"]').click()`,
+        // Upstream 0.31's places rail has no Access button and no account button: its Account place lists People
+        // and Your name.
+        ...["People", "Your name"].map((row): [string, string, string] => [
+            `the rail's Account → ${row}`,
+            `(async () => {
+                document.querySelector('[data-part="rail-button"][data-nav="account"]').click();
+                for (let i = 0; i < 50 && ![...document.querySelectorAll(".menu-row")].some((each) => each.textContent.startsWith(${JSON.stringify(row)})); i++) {
+                    await new Promise((resolve) => setTimeout(resolve, 50));
+                }
+                [...document.querySelectorAll(".menu-row")].find((each) => each.textContent.startsWith(${JSON.stringify(row)})).click();
+            })()`,
             "People",
-        ],
-        [
-            "the rail's account button",
-            `document.querySelector('[data-part="rail-button"][aria-label="Your account"]').click()`,
-            "People",
-        ],
+        ]),
         [
             "Menu → Access",
             `(async () => {
                 const { openSheet } = await import("/store.js");
-                openSheet({ type: "menu" });
+                // Access is in the menu's App settings (since upstream 0.31).
+                openSheet({ type: "menu", section: "settings" });
                 for (let i = 0; i < 50 && ![...document.querySelectorAll(".list-item")].some((each) => each.textContent.startsWith("Access")); i++) {
                     await new Promise((resolve) => setTimeout(resolve, 50));
                 }
@@ -406,7 +410,8 @@ test(
         await inPage(`
         const { openSheet } = await import("/store.js");
 
-        openSheet({ type: "menu" });
+        // The menu's App settings, where Access and the other settings rows are (since upstream 0.31).
+        openSheet({ type: "menu", section: "settings" });
 
         return JSON.stringify(true);
     `);

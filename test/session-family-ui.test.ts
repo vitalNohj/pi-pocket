@@ -1,4 +1,5 @@
 import {
+    addPerson,
     type App,
     cleanUp,
     context,
@@ -327,7 +328,9 @@ for (const mobile of [false, true]) {
 }
 
 test("waiting is not unread for an unrestricted viewer", real, async () => {
-    const guest = app.config.addUser("Team reader", "viewer");
+    // Sessions are private in ours: an unrestricted viewer is one chosen for the server and given every session
+    // (`addPerson`); `config.addUser` alone reaches none.
+    const guest = await addPerson(app, "Team reader", "viewer");
     const p = await browsers.open(4);
 
     await p.setViewport({ width: 390, height: 844, scale: 1, mobile: true });

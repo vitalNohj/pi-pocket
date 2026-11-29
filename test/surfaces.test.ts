@@ -526,7 +526,8 @@ test("expressions: sum, pick, bytes, formatString, and the limit on depth", () =
 
 test("a tab gets each surface projected for its person, with no task or wait key", async () => {
     const { id, card } = await show({ ...cleanup, title: "Projected", who: "steer" });
-    const guest = app.config.addUser("Gil", "guest");
+    // Sessions are private in ours: a guest chosen for the server and given the session (`addPerson`) gets its view.
+    const guest = await addPerson(app, "Gil", "guest");
     const tabs = [fakeTab(id, owner(app)), fakeTab(id, guest.user)];
 
     for (const tab of tabs) {

@@ -2049,7 +2049,8 @@ test(
             assert.equal(app.config.userById(user.id)?.name, "Nora B");
             assert.equal(await saveOff(), true, "saved: nothing more to save");
 
-            // The round button at the bottom of the rail opens People on their own page.
+            // The rail's Account place (since upstream 0.31's places rail), then its Your name row, opens People on
+            // their own page.
             await inPage(
                 `const { closeSheet } = await import("/store.js"); closeSheet(); return JSON.stringify(true);`,
             );
@@ -2062,12 +2063,22 @@ test(
             );
             assert.equal(
                 await inPage<string>(
-                    `return JSON.stringify(document.querySelector(".rail-me").getAttribute("aria-label"))`,
+                    `return JSON.stringify(document.querySelector('[data-nav="account"]').getAttribute("aria-label"))`,
                 ),
-                "Your account",
+                "Account",
             );
             await inPage(
-                `document.querySelector(".rail-me").click(); return JSON.stringify(true);`,
+                `document.querySelector('[data-nav="account"]').click(); return JSON.stringify(true);`,
+            );
+            await until(
+                async () =>
+                    await inPage<boolean>(
+                        `return JSON.stringify([...document.querySelectorAll(".menu-row")].some((each) => each.textContent.startsWith("Your name")))`,
+                    ),
+                "the Account page",
+            );
+            await inPage(
+                `[...document.querySelectorAll(".menu-row")].find((each) => each.textContent.startsWith("Your name")).click(); return JSON.stringify(true);`,
             );
             await until(
                 async () => (await rows()).includes("sign out"),

@@ -773,7 +773,8 @@ test("failed replies show the stored message time", real, async () => {
     await until(
         () =>
             inPage<boolean>(`
-                return JSON.stringify(document.querySelector(".reply .error-box")?.textContent === "Scripted request failed.");
+                // The message is the box's first part: since upstream 0.31 the turn's recovery buttons follow it there.
+                return JSON.stringify(document.querySelector(".reply .error-box > div:first-child")?.textContent === "Scripted request failed.");
             `),
         "the failed reply",
     );

@@ -22,6 +22,9 @@ const sessionShown = () => {
 const sheetRow = (label, icon, type, hint) =>
     menuRow(label, () => openSheet({ type }), { icon, hint, next: true });
 
+const accessRow = (label, icon, at, hint) =>
+    menuRow(label, () => openSheet({ type: "access", ...at }), { icon, hint, next: true });
+
 const menuSection = (label, icon, section) =>
     menuRow(label, () => openSheet({ type: "menu", section }), { icon, next: true });
 
@@ -133,12 +136,15 @@ function Account() {
     const { me } = store.state;
 
     return [
+        // Ours has no `name`, `people`, or `notifications` sheet: your name and People are pages of Access, which opens
+        // on your own page, and Notifications is a page of Access → Settings.
         menuGroup("Your account", [
-            sheetRow("Your name", "users", "name", me?.name),
+            accessRow("Your name", "users", { view: "person" }, me?.name),
             collab()
-                ? sheetRow("People", "users", "people")
+                ? accessRow("People", "users", { view: "person" })
                 : sheetRow("Sign in another device", "phone", "invite"),
-            collab() && sheetRow("Notifications", "unread", "notifications"),
+            collab() &&
+                accessRow("Notifications", "unread", { view: "settings", page: "notifications" }),
             menuRow("Sign out", signOut, { icon: "logout" }),
         ]),
         menuGroup("Preferences", [

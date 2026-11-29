@@ -687,12 +687,6 @@ function settings() {
                     defaultLabel(server?.defaultModel, store.state.models) ||
                         "project, last picked, then Pi global",
                 ),
-            collab() &&
-                item(
-                    "Notifications",
-                    () => openSheet({ type: "access", view: "settings", page: "notifications" }),
-                    "Pi finished, approvals, chat",
-                ),
         ]),
         menuGroup("Administration", [
             (collab() || runnersOffered()) &&

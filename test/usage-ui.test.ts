@@ -140,6 +140,10 @@ before(async () => {
     app.config.lastModel ??= { provider: "faux", modelId: "faux-1", thinkingLevel: "off" };
 
     const me = app.config.users.find((user) => user.role === "owner")!;
+
+    // As `openApp` does (`test/helpers.ts`): the owner's first-start prompt would cover the page and take the clicks.
+    app.config.updateUser(me.id, { setupDismissed: true });
+
     const { id } = await app.commands.createSession(me, { cwd: work });
 
     await app.commands.configure(id, me, {

@@ -601,8 +601,11 @@
     font-weight: 500;
 }
 
-/* The state mark: 10px, the shapes the app draws, the state's own color, and quiet when read. */
-.state-mark {
+/*
+ * The state mark: 10px, the shapes the app draws, the state's own color, and quiet when read. A runner's triangle
+ * (`.state-mark.remote`) keeps the app's own size and shapes: this layer wins over the app's whatever the selector.
+ */
+.state-mark:not(.remote) {
     --q: 4px;
     width: 10px;
     height: 10px;
@@ -621,7 +624,7 @@
     color: var(--accent);
 }
 
-.state-mark.working::before {
+.state-mark.working:not(.remote)::before {
     animation-name: bold-quadrant;
 }
 
@@ -642,11 +645,17 @@
 
 .state-mark.waiting {
     color: var(--warn);
+}
+
+.state-mark.waiting:not(.remote) {
     background: linear-gradient(90deg, currentColor 0 4px, transparent 0 6px, currentColor 0);
 }
 
 .state-mark.limited {
     color: var(--warn);
+}
+
+.state-mark.limited:not(.remote) {
     background: radial-gradient(circle at center, currentColor 0 1.5px, transparent 1.75px);
 }
 
