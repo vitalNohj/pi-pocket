@@ -223,7 +223,9 @@ jobs:
               if: always()
               with:
                   name: macos-dictation-anywhere-${{ matrix.arch }}
-                  path: ${{ runner.temp }}/dictation-anywhere/*.png
+                  path: |
+                      ${{ runner.temp }}/dictation-anywhere/*.png
+                      ${{ runner.temp }}/dictation-anywhere/fixture-error.log
                   if-no-files-found: ignore
                   retention-days: 14
 

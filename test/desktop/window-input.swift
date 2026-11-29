@@ -5,6 +5,7 @@ import CoreGraphics
 import Vision
 
 let args = CommandLine.arguments
+let editorTitle = "Offline dictation test editor"
 if args[1] == "image-color" {
     guard let data = try? Data(contentsOf: URL(fileURLWithPath: args[2])), let image = NSBitmapImageRep(data: data),
         let color = image.colorAt(x: Int(args[3])!, y: Int(args[4])!)?.usingColorSpace(.sRGB)
@@ -17,7 +18,10 @@ if args[1] == "dictation-editor" {
     app.setActivationPolicy(.regular)
     let editor = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 215),
         styleMask: [.titled, .closable], backing: .buffered, defer: false)
-    editor.title = "Offline dictation test editor"
+    editor.title = editorTitle
+    // Keep the fixture title bar reachable behind the larger Settings window.
+    editor.level = .floating
+    editor.hidesOnDeactivate = false
     let first = NSTextField(string: "Original: ")
     let second = NSTextField(string: "Unchanged")
     let password = NSSecureTextField(frame: .zero)
@@ -54,9 +58,10 @@ func fail(_ text: String) -> Never {
 
 func window() -> (Int, CGRect)? {
     let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+    let layer = title == editorTitle ? NSWindow.Level.floating.rawValue : 0
     let windows: [(Int, CGRect)] = list.compactMap { item in
         guard item[kCGWindowOwnerPID as String] as? Int32 == pid,
-            item[kCGWindowLayer as String] as? Int == 0,
+            item[kCGWindowLayer as String] as? Int == layer,
             let bounds = item[kCGWindowBounds as String] as? [String: Any],
             let rect = CGRect(dictionaryRepresentation: bounds as CFDictionary), rect.width >= 420,
             let number = item[kCGWindowNumber as String] as? Int else { return nil }
@@ -434,6 +439,15 @@ if operation == "wait-closed" {
 let (number, rect) = waitForWindow()
 switch operation {
 case "find": break
+case "activate-fixture-window":
+    requirePostEvent()
+    if NSWorkspace.shared.frontmostApplication?.processIdentifier != pid {
+        // A command-line process cannot always activate a different app on macOS.
+        // Click the exposed right side of the fixture's title bar, then check the PID.
+        pointAt(CGPoint(x: rect.maxX - 60, y: rect.minY + 13), click: true)
+        Thread.sleep(forTimeInterval: 0.4)
+    }
+    prepareInput()
 case "shot":
     try capture(args[4], window: number)
 case "context":

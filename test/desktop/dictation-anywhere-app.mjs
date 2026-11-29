@@ -64,8 +64,22 @@ function input(...args) {
 }
 
 const prefs = async () => JSON.parse(await readFile(prefsFile, "utf8")).preferences.dictation;
-const settings = (op, ...args) => input(app, op, settingsTitle, ...args);
-const field = (name) => input(editor.pid, "focus-field", editorTitle, name);
+async function settings(op, ...args) {
+    if (!windows && ["click", "toggle-check", "escape", "choose-option"].includes(op)) {
+        await input(app, "activate-fixture-window", settingsTitle);
+    }
+
+    return input(app, op, settingsTitle, ...args);
+}
+
+async function field(name) {
+    if (!windows) {
+        await input(editor.pid, "activate-fixture-window", editorTitle);
+    }
+
+    return input(editor.pid, "focus-field", editorTitle, name);
+}
+
 const fieldValue = async (name) =>
     (await input(editor.pid, "read-field", editorTitle, name)).stdout;
 const clipboard = async () => (await input("clipboard-get")).stdout;
@@ -153,9 +167,14 @@ async function picture(name) {
     const path = join(artifacts, `${name}.png`);
 
     await input(app, "shot-without-focus", pillTitle, path);
+    const png = await readFile(path);
+
+    // A mostly solid pill can compress to less than 2 KB. Check the PNG dimensions instead.
     assert(
-        (await stat(path)).size > 2500,
-        "The floating dictation pill is visible in the OS capture.",
+        png.subarray(12, 16).toString() === "IHDR" &&
+            png.readUInt32BE(16) >= 400 &&
+            png.readUInt32BE(20) >= 80,
+        "The OS captured the full dictation pill.",
     );
 }
 
@@ -314,6 +333,12 @@ try {
     console.log(
         "Installed Dictate anywhere: opt-in, native indicator, live text, target guard, copy, Escape and microphone denial passed.",
     );
+} catch (error) {
+    await writeFile(
+        join(artifacts, "fixture-error.log"),
+        [error.stack, error.stderr].filter(Boolean).join("\n"),
+    ).catch(() => {});
+    throw error;
 } finally {
     if (app) {
         await quit().catch(() => {});
