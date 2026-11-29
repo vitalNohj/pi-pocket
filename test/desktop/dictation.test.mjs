@@ -85,6 +85,8 @@ test("the native speech adapter is scoped to a bound, secure Pi Pocket page and 
         if (op === "release") {
             recognition.stop();
         }
+
+        return true;
     });
     const recognition = new connection.Recognition();
     const results = [];
@@ -110,6 +112,11 @@ test("the native speech adapter is scoped to a bound, secure Pi Pocket page and 
     receive({ ...packet, scope: "older", op: "hold" });
     assert.deepEqual(outgoing, []);
 
+    listeners.get("compositionstart")();
+    receive({ ...packet, op: "toggle" });
+    receive({ ...packet, op: "hold" });
+    assert.deepEqual(outgoing, [], "the native binding must leave input methods alone");
+    listeners.get("compositionend")();
     receive({ ...packet, op: "hold" });
     const { id, op } = outgoing.shift();
 
@@ -119,12 +126,30 @@ test("the native speech adapter is scoped to a bound, secure Pi Pocket page and 
     assert.deepEqual(results, ["words"]);
     receive({ ...packet, op: "release" });
     assert.deepEqual(outgoing.shift(), { ...packet, op: "stop", id });
+    receive({ ...packet, op: "end", id });
+
+    navigator.userActivation.isActive = true;
+    recognition.start();
+    const manual = outgoing.shift().id;
+
+    receive({ ...packet, op: "release" });
+    receive({ ...packet, op: "interrupt" });
+    assert.deepEqual(outgoing, [], "key release and interruption must not stop a manual recording");
+    receive({ ...packet, op: "end", id: manual });
+    navigator.userActivation.isActive = false;
+    receive({ ...packet, op: "hold" });
+    const held = outgoing.shift().id;
+
+    receive({ ...packet, op: "interrupt" });
+    assert.deepEqual(outgoing.shift(), { ...packet, op: "cancel", id: held });
+    receive({ ...packet, op: "hold" });
+    outgoing.shift();
     listeners.get("pagehide")();
     assert.deepEqual(outgoing.shift(), { ...packet, op: "detach" });
-    assert.deepEqual(errors, ["aborted"]);
+    assert.deepEqual(errors, ["aborted", "aborted"]);
 });
 
-async function setup(t, reuse) {
+async function setup(t, reuse, platform = "windows") {
     const folder = reuse ?? (await mkdtemp(join(tmpdir(), "desktop-dictation-")));
 
     if (!reuse) {
@@ -140,7 +165,7 @@ async function setup(t, reuse) {
     const activity = [];
     const controller = new DesktopController({
         folder,
-        platform: "windows",
+        platform,
         version: "1.0.0",
         write(packet) {
             packets.push(packet);
@@ -316,6 +341,77 @@ test("dictation preference choices and installed models are device state; a fail
 
     assert.equal(reopened.controller.snapshot().preferences.dictation.key, "F9");
     assert.equal(reopened.controller.snapshot().dictation.selected, another.id);
+});
+
+test("only supported dictation keys are saved; collisions leave both preferences intact", async (t) => {
+    for (const platform of ["windows", "macos"]) {
+        const { controller, folder, call } = await setup(t, undefined, platform);
+        const primary = platform === "windows" ? "ControlRight" : "MetaRight";
+        const shortcut = platform === "windows" ? "Ctrl+Shift+P" : "Meta+Shift+P";
+        const window = { shortcutEnabled: true, shortcut };
+        const file = join(folder, "desktop.json");
+        const saved = () => readFile(file, "utf8");
+        const learn = (key) => call("patchPreferences", { dictation: { key } });
+        const selected = () => controller.snapshot().preferences.dictation.key;
+        const chord = `${primary}+ShiftLeft+KeyP`;
+
+        assert.equal((await learn(chord)).ok, true);
+        const before = await saved();
+
+        assert.equal(
+            (await call("patchPreferences", { window })).error.code,
+            "dictation-key-conflict",
+        );
+        assert.equal(await saved(), before);
+        assert.equal(selected(), chord);
+        assert.equal(controller.snapshot().preferences.window.shortcutEnabled, false);
+
+        assert.equal((await learn("ControlLeft+ControlRight")).ok, true);
+        assert.equal((await call("patchPreferences", { window })).ok, true);
+        const modifierOnly = await saved();
+        const reserved =
+            platform === "windows"
+                ? ["MetaLeft+KeyR", "AltLeft+Space", "F12"]
+                : ["MetaRight+Space", "ControlLeft+F4", "ControlLeft+MetaLeft+KeyQ"];
+
+        assert.equal((await learn(chord)).error.code, "dictation-key-conflict");
+
+        for (const key of [
+            "KeyA",
+            "ShiftRight+Digit4",
+            "Escape",
+            "AltLeft+KeyV",
+            `${primary}+KeyN`,
+            "ControlRight+ControlLeft",
+            "ControlRight+ControlRight",
+            "ControlLeft+F99",
+            {},
+            ...reserved,
+        ]) {
+            assert.equal((await learn(key)).error.code, "dictation-key");
+        }
+
+        assert.equal(await saved(), modifierOnly);
+        assert.equal(selected(), "ControlLeft+ControlRight");
+        const reopened = await setup(t, folder, platform);
+
+        assert.equal(reopened.controller.dictationPreferences.key, "ControlLeft+ControlRight");
+
+        // A hand-edited settings file also cannot activate both actions.
+        const edited = JSON.parse(modifierOnly);
+
+        edited.preferences.dictation.key = chord;
+        await writeFile(file, JSON.stringify(edited));
+        const conflict = (await setup(t, folder, platform)).controller.snapshot();
+
+        assert.equal(conflict.preferences.dictation.key, "none");
+        assert.equal(conflict.preferences.window.shortcutEnabled, true);
+        assert(
+            conflict.warnings.includes(
+                "The dictation key is off because it matches the Window shortcut.",
+            ),
+        );
+    }
 });
 
 test("native PCM is scoped, bounded, and decoded only for a live request", async (t) => {

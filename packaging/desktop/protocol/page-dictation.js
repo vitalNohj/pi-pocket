@@ -15,7 +15,25 @@
         ).join("");
     let attached = null;
     let request = null;
+    let keyRequest = null;
     let gesture = false;
+    let composing = false;
+
+    // A native key can arrive while the WebView's renderer is composing text with an input method.
+    addEventListener(
+        "compositionstart",
+        () => {
+            composing = true;
+        },
+        true,
+    );
+    addEventListener(
+        "compositionend",
+        () => {
+            composing = false;
+        },
+        true,
+    );
 
     function send(op, scope, id) {
         return post({ type: "dictation", op, scope, ...(id ? { id } : {}) });
@@ -24,7 +42,7 @@
     function finish(error, message) {
         const recognition = request;
 
-        request = null;
+        request = keyRequest = null;
 
         if (recognition) {
             if (error) {
@@ -32,6 +50,13 @@
             }
 
             recognition.onend?.();
+        }
+    }
+
+    function interruptHold() {
+        if (request && request === keyRequest) {
+            send("cancel", attached.scope, request.id);
+            finish("aborted");
         }
     }
 
@@ -47,15 +72,43 @@
             return;
         }
 
+        if (event.op === "interrupt") {
+            interruptHold();
+
+            return;
+        }
+
         if (event.op === "toggle" || event.op === "hold" || event.op === "release") {
-            if (document.hidden || !document.hasFocus()) {
+            const releasing = event.op === "release";
+            const previous = request;
+
+            if (document.hidden || !document.hasFocus() || (composing && !releasing)) {
+                if (releasing) {
+                    interruptHold();
+                }
+
+                return;
+            }
+
+            if (releasing && previous && previous !== keyRequest) {
                 return;
             }
 
             gesture = true;
 
             try {
-                attached.control(event.op);
+                const handled = attached.control(event.op);
+
+                if (event.op === "hold" && request !== previous) {
+                    keyRequest = request;
+                } else if (releasing) {
+                    // The focused composer can change while a key is down. Do not leave its mic on.
+                    if (!handled) {
+                        interruptHold();
+                    }
+
+                    keyRequest = null;
+                }
             } finally {
                 gesture = false;
             }
@@ -151,7 +204,7 @@
 
                         abort() {
                             if (request === this) {
-                                request = null;
+                                request = keyRequest = null;
                                 send("cancel", entry.scope, this.id);
                             }
                         }

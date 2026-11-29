@@ -3,6 +3,7 @@ import { boolean, choice } from "../../protocol/state.mjs";
 import { connectionError } from "../connection/probe.mjs";
 import { engineModelLimitation, SpeechEngine } from "./engine.mjs";
 import { loadExtension } from "./extension.mjs";
+import { dictationKeyProblem } from "./keys.mjs";
 import { SpeechModels } from "./models.mjs";
 
 // Mono, signed 16-bit LE at 16 kHz. 50 ms fits the controller's bound on a single JSON string.
@@ -22,7 +23,6 @@ const request =
     (extra = []) =>
     (data) =>
         target(["id", ...extra])(data) && opaque(data.id);
-const keyChoice = choice("default", "none", "primary-shift-d", "F8", "F9");
 const notReady = () =>
     connectionError(
         "dictation-unavailable",
@@ -49,7 +49,14 @@ export async function registerDictation(
     desktop,
     { folder, root, extension, engine = new SpeechEngine(root) },
 ) {
-    desktop.registerPreference("dictation", "key", "default", keyChoice);
+    const { platform } = desktop.snapshot();
+
+    desktop.registerPreference(
+        "dictation",
+        "key",
+        "default",
+        (key) => !dictationKeyProblem(key, platform),
+    );
     desktop.registerPreference("dictation", "keyMode", "both", choice("hold", "tap", "both"));
     desktop.registerPreference("dictation", "live", true, boolean);
     desktop.registerPreference("dictation", "words", "", (value) => isText(value, 2000));

@@ -21,6 +21,7 @@ import {
 } from "./connection/probe.mjs";
 import { retryDelay } from "./connection/retry.mjs";
 import { diagnostics, observeDiagnostics } from "./diagnostics/log.mjs";
+import { dictationKeyMatchesWindow, dictationKeyProblem } from "./dictation/keys.mjs";
 import {
     checkLocalFolders,
     checkLocalPort,
@@ -283,6 +284,18 @@ export class DesktopController {
 
         if (!saved.hasWindowPreferences) {
             await importWindowPreferences(this.#legacyWindowFile, saved.preferences, this.#rules);
+        }
+
+        if (
+            dictationKeyMatchesWindow(
+                saved.preferences.dictation.key,
+                this.#state.platform,
+                saved.preferences.window,
+            )
+        ) {
+            // A hand edit cannot bind both actions. Keep the Window shortcut and warn in Settings.
+            saved.preferences.dictation.key = "none";
+            saved.warnings.push("The dictation key is off because it matches the Window shortcut.");
         }
 
         this.#state.preferences = saved.preferences;
@@ -754,7 +767,25 @@ export class DesktopController {
     async #patch(patch) {
         await this.#save(
             (previous) => {
+                const { platform } = this.#state;
+                const learningKey =
+                    isRecord(patch?.dictation) && Object.hasOwn(patch.dictation, "key");
+                const problem = learningKey && dictationKeyProblem(patch.dictation.key, platform);
+
+                if (problem) {
+                    throw connectionError("dictation-key", problem);
+                }
+
                 const next = patchPreferences(previous, patch, this.#rules);
+
+                if (next && dictationKeyMatchesWindow(next.dictation.key, platform, next.window)) {
+                    throw connectionError(
+                        "dictation-key-conflict",
+                        learningKey
+                            ? "This combination is the Window shortcut. Choose a different dictation key."
+                            : "This combination is the dictation key. Choose a different Window shortcut.",
+                    );
+                }
 
                 if (next) {
                     next.home.allowedOrigins = this.#origins(next.home.allowedOrigins);

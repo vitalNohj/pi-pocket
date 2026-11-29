@@ -14,6 +14,8 @@
 
     let refresh = () => {};
 
+    let leaveSection = () => {};
+
     const $ = (selector) => document.querySelector(selector);
     const content = $("#content");
     const systemDark = matchMedia("(prefers-color-scheme: dark)");
@@ -1439,9 +1441,216 @@
 
     const coming = () => element("p", "More options are coming soon.", { className: "hint" });
 
+    function dictationKeys() {
+        const mac = state.platform === "macos";
+        const modifiers = [
+            "ControlLeft",
+            "ControlRight",
+            "AltLeft",
+            "AltRight",
+            "MetaLeft",
+            "MetaRight",
+            "ShiftLeft",
+            "ShiftRight",
+        ];
+        const names = {
+            Control: mac ? "Control" : "Ctrl",
+            Alt: mac ? "Option" : "Alt",
+            Meta: mac ? "Command" : "Windows",
+            Shift: "Shift",
+        };
+        const defaultKey = mac ? "Right Option" : "Right Ctrl";
+
+        const describe = (code) => {
+            const mod = /^(Control|Alt|Meta|Shift)(Left|Right)$/.exec(code);
+
+            return mod ? `${mod[2]} ${names[mod[1]]}` : code.replace(/^(Key|Digit)/, "");
+        };
+
+        const current = element("p", "", { role: "status" });
+        const prompt = element("p", "", { className: "hint", role: "status" });
+        const row = element("div", "", { className: "actions" });
+        const learn = action("Learn key…", () => {
+            if (recording) {
+                stop();
+            } else {
+                learn.focus({ preventScroll: true });
+                sayError();
+                recording = new AbortController();
+                window.addEventListener("blur", stop, { signal: recording.signal });
+                update();
+            }
+        });
+        const reset = action("Default", () => save("default"));
+        const none = action("None", () => save("none"));
+        const behavior = selectField("Key behavior", "dictation", "keyMode", [
+            ["both", "Hold or tap"],
+            ["hold", "Hold"],
+            ["tap", "Tap"],
+        ]);
+        const mode = behavior.querySelector("select");
+        let recording;
+        let saving = false;
+        let ordinary = null;
+        const parts = new Set();
+
+        function update() {
+            const { key, keyMode } = state.preferences.dictation;
+            const label =
+                {
+                    default: `Default (${defaultKey})`,
+                    none: "None",
+                    "primary-shift-d": mac ? "Command + Shift + D" : "Ctrl + Shift + D",
+                }[key] ??
+                key?.split("+").map(describe).join(" + ") ??
+                "None";
+            const conflict = state.preferences.window.shortcutEnabled
+                ? ` The Window shortcut (${describeShortcut(state.preferences.window.shortcut)}) is reserved.`
+                : "";
+
+            current.textContent = `Dictation key: ${label}`;
+            prompt.textContent = recording
+                ? `Press a key or combination, then release it. Esc cancels.${conflict}`
+                : "In Pi Pocket only. Use a modifier, a function key, or a letter, number or Space with a modifier. System shortcuts cannot be used.";
+            learn.textContent = recording ? "Cancel learning" : "Learn key…";
+            learn.setAttribute("aria-pressed", String(Boolean(recording)));
+            learn.disabled = reset.disabled = none.disabled = saving;
+            mode.value = keyMode;
+            mode.disabled = key === "none";
+        }
+
+        function stop() {
+            if (recording) {
+                recording.abort();
+                recording = undefined;
+                ordinary = null;
+                parts.clear();
+                update();
+            }
+        }
+
+        function reject(message) {
+            stop();
+            sayError(message);
+        }
+
+        async function save(key) {
+            stop();
+            saving = true;
+            update();
+            await patch("dictation", "key", key);
+            saving = false;
+            update();
+        }
+
+        function codeOf(event) {
+            if (modifiers.includes(event.code) || /^(Space|F\d{1,2})$/.test(event.code)) {
+                return event.code;
+            }
+
+            if (mac) {
+                return /^(Key[A-Z]|Digit[0-9])$/.test(event.code) ? event.code : null;
+            }
+
+            // WebView2's virtual key follows the Windows layout; macOS uses the hardware position.
+            const key = event.keyCode;
+
+            return key >= 65 && key <= 90
+                ? `Key${String.fromCharCode(key)}`
+                : key >= 48 && key <= 57
+                  ? `Digit${String.fromCharCode(key)}`
+                  : null;
+        }
+
+        learn.onblur = stop;
+
+        learn.onkeydown = (event) => {
+            if (!recording || !event.isTrusted) {
+                return;
+            }
+
+            if (event.key === "Tab") {
+                stop();
+
+                return;
+            }
+
+            event.preventDefault();
+            event.stopPropagation();
+
+            if (event.key === "Escape") {
+                stop();
+
+                return;
+            }
+
+            if (event.repeat) {
+                return;
+            }
+
+            if (event.isComposing || (!mac && event.getModifierState("AltGraph"))) {
+                reject("A key used for composing text cannot be the dictation key.");
+
+                return;
+            }
+
+            const code = codeOf(event);
+
+            if (!code || ordinary) {
+                reject("Use one supported key. Press and hold its modifiers first.");
+
+                return;
+            }
+
+            parts.add(code);
+
+            const held = (family) =>
+                modifiers.some((mod) => mod.startsWith(family) && parts.has(mod));
+
+            if (
+                event.ctrlKey !== held("Control") ||
+                event.altKey !== held("Alt") ||
+                event.metaKey !== held("Meta") ||
+                event.shiftKey !== held("Shift")
+            ) {
+                reject("Release all keys before you learn a combination.");
+
+                return;
+            }
+
+            if (!modifiers.includes(code)) {
+                ordinary = code;
+            }
+        };
+
+        learn.onkeyup = (event) => {
+            if (!recording || !event.isTrusted) {
+                return;
+            }
+
+            event.preventDefault();
+            event.stopPropagation();
+
+            if (parts.has(codeOf(event))) {
+                // macOS can omit the ordinary key-up if Command is held. Any member's release completes the chord.
+                void save(
+                    [
+                        ...modifiers.filter((code) => parts.has(code)),
+                        ...(ordinary ? [ordinary] : []),
+                    ].join("+"),
+                );
+            }
+        };
+
+        leaveSection = stop;
+        row.append(learn, reset, none);
+
+        return { controls: [current, row, prompt, behavior], update };
+    }
+
     function dictation() {
         const unavailable = state.dictation.status !== "available";
-        const mac = state.platform === "macos";
+        const keys = dictationKeys();
         const models = element("div");
         const selected = element("p", "", { className: "muted" });
         const progress = element("p", "", { className: "muted", role: "status" });
@@ -1460,6 +1669,8 @@
         let modelKey;
 
         refresh = () => {
+            keys.update();
+
             const speech = state.dictation;
             const task = speech.progress;
             const current = speech.models?.find(({ id }) => id === speech.selected);
@@ -1534,30 +1745,7 @@
                     "p",
                     "Speech is recognized on this device. Enable Offline dictation in Pi Pocket’s Extensions menu and focus an editable composer. Dictation changes the draft; it never sends it.",
                 ),
-                selectField(
-                    "Dictation key",
-                    "dictation",
-                    "key",
-                    [
-                        ["default", mac ? "Default (Right Option)" : "Default (Right Ctrl)"],
-                        ["none", "None"],
-                        ["primary-shift-d", mac ? "Command + Shift + D" : "Ctrl + Shift + D"],
-                        ["F8", "F8"],
-                        ["F9", "F9"],
-                    ],
-                    unavailable,
-                ),
-                selectField(
-                    "Key behavior",
-                    "dictation",
-                    "keyMode",
-                    [
-                        ["both", "Hold or tap"],
-                        ["hold", "Hold"],
-                        ["tap", "Tap"],
-                    ],
-                    unavailable,
-                ),
+                ...keys.controls,
                 checkbox("Show words as you speak", "dictation", "live", unavailable),
                 field("Custom words (Parakeet models)", words),
             ),
@@ -1637,6 +1825,10 @@
     };
 
     function render() {
+        leaveSection();
+
+        leaveSection = () => {};
+
         refresh = () => {};
 
         const name = section.charAt(0).toUpperCase() + section.slice(1);

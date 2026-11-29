@@ -185,6 +185,8 @@ jobs:
               run: |
                   node test/desktop/native-smoke.mjs "$BUNDLE/Contents/MacOS/Pi Pocket" \
                       "$RUNNER_TEMP/desktop-input" "$RUNNER_TEMP/macos-home" "$RUNNER_TEMP/dictation-models"
+                  "$APP/node/bin/node" test/desktop/dictation-keys-smoke.mjs "$BUNDLE/Contents/MacOS/Pi Pocket" \
+                      "$RUNNER_TEMP/desktop-input" "$RUNNER_TEMP/macos-home"
 
             - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
               if: always()
