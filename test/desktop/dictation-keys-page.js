@@ -12,6 +12,18 @@ const report = (signal) => {
     sent = sent.then(() => fetch(`/signal/${signal}`, { method: "POST" }));
 };
 
+function traceNativeStart(stage, event) {
+    const query = new URLSearchParams({
+        stage,
+        ms: Math.round(performance.now()),
+        activation: Number(Boolean(navigator.userActivation?.isActive)),
+        focused: Number(document.hasFocus() && document.activeElement === pip),
+        trusted: Number(event.isTrusted),
+    });
+
+    void fetch(`/trace/native-start?${query}`, { method: "POST" });
+}
+
 registerDictationProvider(
     class {
         start() {
@@ -47,15 +59,31 @@ if (connection) {
     const nativeEscape = document.querySelector("#native-escape");
 
     if (nativeEscape) {
-        nativeEscape.onclick = () => {
-            pip.focus();
+        // Check the real capture bridge with one trusted input event. Synthetic clicks can
+        // lose WebKit's transient user activation between pointer down and the click handler.
+        pip.addEventListener("keydown", (event) => {
+            if (event.code !== "Space" || event.repeat) {
+                return;
+            }
+
+            event.preventDefault();
+            traceNativeStart("keydown", event);
             const recognition = new connection.Recognition();
 
             recognition.onerror = ({ error }) =>
                 report(error === "aborted" ? "native-abort" : "native-error");
-            recognition.start();
+
+            try {
+                recognition.start();
+            } catch (error) {
+                traceNativeStart("rejected", event);
+
+                throw error;
+            }
+
+            traceNativeStart("posted", event);
             report("native-start");
-        };
+        });
     }
 
     report("ready");

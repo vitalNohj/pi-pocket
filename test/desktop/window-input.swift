@@ -260,21 +260,35 @@ func dictationKeys(hold: Int, chord: [CGKeyCode]) {
         56: CGEventFlags.maskShift.rawValue | 0x02, 60: CGEventFlags.maskShift.rawValue | 0x04,
     ]
     var depressed: Set<CGKeyCode> = []
-    func post(_ code: CGKeyCode, down: Bool) {
-        guard let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down) else { fail("Cannot create key event.") }
-        if modifiers[code] != nil {
-            event.type = .flagsChanged
-            if down { depressed.insert(code) }
-            else { depressed.remove(code) }
+    typealias Sample = (code: CGKeyCode, flags: UInt64, down: Bool, at: TimeInterval)
+
+    func postBatch(_ codes: [CGKeyCode], down: Bool) -> [Sample] {
+        let events = codes.map { code -> CGEvent in
+            guard let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down) else { fail("Cannot create key event.") }
+            if modifiers[code] != nil {
+                event.type = .flagsChanged
+                if down { depressed.insert(code) }
+                else { depressed.remove(code) }
+            }
+            event.flags = CGEventFlags(rawValue: depressed.reduce(0) { $0 | (modifiers[$1] ?? 0) })
+            return event
         }
-        event.flags = CGEventFlags(rawValue: depressed.reduce(0) { $0 | (modifiers[$1] ?? 0) })
-        event.post(tap: .cghidEventTap)
-        Thread.sleep(forTimeInterval: 0.03)
+        return zip(codes, events).map { code, event in
+            let at = ProcessInfo.processInfo.systemUptime
+            event.post(tap: .cghidEventTap)
+            return (code, event.flags.rawValue, down, at)
+        }
     }
+
     guard (0...2000).contains(hold), (1...5).contains(chord.count) else { fail("Invalid dictation input.") }
-    for code in chord { post(code, down: true) }
+    // A sleep after the first modifier can overshoot the app's hold threshold on a loaded runner.
+    // Post all presses together. Only wait for the requested duration of the complete chord.
+    let presses = postBatch(chord, down: true)
     Thread.sleep(forTimeInterval: Double(hold) / 1000)
-    for code in chord.reversed() { post(code, down: false) }
+    let releases = postBatch(Array(chord.reversed()), down: false)
+    for event in presses + releases {
+        print("dictation keys driver \(event.at): key=\(event.code) down=\(event.down) flags=0x\(String(event.flags, radix: 16))")
+    }
 }
 
 func selectFile(_ path: String) {
@@ -497,6 +511,22 @@ case "dictation-keys":
         guard let code = CGKeyCode($0) else { fail("Invalid dictation key code.") }
         return code
     })
+case "dictation-space":
+    prepareInput()
+    guard AXIsProcessTrusted() else { fail("The app's input driver needs Accessibility permission.") }
+    let app = AXUIElementCreateApplication(pid)
+    let name = args[4]
+    _ = waitForElement("the focused '\(name)' field in '\(title)'", timeout: 5) {
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+            let front = elementAttribute(app, kAXFocusedWindowAttribute), hasName(front, title),
+            let field = elementAttribute(app, kAXFocusedUIElementAttribute),
+            let role = attribute(field, kAXRoleAttribute) as? String,
+            role == kAXTextFieldRole || role == kAXTextAreaRole,
+            hasName(field, name) || elementAttribute(field, kAXTitleUIElementAttribute).map({ hasName($0, name) }) == true
+        else { return nil }
+        return field
+    }
+    dictationKeys(hold: 35, chord: [49]) // Space
 case "dictation-menu":
     prepareInput()
     key(109, flags: [.maskControl, .maskShift]) // Ctrl+Shift+F10 in the isolated fixture profile.

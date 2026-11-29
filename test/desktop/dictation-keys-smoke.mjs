@@ -49,7 +49,7 @@ const routes = {
         <p><textarea id="draft" aria-label="Draft" spellcheck="false">Example draft</textarea></p>
         <p><button id="open-pip">Open PiP</button> <button id="settings">Dictation settings</button></p>
         <textarea id="pip" aria-label="PiP draft" spellcheck="false" hidden></textarea>
-        ${windows ? "" : '<p><button id="native-escape">Test native Escape</button></p>'}
+        ${windows ? "" : '<p id="native-escape">Press Space in the PiP draft to start native capture.</p>'}
         <script type="module" src="/test.js"></script></body>`,
     ],
     "/test.js": ["text/javascript", script],
@@ -72,6 +72,14 @@ const routes = {
 };
 const host = createServer(({ method, url }, reply) => {
     if (
+        method === "POST" &&
+        /^\/trace\/native-start\?stage=(keydown|posted|rejected)&ms=\d{1,8}&activation=[01]&focused=[01]&trusted=[01]$/.test(
+            url,
+        )
+    ) {
+        console.log(`dictation keys fixture at ${Date.now()}: ${url}`);
+        reply.writeHead(204).end();
+    } else if (
         method === "POST" &&
         /^\/signal\/(ready|ordinary-chord|hold|release|toggle|(Draft|PiP)-(start|stop|abort)|native-(start|abort|error))$/.test(
             url,
@@ -96,6 +104,16 @@ const gui = (op, title, ...args) => {
     return exec(input, [String(app), op, title, ...args.map(String)], {
         timeout: 30_000,
         windowsHide: true,
+    }).then((result) => {
+        if (
+            !windows &&
+            ["dictation-keys", "dictation-space"].includes(op) &&
+            result.stdout.trim()
+        ) {
+            console.log(result.stdout.trim());
+        }
+
+        return result;
     });
 };
 
@@ -362,7 +380,7 @@ try {
         );
         await expect(
             "the installed capture bridge starts in PiP",
-            () => gui("click-button", page, "Test native Escape"),
+            () => gui("dictation-space", page, "PiP draft"),
             "native-start",
         );
         await expect(
