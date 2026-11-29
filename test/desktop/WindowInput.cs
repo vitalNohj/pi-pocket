@@ -126,9 +126,9 @@ static class WindowInput
             }
             IntPtr window = WaitForWindow(pid, args[2]);
             if (operation == "find") { return 0; }
-            if (operation == "peek-text")
+            if (operation == "peek-text" || operation == "peek-words")
             {
-                WaitForNamed(() => WithPrefix(AutomationElement.FromHandle(window), args[3]), args[3]);
+                WaitForNamed(() => MatchingText(AutomationElement.FromHandle(window), args[3], operation == "peek-words"), args[3]);
                 return 0;
             }
             if (operation == "foreground")
@@ -159,7 +159,7 @@ static class WindowInput
             {
                 case "expect-field": WaitForField(window, args[3], args.Length > 4 ? args[4] : null); break;
                 case "expect-text": WaitForNamed(() => Named(AutomationElement.FromHandle(window), args[3]), args[3]); break;
-                case "expect-prefix": WaitForNamed(() => WithPrefix(AutomationElement.FromHandle(window), args[3]), args[3]); break;
+                case "expect-prefix": WaitForNamed(() => MatchingText(AutomationElement.FromHandle(window), args[3]), args[3]); break;
                 case "focus-field": FocusField(window, args[3]); break;
                 case "read-field": Console.Write(FieldValue(WaitForNamed(() => NamedEdit(window, args[3]), args[3]))); break;
                 case "press": ClickElement(WaitForNamed(() => Named(AutomationElement.FromHandle(window), args[3]), args[3])); break;
@@ -253,11 +253,13 @@ static class WindowInput
         Thread.Sleep(150);
     }
 
-    static AutomationElement WithPrefix(AutomationElement root, string prefix)
+    static AutomationElement MatchingText(AutomationElement root, string text, bool anywhere = false)
     {
         foreach (AutomationElement item in root.FindAll(TreeScope.Descendants, Condition.TrueCondition))
         {
-            if (!item.Current.IsOffscreen && item.Current.Name.StartsWith(prefix, StringComparison.Ordinal)) { return item; }
+            if (item.Current.IsOffscreen) { continue; }
+            string name = item.Current.Name;
+            if (anywhere ? name.IndexOf(text, StringComparison.OrdinalIgnoreCase) >= 0 : name.StartsWith(text, StringComparison.Ordinal)) { return item; }
         }
         return null;
     }

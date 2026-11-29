@@ -82,22 +82,24 @@ func elementAttribute(_ item: AXUIElement, _ name: String) -> AXUIElement? {
     return (value as! AXUIElement)
 }
 
-func hasName(_ item: AXUIElement, _ name: String, prefix: Bool = false) -> Bool {
+func hasName(_ item: AXUIElement, _ name: String, prefix: Bool = false, anywhere: Bool = false) -> Bool {
     [kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute, "AXLabel"].contains {
         guard let text = attribute(item, $0) as? String else { return false }
+        if anywhere { return text.range(of: name, options: .caseInsensitive) != nil }
         return prefix ? text.hasPrefix(name) : text == name
     }
 }
 
-func named(_ roots: [AXUIElement], _ name: String, role: String? = nil, prefix: Bool = false) -> AXUIElement? {
+func named(_ roots: [AXUIElement], _ name: String, role: String? = nil, prefix: Bool = false, anywhere: Bool = false) -> AXUIElement? {
     var queue = roots
     var index = 0
     while index < queue.count && index < 1500 {
         let item = queue[index]
         index += 1
         if role == nil || attribute(item, kAXRoleAttribute) as? String == role {
-            if hasName(item, name, prefix: prefix) { return item }
-            if let label = elementAttribute(item, kAXTitleUIElementAttribute), hasName(label, name, prefix: prefix) { return item }
+            if hasName(item, name, prefix: prefix, anywhere: anywhere) { return item }
+            if let label = elementAttribute(item, kAXTitleUIElementAttribute),
+                hasName(label, name, prefix: prefix, anywhere: anywhere) { return item }
         }
         queue.append(contentsOf: attribute(item, kAXChildrenAttribute) as? [AXUIElement] ?? [])
     }
@@ -113,9 +115,9 @@ func waitForElement(_ description: String, timeout: TimeInterval, observe: () ->
     fail("Could not see \(description) in the installed app or menu bar.")
 }
 
-func waitForNamed(_ roots: [AXUIElement], _ name: String, role: String? = nil, prefix: Bool = false) -> AXUIElement {
+func waitForNamed(_ roots: [AXUIElement], _ name: String, role: String? = nil, prefix: Bool = false, anywhere: Bool = false) -> AXUIElement {
     waitForElement("'\(name)' (\(role ?? "any role"))", timeout: 15) {
-        named(roots, name, role: role, prefix: prefix)
+        named(roots, name, role: role, prefix: prefix, anywhere: anywhere)
     }
 }
 
@@ -411,13 +413,13 @@ if operation == "foreground" {
     guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { fail("The dictation pill took focus from the test editor.") }
     exit(0)
 }
-if operation == "peek-text" || operation == "shot-without-focus" {
+if operation == "peek-text" || operation == "peek-words" || operation == "shot-without-focus" {
     let app = AXUIElementCreateApplication(pid)
     let panel = waitForElement("the floating dictation pill", timeout: 20) {
         (attribute(app, kAXWindowsAttribute) as? [AXUIElement])?.first { hasName($0, title) }
     }
-    if operation == "peek-text" {
-        _ = waitForNamed([panel], args[4], prefix: true)
+    if operation == "peek-text" || operation == "peek-words" {
+        _ = waitForNamed([panel], args[4], prefix: true, anywhere: operation == "peek-words")
     } else {
         guard let area = bounds(panel)?.insetBy(dx: -4, dy: -4).integral else { fail("The pill has no screen bounds.") }
         try capture(["-R", "\(Int(area.minX)),\(Int(area.minY)),\(Int(area.width)),\(Int(area.height))", args[4]])

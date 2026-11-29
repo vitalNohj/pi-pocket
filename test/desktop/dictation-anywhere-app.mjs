@@ -32,7 +32,8 @@ const pcm = join(state, "speech.pcm");
 const settingsTitle = "Desktop Settings — Pi Pocket";
 const editorTitle = "Offline dictation test editor";
 const pillTitle = "Pi Pocket Dictation";
-const recognized = /ask not what your country can do for you/i;
+const spoken = "ask not what your country can do for you";
+const recognized = new RegExp(spoken, "i");
 const sentinel = "Clipboard before dictation";
 const userCopy = "Newer copy by the user";
 const env = {
@@ -185,6 +186,11 @@ async function listening() {
     }
 }
 
+function wordsHeard() {
+    // The first live update is still a partial sentence. Wait for the words checked after Stop.
+    return input(app, "peek-words", pillTitle, spoken);
+}
+
 async function picture(name) {
     const path = join(artifacts, `${name}.png`);
 
@@ -252,7 +258,7 @@ try {
     await toggle();
     await listening();
     await picture("anywhere-listening");
-    await input(app, "peek-text", pillTitle, "And so");
+    await wordsHeard();
     await picture("anywhere-live-words");
     await toggle(true);
 
@@ -265,6 +271,7 @@ try {
         // An elevated Windows editor or an app without macOS Accessibility only gets safe copy.
         const reason = windows ? "the target is elevated" : "Accessibility is not granted";
 
+        await input(app, "peek-text", pillTitle, "Dictation copied.");
         await until(`words copied safely because ${reason}`, async () =>
             recognized.test(await clipboard()),
         );
@@ -278,7 +285,7 @@ try {
     await listening();
     await field("Other field");
     await input("clipboard-set", userCopy);
-    await input(app, "peek-text", pillTitle, "And so");
+    await wordsHeard();
     await toggle(true);
     await input(app, "peek-text", pillTitle, "Clipboard unchanged.");
     assert.equal(await fieldValue("Other field"), "Unchanged");
@@ -315,8 +322,9 @@ try {
     await field("Original field");
     await input("clipboard-set", sentinel);
     await menu("dictate", "Dictate");
-    await input(app, "peek-text", pillTitle, "And so");
+    await wordsHeard();
     await toggle(true);
+    await input(app, "peek-text", pillTitle, "Dictation copied.");
     await until("explicit Copy only put the words on the clipboard", async () =>
         recognized.test(await clipboard()),
     );
