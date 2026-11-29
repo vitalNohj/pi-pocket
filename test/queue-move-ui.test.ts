@@ -613,6 +613,41 @@ test(
     },
 );
 
+test(
+    "two quick clicks on Move to queue send one move and leave one Queue card",
+    real,
+    async (t) => {
+        const { id, releaseBash } = await startQueued(t);
+        const releaseViews = delayViews(t, id);
+        const reply = holdReply(t, id, "move");
+
+        // Both clicks land in one task, before the page can draw the button as disabled.
+        await page.evaluate(`
+            const button = document.querySelector(${JSON.stringify(move)});
+            button.click();
+            button.click();
+            "clicked twice"
+        `);
+        await until(reply.ready, "the held move reply");
+        assert.equal(reply.received(), 1, "the second click sends nothing");
+        reply.release();
+        await posted(id, "move", 200);
+        assert.deepEqual(
+            (await inbox(id)).map((item) => item.mode),
+            ["followUp"],
+        );
+        assert.ok((await textOf(mode)).startsWith("Queue"));
+        assert.equal(await textOf(errorNotice), "");
+        releaseViews();
+        await until(moveEnabled, "the queue view to unlock the card");
+        assert.equal(await textOf(move), "Steer now");
+        assert.equal(reply.received(), 1);
+        assert.equal(await textOf(errorNotice), "");
+        releaseBash();
+        await until(() => !app.isBusy(id), "Pi to finish both messages");
+    },
+);
+
 test("a successful move waits for the queue view before another action", real, async (t) => {
     const { id, releaseBash } = await startQueued(t);
     const releaseViews = delayViews(t, id);
