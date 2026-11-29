@@ -38,13 +38,13 @@ final class PocketNativeWindow: NSWindow {
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         guard isWindowCloseShortcut(event) else { return super.performKeyEquivalent(with: event) }
         // Close the native window even if AppKit does not route this key to File > Close.
-        if canCloseFromShortcut {
+        if isKeyWindow && canCloseFromShortcut {
             traceWindowClose("performKeyEquivalent: performClose", target: self)
             performClose(nil)
             return true
         }
         let handled = super.performKeyEquivalent(with: event)
-        traceWindowClose("performKeyEquivalent: not closable with shortcut, super=\(handled)", target: self)
+        traceWindowClose("performKeyEquivalent: not the active closable window, super=\(handled)", target: self)
         return handled
     }
 

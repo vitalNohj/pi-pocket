@@ -343,7 +343,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         if windowCloseTraceEnabled {
             // Trace delivery to the app without changing the event.
             _ = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-                if isWindowCloseShortcut(event) { traceWindowClose("local key monitor", target: event.window) }
+                if event.keyCode == 13 {
+                    let flags = String(event.modifierFlags.rawValue, radix: 16)
+                    traceWindowClose("local W key: flags=0x\(flags), closeShortcut=\(isWindowCloseShortcut(event))", target: event.window)
+                }
                 return event
             }
         }

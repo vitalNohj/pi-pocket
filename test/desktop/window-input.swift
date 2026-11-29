@@ -260,7 +260,7 @@ func waitForWindowState(fullScreen expected: Bool, content: String) -> String {
     fail("Did not see the active '\(content)' window with Full Screen=\(expected). Last state: \(state)")
 }
 
-func key(_ code: CGKeyCode, flags: CGEventFlags = [], text: String? = nil) {
+func key(_ code: CGKeyCode, flags: CGEventFlags = [], text: String? = nil, recipient: pid_t? = nil) {
     for pressed in [true, false] {
         guard let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: pressed) else { fail("Cannot create key event.") }
         // The installer runs other UI fixtures in this same desktop session.
@@ -269,7 +269,8 @@ func key(_ code: CGKeyCode, flags: CGEventFlags = [], text: String? = nil) {
             let units = Array(text.utf16)
             units.withUnsafeBufferPointer { event.keyboardSetUnicodeString(stringLength: units.count, unicodeString: $0.baseAddress!) }
         }
-        event.post(tap: .cghidEventTap)
+        if let recipient = recipient { event.postToPid(recipient) }
+        else { event.post(tap: .cghidEventTap) }
     }
 }
 
@@ -545,7 +546,14 @@ if operation == "wait-full-screen" || operation == "close-after-full-screen" {
     if !entering { requirePostEvent() }
     let state = waitForWindowState(fullScreen: entering, content: args[4])
     print("\(entering ? "Full Screen entered" : "Before Cmd+W"): \(state)")
-    if !entering { key(13, flags: .maskCommand) } // Cmd+W
+    if !entering {
+        // During a Space change, the hosted desktop can drop a globally posted key even
+        // after Accessibility reports the right focused view. Send the physical key code
+        // to the verified foreground process, not directly to the Close action.
+        print("Post Cmd+W to Pi Pocket at uptime \(ProcessInfo.processInfo.systemUptime).")
+        key(13, flags: .maskCommand, recipient: pid)
+        Thread.sleep(forTimeInterval: 0.25)
+    }
     exit(0)
 }
 
