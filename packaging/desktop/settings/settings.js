@@ -358,6 +358,85 @@
         return panel("This computer", status, details, controls);
     }
 
+    function serverSetupHelp() {
+        const builds =
+            "https://github.com/vitalNohj/pi-pocket/actions/workflows/desktop-builds.yml";
+        const intro = "Already have a server? Go to step 4.";
+        const steps = [
+            `On the server computer, get the full Windows Setup or macOS package from Desktop builds in the vitalNohj/pi-pocket fork. Choose a successful push run on desktop-native. Unzip the installer artifact (not the app-only update): ${builds}`,
+            "Install for your own account. Windows needs the Microsoft Edge WebView2 Runtime for Desktop Settings. Full Windows Setup installs the bundled Runtime if it is missing.",
+            "On the server computer, open Pi Pocket (console). Choose Local network on a trusted LAN, or Tailscale Serve for private HTTPS on a configured tailnet. Keep the console open.",
+            "On this computer, go to Desktop Settings → Home → Another server. Enter the server's HTTP or HTTPS address, with its port and entry path if needed. Select Check, then Connect. Sign in in the app. Do not put a sign-in link in the Server address field.",
+        ];
+        const updates =
+            "These are unsigned test builds. Desktop Settings → Updates updates only the desktop app from the fork. Use the server's own Menu → Update Pi Pocket to update the server.";
+        const text = [intro, ...steps.map((step, index) => `${index + 1}. ${step}`), updates].join(
+            "\n\n",
+        );
+        const help = element("dialog");
+        const title = element("h2", "Server setup", { id: "server-setup-title" });
+        const status = element("p", "", { role: "status" });
+        const list = element("ol", "", { className: "address" });
+        const controls = element("div", "", { className: "actions" });
+        const back = action("Back to Home", () => help.close());
+        const copy = action(
+            "Copy setup steps",
+            () => {
+                // WKWebView's custom Settings scheme does not provide the async Clipboard API.
+                const area = element("textarea", "", { value: text, readOnly: true, tabIndex: -1 });
+
+                area.style.cssText = "position:fixed;top:0;left:0;opacity:0";
+                help.append(area);
+                let copied = false;
+
+                try {
+                    area.select();
+                    copied = document.execCommand("copy");
+                } catch {
+                    // Leave the visible instructions selectable if the OS blocks clipboard writes.
+                } finally {
+                    area.remove();
+                    copy.focus({ preventScroll: true });
+                }
+
+                status.textContent = copied
+                    ? "Setup steps copied."
+                    : "Could not copy. Select the steps and copy them with Ctrl+C or ⌘C.";
+            },
+            true,
+        );
+
+        back.autofocus = true;
+        controls.append(copy, back);
+        list.append(...steps.map((step) => element("li", step)));
+        help.setAttribute("aria-labelledby", title.id);
+        help.append(
+            title,
+            controls,
+            status,
+            element("p", intro),
+            list,
+            element("p", updates),
+            action("Open the fork on GitHub", () => run("help.repository")),
+            element(
+                "p",
+                "To run sessions on this computer for a server, link a runner separately.",
+            ),
+            action("Open Runner settings", () => {
+                help.close();
+                showSection("runner");
+            }),
+        );
+
+        return [
+            action("Get the Server", () => {
+                status.textContent = "";
+                help.showModal();
+            }),
+            help,
+        ];
+    }
+
     function remotePanel() {
         const type = options(
             [
@@ -402,7 +481,6 @@
                 await run("home.preview", { address }, true);
             }
         });
-        const help = element("details");
 
         function submit(id) {
             return run(id, { address: remoteDraft }, true);
@@ -460,14 +538,6 @@
         );
         status.setAttribute("role", "status");
         controls.append(check, connect, retry, preview);
-        help.append(
-            element("summary", "Get the Server"),
-            element(
-                "p",
-                "Install Pi Pocket on the other computer with the fork's desktop installer, or follow the setup instructions in the fork. Then enter the address that server gives you.",
-            ),
-            action("Open the fork on GitHub", () => run("help.repository")),
-        );
 
         refresh = () => {
             const { home, preferences } = state;
@@ -510,7 +580,7 @@
                 "Sign in inside the app as you would in a browser. Plain HTTP on another computer does not support the web microphone.",
                 { className: "hint" },
             ),
-            help,
+            ...serverSetupHelp(),
         );
     }
 
@@ -1383,7 +1453,7 @@
     $("#preferences").onclick = () => run("preferences.open");
     $("#diagnostics").onclick = () => run("logs.open");
     document.addEventListener("keydown", (event) => {
-        if (event.key === "Escape" && !$("#confirm").open) {
+        if (event.key === "Escape" && !$("dialog[open]")) {
             void run("settings.back");
         }
     });
