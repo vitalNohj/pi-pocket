@@ -348,20 +348,22 @@ test("with approvals that need someone else, a user allows their own call only o
         assert.equal(await app.answerApproval(second.request.id, true, alex), true);
         await second.answered;
 
-        // A call nobody is known to have asked for stays with who is in charge, right or no right.
+        // Unknown requesters must fail closed, even when the owner or a manager answers.
         const quiet = await newSession(app);
         const third = ask(quiet, "rm -rf cache");
 
         assert.equal(app.approvals.forConversation(quiet)[0]?.requestedBy, undefined);
-        await assert.rejects(app.answerApproval(third.request.id, true, alex), {
-            status: 403,
-            message:
-                "Nobody is known to have asked for this call, so only the owner, or someone who manages this server, can allow it.",
-        });
-        assert.equal(await app.answerApproval(third.request.id, true, owner(app)), true);
-        await third.answered;
 
-        // A manager of this server can allow it too.
+        for (const approver of [alex, owner(app)]) {
+            await assert.rejects(app.answerApproval(third.request.id, true, approver), {
+                status: 403,
+                message: "Nobody is known to have asked for this call. It can only be declined.",
+            });
+        }
+
+        assert.equal(await app.answerApproval(third.request.id, false, owner(app)), true);
+        assert.equal((await third.answered).allow, false);
+
         const mona = await person("Mona", "guest");
         const unasked = ask(quiet, "rm -rf logs");
 
@@ -373,11 +375,13 @@ test("with approvals that need someone else, a user allows their own call only o
             on: true,
             computer: THIS_SERVER,
         });
-        assert.equal(
-            await app.answerApproval(unasked.request.id, true, app.config.userById(mona.id)!),
-            true,
-        );
-        assert.deepEqual(await unasked.answered, { allow: true, by: "Mona" });
+        const manager = app.config.userById(mona.id)!;
+
+        await assert.rejects(app.answerApproval(unasked.request.id, true, manager), {
+            status: 403,
+        });
+        assert.equal(await app.answerApproval(unasked.request.id, false, manager), true);
+        assert.deepEqual(await unasked.answered, { allow: false, by: "Mona" });
         app.setRight(owner(app), {
             person: mona.id,
             right: "manages",

@@ -205,20 +205,21 @@ test("the sheet opens from each opener at the right view", real, async () => {
     const openers: [string, string, string][] = [
         // [what is pressed, how, the view it opens]
         [
-            "the rail's Access button",
-            `document.querySelector('[data-part="rail-button"][aria-label="Access"]').click()`,
+            "the rail's Account → Access",
+            `(async () => {
+                document.querySelector('[data-nav="account"]').click();
+                for (let i = 0; i < 50 && ![...document.querySelectorAll(".list-item")].some((each) => each.textContent.startsWith("Access")); i++) {
+                    await new Promise((resolve) => setTimeout(resolve, 50));
+                }
+                [...document.querySelectorAll(".list-item")].find((each) => each.textContent.startsWith("Access")).click();
+            })()`,
             "People",
         ],
         [
-            "the rail's account button",
-            `document.querySelector('[data-part="rail-button"][aria-label="Your account"]').click()`,
-            "People",
-        ],
-        [
-            "Menu → Access",
+            "Menu → Settings → Access",
             `(async () => {
                 const { openSheet } = await import("/store.js");
-                openSheet({ type: "menu" });
+                openSheet({ type: "menu", section: "settings" });
                 for (let i = 0; i < 50 && ![...document.querySelectorAll(".list-item")].some((each) => each.textContent.startsWith("Access")); i++) {
                     await new Promise((resolve) => setTimeout(resolve, 50));
                 }
@@ -413,7 +414,7 @@ test(
         await until(
             async () =>
                 await inPage<boolean>(
-                    `return JSON.stringify([...document.querySelectorAll(".list-item")].some((each) => each.textContent.startsWith("Access")))`,
+                    `return JSON.stringify(document.querySelector('.sheet-host .list-item') !== null)`,
                 ),
             "the menu",
         );

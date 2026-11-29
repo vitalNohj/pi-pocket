@@ -33,6 +33,8 @@ export function reportFrameSelection(frame, { text, rect }, source) {
     );
 }
 
+const QUOTE_ROOT = ".reply, .step-body, .shell-card, .prompt-body";
+
 function selected() {
     const selection = getSelection();
 
@@ -45,7 +47,7 @@ function selected() {
     const within = (node) => {
         const el = node.nodeType === 1 ? node : node.parentElement;
 
-        return el?.closest(".file-view .ln") ? null : el?.closest(`.reply, ${FILE_TEXT}`);
+        return el?.closest(".file-view .ln") ? null : el?.closest(`${QUOTE_ROOT}, ${FILE_TEXT}`);
     };
 
     // A triple-click can end the range at the start of the next block: that end does not count.
@@ -91,6 +93,12 @@ function selected() {
         label: path.split("/").at(-1),
         line: `From ${mentionText(path.replaceAll("\r", "\\r").replaceAll("\n", "\\n"))}:`,
     };
+    const selectionTop = Math.min(...rects.map((rect) => rect.top));
+    const selectionBottom = Math.max(...rects.map((rect) => rect.bottom));
+
+    if (view && (selectionBottom <= view.top || selectionTop >= view.bottom)) {
+        return null;
+    }
 
     return { from, file, text, source, first: rects[0], last: rects.at(-1), view };
 }
@@ -128,13 +136,19 @@ function place(passage, shown, session) {
         top = above;
     }
 
-    if (
-        top < topEdge ||
-        top + HEIGHT > bottomEdge ||
-        last.bottom < topEdge ||
-        first.top > bottomEdge
-    ) {
+    if (last.bottom < topEdge || first.top > bottomEdge) {
         return null;
+    }
+
+    if (top < topEdge || top + HEIGHT > bottomEdge) {
+        const minTop = topEdge + 8;
+        const maxTop = bottomEdge - HEIGHT - 8;
+
+        if (maxTop < minTop) {
+            return null;
+        }
+
+        top = Math.max(minTop, Math.min(top, maxTop));
     }
 
     const anchor = below ? last.right : first.left;

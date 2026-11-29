@@ -217,6 +217,9 @@ async function localStart() {
 
     assert.equal(session.runner, undefined);
     await sameFolder(session.cwd, work);
+    // Check the real Places rail before capturing the installed session window.
+    await expect("Activity", serverWindow);
+    await expect("Account", serverWindow);
     await shot("local-owner-session", serverWindow);
     console.log(
         "Fresh Home started the bundled local server and signed in to create a session in the installed view.",
@@ -249,6 +252,7 @@ async function checkAndReturnToLocal(address, local, sawFailedCheck, navigations
     await press("Home");
     await press("This computer");
     await expect("Running on this computer");
+
     if (windows) {
         await press("Open Pi Pocket");
     } else {
@@ -262,6 +266,7 @@ async function checkAndReturnToLocal(address, local, sawFailedCheck, navigations
         );
     } catch (error) {
         await shot("local-return-unconfirmed", settings).catch(() => {});
+
         throw error;
     }
 
@@ -579,6 +584,7 @@ try {
 
     await input("new", serverWindow);
     await page(name);
+
     // Outside a grant, the guest's folder listing is the virtual root: only the granted path, not its siblings.
     const onlyGranted = async (path) => {
         const listing = await until("the guest picker result from the server", () =>

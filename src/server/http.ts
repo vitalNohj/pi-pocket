@@ -70,6 +70,7 @@ export function createHandler(options: HttpOptions) {
         (creator, session) => app.policy.mayInvite(creator, session),
         app.authenticators,
         (maker, target) => app.policy.maySignInAs(maker, target),
+        app.pushStore,
     );
     const api = createApi(options, auth);
 

@@ -4,6 +4,7 @@
  * pi-env daemon on this machine, with its own home folder, so nothing comes from the server's.
  */
 import assert from "node:assert/strict";
+import { issueUpload } from "../src/server/upload-references.ts";
 import { linkInProcess } from "../src/server/runner-link/secure-link.ts";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -22,7 +23,6 @@ import {
 } from "@earendil-works/pi-ai/providers/faux";
 import { err, ExecutionError, FileError, type FileInfo, ok } from "@earendil-works/pi-durable/env";
 import { Runner, type RunnerOptions } from "../packages/runner/src/runner.ts";
-import { attachedFile } from "../src/server/commands.ts";
 import { attachmentsHeading, splitAttachments } from "../src/server/entry-format.ts";
 import { SessionsDoc } from "../src/server/docs.ts";
 import {
@@ -711,11 +711,6 @@ describe("a session on another computer", () => {
             attachmentsHeading("Laptop"),
         ]);
         assert.doesNotMatch(sent, new RegExp(uploads.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
-
-        // Taking the message back finds the copy here again.
-        assert.deepEqual(attachedFile(`- ${copy} (plan.txt, text/plain, 9 bytes)`, uploads), [
-            { path: stored, name: "plan.txt", mime: "text/plain", size: 9 },
-        ]);
     });
 
     it("copies images too, and archiving removes the copies there", async () => {
@@ -769,12 +764,15 @@ describe("a session on another computer", () => {
         const before = (await modelTexts(app, id as never)).length;
 
         writeFileSync(stored, "later\n");
+        const attachment = { path: stored, name: "later.txt", mime: "text/plain", size: 6 };
+
+        await issueUpload(app, id as never, attachment);
 
         // Sent at once, with the path there; Pi does not start until the computer is back.
         const { submissionId } = await app.commands.submit(id as never, owner(app), {
             text: "read this",
             requestId: crypto.randomUUID(),
-            attachments: [{ path: stored, name: "later.txt", mime: "text/plain", size: 6 }],
+            attachments: [attachment],
         });
         const done = (await app.harness.submission(submissionId, context))!.wait(context);
         let answered = false;

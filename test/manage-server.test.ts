@@ -205,6 +205,22 @@ test("extensions: managers see details and can enable, configure, and reload a m
     await refused(manager, [`x/${extension}/private`], "Unknown extension route", 404);
 });
 
+test("Gondolin and classifier controls still belong to the owner", async (t) => {
+    const info = await done<Awaited<ReturnType<App["extensions"]>>>(manager, ["extensions"]);
+
+    for (const name of ["gondolin", "classifier-hub"]) {
+        assert.equal(info.modules.find((module) => module.file === `${name}.ts`)?.canManage, false);
+        const error = "Only the owner can change this extension.";
+
+        await refused(manager, [`extensions/${name}.ts`, { enabled: true }], error);
+        await refused(manager, [`extensions/${name}.ts/reload`, {}], error);
+        await refused(manager, [`extension-settings/${name}`, {}, "PUT"], error);
+    }
+
+    t.mock.getter(app.guard, "directory", () => undefined);
+    await refused(manager, ["guard/model", {}], "Only the owner can install LANCET Guard.");
+});
+
 test("providers: managers get full sign-in details and can manage shared credentials", async (t) => {
     const check = t.mock.method(app.providers, "checkAll", async () => {});
     const list = t.mock.method(app.providers, "list");
@@ -245,10 +261,7 @@ test("restart: only managers can request a supervised restart", async (t) => {
 });
 
 test("server setters: managers can change task expiry, guard settings, and model settings", async (t) => {
-    const directory = app.guard.directory;
-
-    Object.defineProperty(app.guard, "directory", { value: root });
-    t.after(() => Object.defineProperty(app.guard, "directory", { value: directory }));
+    t.mock.getter(app.guard, "directory", () => root);
     t.mock.method(app.guard, "model", async () => ({ state: "ready" as const, detail: "Ready" }));
 
     await managed("guard/model", {});

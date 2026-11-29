@@ -208,6 +208,7 @@ async function context(target, command, name, clipboard, excludedCommand) {
         await exec(driver, ["screen-click", String(left + x), String(top + y)], options);
     } catch (error) {
         await exec(driver, ["escape"], options).catch(() => {});
+
         throw error;
     }
 }
