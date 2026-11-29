@@ -81,11 +81,11 @@ const speechPage = `
         const ping = (path) => fetch(location.pathname.replace(/\\/$/, '') + path, { method: 'POST' });
         if (connection) {
             ping('/speech-ready');
+            const composer = document.getElementById('composer');
             const record = (interrupt) => {
                 // Stage signals for the installer log: the click arrived, then start() returned or threw.
                 ping(navigator.userActivation?.isActive ? '/speech-clicked-active' : '/speech-clicked-inactive');
                 const speech = new connection.Recognition();
-                const composer = document.getElementById('composer');
                 composer.focus();
                 speech.onresult = ({ results }) => {
                     if (interrupt && results.some((part) => part[0].transcript.trim())) {
@@ -110,6 +110,13 @@ const speechPage = `
             };
             document.getElementById('dictate').onclick = () => record(false);
             document.getElementById('interrupt').onclick = () => record(true);
+            // A trusted key-down keeps WebKit's user activation through Recognition.start().
+            composer.addEventListener('keydown', (event) => {
+                if (event.code === 'Space' && !event.repeat) {
+                    event.preventDefault();
+                    record(false);
+                }
+            });
         }
     </script>`;
 
