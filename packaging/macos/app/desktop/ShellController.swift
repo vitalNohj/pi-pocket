@@ -1,3 +1,4 @@
+import CoreFoundation
 import Darwin
 import Foundation
 
@@ -45,7 +46,7 @@ final class ShellController {
                 for byte in buffer.prefix(count) {
                     if byte == 10 {
                         if !overflow, let packet = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any], packet["v"] as? Int == 1 {
-                            DispatchQueue.main.async { [weak self] in
+                            ShellController.deliverOnMain { [weak self] in
                                 guard let self = self, !self.closed else { return }
                                 if packet["type"] as? String == "result", let id = packet["id"] as? Int {
                                     if let reply = self.pending.removeValue(forKey: id) {
@@ -63,12 +64,20 @@ final class ShellController {
                     }
                 }
             }
-            DispatchQueue.main.async { [weak self] in
+            ShellController.deliverOnMain { [weak self] in
                 guard let self = self, !self.closed else { return }
                 self.close()
                 disconnected()
             }
         }
+    }
+
+    private static func deliverOnMain(_ block: @escaping () -> Void) {
+        // A nested menu tracking loop may not drain the main dispatch queue.
+        let loop = CFRunLoopGetMain()
+        let mode = RunLoop.Mode.common.rawValue as CFString
+        CFRunLoopPerformBlock(loop, mode, block)
+        CFRunLoopWakeUp(loop)
     }
 
     func call(_ command: String, _ value: Any? = nil, reply: @escaping Reply = { _ in }) {

@@ -1,20 +1,28 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { pathToFileURL } from "node:url";
 import { runInNewContext } from "node:vm";
-import { DesktopController } from "../../packaging/desktop/controller/index.mjs";
-import {
-    FRAME_SAMPLES,
-    pcmFrame,
-    registerDictation,
-} from "../../packaging/desktop/controller/dictation/index.mjs";
-import { SpeechModels } from "../../packaging/desktop/controller/dictation/models.mjs";
-import { ModelCache } from "../../src/server/extensions/dictation/model-cache.ts";
-import { Phrases } from "../../src/server/extensions/dictation/phrases.js";
 import { checkModelStorage } from "./dictation-smoke.mjs";
 import { fixture } from "./fixture.mjs";
+
+// The installer smoke also runs these tests against its packaged controller and segmenter.
+const installed = process.env.PI_POCKET_TEST_DICTATION_ASSETS;
+const assets = installed
+    ? pathToFileURL(installed + "/")
+    : new URL("../../packaging/desktop/", import.meta.url);
+const dictation = new URL("controller/dictation/", assets);
+const { DesktopController } = await import(new URL("controller/index.mjs", assets));
+const { FRAME_SAMPLES, pcmFrame, registerDictation } = await import(
+    new URL("index.mjs", dictation)
+);
+const { SpeechModels } = await import(new URL("models.mjs", dictation));
+const { loadExtension } = await import(new URL("extension.mjs", dictation));
+const { Phrases, ModelCache } = await loadExtension(
+    installed ? new URL("runtime/", dictation) : new URL("../../", import.meta.url),
+);
 
 const speech = {
     id: "small",
@@ -26,9 +34,12 @@ const another = { ...speech, id: "another", name: "Another model" };
 const large = { ...speech, id: "large", name: "Large model", files: [{ size: 700_000_001 }] };
 
 async function pageBridge({ path = "/pocket", effective, secure = true, frame = false } = {}) {
+    // This VM test uses source scripts. The GUI smoke checks the installed bridge, which
+    // the Windows launcher embeds and macOS bundles separately from the controller.
+    const scripts = new URL("../../packaging/desktop/", import.meta.url);
     const [bootstrap, adapter] = await Promise.all(
         ["bridge/bootstrap.js", "protocol/page-dictation.js"].map((name) =>
-            readFile(new URL(`../../packaging/desktop/${name}`, import.meta.url), "utf8"),
+            readFile(new URL(name, scripts), "utf8"),
         ),
     );
     const origin = "https://speech.example.test";
@@ -186,6 +197,7 @@ async function setup(t, reuse, platform = "windows") {
     const packets = [];
     let id = 0;
     let fails = false;
+    let text = "fixture words";
     const activity = [];
     const controller = new DesktopController({
         folder,
@@ -251,7 +263,11 @@ async function setup(t, reuse, platform = "windows") {
                 assert(samples instanceof Float32Array && samples[0] === 0.375);
                 activity.push("decode");
 
-                return "fixture words";
+                if (text instanceof Error) {
+                    throw text;
+                }
+
+                return text;
             },
             idle() {
                 activity.push("idle");
@@ -282,6 +298,9 @@ async function setup(t, reuse, platform = "windows") {
         report: (suffix, data) => call("host.report", { event: `dictation.${suffix}`, data }),
         setFailure: () => {
             fails = true;
+        },
+        hear: (next) => {
+            text = next;
         },
     };
 }
@@ -516,16 +535,15 @@ test("native PCM is scoped, bounded, and decoded only for a live request", async
 
     assert.equal((await report("stop", request)).ok, true);
     assert.deepEqual(activity, [speech.id, "decode", "idle"]);
-    assert(controller.snapshot().dictation.canCopy);
+    assert.equal(controller.snapshot().dictation.recent.length, 1);
     assert.equal((await action("dictation.copyLast")).ok, true);
     const copy = packets.find(({ action }) => action === "dictation.copy");
 
-    assert.equal(copy.data.text, "fixture words");
-    assert(!JSON.stringify(controller.snapshot()).includes("fixture words"));
+    assert.deepEqual(copy.data, { generation, text: "fixture words" });
 
     await report("detach", target);
     assert.equal((await action("dictation.copyLast")).ok, false);
-    assert.equal(controller.snapshot().dictation.canCopy, false);
+    assert.deepEqual(controller.snapshot().dictation.recent, []);
     assert.equal(controller.snapshot().dictation.canDictate, false);
     assert.equal((await action("dictation.remove", { model: speech.id })).ok, true);
     assert.equal(activity.at(-1), "drop");
@@ -587,11 +605,19 @@ test("anywhere is opt-in, uses the same engine, and never delivers audio or word
     assert.equal(events.at(-1).text, "fixture words");
     assert.equal(Object.hasOwn(events.at(-1), "generation"), false);
     assert(!remote.requests.some(({ path }) => path.includes("dictation")));
-    assert(!JSON.stringify(snapshot()).includes("fixture words"));
+    const [entry] = snapshot().dictation.recent;
+
+    assert.equal(entry.source, "anywhere");
+    assert.equal(entry.status, "complete");
+    assert.equal(entry.preview, "fixture words");
+    assert.equal((await action("dictation.copyRecent", { id: entry.id })).ok, true);
     assert.equal((await action("dictation.copyLast")).ok, true);
-    assert.deepEqual(packets.find(({ action }) => action === "dictation.anywhere.copy").data, {
-        text: "fixture words",
-    });
+    assert.deepEqual(
+        packets
+            .filter(({ action }) => action === "dictation.anywhere.copy")
+            .map(({ data }) => data),
+        Array(2).fill({ generation, text: "fixture words" }),
+    );
 
     assert.equal((await op("start")).ok, true);
     await op("cancel");
@@ -612,6 +638,186 @@ test("anywhere is opt-in, uses the same engine, and never delivers audio or word
         packets.filter(({ action }) => action === "dictation.anywhere.event").length,
         events.length,
     );
+    assert.deepEqual(snapshot().dictation.recent, []);
+});
+
+const visibleHistory = (controller) => controller.snapshot().dictation.recent;
+const hasCopyLast = (controller) =>
+    controller.snapshot().menus.tray.find(({ id }) => id === "dictation.copyLast").enabled;
+
+async function historyCapture(desktop) {
+    const { controller, report, action, remote } = desktop;
+
+    assert.equal((await action("dictation.download", { model: speech.id })).ok, true);
+    assert.equal((await action("home.connect", { address: remote.address })).ok, true);
+    const target = { generation: controller.activeGeneration, scope: "c".repeat(32) };
+
+    await report("attach", target);
+    const audio = Buffer.alloc(FRAME_SAMPLES * 2);
+
+    for (let i = 0; i < audio.length; i += 2) {
+        audio.writeInt16LE(12288, i);
+    }
+
+    let nextId = 0;
+
+    return {
+        target,
+        async start() {
+            const session = { ...target, id: (++nextId).toString(16).padStart(32, "0") };
+
+            assert.equal((await report("start", session)).ok, true);
+
+            return session;
+        },
+        async feed(session, count = 4, silent = false) {
+            const pcm = (silent ? Buffer.alloc(audio.length) : audio).toString("base64");
+
+            for (let i = 0; i < count; i++) {
+                assert.equal((await report("frame", { ...session, pcm })).ok, true);
+            }
+        },
+    };
+}
+
+test("recent dictations keep five outcomes in memory and copy the full words on request", async (t) => {
+    const desktop = await setup(t);
+    const { controller, report, action, call, packets, folder, hear } = desktop;
+    const { target, start, feed } = await historyCapture(desktop);
+    const preferences = join(folder, "desktop.json");
+    const saved = await readFile(preferences);
+    const before = Date.now();
+    const prefix = "private transcript fixture";
+    const long = `${prefix} ${"字".repeat(5900)} final word`;
+
+    async function record(text, end, behavior) {
+        const session = await start();
+
+        hear(text);
+        await feed(session, behavior === "interim" ? 40 : 4);
+
+        if (behavior === "settled" || behavior === "decode-error") {
+            await feed(session, 12, true);
+        }
+
+        // Let the segmenter publish what it heard before capture aborts or fails.
+        await new Promise(setImmediate);
+
+        if (behavior === "decode-error") {
+            hear(new Error("Private engine failure detail"));
+            await feed(session);
+        }
+
+        assert.equal((await report(end, session)).ok, true);
+    }
+
+    const oldest = `${prefix} evicted`;
+    const canceled = `${prefix} canceled interim`;
+    const captureError = `${prefix} before capture error`;
+    const decodeError = `${prefix} before decode error`;
+    const newest = `${prefix} newest`;
+
+    await record(oldest, "stop");
+    const oldestId = visibleHistory(controller)[0].id;
+
+    await record(long, "stop");
+    await record(canceled, "cancel", "interim");
+    await record(captureError, "fail", "settled");
+    await record(decodeError, "stop", "decode-error");
+    assert(hasCopyLast(controller));
+    assert.equal((await action("dictation.copyLast")).ok, true); // Skip incomplete takes.
+    await record(newest, "stop");
+    // Blank takes and repeated terminal reports must not add a row.
+    const silent = await start();
+
+    await report("cancel", silent);
+    await report("fail", silent);
+    const entries = visibleHistory(controller);
+
+    assert.deepEqual(
+        entries.map(({ preview, status }) => [preview, status]),
+        [
+            [newest, "complete"],
+            [decodeError, "error"],
+            [captureError, "error"],
+            [canceled, "canceled"],
+            [`${long.slice(0, 200)}…`, "complete"],
+        ],
+    );
+    assert(
+        entries.every(
+            ({ source, at }) => source === "pi-pocket" && at >= before && at <= Date.now(),
+        ),
+    );
+    assert(entries.every(({ id }, index) => index === 0 || id < entries[index - 1].id));
+    assert(hasCopyLast(controller));
+    assert(!JSON.stringify(controller.snapshot()).includes(long));
+    assert(!JSON.stringify(packets).includes("Private engine failure detail"));
+    assert.equal((await action("dictation.copyRecent", { id: oldestId })).ok, false);
+    assert.equal((await action("dictation.copyRecent", { text: "outside text" })).ok, false);
+    assert.equal((await action("dictation.copyRecent", { id: entries.at(-1).id })).ok, true);
+    assert.equal((await call("host.report", { event: "focus", data: true })).ok, true);
+    assert.equal((await call("host.report", { event: "visibility", data: true })).ok, true);
+    assert.equal((await call("host.report", { event: "focus", data: false })).ok, true);
+    assert.equal((await call("host.report", { event: "visibility", data: false })).ok, true);
+    assert.equal(controller.snapshot().home.active.generation, target.generation);
+    assert(hasCopyLast(controller), "The native menu can copy with no visible or focused page.");
+    assert.equal((await action("dictation.copyLast")).ok, true);
+    assert.deepEqual(
+        packets.filter(({ action }) => action === "dictation.copy").map(({ data }) => data),
+        [
+            { generation: target.generation, text: long },
+            { generation: target.generation, text: long },
+            { generation: target.generation, text: newest },
+        ],
+    );
+    assert.equal((await action("dictation.clearRecent")).ok, true);
+    assert.deepEqual(visibleHistory(controller), []);
+    assert(!hasCopyLast(controller));
+    assert.equal((await action("dictation.copyRecent", { id: entries[0].id })).ok, false);
+    assert.equal((await action("dictation.copyLast")).ok, false);
+
+    await record(canceled, "cancel", "interim");
+    assert.equal(visibleHistory(controller).length, 1);
+    assert(!hasCopyLast(controller));
+    assert.equal((await action("dictation.copyLast")).ok, false);
+    await record(`${prefix} before restart`, "stop");
+    assert.equal(visibleHistory(controller).length, 2);
+    await controller.close();
+    assert.deepEqual(await readFile(preferences), saved);
+    const log = join(folder, "diagnostics.log");
+
+    assert((await stat(log)).size > 0);
+    assert(!(await readFile(log, "utf8")).includes(prefix));
+    const reopened = await setup(t, folder);
+
+    assert.deepEqual(visibleHistory(reopened.controller), []);
+    assert(!hasCopyLast(reopened.controller));
+});
+
+test("a switch discards the prior connection's history before its detach arrives", async (t) => {
+    const desktop = await setup(t);
+    const { controller, report, action } = desktop;
+    const { target, start, feed } = await historyCapture(desktop);
+    const finished = await start();
+
+    await feed(finished);
+    await report("stop", finished);
+    const [{ id }] = visibleHistory(controller);
+    const pending = await start();
+
+    await feed(pending, 40);
+    const other = await fixture();
+
+    t.after(() => other.close());
+    assert.equal((await action("home.connect", { address: other.address })).ok, true);
+    assert.deepEqual(visibleHistory(controller), []);
+    assert(!hasCopyLast(controller));
+    assert.equal((await action("dictation.copyRecent", { id })).ok, false);
+    assert.equal((await action("dictation.copyLast")).ok, false);
+    await report("cancel", pending);
+    await report("detach", target);
+    assert.deepEqual(visibleHistory(controller), []);
 });
 
 test("detaching cancels a capture before it can produce another result", async (t) => {

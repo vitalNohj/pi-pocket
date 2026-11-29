@@ -271,7 +271,7 @@ static class WindowInput
                     PointAt(group, 2);
                     PointAt(WaitForUI(pid, args[4], true), 2);
                     break;
-                case "dictation-menu": DictationMenu(pid, window, args[3]); break;
+                case "dictation-menu": DictationMenu(pid, window, args[3], args.Length > 4 ? args[4] : null); break;
                 case "dictation-keys": DictationKeys(window, args); break;
                 case "dictation-layout": DictationLayout(window, args[3]); break;
                 case "click": Click(window, int.Parse(args[3], CultureInfo.InvariantCulture), int.Parse(args[4], CultureInfo.InvariantCulture)); break;
@@ -300,6 +300,7 @@ static class WindowInput
                 case "full-screen": SendKeys.SendWait("{F11}"); break;
                 case "tab": SendKeys.SendWait("{TAB}"); break;
                 case "chooseNext": SendKeys.SendWait("{DOWN}{ENTER}"); break;
+                case "page-down": SendKeys.SendWait("{PGDN}"); break;
                 case "selectAll": SendKeys.SendWait("^a"); break;
                 case "select-file":
                     Clipboard.SetText(args[3]);
@@ -750,10 +751,11 @@ static class WindowInput
         throw new InvalidOperationException("The tray did not show '" + text + "'.");
     }
 
-    static void PointAt(AutomationElement element, uint down = 0)
+    static void PointAt(AutomationElement element, uint down = 0, bool submenuArrow = false)
     {
         var rect = element.Current.BoundingRectangle;
-        if (!SetCursorPos((int)(rect.Left + rect.Width / 2), (int)(rect.Top + rect.Height / 2)))
+        var x = submenuArrow ? rect.Right - Math.Min(12, rect.Width / 2) : rect.Left + rect.Width / 2;
+        if (!SetCursorPos((int)x, (int)(rect.Top + rect.Height / 2)))
         {
             throw new InvalidOperationException("Cannot move the pointer to the tray item.");
         }
@@ -896,7 +898,7 @@ static class WindowInput
         return visible;
     }
 
-    static void DictationMenu(int pid, IntPtr window, string path)
+    static void DictationMenu(int pid, IntPtr window, string path, string select)
     {
         var before = VisibleWindows(pid);
         const int fixtureMenu = 0x8031; // Ask the isolated installed app to show its actual tray menu.
@@ -918,8 +920,16 @@ static class WindowInput
                 if (shown.Count != 0)
                 {
                     Capture(SystemInformation.VirtualScreen, path);
-                    SendKeys.SendWait("{ESC}");
-                    return;
+                    if (select == null) { SendKeys.SendWait("{ESC}"); }
+                    else { PointAt(WaitForUI(pid, select, exact: true), 2); }
+
+                    wait.Restart();
+                    while (wait.Elapsed.TotalSeconds < 5)
+                    {
+                        if (VisibleWindows(pid).IsSubsetOf(before)) { return; }
+                        Thread.Sleep(100);
+                    }
+                    throw new InvalidOperationException("The installed app did not close the dictation tray menu.");
                 }
             }
             Thread.Sleep(100);
@@ -947,7 +957,12 @@ static class WindowInput
             }
             PointAt(icon, 8);
             WaitForUI(pid, "Open " + label, exact: notificationIcon);
-            if (submenu != "-") { PointAt(WaitForUI(pid, submenu)); }
+            if (submenu != "-")
+            {
+                // When Explorer puts the icon directly on the taskbar, its tooltip can cover
+                // the middle of the submenu row. Hover over the arrow, outside that tooltip.
+                PointAt(WaitForUI(pid, submenu, exact: true), submenuArrow: true);
+            }
             if (other != "-") { WaitForUI(pid, other); }
             // The completion pill also mentions Copy Last Dictation. Select the exact menu row.
             AutomationElement item = WaitForUI(pid, select, exact: notificationIcon);
