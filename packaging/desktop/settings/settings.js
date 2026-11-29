@@ -1509,9 +1509,13 @@
                 : "";
 
             current.textContent = `Dictation key: ${label}`;
+            const scope = state.preferences.dictation.anywhere
+                ? "In Pi Pocket and other apps."
+                : "In Pi Pocket only.";
+
             prompt.textContent = recording
                 ? `Press a key or combination, then release it. Esc cancels.${conflict}`
-                : "In Pi Pocket only. Use a modifier, a function key, or a letter, number or Space with a modifier. System shortcuts cannot be used.";
+                : `${scope} Use a modifier, a function key, or a letter, number or Space with a modifier. System shortcuts cannot be used.`;
             learn.textContent = recording ? "Cancel learning" : "Learn key…";
             learn.disabled = reset.disabled = none.disabled = saving;
             mode.value = keyMode;
@@ -1682,6 +1686,11 @@
             ]),
             checkbox("Play start and stop tones", "dictation", "sound"),
             permissionActions,
+            element(
+                "p",
+                "Dictation works offline in other apps. If the original text field is not safe to use, Pi Pocket can copy the words. If you copy something else during dictation, use Copy Last Dictation in the tray or π menu.",
+                { className: "hint" },
+            ),
         );
         words.onchange = () => patch("dictation", "words", words.value);
         let modelKey;
@@ -1772,21 +1781,13 @@
         content.append(
             panel("Speech models", selected, showFolder, progress, cancel),
             panel(
-                "Dictate anywhere",
-                checkbox("Enable Dictate anywhere", "dictation", "anywhere", unavailable),
-                element(
-                    "p",
-                    "Use offline dictation in other apps, even with no server open. Pi Pocket inserts words only in the original focused text field if it can check it is safe. Otherwise it can copy them. If you copy something else during dictation, use Copy Last Dictation in the tray or π menu.",
-                    { className: "hint" },
-                ),
-                anywhereOptions,
-            ),
-            panel(
                 "Offline dictation",
                 element(
                     "p",
                     "Speech is recognized on this device. Enable Offline dictation in Pi Pocket’s Extensions menu and focus an editable composer. Dictation changes the draft; it never sends it.",
                 ),
+                checkbox("Enable Dictate anywhere", "dictation", "anywhere", unavailable),
+                anywhereOptions,
                 ...keys.controls,
                 checkbox("Show words as you speak", "dictation", "live", unavailable),
                 field("Custom words (Parakeet models)", words),
