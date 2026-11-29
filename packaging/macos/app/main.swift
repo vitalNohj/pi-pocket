@@ -14,13 +14,6 @@ let newSessionNotice = Notification.Name("io.github.tannermidd.pi-pocket.app.new
 let quitNotice = Notification.Name("io.github.tannermidd.pi-pocket.app.quit")
 let home = FileManager.default.homeDirectoryForCurrentUser
 let appFolder = home.appendingPathComponent("Library/Application Support/Pi Pocket")
-let dataFolder: URL = {
-    if let data = ProcessInfo.processInfo.environment["PI_POCKET_DIR"], !data.isEmpty {
-        return URL(fileURLWithPath: (data as NSString).expandingTildeInPath)
-    }
-
-    return home.appendingPathComponent(".pi-pocket")
-}()
 let logFolder: URL = {
     #if DESKTOP_STATUS_SMOKE
     let environment = ProcessInfo.processInfo.environment
@@ -116,8 +109,8 @@ func packageProblem() -> (title: String, advice: String, log: String)? {
     return nil
 }
 
-func ownerToken() throws -> String {
-    let data = try Data(contentsOf: dataFolder.appendingPathComponent("config.json"))
+func ownerToken(_ folder: URL) throws -> String {
+    let data = try Data(contentsOf: folder.appendingPathComponent("config.json"))
 
     guard let config = try JSONSerialization.jsonObject(with: data) as? [String: Any],
         let token = config["ownerToken"] as? String
@@ -205,7 +198,7 @@ func log(_ line: String) {
     }
 }
 
-private func launcherStatus(_ line: String) -> String? {
+private func launcherStatus(_ line: String, _ wanted: LocalLaunchSettings) -> String? {
     // Classify known launcher messages without retaining their paths, arguments or errors.
     if line.hasPrefix("✓ Pi Pocket is ready at ") { return "ready" }
     if line == "↻ Restarting the server…" { return "restarting" }
@@ -214,20 +207,26 @@ private func launcherStatus(_ line: String) -> String? {
     if line.hasPrefix("Going back to the version before the update failed:") { return "rollback-failed" }
     if line.contains("so Pi Pocket went back to ") { return "rollback" }
     if line == "Pi Pocket could not start (see above)." || line.hasPrefix("Could not run the server:") { return "startup-failed" }
-    if line.contains("EADDRINUSE") { return "port-in-use" }
+    if line.contains("EADDRINUSE") || line.contains("Port \(wanted.port) is already in use") { return "port-in-use" }
+    if wanted.access == "tailscale", line.hasPrefix("Tailscale is not connected on this machine.") { return "tailscale-disconnected" }
+    if wanted.access == "cloudflare", line.hasPrefix("cloudflared is not installed.") { return "cloudflared-missing" }
     return nil
 }
 
-private func readLauncher(_ stream: FileHandle, report: @escaping (String) -> Void) {
+private func readLauncher(_ stream: FileHandle, _ wanted: LocalLaunchSettings, _ startup: LocalStartup, report: @escaping (String) -> Void) {
     DispatchQueue.global(qos: .utility).async {
-        defer { try? stream.close() }
+        defer {
+            try? stream.close()
+            startup.finished.leave()
+        }
         var line = [UInt8]()
         var buffer = [UInt8](repeating: 0, count: 4096)
         var lastReport: TimeInterval = -.infinity
         func consume() {
             let text = String(decoding: line, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
             line.removeAll(keepingCapacity: true)
-            guard let status = launcherStatus(text) else { return }
+            guard let status = launcherStatus(text, wanted) else { return }
+            startup.record(status)
             log("Server: \(status).")
             // Bound the hand-off to the window thread, even if a child floods the pipe.
             let now = ProcessInfo.processInfo.systemUptime
@@ -261,6 +260,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     var launcher: Process?
     var stoppingLauncher: Process?
     var localLaunch = 0
+    var launcherSettings: LocalLaunchSettings?
+    var launcherStartup: LocalStartup?
     var lifeline: Pipe?
     var controller: ShellController?
     var uiHeartbeat: Timer?
@@ -388,7 +389,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         return false
     }
 
-    func startLauncher() throws {
+    func startLauncher(_ settings: LocalLaunchSettings) throws {
         let script = appFolder.appendingPathComponent("pi-pocket")
 
         guard FileManager.default.isExecutableFile(atPath: script.path) else {
@@ -416,8 +417,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         let input = Pipe()
 
         process.executableURL = URL(fileURLWithPath: shell)
-        // The data folder by name: the login shell may set PI_POCKET_DIR to another one than this app reads.
-        process.arguments = ["-l", "-c", "exec \"$0\" --desktop --data \"$1\"", script.path, dataFolder.path]
+        // The shell supplies the PATH, but never interprets the values from Desktop Settings.
+        process.arguments = ["-l", "-c", "exec \"$0\" --desktop \"$@\"", script.path,
+            "--data", settings.data, "--cwd", settings.folder, "--port", String(settings.port), "--access", settings.access]
         process.currentDirectoryURL = home
         process.standardInput = input
         process.standardOutput = output
@@ -432,30 +434,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             self?.localQueue.async { [weak self] in self?.launcherEnded(ended, launch: launch) }
         }
         // Before it runs: one that ends at once must still count as this app's launcher.
+        let startup = LocalStartup()
         stoppingLauncher = nil
         launcher = process
+        launcherSettings = settings
+        launcherStartup = startup
         lifeline = input
 
         do {
             try process.run()
         } catch {
             launcher = nil
+            launcherSettings = nil
+            launcherStartup = nil
             lifeline = nil
 
             throw error
         }
 
         try? output.fileHandleForWriting.close()
-        readLauncher(output.fileHandleForReading) { [weak self] status in
+        readLauncher(output.fileHandleForReading, settings, startup) { [weak self] status in
             DispatchQueue.main.async { self?.report("diagnostics.server", status) }
         }
     }
 
-    func warnLauncherExit(launch: Int, status: Int32, signal: Bool) {
+    func warnLauncherExit(launch: Int, status: Int32, signal: Bool, problem: String?) {
         guard !quitting else { return }
-        controller?.call("host.report", ["event": "local.launcherExit", "data": [
-            "launch": launch, "status": status, "signal": signal,
-        ]]) { [weak self] answer in
+        var data: [String: Any] = ["launch": launch, "status": status, "signal": signal]
+        if let problem = problem { data["problem"] = problem }
+        controller?.call("host.report", ["event": "local.launcherExit", "data": data]) { [weak self] answer in
             guard let self = self, !self.quitting, case .success(let value) = answer, value as? Bool == true else { return }
             self.sessionBridge.notices.launcherStopped(
                 showLog: { [weak self] in self?.shellAction("local.log") },

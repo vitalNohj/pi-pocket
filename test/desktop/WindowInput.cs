@@ -119,6 +119,8 @@ static class WindowInput
                 case "expect-prefix": WaitForNamed(() => WithPrefix(AutomationElement.FromHandle(window), args[3]), args[3]); break;
                 case "focus-field": FocusField(window, args[3]); break;
                 case "press": ClickElement(WaitForNamed(() => Named(AutomationElement.FromHandle(window), args[3]), args[3])); break;
+                case "press-local": PressNamed(window, args[3]); break;
+                case "focus-choice": ClickElement(WaitForNamed(() => Named(AutomationElement.FromHandle(window), args[3], ControlType.ComboBox), args[3])); break;
                 case "shot": Screenshot(window, args[3]); break;
                 case "context": PageContext(window, args[3], args[4], args.Length > 5 ? args[5] : null); break;
                 case "choose-tray-style":
@@ -197,7 +199,7 @@ static class WindowInput
         return null;
     }
 
-    static AutomationElement WaitForNamed(Func<AutomationElement> find, string name)
+    static AutomationElement WaitForNamed(Func<AutomationElement> find, string name, bool allowOffscreen = false)
     {
         Stopwatch wait = Stopwatch.StartNew();
         while (wait.Elapsed.TotalSeconds < 15)
@@ -205,12 +207,28 @@ static class WindowInput
             try
             {
                 AutomationElement item = find();
-                if (item != null && !item.Current.IsOffscreen) { return item; }
+                if (item != null && (allowOffscreen || !item.Current.IsOffscreen)) { return item; }
             }
             catch (ElementNotAvailableException) { }
             Thread.Sleep(200);
         }
         throw new InvalidOperationException("Could not see '" + name + "' in the installed app or notification area.");
+    }
+
+    static void PressNamed(IntPtr window, string name)
+    {
+        AutomationElement item = WaitForNamed(() =>
+        {
+            AutomationElement found = Named(AutomationElement.FromHandle(window), name);
+            return found != null && found.Current.IsEnabled ? found : null;
+        }, name, allowOffscreen: true);
+        object pattern;
+        if (item.Current.IsOffscreen && item.TryGetCurrentPattern(InvokePattern.Pattern, out pattern))
+        {
+            // The Settings form can extend below the initial viewport on hosted desktops.
+            ((InvokePattern)pattern).Invoke();
+        }
+        else { ClickElement(item); }
     }
 
     static void ClickElement(AutomationElement item)

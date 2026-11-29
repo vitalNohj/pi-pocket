@@ -318,7 +318,6 @@ namespace PiPocket
     sealed partial class TrayApp : ApplicationContext
     {
         readonly string appDir = Path.GetDirectoryName(Application.ExecutablePath);
-        readonly string dataDir;
         readonly string logFile;
         readonly LauncherLog launcherLog;
         readonly NotifyIcon tray = new NotifyIcon();
@@ -343,10 +342,6 @@ namespace PiPocket
 
         public TrayApp(bool hidden, bool login, EventWaitHandle newEvent)
         {
-            string data = Environment.GetEnvironmentVariable("PI_POCKET_DIR");
-            dataDir = string.IsNullOrEmpty(data)
-                ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".pi-pocket")
-                : Path.GetFullPath(data);
             logFile = Path.Combine(appDir, "launcher.log");
 #if DESKTOP_RECOVERY_SMOKE
             if (DiagnosticFixture)
@@ -420,7 +415,7 @@ namespace PiPocket
         // Host messages are fixed text or typed values such as an exit code, never exception messages.
         internal void Log(string line) { launcherLog.Append(line); }
 
-        void ReadLauncher(StreamReader stream)
+        void ReadLauncher(StreamReader stream, LocalStartup startup, LocalLaunch wanted)
         {
             // Keep only a short prefix. Even an unterminated line must not grow the reader's memory.
             var line = new StringBuilder(512);
@@ -434,17 +429,18 @@ namespace PiPocket
                     {
                         for (int i = 0; i < count; i++)
                         {
-                            if (buffer[i] == '\n') { LauncherLine(line.ToString().Trim()); line.Clear(); }
+                            if (buffer[i] == '\n') { LauncherLine(line.ToString().Trim(), startup, wanted); line.Clear(); }
                             else if (line.Length < 512) { line.Append(buffer[i]); }
                         }
                     }
-                    if (line.Length > 0) { LauncherLine(line.ToString().Trim()); }
+                    if (line.Length > 0) { LauncherLine(line.ToString().Trim(), startup, wanted); }
                 }
             }
             catch (IOException) { }
+            finally { startup.Readers.Signal(); }
         }
 
-        void LauncherLine(string line)
+        void LauncherLine(string line, LocalStartup startup, LocalLaunch wanted)
         {
             // Classify known launcher messages; never write any part of the child output itself.
             string status;
@@ -455,9 +451,12 @@ namespace PiPocket
             else if (line.StartsWith("Going back to the version before the update failed:", StringComparison.Ordinal)) { status = "rollback-failed"; }
             else if (line.Contains("so Pi Pocket went back to ")) { status = "rollback"; }
             else if (line == "Pi Pocket could not start (see above)." || line.StartsWith("Could not run the server:", StringComparison.Ordinal)) { status = "startup-failed"; }
-            else if (line.Contains("EADDRINUSE")) { status = "port-in-use"; }
+            else if (line.Contains("EADDRINUSE") || line.Contains("Port " + wanted.Port + " is already in use")) { status = "port-in-use"; }
+            else if (wanted.Access == "tailscale" && line.StartsWith("Tailscale is not connected on this machine.", StringComparison.Ordinal)) { status = "tailscale-disconnected"; }
+            else if (wanted.Access == "cloudflare" && line.StartsWith("cloudflared is not installed.", StringComparison.Ordinal)) { status = "cloudflared-missing"; }
             else { return; }
 
+            if (status == "port-in-use" || status == "tailscale-disconnected" || status == "cloudflared-missing") { startup.Failure = status; }
             Log("Server: " + status + ".");
             if (status == "restarting" || status == "restarted" || status == "retrying" || status == "rollback" || status == "rollback-failed")
             {
@@ -518,7 +517,7 @@ namespace PiPocket
             return null;
         }
 
-        void StartLauncher()
+        void StartLauncher(LocalLaunch wanted)
         {
             string node = Path.Combine(appDir, @"node\node.exe");
             string script = Path.Combine(appDir, @"app\node_modules\pi-pocket\bin\pi-pocket.js");
@@ -528,7 +527,9 @@ namespace PiPocket
                 throw new FileNotFoundException("Pi Pocket is not fully installed. Run Setup again.", script);
             }
 
-            ProcessStartInfo start = new ProcessStartInfo(node, Quote(script) + " --desktop --data " + Quote(dataDir));
+            ProcessStartInfo start = new ProcessStartInfo(node, Quote(script) + " --desktop --data " + Quote(wanted.Data) +
+                " --cwd " + Quote(wanted.Folder) + " --port " + wanted.Port.ToString(System.Globalization.CultureInfo.InvariantCulture) +
+                " --access " + Quote(wanted.Access));
             start.UseShellExecute = false;
             start.CreateNoWindow = true;
             start.RedirectStandardInput = true;
@@ -547,9 +548,10 @@ namespace PiPocket
             localJob = CreateProcessJob();
             int launch = ++localLaunch;
             pendingLocalExit = 0;
-            launcher = new Process();
-            launcher.StartInfo = start;
-            launcher.EnableRaisingEvents = true;
+            var startup = new LocalStartup();
+            launcherSettings = wanted;
+            launcherStartup = startup;
+            launcher = new Process { StartInfo = start, EnableRaisingEvents = true };
             launcher.Exited += delegate (object sender, EventArgs args)
             {
                 Process ended = (Process)sender;
@@ -565,8 +567,8 @@ namespace PiPocket
             // Each launcher gets its own job. A retry must not inherit any processes left by the old one.
             AssignToJob(localJob, launcher);
             StreamReader standardOutput = launcher.StandardOutput, standardError = launcher.StandardError;
-            new Thread(() => ReadLauncher(standardOutput)) { IsBackground = true }.Start();
-            new Thread(() => ReadLauncher(standardError)) { IsBackground = true }.Start();
+            new Thread(() => ReadLauncher(standardOutput, startup, wanted)) { IsBackground = true }.Start();
+            new Thread(() => ReadLauncher(standardError, startup, wanted)) { IsBackground = true }.Start();
         }
 
         static IntPtr CreateProcessJob()
@@ -601,16 +603,14 @@ namespace PiPocket
             AssignToJob(job, process);
         }
 
-        async void WarnLauncherExit(int launch, int code)
+        async void WarnLauncherExit(int launch, int code, string problem)
         {
             if (quitting || pendingLocalExit != launch || controller == null) { return; }
             try
             {
-                var notice = await controller.Call("host.report", new
-                {
-                    @event = "local.launcherExit",
-                    data = new { launch = launch, status = code, signal = false },
-                });
+                var data = new Dictionary<string, object> { { "launch", launch }, { "status", code }, { "signal", false } };
+                if (problem != null) { data["problem"] = problem; }
+                var notice = await controller.Call("host.report", new { @event = "local.launcherExit", data });
                 if (!quitting && pendingLocalExit == launch && true.Equals(notice))
                 {
                     Bridge.Notices.LauncherStopped(
@@ -716,9 +716,9 @@ namespace PiPocket
                 int token = made.RecoveryEpoch;
                 if (signIn)
                 {
-                    string server = url;
-                    int pid = localPid;
-                    target = await Task.Run(() => LocalSignInAddress(server, pid));
+                    string address = url;
+                    LocalListener server = local;
+                    target = await Task.Run(() => LocalSignInAddress(address, server));
                 }
                 if (!quitting) { made.NavigateInitial(target, token); }
             }
@@ -1054,10 +1054,10 @@ namespace PiPocket
             }
         }
 
-        string OwnerToken()
+        string OwnerToken(string data)
         {
             Dictionary<string, object> config = new JavaScriptSerializer()
-                .Deserialize<Dictionary<string, object>>(File.ReadAllText(Path.Combine(dataDir, "config.json")));
+                .Deserialize<Dictionary<string, object>>(File.ReadAllText(Path.Combine(data, "config.json")));
             object token;
 
             if (!config.TryGetValue("ownerToken", out token) || !(token is string))

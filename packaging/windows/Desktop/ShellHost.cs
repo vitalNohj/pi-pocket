@@ -219,8 +219,9 @@ namespace PiPocket
                 case "preferences.open": await OpenText(Path.Combine(stateFolder, "desktop.json")); break;
                 case "logs.open": Report("diagnostics.action", action); await OpenText(Path.Combine(stateFolder, "diagnostics.log")); break;
                 case "local.log": Report("diagnostics.action", action); await OpenText(logFile); break;
-                case "local.inspect": return await Task.Run(() => InspectLocal());
-                case "local.open": Report("diagnostics.action", action); return await Task.Run(() => OpenLocal());
+                case "local.pickFolder": return PickLocalFolder(data);
+                case "local.inspect": return await Task.Run(() => InspectLocal(ShellWire.Text(data, "data")));
+                case "local.open": Report("diagnostics.action", action); return await Task.Run(() => OpenLocal(data));
                 case "local.stop": Report("diagnostics.action", action); return await Task.Run(() => StopLocal());
                 case "local.restart": Report("diagnostics.action", action); await RestartLocal(); break;
                 case "updates.openDownload": return DesktopUpdates.OpenDownload(ShellWire.Text(data, "url"));
