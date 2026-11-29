@@ -314,6 +314,10 @@ async function verifyDownloads(exe, input, out, panelDriver) {
         throw error;
     } finally {
         fixture.close();
+        await writeFile(
+            join(out, "d4-requests.jsonl"),
+            fixture.requests.map((request) => JSON.stringify(request) + "\n").join(""),
+        );
 
         if (app) {
             await exec(exe, ["--quit"], { env: environment, timeout: 10_000 }).catch(() => {});

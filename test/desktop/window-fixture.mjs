@@ -19,6 +19,8 @@ if (import.meta.main) {
 // unverified pages, and records what the browser actually sent, not what the DOM claimed it sent.
 export async function downloadFixture(id) {
     const seen = new Set();
+    const requests = [];
+    const started = Date.now();
     const delayed = new Map();
     let currentPageLoads = 0;
     const filename = (tag) => `d4-${id}-${tag}.txt`;
@@ -42,14 +44,31 @@ export async function downloadFixture(id) {
     });
     const attachment = (res, tag) => res.writeHead(200, headers(tag)).end(contents);
 
+    function record(req, url, endpoint) {
+        const cookie = req.headers.cookie;
+        const signedIn = cookie?.split(/;\s*/).includes("window-fixture=ok") ?? false;
+
+        // Keep the pathname and booleans, not query values or cookie contents.
+        requests.push({
+            ms: Date.now() - started,
+            endpoint,
+            method: req.method,
+            path: url.pathname,
+            cookiePresent: Boolean(cookie),
+            signedIn,
+        });
+
+        return signedIn;
+    }
+
     let address;
     let alternate;
     const server = createServer(async (req, res) => {
         const url = new URL(req.url, address);
+        const signedIn = record(req, url, "main");
         const prefix = `/pocket/${url.pathname.split("/")[2]}`;
         const path = url.pathname.slice(prefix.length);
         const kind = prefix.split("/").at(-1);
-        const signedIn = req.headers.cookie?.split(/;\s*/).includes("window-fixture=ok");
         const cookie = `window-fixture=ok; Path=${prefix}/; HttpOnly; SameSite=Strict`;
 
         if (!["current", "legacy", "preview"].includes(kind)) {
@@ -173,7 +192,8 @@ export async function downloadFixture(id) {
             res.writeHead(404).end();
         }
     });
-    const signIn = createServer((_req, res) =>
+    const signIn = createServer((req, res) => {
+        record(req, new URL(req.url, alternate), "alternate");
         send(
             res,
             html(
@@ -181,8 +201,8 @@ export async function downloadFixture(id) {
                 anchor(address + "/pocket/legacy" + route("cross"), "Cross-origin file") +
                     anchor(address + "/pocket/legacy/", "Return to legacy page", false),
             ),
-        ),
-    );
+        );
+    });
 
     async function listen(socket) {
         await new Promise((resolve, reject) => {
@@ -205,6 +225,7 @@ export async function downloadFixture(id) {
         contents,
         slowContents,
         seen,
+        requests,
         currentPageLoads: () => currentPageLoads,
         release(tag) {
             delayed.get(tag)?.();
