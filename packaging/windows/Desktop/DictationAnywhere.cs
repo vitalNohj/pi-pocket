@@ -246,7 +246,7 @@ namespace PiPocket
                 hide.Start();
             }
 
-            void Fail(string message) { Cancel(); Note(message); }
+            void Fail(string message) { Cancel(failed: true); Note(message); }
 
             void Finish()
             {
@@ -264,11 +264,14 @@ namespace PiPocket
                 pill.Words("");
             }
 
-            public void Cancel()
+            public void Cancel(bool failed = false)
             {
                 var session = active;
                 Finish();
-                if (session != null) { owner.Report("dictation.anywhere.cancel", new { id = session.Id }); }
+                if (session != null)
+                {
+                    owner.Report(failed ? "dictation.anywhere.fail" : "dictation.anywhere.cancel", new { id = session.Id });
+                }
             }
 
             public void Dispose()

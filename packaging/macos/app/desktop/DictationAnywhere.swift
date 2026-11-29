@@ -228,12 +228,12 @@ final class DictationAnywhere {
         pill.orderOut(nil)
     }
 
-    private func fail(_ message: String) { cancel(); note(message) }
+    private func fail(_ message: String) { cancel(failed: true); note(message) }
 
-    func cancel() {
+    func cancel(failed: Bool = false) {
         if let current = session {
             finish()
-            owner.report("dictation.anywhere.cancel", current.data)
+            owner.report(failed ? "dictation.anywhere.fail" : "dictation.anywhere.cancel", current.data)
         } else if enabled { finish() }
     }
 
