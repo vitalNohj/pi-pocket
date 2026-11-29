@@ -1674,12 +1674,12 @@
 
         permissionActions.append(...(mac ? [ask, system] : [system]));
         anywhereOptions.append(
+            permission,
             selectField("Words go", "dictation", "destination", [
                 ["paste", "Paste at cursor"],
                 ["copy", "Copy only"],
             ]),
             checkbox("Play start and stop tones", "dictation", "sound"),
-            permission,
             permissionActions,
         );
         words.onchange = () => patch("dictation", "words", words.value);
@@ -1771,16 +1771,6 @@
         content.append(
             panel("Speech models", selected, showFolder, progress, cancel),
             panel(
-                "Offline dictation",
-                element(
-                    "p",
-                    "Speech is recognized on this device. Enable Offline dictation in Pi Pocket’s Extensions menu and focus an editable composer. Dictation changes the draft; it never sends it.",
-                ),
-                ...keys.controls,
-                checkbox("Show words as you speak", "dictation", "live", unavailable),
-                field("Custom words (Parakeet models)", words),
-            ),
-            panel(
                 "Dictate anywhere",
                 checkbox("Enable Dictate anywhere", "dictation", "anywhere", unavailable),
                 element(
@@ -1789,6 +1779,16 @@
                     { className: "hint" },
                 ),
                 anywhereOptions,
+            ),
+            panel(
+                "Offline dictation",
+                element(
+                    "p",
+                    "Speech is recognized on this device. Enable Offline dictation in Pi Pocket’s Extensions menu and focus an editable composer. Dictation changes the draft; it never sends it.",
+                ),
+                ...keys.controls,
+                checkbox("Show words as you speak", "dictation", "live", unavailable),
+                field("Custom words (Parakeet models)", words),
             ),
             models,
         );

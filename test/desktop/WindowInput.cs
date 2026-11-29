@@ -6,6 +6,7 @@ using System.Drawing;
 using System.Drawing.Imaging;
 using System.Globalization;
 using System.Runtime.InteropServices;
+using System.Security.Principal;
 using System.Text;
 using System.Threading;
 using System.Windows.Automation;
@@ -74,6 +75,14 @@ static class WindowInput
             if (args[0] == "escape" || args[0] == "dictation-tap")
             {
                 SendKeys.SendWait(args[0] == "escape" ? "{ESC}" : "{F9}");
+                return 0;
+            }
+            if (args[0] == "standard-user")
+            {
+                using (var identity = WindowsIdentity.GetCurrent())
+                {
+                    Console.Write(!new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator) ? "yes" : "no");
+                }
                 return 0;
             }
             if (args[0] == "dictation-editor")
@@ -155,6 +164,7 @@ static class WindowInput
                 case "read-field": Console.Write(FieldValue(WaitForNamed(() => NamedEdit(window, args[3]), args[3]))); break;
                 case "press": ClickElement(WaitForNamed(() => Named(AutomationElement.FromHandle(window), args[3]), args[3])); break;
                 case "press-local": PressNamed(window, args[3]); break;
+                case "toggle-check": ClickElement(WaitForNamed(() => Named(AutomationElement.FromHandle(window), args[3], ControlType.CheckBox), args[3])); break;
                 case "focus-choice": ClickElement(WaitForNamed(() => Named(AutomationElement.FromHandle(window), args[3], ControlType.ComboBox), args[3])); break;
                 case "shot": Screenshot(window, args[3]); break;
                 case "context": PageContext(window, args[3], args[4], args.Length > 5 ? args[5] : null); break;

@@ -192,7 +192,7 @@ try {
     }
 
     assert.equal(await clipboard(), sentinel);
-    await settings("press", "Enable Dictate anywhere");
+    await settings("toggle-check", "Enable Dictate anywhere");
     await until(
         "Dictate anywhere opt-in became persistent",
         async () => (await prefs()).anywhere === true,
@@ -202,6 +202,11 @@ try {
 
     await settings("shot", settingsProof);
 
+    const firstValue = await fieldValue("Original field");
+    const canInsert = windows
+        ? (await input("standard-user")).stdout === "yes"
+        : (await menuModel()).pastePermission === true;
+
     await field("Original field");
     await toggle();
     await listening();
@@ -210,19 +215,19 @@ try {
     await picture("anywhere-live-words");
     await toggle(true);
 
-    const canInsert = windows || (await menuModel()).pastePermission === true;
-
     if (canInsert) {
         await until("the transcript was inserted into the original editor", async () =>
             recognized.test(await fieldValue("Original field")),
         );
         assert.equal(await clipboard(), sentinel, "Insertion never changes the clipboard.");
     } else {
-        // Hosted macOS can deny Accessibility to the unsigned installed app. A record can still be copied.
-        await until("words safely copied without macOS Accessibility", async () =>
+        // An elevated Windows editor or an app without macOS Accessibility only gets safe copy.
+        const reason = windows ? "the target is elevated" : "Accessibility is not granted";
+
+        await until(`words copied safely because ${reason}`, async () =>
             recognized.test(await clipboard()),
         );
-        assert.equal(await fieldValue("Original field"), "Original: ");
+        assert.equal(await fieldValue("Original field"), firstValue);
     }
 
     assert.equal(await fieldValue("Other field"), "Unchanged");

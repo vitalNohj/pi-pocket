@@ -465,7 +465,7 @@ case "click":
         styleMask: [.titled, .closable, .miniaturizable, .resizable])
     let point = CGPoint(x: rect.minX + Double(args[4])!, y: rect.minY + frame.height - 710 + Double(args[5])!)
     pointAt(point, click: true)
-case "press", "press-button", "expect-text", "expect-prefix", "focus-field", "click-button":
+case "press", "press-button", "expect-text", "expect-prefix", "focus-field", "click-button", "toggle-check":
     prepareInput()
     guard AXIsProcessTrusted() else { fail("The app's input driver needs Accessibility permission.") }
     let app = AXUIElementCreateApplication(pid)
@@ -494,6 +494,8 @@ case "press", "press-button", "expect-text", "expect-prefix", "focus-field", "cl
             return item
         }
         press(button)
+    } else if operation == "toggle-check" {
+        press(waitForNamed([app], args[4], role: kAXCheckBoxRole))
     } else {
         let item = waitForNamed([app], args[4], prefix: operation == "expect-prefix")
         if operation == "press" { press(item) }
