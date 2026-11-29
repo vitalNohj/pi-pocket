@@ -33,7 +33,8 @@ const editorAction = join(state, "editor-action.txt");
 const settingsTitle = "Desktop Settings — Pi Pocket";
 const editorTitle = "Offline dictation test editor";
 const pillTitle = "Pi Pocket Dictation";
-const spoken = "ask not what your country can do for you";
+// The first spoken phrase is stable in the live preview. Later partial text can change at Stop.
+const spoken = "my fellow Americans";
 const recognized = new RegExp(spoken, "i");
 const sentinel = "Clipboard before dictation";
 const userCopy = "Newer copy by the user";
@@ -204,9 +205,13 @@ async function listening() {
     }
 }
 
-function wordsHeard() {
-    // The first live update is still a partial sentence. Wait for the words checked after Stop.
-    return input(app, "peek-words", pillTitle, spoken);
+async function wordsHeard() {
+    try {
+        await input(app, "peek-words", pillTitle, spoken);
+    } catch (error) {
+        await picture("anywhere-transcript-failed").catch(() => {});
+        throw error;
+    }
 }
 
 async function picture(name) {
