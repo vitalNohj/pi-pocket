@@ -118,7 +118,8 @@ static class WindowInput
                 case "expect-text": WaitForNamed(() => Named(AutomationElement.FromHandle(window), args[3]), args[3]); break;
                 case "expect-prefix": WaitForNamed(() => WithPrefix(AutomationElement.FromHandle(window), args[3]), args[3]); break;
                 case "focus-field": FocusField(window, args[3]); break;
-                case "press": PressNamed(window, args[3]); break;
+                case "press": ClickElement(WaitForNamed(() => Named(AutomationElement.FromHandle(window), args[3]), args[3])); break;
+                case "press-local": PressNamed(window, args[3]); break;
                 case "focus-choice": ClickElement(WaitForNamed(() => Named(AutomationElement.FromHandle(window), args[3], ControlType.ComboBox), args[3])); break;
                 case "shot": Screenshot(window, args[3]); break;
                 case "context": PageContext(window, args[3], args[4], args.Length > 5 ? args[5] : null); break;

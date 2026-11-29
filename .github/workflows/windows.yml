@@ -228,6 +228,22 @@ jobs:
                   if-no-files-found: ignore
                   retention-days: 14
 
+            # Run the local launcher fixture after the recovery and runner tests, with its own profile and log.
+            - name: Test local server settings in the installed app
+              timeout-minutes: 7
+              run: |
+                  node test/desktop/local-server-app.mjs (Join-Path $env:APP 'Pi Pocket.exe') `
+                      (Join-Path $env:RUNNER_TEMP 'window-input.exe') (Join-Path $env:RUNNER_TEMP 'windows-local-settings')
+                  if ($LASTEXITCODE -ne 0) { throw 'The installed local server settings test failed' }
+
+            - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+              if: always()
+              with:
+                  name: windows-local-server-settings
+                  path: ${{ runner.temp }}/windows-local-settings/
+                  if-no-files-found: ignore
+                  retention-days: 7
+
             - name: Start Pi Pocket and check that it answers HTTP
               run: |
                   $out = Join-Path $env:RUNNER_TEMP "pi-pocket.out.log"

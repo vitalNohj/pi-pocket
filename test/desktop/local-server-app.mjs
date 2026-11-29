@@ -2,10 +2,21 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
-import { chmod, copyFile, mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
+import {
+    chmod,
+    copyFile,
+    mkdir,
+    mkdtemp,
+    readFile,
+    realpath,
+    rm,
+    stat,
+    writeFile,
+} from "node:fs/promises";
 import { createServer } from "node:net";
-import { homedir, networkInterfaces } from "node:os";
-import { dirname, join } from "node:path";
+import { networkInterfaces, tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 
 const windows = process.platform === "win32";
@@ -47,20 +58,18 @@ async function locker(folder) {
     return () => exec("icacls.exe", [folder, "/remove:d", `*${sid}`]);
 }
 
-function installedLauncher() {
+function installedLauncher(stateFolder) {
     assert(process.env.MANIFEST && process.env.APP, "the installer job sets MANIFEST and APP");
 
     return {
         script: join(dirname(process.env.MANIFEST), "bin", "pi-pocket.js"),
         node: join(process.env.APP, "node", ...(windows ? ["node.exe"] : ["bin", "node"])),
-        log: windows
-            ? join(process.env.APP, "launcher.log")
-            : join(homedir(), "Library", "Logs", "Pi Pocket", "launcher.log"),
+        log: join(stateFolder, "launcher.log"),
     };
 }
 
-export async function testLocalServer({ gui, until, prefs, shot, stateFolder, data, relaunch }) {
-    const installed = installedLauncher();
+async function testLocalServer({ gui, prefs, shot, stateFolder, data, relaunch }) {
+    const installed = installedLauncher(stateFolder);
     const root = await realpath(stateFolder);
     const workspace = join(root, "Project café");
     const newData = join(root, "Pi Pocket 日本語");
@@ -68,21 +77,25 @@ export async function testLocalServer({ gui, until, prefs, shot, stateFolder, da
     const addressFile = (root) => join(root, "launcher-running.json");
     const running = async (root) =>
         JSON.parse(await readFile(addressFile(root), "utf8").catch(() => "null"));
-    const press = (label) => gui("press", settings, label);
+    const press = (label) => gui(windows ? "press-local" : "press", settings, label);
     const text = (label) => gui("expect-text", settings, label);
     const prefix = (label) => gui("expect-prefix", settings, label);
 
     const edit = async (label, value) => {
-        await gui("focus-field", settings, label);
-        await gui("selectAll", settings);
-        await gui("paste", settings, value);
+        if (windows) {
+            await gui("paste", settings, value, label);
+        } else {
+            await gui("focus-field", settings, label);
+            await gui("selectAll", settings);
+            await gui("type", settings, value);
+        }
         await gui("expect-field", settings, value);
     };
 
     const choose = async (label, accept) => {
         await press(label);
         await gui(
-            "press",
+            windows ? "press-local" : "press",
             windows ? "Browse For Folder" : settings,
             accept ? (windows ? "OK" : "Choose") : "Cancel",
         );
@@ -102,7 +115,8 @@ export async function testLocalServer({ gui, until, prefs, shot, stateFolder, da
     const serverSettings = () => press("Local server settings");
     const home = () => press("Go to Home");
     const start = () => press("Start Pi Pocket");
-    const save = () => gui(windows ? "press" : "press-button", settings, "Save local settings");
+    const save = () =>
+        gui(windows ? "press-local" : "press-button", settings, "Save local settings");
 
     const apply = async () => {
         await press("Restart to apply");
@@ -115,24 +129,27 @@ export async function testLocalServer({ gui, until, prefs, shot, stateFolder, da
     };
 
     const reopen = async () => {
-        await gui("settings", pocket);
+        if (windows) {
+            await gui("settings", pocket);
+        } else {
+            await gui("menu", pocket, "Pi Pocket", "Desktop Settings…");
+        }
         await gui("find", settings);
     };
 
-    const waitForLocalPage = async (port) => {
-        // The HTTP listener can answer before the native window signs in and loads the page.
-        await until("the local page subscribed to its desktop bridge", async () => {
-            const log = await readFile(installed.log, "utf8").catch(() => "");
-            const ready = log.lastIndexOf(`Pi Pocket is ready at ${endpoint(port)}.`);
+    const subscriptions = async () => {
+        const log = await readFile(installed.log, "utf8").catch(() => "");
 
-            return (
-                ready >= 0 &&
-                log.includes("A Pi Pocket page subscribed to the desktop bridge.", ready)
-            );
-        });
+        return log.split("A Pi Pocket page subscribed to the desktop bridge.").length - 1;
     };
 
-    const expectDefaultWorkspace = async (dataRoot, port) => {
+    const waitForLocalPage = (previous) =>
+        until(
+            "the new local page subscribed to its desktop bridge",
+            async () => (await subscriptions()) > previous,
+        );
+
+    const expectDefaultWorkspace = async (dataRoot, port, previous) => {
         const config = JSON.parse(await readFile(join(dataRoot, "config.json"), "utf8"));
         const response = await request(`${endpoint(port)}/api/me`, {
             headers: { Authorization: `Bearer ${config.ownerToken}` },
@@ -143,7 +160,8 @@ export async function testLocalServer({ gui, until, prefs, shot, stateFolder, da
             await realpath((await response.json()).server.defaultCwd),
             await realpath(workspace),
         );
-        await waitForLocalPage(port);
+        // The HTTP listener can answer before the native window signs in and loads the page.
+        await waitForLocalPage(previous);
         await gui("new", pocket);
         // Check the selected folder, not the shortcut's display text, which can be truncated.
         // Leave off the accented letter because the picker can return either Unicode form.
@@ -212,6 +230,8 @@ export async function testLocalServer({ gui, until, prefs, shot, stateFolder, da
         async () => (await prefs()).server.port === first.port,
     );
     await home();
+    const firstPage = await subscriptions();
+
     await start();
     const original = await ready(data, first.port);
 
@@ -220,7 +240,7 @@ export async function testLocalServer({ gui, until, prefs, shot, stateFolder, da
         false,
         "device-only excludes the runner's LAN address",
     );
-    await expectDefaultWorkspace(data, first.port);
+    await expectDefaultWorkspace(data, first.port, firstPage);
     await shot(pocket, "local-server-device-only-workspace");
     await reopen();
     await serverSettings();
@@ -265,6 +285,8 @@ export async function testLocalServer({ gui, until, prefs, shot, stateFolder, da
     assert.equal(saved.port, port);
     assert.equal(saved.access, "lan");
     assert.equal(await running(newData), null);
+    const replacedPage = await subscriptions();
+
     await apply();
     const replaced = await ready(newData, port, original);
 
@@ -275,11 +297,13 @@ export async function testLocalServer({ gui, until, prefs, shot, stateFolder, da
     assert.equal(await answers(endpoint(first.port)), false);
     assert.equal(await readFile(marker, "utf8"), "Do not move this test data.\n");
     await assert.rejects(stat(join(newData, "keep-here.txt")), { code: "ENOENT" });
-    await expectDefaultWorkspace(newData, port);
+    await expectDefaultWorkspace(newData, port, replacedPage);
     await shot(pocket, "local-server-default-workspace");
+    const relaunchedPage = await subscriptions();
+
     await relaunch();
     await ready(newData, port, replaced);
-    await waitForLocalPage(port);
+    await waitForLocalPage(relaunchedPage);
     assert.deepEqual((await prefs()).server, saved);
     await reopen();
     await serverSettings();
@@ -340,7 +364,16 @@ export async function testLocalServer({ gui, until, prefs, shot, stateFolder, da
         );
     } finally {
         borrowed.stdin.end();
-        await borrowedExit;
+        const ended = await Promise.race([
+            borrowedExit.then(() => true),
+            delay(10_000, false, { ref: false }),
+        ]);
+
+        if (!ended) {
+            borrowed.kill();
+            await borrowedExit;
+            throw new Error("The borrowed launcher did not close on end of input.");
+        }
     }
 
     await testExposure({
@@ -361,7 +394,8 @@ export async function testLocalServer({ gui, until, prefs, shot, stateFolder, da
         chooseExposure,
         prefix,
         ready,
-        openBorrowed: () => gui(windows ? "press" : "press-button", settings, "Open Pi Pocket"),
+        openBorrowed: () =>
+            gui(windows ? "press-local" : "press-button", settings, "Open Pi Pocket"),
     });
     console.log(
         "Installed local server: selected Unicode folders, saved and restarted, checked device-only and LAN, and left the borrowed launcher alone.",
@@ -497,3 +531,118 @@ process.stdin.on("end", () => {
 });
 `;
 }
+
+async function until(description, seen, ms = 30_000) {
+    const end = Date.now() + ms;
+
+    while (Date.now() < end) {
+        if (await seen()) {
+            return;
+        }
+
+        await delay(400);
+    }
+
+    throw new Error(`Timed out: ${description}`);
+}
+
+function exited(pid) {
+    try {
+        process.kill(pid, 0);
+
+        return false;
+    } catch (error) {
+        if (error.code !== "ESRCH") {
+            throw error;
+        }
+
+        return true;
+    }
+}
+
+// This test needs both an independent profile and a later installer step. It starts real
+// local listeners and briefly substitutes the installed launcher entry for tunnel failures.
+async function run() {
+    const [exe, input, out] = process.argv.slice(2).map((arg) => resolve(arg));
+    const stateFolder = await realpath(await mkdtemp(join(tmpdir(), "pocket-local-settings-")));
+    const data = join(stateFolder, "server-data");
+    const env = {
+        ...process.env,
+        PI_POCKET_DESKTOP_STATE: stateFolder,
+        PI_POCKET_DIR: data,
+        PI_POCKET_DIAGNOSTICS_SMOKE: "1",
+    };
+    const prefs = async () =>
+        JSON.parse(await readFile(join(stateFolder, "desktop.json"), "utf8")).preferences;
+    let pid;
+
+    const gui = (operation, title, ...args) =>
+        exec(input, [String(pid), operation, title, ...args.map(String)], {
+            timeout: 30_000,
+            windowsHide: true,
+        });
+    const shot = async (title, name) => {
+        const file = join(out, `${name}.png`);
+
+        await gui("shot", title, file);
+        assert((await stat(file)).size > 4000, `${name} contains a window screenshot`);
+    };
+
+    async function launch() {
+        if (windows) {
+            pid = Number((await exec(input, ["launch", exe], { env, timeout: 15_000 })).stdout);
+        } else {
+            const app = spawn(exe, { env, stdio: ["ignore", "ignore", "inherit"] });
+
+            await once(app, "spawn");
+            pid = app.pid;
+        }
+        assert(Number.isSafeInteger(pid) && pid > 0);
+    }
+
+    async function quit() {
+        await exec(exe, ["--quit"], { env, timeout: 15_000 });
+        await until("Quit ended the installed app", () => exited(pid), 15_000);
+    }
+
+    try {
+        await mkdir(out, { recursive: true });
+        await launch();
+        await gui("expect-text", settings, "Another server");
+        await testLocalServer({
+            gui,
+            prefs,
+            shot,
+            stateFolder,
+            data,
+            async relaunch() {
+                await quit();
+                await launch();
+            },
+        });
+        await quit();
+    } catch (error) {
+        if (pid && !exited(pid)) {
+            await shot(settings, "local-server-check-failed").catch(() =>
+                shot(pocket, "local-server-page-check-failed").catch(() => {}),
+            );
+        }
+        console.error(error.stderr?.trim() || error.message);
+        throw error;
+    } finally {
+        if (pid && !exited(pid)) {
+            await quit().catch(() => {
+                if (!exited(pid)) {
+                    process.kill(pid);
+                }
+            });
+            await until("the local test app stopped", () => exited(pid), 10_000);
+        }
+        await copyFile(join(stateFolder, "launcher.log"), join(out, "launcher.log")).catch(
+            () => {},
+        );
+        await rm(stateFolder, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    }
+}
+
+await run();

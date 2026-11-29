@@ -456,7 +456,7 @@ case "choose-option":
         Thread.sleep(forTimeInterval: 0.25)
         key(36)
     }
-case "type", "paste":
+case "type":
     prepareInput()
     // Paste the fixture address as one edit. WKWebView can delay individual Quartz key events while checking spelling.
     let pasteboard = NSPasteboard.general

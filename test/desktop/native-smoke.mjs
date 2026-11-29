@@ -9,7 +9,6 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { testBridge } from "./bridge-smoke.mjs";
 import { fixture } from "./fixture.mjs";
-import { testLocalServer } from "./local-server-app.mjs";
 
 const windows = process.platform === "win32";
 const [exe, input, out, speechCache] = process.argv.slice(2).map((arg) => resolve(arg));
@@ -81,11 +80,7 @@ async function until(description, condition, timeout = 30_000) {
     throw new Error(`Timed out: ${description}`);
 }
 
-const prefs = async () => {
-    const file = join(environment.PI_POCKET_DESKTOP_STATE, "desktop.json");
-
-    return JSON.parse(await readFile(file, "utf8")).preferences;
-};
+const prefs = async () => JSON.parse(await readFile(settings, "utf8")).preferences;
 
 async function gui(command, title, ...args) {
     const parameters = [String(app), command, title, ...args.map(String)];
@@ -111,8 +106,7 @@ async function shot(title, name) {
 }
 
 const quit = () => exec(exe, ["--quit"], { env: environment, timeout: 15_000 });
-const webViewLog = () =>
-    readFile(join(environment.PI_POCKET_DESKTOP_STATE, "webview2.log"), "utf8").catch(() => "");
+const webViewLog = () => readFile(join(stateFolder, "webview2.log"), "utf8").catch(() => "");
 
 async function waitForSettings(opened) {
     if (windows) {
@@ -663,37 +657,6 @@ try {
     }
 
     console.log("The installed app passed the offline Settings and remote Home smoke test.");
-
-    // Do not reuse the remote retry profile or write any settings while the app runs.
-    const localState = await mkdtemp(join(tmpdir(), "pocket-local-settings-"));
-    const localData = join(localState, "server-data");
-
-    environment.PI_POCKET_DESKTOP_STATE = localState;
-    environment.PI_POCKET_DIR = localData;
-    app = await start();
-    await waitForSettings(1);
-
-    try {
-        await testLocalServer({
-            gui,
-            until,
-            prefs,
-            shot,
-            stateFolder: localState,
-            data: localData,
-            async relaunch() {
-                await stopApp();
-                app = await start();
-            },
-        });
-    } catch (error) {
-        await shot(settingsTitle, "local-server-check-failed").catch(() =>
-            shot("Pi Pocket", "local-server-page-check-failed").catch(() => {}),
-        );
-
-        throw error;
-    }
-    await stopApp();
 } finally {
     if (app && !exited(app)) {
         await quit().catch(() => {});
