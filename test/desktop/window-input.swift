@@ -381,7 +381,35 @@ func usePageContext(target: String, command: String, proof: String, paste: Strin
         guard NSPasteboard.general.setString(paste, forType: .string) else { fail("Cannot seed the test clipboard.") }
     }
     let point = CGPoint(x: rect.midX, y: rect.midY)
+    let menuLayer = CGWindowLevelForKey(.popUpMenuWindow)
+    func menuWindows() -> Set<Int> {
+        let windows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] ?? []
+        return Set(windows.compactMap { window in
+            guard window[kCGWindowOwnerPID as String] as? Int32 == pid,
+                window[kCGWindowLayer as String] as? Int32 == menuLayer
+            else { return nil }
+            return window[kCGWindowNumber as String] as? Int
+        })
+    }
+
+    // WebKit may wait for spelling suggestions before it shows the native menu.
+    // Wait for a new popup owned by this app before spending any OCR attempts.
+    let before = menuWindows()
+    let start = ProcessInfo.processInfo.systemUptime
     pointAt(point, click: true, right: true)
+    var shown = menuWindows()
+    while shown.isSubset(of: before), ProcessInfo.processInfo.systemUptime - start < 10 {
+        Thread.sleep(forTimeInterval: 0.15)
+        shown = menuWindows()
+    }
+    guard !shown.isSubset(of: before) else {
+        try capture(proof)
+        key(53)
+        fail("The page context menu window for '\(target)' did not appear within 10 seconds.")
+    }
+    let elapsed = String(format: "%.2f", ProcessInfo.processInfo.systemUptime - start)
+    FileHandle.standardError.write(Data("The page context menu for '\(target)' appeared after \(elapsed) s.\n".utf8))
+
     let screen = CGDisplayBounds(CGMainDisplayID())
     // The verified fixture page never renders the native command labels in its content.
     for _ in 0..<7 {
