@@ -1264,6 +1264,7 @@
         };
 
         content.append(
+            panel("Speech models", selected, showFolder, progress, cancel),
             panel(
                 "Offline dictation",
                 element(
@@ -1297,7 +1298,6 @@
                 checkbox("Show words as you speak", "dictation", "live", unavailable),
                 field("Custom words (Parakeet models)", words),
             ),
-            panel("Speech models", selected, showFolder, progress, cancel),
             models,
         );
     }
