@@ -641,6 +641,42 @@ test("anywhere is opt-in, uses the same engine, and never delivers audio or word
     assert.deepEqual(snapshot().dictation.recent, []);
 });
 
+test("offline Dictate anywhere keeps words recognized before a microphone failure as an error", async (t) => {
+    const { controller, report, action, call, packets, hear } = await setup(t);
+    const session = { id: "3".repeat(32) };
+    const audio = Buffer.alloc(FRAME_SAMPLES * 2);
+
+    for (let i = 0; i < audio.length; i += 2) {
+        audio.writeInt16LE(12288, i);
+    }
+
+    await action("dictation.download", { model: speech.id });
+    await call("patchPreferences", { dictation: { anywhere: true } });
+    assert.equal((await report("anywhere.start", session)).ok, true);
+    hear("words before unplugging");
+    const pcm = audio.toString("base64");
+
+    for (let i = 0; i < 40; i++) {
+        assert.equal((await report("anywhere.frame", { ...session, pcm })).ok, true);
+    }
+
+    await new Promise(setImmediate);
+    assert.equal((await report("anywhere.fail", session)).ok, true);
+    await report("anywhere.cancel", session); // A second terminal report does not replace the error.
+    const [entry, extra] = visibleHistory(controller);
+
+    assert.equal(extra, undefined);
+    assert.equal(entry.source, "anywhere");
+    assert.equal(entry.status, "error");
+    assert.equal(entry.preview, "words before unplugging");
+    assert.equal((await action("dictation.copyLast")).ok, false);
+    assert.equal((await action("dictation.copyRecent", { id: entry.id })).ok, true);
+    assert.deepEqual(packets.find(({ action }) => action === "dictation.anywhere.copy").data, {
+        generation: 0,
+        text: "words before unplugging",
+    });
+});
+
 const visibleHistory = (controller) => controller.snapshot().dictation.recent;
 const hasCopyLast = (controller) =>
     controller.snapshot().menus.tray.find(({ id }) => id === "dictation.copyLast").enabled;
