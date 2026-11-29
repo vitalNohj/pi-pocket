@@ -246,6 +246,7 @@ namespace PiPocket
         {
             if (quitting || controller == null) { return; }
             Report("diagnostics.action", "settings.open");
+            Report("settings.opened", true);
             if (settings != null)
             {
                 settings.SelectSection(section);

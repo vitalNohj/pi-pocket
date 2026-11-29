@@ -28,6 +28,7 @@ const manifest = join(
     install,
     win ? "app/node_modules/pi-pocket/package.json" : "app/lib/node_modules/pi-pocket/package.json",
 );
+const runner = join(dirname(dirname(manifest)), "pi-pocket-runner");
 const runtimeFloor = join(install, win ? "app/setup-finished.txt" : "runtime-floor.txt");
 const startup = win
     ? join(process.env.APPDATA, "Microsoft/Windows/Start Menu/Programs/Startup/Pi Pocket.lnk")
@@ -43,7 +44,10 @@ const cache = join(install, stateFolderName);
 const proof = join(temp, "desktop-update-proof");
 const origin = "http://127.0.0.1:18787";
 const trace = join(proof, "updates-states.jsonl");
+const feedChecks = join(proof, "feed-checks.txt");
+const feedControl = join(temp, "update-feed-control.json");
 const openSettings = join(temp, "show-updates-settings");
+const recheckMs = 60_000;
 const settingsTitle = "Desktop Settings — Pi Pocket";
 const updateLine = "Update ready - restart to apply";
 const entry = join(
@@ -168,27 +172,46 @@ async function screenshot(name, pid) {
     assert((await stat(file)).size > 4000, `${name} contains a window screenshot`);
 }
 
-async function exerciseUpdates(pid, fixture, downloaded) {
-    async function waitForStatus(phase) {
-        return waitFor(`Updates status ${phase}`, async () => {
+function controlFeed(time, offline = false) {
+    return writeFile(feedControl, JSON.stringify({ time, offline }));
+}
+
+async function checkCount() {
+    return (await readFile(feedChecks, "utf8")).split("\n").filter(Boolean).length;
+}
+
+async function exerciseUpdates(pid, fixture, downloaded, bad) {
+    const labels = {
+        current: "Up to date",
+        available: "Update available",
+        unavailable: "No build available",
+        downloading: "Downloading in your browser",
+        ready: "Ready to apply",
+        staged: updateLine,
+    };
+
+    async function waitForStatus(phase, message) {
+        return waitFor(`Updates status ${phase}${message ? ` (${message})` : ""}`, async () => {
             const lines = (await readFile(trace, "utf8")).trimEnd().split("\n");
             const snapshot = JSON.parse(lines.at(-1));
 
-            return snapshot.status === phase && snapshot;
+            return (
+                snapshot.status === phase &&
+                (!message || message.test(snapshot.message)) &&
+                snapshot
+            );
         });
     }
 
-    async function capture(phase, name, latest) {
-        const state = await waitForStatus(phase);
+    async function capture(phase, name, latest, message) {
+        const state = await waitForStatus(phase, message);
 
         assert.equal(state.version, current);
         assert.equal(state.latest, latest);
         assert.equal(state.updateLine, phase === "staged" ? updateLine : null);
 
-        await setTimeout(350); // Let the real WebView paint the new snapshot before capture.
+        gui(pid, "expect-text", settingsTitle, message ? state.message : labels[phase]);
         await screenshot(name, pid);
-
-        return state;
     }
 
     const click = (x) => gui(pid, "click", settingsTitle, x, 270);
@@ -196,29 +219,52 @@ async function exerciseUpdates(pid, fixture, downloaded) {
     const download = () => click(390);
     const pending = join(cache, "pending.json");
 
-    await writeFile(openSettings, "");
-    gui(pid, "find", settingsTitle);
-
-    if (win) {
-        // The WinForms window can appear before its WebView finishes loading Settings.
-        await waitFor("the bundled Windows Settings page to load", async () =>
-            (await readFile(webViewLog, "utf8")).includes(
-                "The bundled Desktop Settings page loaded.",
-            ),
-        );
-        await capture("idle", "00-not-checked-yet", null);
-    } else {
-        await setTimeout(2500);
+    async function reopenUpdates(time, offline) {
+        gui(pid, "close", settingsTitle);
+        gui(pid, "wait-closed", settingsTitle);
+        await controlFeed(time, offline);
+        gui(pid, "settings", "Pi Pocket"); // Ctrl+, on Windows; Cmd+, on macOS.
+        gui(pid, win ? "press" : "click-button", settingsTitle, "Updates");
     }
 
-    check();
-    await capture("current", "01-up-to-date", current);
+    await waitForStatus("idle");
+    assert.equal(await checkCount(), 0, "Startup check is off");
+    await writeFile(openSettings, ""); // Ask the native host to open Settings directly to Updates.
+    await capture("current", "01-settings-open-up-to-date", current);
+    assert.equal(await checkCount(), 1);
+
     fixture.run.run_number = Number(next.split(".").at(-1));
-    fixture.artifact.name = installerName(process.platform, next);
+    const artifact = installerName(process.platform, next);
+
+    fixture.artifact.name = artifact;
+    await reopenUpdates(0);
+    await capture("current", "02-rapid-reopen-no-check", current);
+    assert.equal(await checkCount(), 1, "Reopening soon does not check the feed again");
+    await reopenUpdates(recheckMs);
+    await capture("available", "03-settings-open-update-available", next);
+    assert.equal(await checkCount(), 2, "Reopening after the cooldown finds the new build");
+
+    await reopenUpdates(2 * recheckMs, true);
+    await capture("failed", "04-offline", next, /Check your connection/);
+    assert.equal(await checkCount(), 3);
+
+    // While the clock is still in the cooldown, Check now retries the feed.
+    await controlFeed(2 * recheckMs);
+    fixture.run.event = "pull_request";
     check();
-    await capture("available", "02-update-available", next);
+    await capture("failed", "05-feed-error", next, /successful desktop-native push build/);
+    assert.equal(await checkCount(), 4);
+
+    fixture.run.event = "push";
+    fixture.artifact.name = installerName(win ? "darwin" : "win32", next);
+    check();
+    await capture("unavailable", "06-wrong-target", null);
+    await assert.rejects(stat(pending), { code: "ENOENT" });
+    fixture.artifact.name = artifact;
+    check();
+    await waitForStatus("available");
     download();
-    await capture("downloading", "03-downloading", next);
+    await capture("downloading", "07-downloading", next);
 
     async function pick(file) {
         click(590); // Select installer…
@@ -231,21 +277,19 @@ async function exerciseUpdates(pid, fixture, downloaded) {
         }
     }
 
-    const bad = join(temp, `wrong-${fixture.artifact.name}`);
-
-    await writeFile(bad, "not the selected build");
     await pick(bad);
-    assert.match((await capture("failed", "04-failed", next)).message, /wrong size/);
+    await capture("failed", "08-wrong-installer", next, /SHA-256/);
+    await assert.rejects(stat(join(cache, "verified.json")), { code: "ENOENT" });
     await assert.rejects(stat(pending), { code: "ENOENT" });
     check();
     await waitForStatus("available");
     download();
     await waitForStatus("downloading");
     await pick(downloaded);
-    await capture("ready", "05-ready-to-apply", next);
+    await capture("ready", "09-ready-to-apply", next);
     await assert.rejects(stat(pending), { code: "ENOENT" });
     click(480); // Apply
-    await capture("staged", "06-staged-for-next-start", next);
+    await capture("staged", "10-staged-for-next-start", next);
     assert.equal((await json(pending)).version, next);
     assert.equal(appVersion(), current);
     assert(process.kill(pid, 0), "Apply did not end the desktop app");
@@ -345,7 +389,18 @@ try {
     const bytes = await readFile(join(temp, "desktop-update-next", name));
     const fixture = await updateFixture(process.platform, current, bytes);
     const downloaded = join(temp, name);
-    const kept = [runtime, manifest, runtimeFloor, startup, settings, savedData];
+    const bad = join(temp, `wrong-${name}`);
+    const kept = [
+        runtime,
+        manifest,
+        runtimeFloor,
+        startup,
+        settings,
+        savedData,
+        ...["package.json", "main.js", "src/main.ts", "src/activity.ts"].map((file) =>
+            join(runner, file),
+        ),
+    ];
     let oldPid, before, configBefore, originalServerInfo;
 
     try {
@@ -354,27 +409,48 @@ try {
         });
 
         assert.ok(response.ok);
-        await writeFile(downloaded, Buffer.from(await response.arrayBuffer()));
+        const selected = Buffer.from(await response.arrayBuffer());
+
+        await writeFile(downloaded, selected);
+        selected[0] ^= 1; // Same size, wrong digest.
+        await writeFile(bad, selected);
+        await writeFile(feedChecks, "");
+        await controlFeed(0);
 
         // This copy of N runs on the disposable installer runner only. N+1 and every
         // published installer retain the unmodified controller and its pinned feed.
         const driver = new URL("./update-fixture.mjs", import.meta.url).href;
         const original = await readFile(entry, "utf8");
 
-        const anchor = "const beginUpdates = await registerDesktopUpdates(";
+        const anchor = "const beginUpdates = await registerDesktopUpdates(desktop, {";
 
         assert(original.includes(anchor), "the installed controller registers updates");
         const argumentList = [fixture.url, trace, openSettings]
             .map((value) => JSON.stringify(value))
             .join(", ");
+        const transport = `
+installFixtureTransport(${argumentList}, desktop);
+const readFeedControl = () => JSON.parse(readFileSync(${JSON.stringify(feedControl)}, "utf8"));
+const fixtureFetch = globalThis.fetch;
+globalThis.fetch = (input, options) => {
+    if (String(input).startsWith("https://api.github.com/repos/vitalNohj/pi-pocket/actions/workflows/desktop-builds.yml/runs?")) {
+        appendFileSync(${JSON.stringify(feedChecks)}, "check\\n");
+        if (readFeedControl().offline) {
+            return Promise.reject(new TypeError("Fixture network unavailable"));
+        }
+    }
+    return fixtureFetch(input, options);
+};
+`;
         const patched = original.replace(
             anchor,
-            `installFixtureTransport(${argumentList}, desktop);\n${anchor}`,
+            `${transport}${anchor}\n    now: () => readFeedControl().time,`,
         );
 
         await writeFile(
             entry,
-            `import { installFixtureTransport } from ${JSON.stringify(driver)};\n${patched}`,
+            `import { appendFileSync, readFileSync } from "node:fs";\n` +
+                `import { installFixtureTransport } from ${JSON.stringify(driver)};\n${patched}`,
         );
 
         if (!win) {
@@ -386,7 +462,7 @@ try {
         before = await Promise.all(kept.map(hash));
         configBefore = await savedConfig();
         originalServerInfo = await serverInfo();
-        await exerciseUpdates(oldPid, fixture, downloaded);
+        await exerciseUpdates(oldPid, fixture, downloaded, bad);
     } finally {
         fixture.close();
     }
@@ -425,8 +501,9 @@ try {
         "the updated app has no fixture transport",
     );
     const summary =
+        `Settings opened and checked once, skipped a rapid reopen, and found the newer build after the cooldown. Offline, a feed error and a wrong target showed the expected states. Check now retried immediately. A same-size wrong installer failed verification.\n` +
         `Desktop: ${current} (PID ${oldPid}) → ${next} (PID ${newPid}).\n` +
-        `Console server PID ${server.pid} still answers. Its Node runtime, package manifest, install marker, sign-in setting, desktop settings and data did not change. Server settings stayed the same apart from presence timestamps.\n`;
+        `Console server PID ${server.pid} still answers. Its Node runtime, package manifest, install marker, sign-in setting, desktop settings and data did not change. Server settings stayed the same apart from presence timestamps. The installed runner manifest and entry sources did not change.\n`;
 
     await writeFile(join(proof, "result.txt"), summary);
     console.log(summary);
