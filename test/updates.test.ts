@@ -65,27 +65,51 @@ const run = (cwd: string, args: string[]) =>
         },
     }).trim();
 
-/** A lock file with no packages: `npm ci` installs nothing, without the network. */
-const lock = (version: string, extra: Record<string, unknown> = {}) =>
+/** A lock file with no external dependencies: `npm ci` needs no network. */
+const lock = (
+    version: string,
+    extra: Record<string, unknown> = {},
+    packages: Record<string, unknown> = {},
+) =>
     `${JSON.stringify(
         {
             name: "pi-pocket",
             version,
             lockfileVersion: 3,
             requires: true,
-            packages: { "": { name: "pi-pocket", version, ...extra } },
+            packages: { "": { name: "pi-pocket", version, ...extra }, ...packages },
         },
         null,
         2,
     )}\n`;
 
-/** Write Pi Pocket's version (and maybe its lock file) in `cwd`, commit, and tag it. */
-function release(cwd: string, version: string, lockExtra?: Record<string, unknown>, tag = true) {
+/** Write Pi Pocket's version and lock file in `cwd`, commit, and tag it. */
+function release(
+    cwd: string,
+    version: string,
+    lockExtra?: Record<string, unknown>,
+    tag = true,
+    workspace?: string,
+) {
+    const workspaces = workspace === undefined ? {} : { workspaces: [workspace] };
+    const packages: Record<string, unknown> = {};
+    const manifest = { name: "pi-pocket", version, engines: { node: ">=22.19" }, ...workspaces };
+
+    if (workspace !== undefined) {
+        const dir = join(cwd, workspace);
+        const runner = { name: "pi-pocket-runner", version };
+
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(join(dir, "package.json"), `${JSON.stringify(runner, null, 2)}\n`);
+        packages[workspace] = runner;
+        packages[`node_modules/${runner.name}`] = { resolved: workspace, link: true };
+    }
+
+    writeFileSync(join(cwd, "package.json"), `${JSON.stringify(manifest, null, 2)}\n`);
     writeFileSync(
-        join(cwd, "package.json"),
-        `${JSON.stringify({ name: "pi-pocket", version, engines: { node: ">=22.19" } }, null, 2)}\n`,
+        join(cwd, "package-lock.json"),
+        lock(version, { ...lockExtra, ...workspaces }, packages),
     );
-    writeFileSync(join(cwd, "package-lock.json"), lock(version, lockExtra));
     writeFileSync(join(cwd, "code.txt"), `code of ${version}\n`);
     run(cwd, ["add", "-A"]);
     run(cwd, ["commit", "--quiet", "-m", version]);
@@ -98,7 +122,7 @@ function release(cwd: string, version: string, lockExtra?: Record<string, unknow
 }
 
 /** An upstream at 1.0.0, and a checkout of it, as a person clones Pi Pocket. */
-function setUp() {
+function setUp(workspace?: string) {
     const where = join(root, `case-${++made}`);
     const upstream = join(where, "upstream");
     const app = join(where, "app");
@@ -106,7 +130,7 @@ function setUp() {
     mkdirSync(upstream, { recursive: true });
     run(upstream, ["init", "--quiet", "--initial-branch=main"]);
     writeFileSync(join(upstream, ".gitignore"), "node_modules/\n/.pocket-update/\n");
-    const first = release(upstream, "1.0.0");
+    const first = release(upstream, "1.0.0", undefined, true, workspace);
 
     run(where, ["clone", "--quiet", upstream, app]);
     mkdirSync(join(app, "node_modules"));
@@ -392,6 +416,29 @@ test("new packages install beside the checkout, and the launcher puts the old on
 
     assert.equal(await back.recover(), undefined);
     assert.match((await back.status()).last?.message ?? "", /went back/);
+});
+
+test("an update sets stale workspace packages aside and the launcher puts them back", async () => {
+    const workspace = "packages/runner";
+    const { upstream, app, first } = setUp(workspace);
+    const next = release(upstream, "1.1.0", undefined, true, workspace);
+    const { updates } = updater(app, upstream, () => releaseOf("1.1.0"));
+    const modules = join(workspace, "node_modules");
+    const stale = join(modules, "stale.txt");
+    const { previous } = updatePaths(app);
+
+    mkdirSync(join(app, modules));
+    writeFileSync(join(app, stale), "the runner's old packages\n");
+    assert.equal((await updates.check()).packages, true);
+
+    await updates.apply();
+    assert.equal(run(app, ["rev-parse", "HEAD"]), next);
+    assert.equal(existsSync(join(app, stale)), false, "stale workspace packages left the checkout");
+    assert.equal(readFileSync(join(previous, stale), "utf8"), "the runner's old packages\n");
+
+    assert.match(rollBackUpdate(app) ?? "", /went back to 1\.0\.0/);
+    assert.equal(run(app, ["rev-parse", "HEAD"]), first);
+    assert.equal(readFileSync(join(app, stale), "utf8"), "the runner's old packages\n");
 });
 
 test("a detached checkout of a tag updates to the next tag, and goes back detached", async () => {
