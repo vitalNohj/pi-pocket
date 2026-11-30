@@ -359,12 +359,24 @@ static class WindowInput
             try
             {
                 AutomationElement item = find();
+                if (item != null && !allowOffscreen && item.Current.IsOffscreen && ScrollIntoView(item)) { item = find(); }
                 if (item != null && (allowOffscreen || !item.Current.IsOffscreen)) { return item; }
             }
             catch (ElementNotAvailableException) { }
             Thread.Sleep(200);
         }
         throw new InvalidOperationException("Could not see '" + name + "' in the installed app or notification area.");
+    }
+
+    // A Settings control below the fold is offscreen to UI Automation until the page scrolls to it.
+    static bool ScrollIntoView(AutomationElement item)
+    {
+        object pattern;
+        if (!item.TryGetCurrentPattern(ScrollItemPattern.Pattern, out pattern)) { return false; }
+        try { ((ScrollItemPattern)pattern).ScrollIntoView(); }
+        catch (InvalidOperationException) { return false; }
+        Thread.Sleep(300);
+        return true;
     }
 
     static void PressNamed(IntPtr window, string name)

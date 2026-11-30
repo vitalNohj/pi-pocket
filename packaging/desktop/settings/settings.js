@@ -2499,7 +2499,10 @@
             ),
         ];
         const modelBody = element("div", "", { className: "rows nested" });
-        const modelList = disclosure("Speech models", "", modelBody, { open: true });
+        // Closed at first, as in the Electron app: the key and its options stay in view.
+        const modelList = disclosure("Speech models", "", modelBody, {
+            open: !state.dictation.selected,
+        });
         const modelCount = modelList.toggle.querySelector(".card-description") ?? element("small");
 
         if (!modelCount.parentNode) {

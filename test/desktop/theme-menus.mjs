@@ -299,10 +299,12 @@ try {
     await expectPalette("Light");
     await shot(page, "theme-light");
     await gallery("light");
-    // Back restores a page that was minimized while Settings opened from the tray or status menu.
-    await gui("minimize", page);
-    await gui("tray-shot", "Desktop Settings…", photo("back-minimized-menu"));
+    // Back restores and focuses a page that was minimized while Settings was open. (A minimized
+    // page keeps a "Pi Pocket" taskbar button, which the tray driver would find before the icon.)
+    await gui("settings", page);
     await gui("expect-text", settings, "Connected · Another server");
+    await gui("minimize", page);
+    await shot(settings, "back-minimized-page");
     await gui("press", settings, "Back to Pi Pocket");
     await gui("expect-front", page);
     await shot(page, "back-minimized-restored");

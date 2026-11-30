@@ -156,6 +156,8 @@ func bounds(_ item: AXUIElement) -> CGRect? {
 }
 
 func clickCenter(_ item: AXUIElement) {
+    // WebKit scrolls a page control below the fold into view before the click.
+    if AXUIElementPerformAction(item, "AXScrollToVisible" as CFString) == .success { Thread.sleep(forTimeInterval: 0.3) }
     guard let rect = bounds(item) else { fail("The control has no screen bounds.") }
     pointAt(CGPoint(x: rect.midX, y: rect.midY), click: true)
 }
