@@ -543,6 +543,17 @@ describe("a session on another computer", () => {
         assert.ok(!names.includes("team-skill"));
     });
 
+    it("the Access grid is told the folder there waits for a decision, from the session's reading of it", async () => {
+        const answer = await app.projectsOn(owner(app), runnerId);
+
+        // `repo` has a `.git` folder and is no repository git can read: the folder is in no project, and its own row
+        // has the trust control.
+        assert.deepEqual(answer.projects, []);
+        assert.deepEqual(answer.folders, [
+            { folder, trust: { folder, parent: repo, trusted: false, saved: null } },
+        ]);
+    });
+
     it("tells someone chosen there only that the project waits for its linker, who hears of it once and whose answer ends it", async () => {
         // Chosen for the laptop, with the owner's session shared: they prompt in it, and are not in charge of it.
         const fellow = app.config.addUser("Fellow", "guest").user;
