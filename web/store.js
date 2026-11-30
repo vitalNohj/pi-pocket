@@ -1307,6 +1307,32 @@ function acceptPerson(user, generation) {
     return true;
 }
 
+/** The server ended push delivery. Try to close notices already on this device without holding sign-out open. */
+async function closeNotifications() {
+    const deadline = AbortSignal.timeout(1000);
+
+    const close = async () => {
+        const worker = await navigator.serviceWorker?.getRegistration();
+
+        if (!worker || deadline.aborted) {
+            return;
+        }
+
+        const notices = await worker.getNotifications();
+
+        if (!deadline.aborted) {
+            for (const notice of notices) {
+                notice.close();
+            }
+        }
+    };
+
+    await Promise.race([
+        close(),
+        new Promise((resolve) => deadline.addEventListener("abort", resolve, { once: true })),
+    ]);
+}
+
 /** End this browser's sign-in, erase saved local content, and tell the other open tabs. */
 export function signOut() {
     return attempt(async () => {
@@ -1327,17 +1353,7 @@ export function signOut() {
             await disk.clear().catch(() => {});
             await api("logout", {});
             personStorage.clear();
-
-            // Already visible notifications are local; the server has revoked future deliveries.
-            try {
-                const worker = await navigator.serviceWorker?.getRegistration();
-
-                for (const notice of (await worker?.getNotifications()) ?? []) {
-                    notice.close();
-                }
-            } catch {
-                // Local notification settings must not prevent sign-out.
-            }
+            await closeNotifications().catch(() => {});
         } finally {
             signingOut = false;
         }
