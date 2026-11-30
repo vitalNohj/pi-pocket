@@ -936,7 +936,7 @@
             field("Path", path, "grow"),
         );
         controls.append(check, retry, connect, preview);
-        shortcut.textContent = `Open Desktop Settings from the ${state.platform === "macos" ? "π status menu" : "tray menu"}, the page’s right-click menu, or ${state.platform === "macos" ? "⌘ ," : "Ctrl + ,"}.`;
+        shortcut.textContent = `Open Desktop Settings from the ${state.platform === "macos" ? "π status menu" : "tray menu"}, the page’s right-click menu, or ${state.platform === "macos" ? "⌘\u00a0+\u00a0comma" : "Ctrl\u00a0+\u00a0comma"}.`;
         formCard.append(detail, format, full, parts, invalid, controls, shortcut);
         hero.setAttribute("aria-labelledby", title.id);
         eyebrow.append(status, address);
