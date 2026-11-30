@@ -146,10 +146,15 @@ const shown = (title, view = "app", after = 0) =>
         events.slice(after).find((e) => e.kind === "show" && e.title === title && e.view === view),
     );
 
-async function shot(name, title = appTitle) {
+async function shot(name, title = appTitle, fullScreenContent) {
     const path = join(out, `${name}.png`);
 
-    await gui("shot", title, path);
+    if (!windows && fullScreenContent) {
+        await gui("shot-full-screen", title, fullScreenContent, path);
+    } else {
+        await gui("shot", title, path);
+    }
+
     assert((await stat(path)).size > 4000, `${name} contains an installed-app screenshot`);
 }
 
@@ -314,7 +319,7 @@ async function modifiedSession(links) {
             );
         }
 
-        await shot("app-active-full-screen");
+        await shot("app-active-full-screen", appTitle, second);
         const restoreAt = events.length;
 
         await gui("full-screen", appTitle);

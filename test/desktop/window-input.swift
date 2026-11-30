@@ -241,7 +241,7 @@ func waitForFocusedField(_ expected: String) {
     fail("The focused Server address field did not contain the fixture address.")
 }
 
-func waitForWindowState(fullScreen expected: Bool, content: String) -> String {
+func waitForWindowState(fullScreen expected: Bool, content: String) -> (String, AXUIElement) {
     guard AXIsProcessTrusted() else { fail("The app's input driver needs Accessibility permission.") }
     let app = AXUIElementCreateApplication(pid)
     let deadline = ProcessInfo.processInfo.systemUptime + 7
@@ -254,7 +254,9 @@ func waitForWindowState(fullScreen expected: Bool, content: String) -> String {
         let isKeyWindow = focused.map { hasName($0, title) && named([$0], content) != nil } ?? false
         let flag = fullScreen.map { $0 ? "true" : "false" } ?? "unavailable"
         state = "AXFullScreen=\(flag), isKeyWindow=\(isKeyWindow), frontmostApp=\(frontmost?.bundleIdentifier ?? "none") (pid \(frontmost?.processIdentifier ?? -1))"
-        if fullScreen == expected, isKeyWindow, frontmost?.processIdentifier == pid { return state }
+        if let focused = focused, fullScreen == expected, isKeyWindow, frontmost?.processIdentifier == pid {
+            return (state, focused)
+        }
         Thread.sleep(forTimeInterval: 0.1)
     } while ProcessInfo.processInfo.systemUptime < deadline
     fail("Did not see the active '\(content)' window with Full Screen=\(expected). Last state: \(state)")
@@ -541,12 +543,20 @@ if operation == "front-text" {
     }
     exit(0)
 }
-if operation == "wait-full-screen" || operation == "close-after-full-screen" {
-    let entering = operation == "wait-full-screen"
-    if !entering { requirePostEvent() }
-    let state = waitForWindowState(fullScreen: entering, content: args[4])
-    print("\(entering ? "Full Screen entered" : "Before Cmd+W"): \(state)")
-    if !entering {
+if ["wait-full-screen", "shot-full-screen", "close-after-full-screen"].contains(operation) {
+    let fullScreen = operation != "close-after-full-screen"
+    if !fullScreen { requirePostEvent() }
+    let (state, focused) = waitForWindowState(fullScreen: fullScreen, content: args[4])
+    if operation == "shot-full-screen" {
+        // Quartz can list a window from the other Space during the switch. Capture
+        // the screen region of the verified key window, not an ID from that list.
+        guard let rect = bounds(focused)?.integral, !rect.isEmpty else { fail("The full-screen view has no screen bounds.") }
+        let region = "\(Int(rect.minX)),\(Int(rect.minY)),\(Int(rect.width)),\(Int(rect.height))"
+        try capture(["-R", region, args[5]])
+        exit(0)
+    }
+    print("\(fullScreen ? "Full Screen entered" : "Before Cmd+W"): \(state)")
+    if !fullScreen {
         // During a Space change, the hosted desktop can drop a globally posted key even
         // after Accessibility reports the right focused view. Send the physical key code
         // to the verified foreground process, not directly to the Close action.
