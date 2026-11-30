@@ -1460,7 +1460,7 @@ function newestOf(view) {
  * null). This person's access changed (a role, the sessions shared with them), another person signed in, or a session
  * left the list. Until the server answers again, a kept view could show what they may no longer see.
  */
-function forgetKept() {
+function forgetKept(lost = () => true) {
     accessRevision++;
     requestedViews.clear();
 
@@ -1480,6 +1480,7 @@ function forgetKept() {
     // A read ahead from the device that is under way keeps nothing it read before this.
     warmedFor = null;
     void disk.clear().catch(() => {});
+    sessionForgotten(lost);
 
     const { view } = store.state;
 
@@ -1943,6 +1944,24 @@ async function warmFromDevice() {
     }
 
     trimKept();
+}
+
+const sessionForgottenListeners = new Set();
+
+/**
+ * A tab keeps nothing of a session its person may no longer see: a module that keeps something per session outside
+ * the store drops it here. The listener gets `lost(id)`, which says whether the session with that id (as text) is one
+ * to forget: one session the server calls missing, every session that left the list, or all of them when the person
+ * or their rights changed. A session that stays keeps what it has.
+ */
+export function onSessionForgotten(listener) {
+    sessionForgottenListeners.add(listener);
+}
+
+function sessionForgotten(lost) {
+    for (const listener of sessionForgottenListeners) {
+        listener(lost);
+    }
 }
 
 /** Drop what the device kept of one session (the server says it is missing, or it did not go on from what it had). */
@@ -2541,10 +2560,13 @@ const handlers = {
         // included, and the view shown is not kept when the tab leaves it, though the list may come before the server
         // says it is missing (a reconnect). Rare: only a person's access takes a session out of their list.
         if (sessions !== state.sessions) {
-            const listed = new Set(sessions.map((session) => session.id));
+            const listed = new Set(sessions.map((session) => String(session.id)));
 
-            if (state.sessions.some((each) => !listed.has(each.id))) {
-                forgetKept();
+            if (state.sessions.some((each) => !listed.has(String(each.id)))) {
+                // The views go for every session: a subagent's is not in the list. What a module keeps beside them
+                // (`onSessionForgotten`) goes only for the sessions that are not listed, so a session deleted
+                // elsewhere does not empty the Files and Changes of the one on screen.
+                forgetKept((id) => !listed.has(id));
             }
         }
 
@@ -2654,17 +2676,23 @@ const handlers = {
             return;
         }
 
+        const gone = String(id);
+
         keptViews.delete(id);
         dropFromDevice(id);
+        sessionForgotten((each) => each === gone);
 
         if (selected) {
             projectLoad?.controller.abort();
+            // A sheet opened over the session (an image, a file) and its older entries are the session's too.
             store.set({
                 missing: message,
                 holding: null,
                 view: emptyView(),
-                projectChat: null,
-                projectChatRead: 0,
+                ...peopleFor(id),
+                browser: null,
+                history: null,
+                sheet: null,
             });
         }
 
