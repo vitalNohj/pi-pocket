@@ -256,12 +256,19 @@ test(
         const rejected = (event) => errors.push(String(event.reason));
         addEventListener('unhandledrejection', rejected);
         setPrefs({ motion: 'fluid' });
+        const root = document.documentElement;
+        const transitioning = () => root.matches('.layout-vt, .theme-vt');
+        let finish;
+        const checkSettled = () => {
+            if (prefs().theme === 'catppuccin' && !transitioning()) finish?.();
+        };
         const observer = new MutationObserver(() => {
-            if (document.documentElement.classList.contains('layout-vt')) {
+            if (root.classList.contains('layout-vt')) {
                 durations.push(getComputedStyle(document.querySelector('.sidebar')).transitionDuration);
             }
+            checkSettled();
         });
-        observer.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
+        observer.observe(root, { attributes: true, attributeFilter: ['class'] });
         for (let i = 0; i < 12; i++) {
             setPrefs({ sidebar: prefs().sidebar === 'rail' ? 'open' : 'rail' });
             await new Promise((resolve) => setTimeout(resolve, 25));
@@ -269,10 +276,14 @@ test(
         chooseTheme('nord');
         await new Promise((resolve) => setTimeout(resolve, 25));
         chooseTheme('catppuccin');
-        await new Promise((resolve) => setTimeout(resolve, 1500));
+        await new Promise((resolve) => {
+            finish = resolve;
+            checkSettled();
+        });
+        await new Promise((resolve) => requestAnimationFrame(resolve));
         observer.disconnect();
         removeEventListener('unhandledrejection', rejected);
-        const active = document.documentElement.matches('.layout-vt, .theme-vt');
+        const active = transitioning();
         setPrefs({ motion: 'auto', sidebar: 'open', theme: originalTheme });
         return JSON.stringify({ errors, durations, active });
     `);

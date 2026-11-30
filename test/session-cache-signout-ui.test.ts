@@ -39,28 +39,57 @@ test("a session left just before signing out is not saved on the device after", 
         await page.navigate(`${base}/s/${first}`);
         await until(
             async () =>
-                await inPage<boolean>(
-                    `return JSON.stringify(document.body.textContent.includes("session words"))`,
-                ),
-            "the session",
+                await inPage<boolean>(`
+                    const { store, viewSynced } = await import("/store.js");
+                    return JSON.stringify(viewSynced(${Number(first)}) &&
+                        ![...store.state.view.entries.values()].some((entry) => entry.partial) &&
+                        document.body.textContent.includes("session words"));
+                `),
+            "the complete session view",
         );
-        // Leave it, and sign out before its save, while the server takes its time to answer the sign-out.
-        await inPage(`
-            const store = await import("/store.js");
+        // Leave with a save queued. Let that save run after the local clear, but before logout returns.
+        const scheduled = await inPage<boolean>(`
+            const { navigate, signOut } = await import("/store.js");
             const fetched = fetch;
+            const timer = setTimeout;
+            const check = window.signOutCheck = { logoutWaiting: false };
+            const held = new Promise((resolve) => { check.release = resolve; });
 
             globalThis.fetch = async (url, options) => {
                 if (String(url).endsWith("/logout")) {
-                    await new Promise((resolve) => setTimeout(resolve, 1300));
+                    check.logoutWaiting = true;
+                    await held;
                 }
-
                 return fetched(url, options);
             };
-            store.navigate(${Number(second)});
-            void store.signOut();
-
-            return "null";
+            try {
+                globalThis.setTimeout = (callback, delay, ...args) => {
+                    // keepView schedules the cache save during this synchronous switch.
+                    if (delay !== 500) return timer(callback, delay, ...args);
+                    check.save = () => callback(...args);
+                    return 0;
+                };
+                navigate(${Number(second)});
+            } finally {
+                globalThis.setTimeout = timer;
+            }
+            void signOut();
+            return JSON.stringify(typeof check.save === "function");
         `);
+
+        assert.equal(scheduled, true, "leaving the first session queued a save");
+        await until(
+            () => inPage<boolean>(`return JSON.stringify(window.signOutCheck.logoutWaiting)`),
+            "logout to wait after the local clear",
+        );
+        const whileHeld = await inPage<unknown[]>(`
+            const disk = await import("/session-cache.js");
+            window.signOutCheck.save();
+            return JSON.stringify(await disk.list());
+        `);
+
+        assert.deepEqual(whileHeld, [], "the queued save leaves nothing while logout is held");
+        await inPage(`window.signOutCheck.release(); return "null"`);
         await until(
             async () =>
                 inPage<boolean>(`return JSON.stringify(document.readyState === "complete" &&
