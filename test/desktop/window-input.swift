@@ -654,7 +654,10 @@ case "click":
     prepareInput()
     let frame = NSWindow.frameRect(forContentRect: NSRect(x: 0, y: 0, width: 930, height: 710),
         styleMask: [.titled, .closable, .miniaturizable, .resizable])
-    let point = CGPoint(x: rect.minX + Double(args[4])!, y: rect.minY + frame.height - 710 + Double(args[5])!)
+    // Points are in the 930 by 710 page. A Seamless window draws the page from its top edge; a System title bar
+    // puts the page below it.
+    let band = abs(rect.height - 710) < 1 ? 0 : frame.height - 710
+    let point = CGPoint(x: rect.minX + Double(args[4])!, y: rect.minY + band + Double(args[5])!)
     pointAt(point, click: true)
 case "press", "press-button", "expect-text", "expect-prefix", "focus-field", "click-button", "toggle-check":
     prepareInput()
