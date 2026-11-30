@@ -100,6 +100,13 @@ namespace PiPocket
             core.Navigate(Address);
         }
 
+        public void ShowInFront()
+        {
+            Show();
+            if (WindowState == FormWindowState.Minimized) { WindowState = FormWindowState.Normal; }
+            Activate();
+        }
+
         public void SelectSection(string next)
         {
             section = next ?? section;

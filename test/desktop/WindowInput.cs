@@ -34,6 +34,8 @@ static class WindowInput
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr window, StringBuilder text, int max);
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr window);
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern bool IsIconic(IntPtr window);
+    [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr window, int command);
     [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint threadId, ref GuiThread info);
     [DllImport("user32.dll")] static extern bool GetCursorPos(out Point point);
     [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point point);
@@ -174,6 +176,27 @@ static class WindowInput
                 return 0;
             }
             if (operation == "shot-without-focus") { Screenshot(window, args[3]); return 0; }
+            if (operation == "minimize")
+            {
+                ShowWindow(window, 6); // SW_MINIMIZE
+                for (int i = 0; i < 25 && !IsIconic(window); i++) { Thread.Sleep(200); }
+                if (!IsIconic(window)) { throw new InvalidOperationException("The installed window did not minimize."); }
+                return 0;
+            }
+            if (operation == "expect-front")
+            {
+                // Back must end on a shown, restored window that has the focus, without help from the driver.
+                for (int i = 0; i < 50 && (IsIconic(window) || !IsWindowVisible(window) || GetForegroundWindow() != window); i++)
+                {
+                    Thread.Sleep(200);
+                }
+                if (!IsWindowVisible(window) || IsIconic(window) || GetForegroundWindow() != window)
+                {
+                    throw new InvalidOperationException("'" + args[2] + "' is not a visible, restored foreground window: " +
+                        DescribeWindow(GetForegroundWindow()) + " has the focus.");
+                }
+                return 0;
+            }
             if (operation == "close" || operation == "close-to-tray")
             {
                 if (!PostMessage(window, 0x0112, new IntPtr(0xF060), IntPtr.Zero))

@@ -519,6 +519,31 @@ if operation == "peek-text" || operation == "peek-words" || operation == "shot-w
     exit(0)
 }
 
+if operation == "minimize" || operation == "expect-front" {
+    guard AXIsProcessTrusted() else { fail("The app's input driver needs Accessibility permission.") }
+    let app = AXUIElementCreateApplication(pid)
+    func titled() -> AXUIElement? {
+        (attribute(app, kAXWindowsAttribute) as? [AXUIElement])?.first { hasName($0, title) }
+    }
+    let owner = waitForElement("the '\(title)' window", timeout: 15, observe: titled)
+    if operation == "minimize" {
+        AXUIElementSetAttributeValue(owner, kAXMinimizedAttribute as CFString, kCFBooleanTrue)
+        _ = waitForElement("a minimized '\(title)' window", timeout: 5) {
+            guard let found = titled(), attribute(found, kAXMinimizedAttribute) as? Bool == true else { return nil }
+            return found
+        }
+        exit(0)
+    }
+    // Back must end on a shown, restored window that has the focus, without help from the driver.
+    _ = waitForElement("'\(title)' as the visible, restored, focused window", timeout: 10) {
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid, window() != nil,
+            let focused = elementAttribute(app, kAXFocusedWindowAttribute), hasName(focused, title),
+            attribute(focused, kAXMinimizedAttribute) as? Bool != true else { return nil }
+        return focused
+    }
+    exit(0)
+}
+
 if operation == "wait-closed" {
     guard AXIsProcessTrusted() else { fail("The app's input driver needs Accessibility permission.") }
     let app = AXUIElementCreateApplication(pid)
