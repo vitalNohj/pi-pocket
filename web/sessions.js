@@ -38,6 +38,7 @@ import {
     notify,
     isUnread,
     openSheet,
+    sessionReadEvents,
     sessionUnread,
     setChatReadAt,
     setUnread,
@@ -1089,7 +1090,10 @@ function SessionRow({
             class=${`session ${unread ? "unread" : ""}`}
             data-part="session-button"
             aria-current=${open ? "page" : undefined}
-            onPointerDown=${(event) => onSelect(event, session.id, setPressing)}
+            ...${sessionReadEvents(session.id, {
+                onPress: (event) => onSelect(event, session.id, setPressing),
+                enabled: (button) => !button.closest(".tap-selecting"),
+            })}
             onClick=${(event) => onPick(event, session.id)}
             onContextMenu=${(event) => onMenu(event, session.id)}
             title=${tip}
