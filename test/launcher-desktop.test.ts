@@ -3,6 +3,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import {
     existsSync,
+    mkdirSync,
     mkdtempSync,
     readFileSync,
     realpathSync,
@@ -225,6 +226,74 @@ test("a restart completes when the closed server blocks inside process.exit", as
         proc.stdin.end();
         await exited;
     }
+});
+
+test("a replaced launcher record survives a short file-sharing lock", async () => {
+    const home = mkdtempSync(join(root, "busy-ready-file-"));
+    const data = join(home, "data");
+    const port = await freePort();
+    const file = join(data, RUNNING_FILE);
+    const blocked = join(home, "blocked");
+    const preload = join(home, "sharing.mjs");
+
+    mkdirSync(data);
+    // A killed launcher can leave a record where the new one must publish. Model a
+    // reader that briefly holds this file open without FILE_SHARE_DELETE on Windows.
+    writeRunning(data, { version: 1, pid: 4242, url: `http://127.0.0.1:${port}`, desktop: true });
+    writeFileSync(
+        preload,
+        `
+        import fs from "node:fs";
+        import { syncBuiltinESMExports } from "node:module";
+        const rename = fs.renameSync;
+        fs.renameSync = (from, to) => {
+            if (to === ${JSON.stringify(file)} && !fs.existsSync(${JSON.stringify(blocked)})) {
+                fs.writeFileSync(${JSON.stringify(blocked)}, "");
+                throw Object.assign(new Error("The old ready file is in use"), { code: "EBUSY" });
+            }
+            return rename(from, to);
+        };
+        syncBuiltinESMExports();
+    `,
+    );
+    const proc = spawn(
+        process.execPath,
+        [LAUNCHER, "--desktop", "--port", String(port), "--data", data, "--cwd", home],
+        {
+            env: {
+                ...process.env,
+                HOME: home,
+                USERPROFILE: home,
+                PI_CODING_AGENT_DIR: join(home, "agent"),
+                PI_POCKET_GUARD: "off",
+                NODE_OPTIONS: `--import=${pathToFileURL(preload).href}`,
+            },
+            stdio: ["pipe", "ignore", "ignore"],
+        },
+    );
+    const exited = once(proc, "exit");
+
+    try {
+        await until(() => existsSync(blocked) || undefined, "the first publish attempt");
+        await until(
+            () => readRunning(data)?.pid === proc.pid || undefined,
+            "the new launcher ready record",
+            3_000,
+        );
+        assert.equal(
+            (await fetch(`http://127.0.0.1:${port}/api/pocket/info`)).status,
+            200,
+            "the replacement is ready on the same port",
+        );
+    } finally {
+        const timer = setTimeout(() => proc.kill("SIGKILL"), 20_000);
+
+        proc.stdin.end();
+        await exited;
+        clearTimeout(timer);
+    }
+
+    assert.equal(readRunning(data), undefined, "the new record is removed on stop");
 });
 
 test("the desktop app's launcher: a ready file, a window that signs in once, no token in its output, and a stop when its input closes", async () => {

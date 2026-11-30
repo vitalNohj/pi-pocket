@@ -1,7 +1,7 @@
 // Run the installed app, not a copy of the Settings page. Input and screenshots come from the OS.
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
-import { cp, mkdtemp, mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
+import { cp, mkdtemp, mkdir, open, readFile, readdir, stat, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -369,42 +369,83 @@ async function testOwnedLauncherRecovery() {
     const signIn = windows
         ? "The WebView2 window's /api/me answered 200."
         : "The window is signed in.";
-    const launches = new Set();
+    const launches = new Map();
+    let currentLaunch;
     const signIns = async () => (await readFile(log, "utf8")).split(signIn).length - 1;
-    const record = async () =>
-        JSON.parse(
-            await readFile(file, "utf8").catch((error) => {
-                if (error.code !== "ENOENT") {
-                    throw error;
-                }
 
-                return "null";
-            }),
-        );
+    const record = async () => {
+        const readyFile = await open(file, "r").catch((error) => {
+            if (error.code !== "ENOENT") {
+                throw error;
+            }
+
+            return null;
+        });
+
+        if (readyFile === null) {
+            return null;
+        }
+
+        try {
+            const { ino, mtimeNs } = await readyFile.stat({ bigint: true });
+            const saved = JSON.parse(await readyFile.readFile("utf8"));
+
+            // The launcher replaces the file on readiness. Windows can recycle a PID
+            // before the next launch, so identify the publication, not just the PID.
+            return { ...saved, generation: `${ino}:${mtimeNs}` };
+        } finally {
+            await readyFile.close();
+        }
+    };
 
     async function ready() {
         let running;
 
-        await until(
-            "a new desktop launcher published a ready record",
-            async () => {
-                running = await record();
+        try {
+            await until(
+                "a new desktop launcher published a ready record",
+                async () => {
+                    running = await record();
 
-                return running?.desktop && !launches.has(running.pid) && !exited(running.pid);
-            },
-            90_000,
-        );
-        assert(Number.isInteger(running.pid) && running.pid > 0 && running.pid !== app);
+                    return (
+                        running?.desktop &&
+                        Number.isInteger(running.pid) &&
+                        running.pid > 0 &&
+                        !launches.has(running.generation) &&
+                        !exited(running.pid)
+                    );
+                },
+                90_000,
+            );
+        } catch (error) {
+            console.error(
+                `Ready file: ${running ? "present" : "missing"}; previously seen publication: ${launches.has(running?.generation)}.`,
+            );
+
+            throw error;
+        }
+
+        assert(running.pid !== app);
         assert.equal(new URL(running.url).hostname, "127.0.0.1");
-        launches.add(running.pid);
+
+        if ([...launches.values()].includes(running.pid)) {
+            console.log("A later launcher reused an earlier PID and published a new ready file.");
+        }
+
+        launches.set(running.generation, running.pid);
+        currentLaunch = running;
 
         return running.pid;
     }
 
     async function crash(pid) {
+        const running = await record();
+
         assert(
-            launches.has(pid) && (await record())?.pid === pid,
-            "only terminate this fixture's launcher",
+            currentLaunch?.pid === pid &&
+                running?.pid === pid &&
+                running.generation === currentLaunch.generation,
+            "only terminate this fixture's current launcher",
         );
         process.kill(pid, "SIGKILL");
         await until("the fixture's launcher exited", () => exited(pid));
@@ -464,7 +505,11 @@ async function testOwnedLauncherRecovery() {
     await shot(settingsTitle, "launcher-retry-cap");
     assert.equal(launches.size, 6, "one initial launch and five retries");
     await sleep(35_000); // Longer than the final retry interval of 32 seconds.
-    assert.equal((await record())?.pid ?? pid, pid, "no extra launcher after the cap");
+    assert.equal(
+        (await record())?.generation ?? currentLaunch.generation,
+        currentLaunch.generation,
+        "no extra launcher after the cap",
+    );
     console.log(
         "The installed app stopped after five retries and left the Home controls available.",
     );
