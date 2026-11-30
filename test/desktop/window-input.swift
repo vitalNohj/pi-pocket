@@ -670,12 +670,18 @@ case "click":
         styleMask: [.titled, .closable, .miniaturizable, .resizable])
     var origin = CGPoint(x: rect.minX, y: rect.minY + frame.height - 710)
     if AXIsProcessTrusted() {
-        let windows = attribute(AXUIElementCreateApplication(pid), kAXWindowsAttribute) as? [AXUIElement] ?? []
-        if let owner = windows.first(where: { hasName($0, title) }),
-            let page = firstRole([owner], "AXWebArea"),
-            let area = bounds(page) {
-            origin = area.origin
-        }
+        // WebKit can publish its web area a moment after the window.
+        let deadline = ProcessInfo.processInfo.systemUptime + 5
+        repeat {
+            let windows = attribute(AXUIElementCreateApplication(pid), kAXWindowsAttribute) as? [AXUIElement] ?? []
+            if let owner = windows.first(where: { hasName($0, title) }),
+                let page = firstRole([owner], "AXWebArea"),
+                let area = bounds(page) {
+                origin = area.origin
+                break
+            }
+            Thread.sleep(forTimeInterval: 0.2)
+        } while ProcessInfo.processInfo.systemUptime < deadline
     }
     let point = CGPoint(x: origin.x + Double(args[4])!, y: origin.y + Double(args[5])!)
     pointAt(point, click: true)

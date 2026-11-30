@@ -23,8 +23,9 @@ if args[2] == "wallpaper" {
     exit(0)
 }
 if args[2] == "backdrop" {
-    // A solid magenta window over the whole desktop, just above the desktop picture and under every app window.
-    // With See-through on, the material and the clear page let it show through Pi Pocket. It runs until it is killed.
+    // A solid magenta window over the whole screen, directly below Pi Pocket's front window, so no other app's
+    // window is between them. With See-through on, the material and the clear page let it show through Pi Pocket.
+    // It runs until it is killed.
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
     let backdrops = NSScreen.screens.map { screen -> NSWindow in
@@ -33,10 +34,18 @@ if args[2] == "backdrop" {
         window.isReleasedWhenClosed = false
         window.ignoresMouseEvents = true
         window.collectionBehavior = [.canJoinAllSpaces, .stationary]
-        window.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow)) + 1)
-        window.orderFrontRegardless()
         return window
     }
+    // The window list is front to back: the first normal-level window of Pi Pocket is its front window.
+    let front = (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+        as? [[String: Any]] ?? []).first {
+        ($0[kCGWindowOwnerPID as String] as? pid_t) == pid && ($0[kCGWindowLayer as String] as? Int) == 0
+    }
+    guard let target = front?[kCGWindowNumber as String] as? Int else {
+        fputs("Pi Pocket has no window on screen for the backdrop.\n", stderr)
+        exit(1)
+    }
+    for window in backdrops { window.order(.below, relativeTo: target) }
     print("Backdrop windows: \(backdrops.count)")
     fflush(stdout)
     app.run()

@@ -47,10 +47,10 @@ local_ready() {
 # runner's virtual display may draw materials flat. The material checks are recorded for the evidence either way.
 pixel_check() {
     local name="$1" expect="$2" band="$3" area="${4:-0.1,0.9,0.4,0.85}" backdrop rect scale status
-    "$driver" 0 backdrop &
-    backdrop=$!
-    sleep 1
     drive activate
+    sleep 1
+    "$driver" "$pid" backdrop &
+    backdrop=$!
     sleep 2
     shot "$name"
     rect="$(drive client)"
