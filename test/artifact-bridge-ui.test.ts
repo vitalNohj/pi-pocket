@@ -34,6 +34,10 @@ const real = {
     skip: chromium === undefined ? "no Chromium-based browser on this machine" : false,
 } as const;
 
+// Fixture markers use the ordinary window message path, not the app's private bridge.
+const signal = (name: string, target = "parent") =>
+    `${target}.postMessage({ type: "artifact-test-signal", name: ${JSON.stringify(name)} }, "*");`;
+
 /**
  * Counts its opens in its saved state; offers a follow-up at once (refused: nobody tapped it) and again when tapped
  * anywhere; and has a frame of its own inside that tries to save state for it (refused: not the artifact's page).
@@ -55,10 +59,11 @@ const ask = (message) => new Promise((resolve) => {
 (async () => {
     const got = await ask({ type: "pocket-state-get", schema: "v1" });
     count = ((got.state && got.state.count) || 0) + 1;
-    await ask({ type: "pocket-state-set", schema: "v1", state: { count } });
     parent.postMessage({ type: "pocket-follow-up", text: "at load" }, "*");
+    await ask({ type: "pocket-state-set", schema: "v1", state: { count } });
+    ${signal("calc-count-saved")}
     const inner = document.createElement("iframe");
-    inner.src = "data:text/html," + encodeURIComponent("<script>for (const win of [top, parent]) { try { win.postMessage({ type: 'pocket-state-set', requestId: 'inner', schema: 'v1', state: { inner: true } }, '*'); } catch {} } try { parent.parent.postMessage({ type: 'pocket-state-set', requestId: 'inner', schema: 'v1', state: { inner: true } }, '*'); } catch {}<" + "/script>");
+    inner.src = "data:text/html," + encodeURIComponent("<script>for (const win of [top, parent]) { try { win.postMessage({ type: 'pocket-state-set', requestId: 'inner', schema: 'v1', state: { inner: true } }, '*'); } catch {} } try { parent.parent.postMessage({ type: 'pocket-state-set', requestId: 'inner', schema: 'v1', state: { inner: true } }, '*'); } catch {}" + ${JSON.stringify(signal("calc-inner-done", "top"))} + "<" + "/script>");
     document.body.append(inner);
 })();
 // Tells the test server each click it sees (see tapPage).
@@ -101,10 +106,12 @@ const ask = (message) => new Promise((resolve) => {
 })();
 </script></body></html>`;
 
-/** Asks for its state (the test holds the answer back), then goes to the page DEST 0.6 seconds on. */
+/** Asks for its state, then goes to DEST only once the test has held the answer back. */
 const NAV = `<!doctype html><html><body><script>
+addEventListener("message", (event) => {
+    if (event.data?.type === "artifact-test-navigate") { location.href = "__THERE__"; }
+});
 parent.postMessage({ type: "pocket-state-get", requestId: "held", schema: "v1" }, "*");
-setTimeout(() => { location.href = "__THERE__"; }, 600);
 </script></body></html>`;
 
 /**
@@ -121,6 +128,7 @@ parent.postMessage({ type: "pocket-state-set", requestId: "x", schema: "v1", sta
 window.focus();
 parent.postMessage({ type: "pocket-follow-up", text: "FROM_DEST" }, "*");
 parent.postMessage({ type: "pocket-state-get", requestId: "y", schema: "v1" }, "*");
+${signal("dest-attempted")}
 log("ready");
 </script>
 <img src="${base}/slow">
@@ -135,9 +143,14 @@ const AWAY = `<!doctype html><html><body><script>
 location.href = "__THERE__";
 </script></body></html>`;
 
-const ELSEWHERE = `<button style="position:fixed;inset:0;width:100%;height:100%" onclick="parent.postMessage({ type: 'pocket-follow-up', text: 'from elsewhere' }, '*')">x</button>
+const ELSEWHERE = `<button style="position:fixed;inset:0;width:100%;height:100%">x</button>
 <script>
 parent.postMessage({ type: "pocket-state-set", requestId: "away", state: { away: true } }, "*");
+document.querySelector("button").onclick = () => {
+    parent.postMessage({ type: "pocket-follow-up", text: "from elsewhere" }, "*");
+    ${signal("away-tapped")}
+};
+${signal("away-ready")}
 </script>
 `;
 
@@ -163,6 +176,45 @@ const SLOW = 30_000;
 async function inPage<T>(script: string): Promise<T> {
     return JSON.parse(await page.evaluate(script)) as T;
 }
+
+/**
+ * Hear the fixtures' markers in the app's page, and note each save of an artifact's state that the app starts. The app
+ * starts a save inside the call that takes the page's message (`state` in `web/artifact-bridge.js` calls `api`, which
+ * calls `fetch` before its first wait), so once a marker sent after a message is here, a save for that message has
+ * started or never will. What the server holds says less: a save that started may not be there yet.
+ */
+const watchSignals = () =>
+    inPage(`
+        window.artifactTestSignals = [];
+        window.artifactTestSaves = [];
+        addEventListener("message", ({ data }) => {
+            if (data?.type === "artifact-test-signal") { window.artifactTestSignals.push(data.name); }
+        });
+        const send = window.fetch;
+        window.fetch = (url, init) => {
+            if (init?.method === "POST" && String(url).includes("/artifact-state/")) {
+                window.artifactTestSaves.push(String(url).split("/artifact-state/")[1]);
+            }
+            return send(url, init);
+        };
+        return "null";
+    `);
+
+/** How many saves of artifact `id`'s state the app has started in this page. */
+const savesStarted = (id: string) =>
+    inPage<number>(
+        `return JSON.stringify(window.artifactTestSaves.filter((each) => each === ${JSON.stringify(id)}).length)`,
+    );
+
+const waitForSignal = (name: string, count = 1) =>
+    until(
+        () =>
+            inPage<boolean>(`
+                return JSON.stringify(window.artifactTestSignals.filter((name) => name === ${JSON.stringify(name)}).length >= ${count});
+            `),
+        `the frame's ${name} signal (${count})`,
+        SLOW,
+    );
 
 const boxText = () =>
     inPage<string>(
@@ -352,6 +404,7 @@ before(async () => {
         "the message box",
         SLOW,
     );
+    await watchSignals();
 });
 
 after(async () => {
@@ -379,8 +432,11 @@ test(
             "the page's saved state",
             SLOW,
         );
-        await new Promise((resolve) => setTimeout(resolve, 500));
+        // The nested frame's marker is posted after its save attempts. The calculator only
+        // creates that frame after its own save has answered the message sent after the follow-up.
+        await waitForSignal("calc-inner-done");
         assert.equal(await boxText(), "my draft", "the follow-up at load, with no tap, is refused");
+        assert.equal(await savesStarted("calc"), 1, "the page's own save, and none for the frame");
         assert.deepEqual(await savedFor("calc"), { count: 1 }, "the frame inside it saved nothing");
 
         await tapPage(".viewer iframe");
@@ -429,10 +485,11 @@ test("a frame that went elsewhere is not heard", real, async () => {
     await closeSheet();
     await setBox("");
     await openViewer("away");
-    await new Promise((resolve) => setTimeout(resolve, 1500));
+    await waitForSignal("away-ready");
+    assert.equal(await savesStarted("away"), 0, "no save started for the page elsewhere");
     assert.equal(await savedFor("away"), undefined, "the page elsewhere saved nothing");
     await tapFrame(".viewer iframe");
-    await new Promise((resolve) => setTimeout(resolve, 800));
+    await waitForSignal("away-tapped");
     assert.equal(await boxText(), "", "nor offered a follow-up");
     await closeSheet();
 });
@@ -474,9 +531,23 @@ test(
         return "null";
     `);
         await openViewer("nav");
-        await until(async () => heard.includes("ready"), "the page it goes to", SLOW);
-        // That page is still loading (its image is slow): it has tried everything meanwhile.
-        await new Promise((resolve) => setTimeout(resolve, 800));
+        await until(
+            () => inPage<boolean>("return window.__held.length === 1"),
+            "the held read",
+            SLOW,
+        );
+        await inPage(`
+            document.querySelector(".viewer iframe").contentWindow.postMessage({ type: "artifact-test-navigate" }, "*");
+            return "null";
+        `);
+        await until(
+            () => heard.includes("ready") && slow.length > 0,
+            "the destination ready with its image still held",
+            SLOW,
+        );
+        // The marker follows the destination's other window messages to the host.
+        await waitForSignal("dest-attempted");
+        assert.equal(await savesStarted("nav"), 1, "the test's own save, and none for that page");
         assert.deepEqual(await savedFor("nav"), { secret: 1 }, "it saved nothing");
         assert.equal(await boxText(), "", "it offered no follow-up");
         assert.equal(slow.length > 0, true, "its image was still loading");
@@ -487,6 +558,8 @@ test(
         );
 
         assert.equal(held, 1, "the first page's ask was held");
+        // The read answers asynchronously on the old page's port. The new document cannot
+        // receive a later, allowed reply on that port to prove this one has been processed.
         await new Promise((resolve) => setTimeout(resolve, 1000));
         assert.deepEqual(
             heard.filter((each) => each !== "ready"),
@@ -663,7 +736,19 @@ test("a selection cannot end the follow-up's JSON fence", real, async () => {
 });
 
 test("HTML run from a reply: one follow-up every 2 seconds", real, async () => {
-    const button = `<button id=b style="position:fixed;inset:0;width:100%;height:100%" onclick="parent.postMessage({type:'pocket-follow-up',text:'ran'},'*')">x</button>`;
+    const button = `<button id=b style="position:fixed;inset:0;width:100%;height:100%">x</button><script>
+    addEventListener("message", (event) => {
+        if (event.source === parent && event.data?.requestId === "run-click") {
+            ${signal("run-click")}
+        }
+    });
+    document.querySelector("#b").onclick = () => {
+        parent.postMessage({ type: "pocket-follow-up", text: "ran" }, "*");
+        // This round trip on the same bridge finishes after the follow-up is handled.
+        parent.postMessage({ type: "pocket-state-get", requestId: "run-click" }, "*");
+    };
+    ${signal("run-ready")}
+    </script>`;
 
     await say(
         app,
@@ -687,12 +772,12 @@ test("HTML run from a reply: one follow-up every 2 seconds", real, async () => {
         "the running frame",
         SLOW,
     );
-    await new Promise((resolve) => setTimeout(resolve, 800));
+    await waitForSignal("run-ready");
     await setBox("");
     await tapFrame("iframe.run-frame");
     await tapFrame("iframe.run-frame");
     await until(async () => (await boxText()).includes("ran"), "the first follow-up", SLOW);
-    await new Promise((resolve) => setTimeout(resolve, 500));
+    await waitForSignal("run-click", 2);
     assert.equal(
         await boxText(),
         "From the page in Pi's reply:\nran",
@@ -717,7 +802,13 @@ test(
       };
     </script><!-- -->
     <!doctype html><script>
-      setTimeout(() => parent.postMessage({ type: "pocket-follow-up", text: "NO_TAP" }, "*"), 300);
+      addEventListener("message", (event) => {
+        if (event.source === parent && event.data?.requestId === "odd-done") {
+          ${signal("odd-done")}
+        }
+      });
+      parent.postMessage({ type: "pocket-follow-up", text: "NO_TAP" }, "*");
+      parent.postMessage({ type: "pocket-state-get", requestId: "odd-done" }, "*");
     </script>`,
         );
         await until(
@@ -728,7 +819,7 @@ test(
             "the artifact listed",
         );
         await openViewer("odd-comment");
-        await new Promise((resolve) => setTimeout(resolve, 1200));
+        await waitForSignal("odd-done");
         assert.equal(await boxText(), "", "nobody tapped the page");
     },
 );
@@ -756,8 +847,9 @@ test("a viewer gets a notice, not a message", real, async () => {
             "the session, as a viewer",
             SLOW,
         );
+        await watchSignals();
         await openViewer("calc");
-        await new Promise((resolve) => setTimeout(resolve, 800));
+        await waitForSignal("calc-count-saved");
         await tapPage(".viewer iframe");
         await until(
             async () => (await notices()).some((each) => each.includes("you can only view here")),

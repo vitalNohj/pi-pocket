@@ -42,13 +42,28 @@ for (const [at, start] of ["a session", "the list"].entries()) {
 
         await page.navigate(`${url}&next=${at === 0 ? `/s/${ids[0]}` : "/"}`);
         const alive = await page.evaluate(`
-            const { navigate } = await import("/store.js");
+            const { navigate, store } = await import("/store.js");
+            const ids = ${JSON.stringify(ids)};
             const refs = [], wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-            await wait(1500);
+            const until = async (check, what) => {
+                const end = performance.now() + 10_000;
+                for (;;) {
+                    const state = check();
+                    if (state) { return state; }
+                    if (performance.now() > end) { throw new Error("Timed out waiting for " + what); }
+                    await new Promise((resolve) => requestAnimationFrame(resolve));
+                }
+            };
+            const scroller = (index) => store.state.view?.conversation?.id === ids[index] &&
+                [...document.querySelectorAll("main.scroller")].find((node) => node.textContent.includes("hello " + index));
+            const list = () => store.state.conversationId === null &&
+                document.querySelector(':is(.sidebar, .home-list) .session-row[data-id="${ids[0]}"]');
+            await until(() => store.state.connection === "open" && ${at === 0 ? "scroller(0)" : "list()"},
+                "the initial ${start}");
             for (let at = 0; at <= 50; at++) {
-                navigate([${ids}][at % 3]);
-                await wait(100);
-                refs.push(new WeakRef(document.querySelector("main.scroller") ?? {}));
+                const index = at % ids.length;
+                navigate(ids[index]);
+                refs.push(new WeakRef(await until(() => scroller(index), "the transcript for session " + ids[index])));
             }
             for (const ms of [500, 300, 300]) (await wait(ms), gc());
             const old = refs.map((ref) => ref.deref()).filter((each) => each?.isConnected === false);

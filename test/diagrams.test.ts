@@ -203,10 +203,10 @@ test(
                     page,
                     `return JSON.stringify(document.getElementById(${JSON.stringify(hostId)})?.textContent ?? "");`,
                 );
-            const diagramHasText = (text: string) =>
+            const diagramHasText = (text: string, hostId = "diagrams-test-root") =>
                 inPage<boolean>(
                     page,
-                    `return JSON.stringify(document.querySelector("#diagrams-test-root .pocket-diagrams-output svg")?.textContent.includes(${JSON.stringify(text)}) ?? false);`,
+                    `return JSON.stringify(document.querySelector(${JSON.stringify(`#${hostId} .pocket-diagrams-output svg`)})?.textContent.includes(${JSON.stringify(text)}) ?? false);`,
                 );
 
             await mountFence("mermaid", "x".repeat(50_001));
@@ -285,18 +285,29 @@ test(
             assert.doesNotMatch(immediate, /Latest/);
             await until(() => diagramHasText("Latest"), "the bounded streaming update");
 
-            await mountFence("mermaid", invalidDiagram, true, "diagrams-test-root", 350);
+            // Warm a second streaming fence after Latest. Its next render uses the same
+            // interval, with a later starting time, and does not replace the SVG under test.
+            const barrier = "diagrams-barrier";
+
+            await mountFence("mermaid", warmStream, true, barrier);
+            await until(() => diagramHasText("WarmReady", barrier), "the barrier fence is warm");
+            await mountFence("mermaid", invalidDiagram, true);
+            await mountFence("mermaid", firstStream, true, barrier);
+            await until(() => diagramHasText("Preview", barrier), "the later streaming render");
             assert.equal(await diagramHasText("Latest"), true);
             assert.equal(await hasInPage("#diagrams-test-root .pocket-diagrams-error"), false);
 
-            await mountFence("mermaid", invalidDiagram, false, "diagrams-test-root", 50);
-            assert.equal(await diagramHasText("Latest"), true);
-
-            await mountFence("mermaid", invalidDiagram, false, "diagrams-no-valid-root", 50);
+            await mountFence("mermaid", invalidDiagram);
+            await mountFence("mermaid", invalidDiagram, false, "diagrams-no-valid-root");
+            // Final renders share the same renderer and use an immediate timer. In the new
+            // fence, the later attempt shows the source because it has no SVG to keep.
             await until(
-                () => hasInPage("#diagrams-no-valid-root .pocket-diagrams-error"),
+                async () =>
+                    (await hasInPage("#diagrams-no-valid-root .pocket-diagrams-error")) &&
+                    (await sourceInPage("diagrams-no-valid-root")) === invalidDiagram,
                 "source fallback when no diagram renders",
             );
+            assert.equal(await diagramHasText("Latest"), true);
             assert.equal(await sourceInPage("diagrams-no-valid-root"), invalidDiagram);
 
             const aliases = await inPage<string[]>(

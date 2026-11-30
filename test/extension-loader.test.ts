@@ -15,8 +15,8 @@ import {
 } from "./helpers.ts";
 import { noDirectoryWatch } from "./directory-watch.ts";
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
-import { createRequire } from "node:module";
+import fs, { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { createRequire, syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { createRegistry, UsageDoc } from "@earendil-works/pi-durable";
@@ -31,6 +31,7 @@ after(cleanUp);
 const shared = globalThis as unknown as {
     gates?: Record<string, Promise<void>>;
     cleaned?: Record<string, number>;
+    stuckFinished?: boolean;
     checkpointIdentity?: unknown;
 };
 
@@ -85,6 +86,52 @@ function gate(name: string): () => void {
     shared.gates![name] = new Promise<void>((resolve) => (open = resolve));
 
     return open;
+}
+
+/** Observe delivery on the loader's actual watcher, after its own change callback. */
+function watchDropIn(t: import("node:test").TestContext, loader: ExtensionLoader, dropIn: string) {
+    const events = new Set<string>();
+    const watch = fs.watch;
+    const wrapped = t.mock.method(fs, "watch", (directory: fs.PathLike, ...args: unknown[]) => {
+        const watcher = Reflect.apply(watch, fs, [directory, ...args]) as fs.FSWatcher;
+
+        if (directory === dropIn) {
+            watcher.on("change", (_event, name) => {
+                if (name !== null) {
+                    events.add(String(name));
+                }
+            });
+        }
+
+        return watcher;
+    });
+
+    syncBuiltinESMExports();
+
+    try {
+        loader.watch();
+    } finally {
+        wrapped.mock.restore();
+        syncBuiltinESMExports();
+    }
+
+    return events;
+}
+
+async function watcherReady(dropIn: string, events: Set<string>) {
+    const name = "_watch-probe";
+    const file = join(dropIn, name);
+    let edit = 0;
+    const probe = () => writeFileSync(file, String(++edit));
+    // FSEvents may miss a probe before it is ready; stop writing at its first delivered change.
+    const probing = setInterval(probe, 100);
+
+    try {
+        probe();
+        await until(() => events.has(name), "the loader's watcher delivers a probe");
+    } finally {
+        clearInterval(probing);
+    }
 }
 
 const owner = { id: "owner", role: "owner" as const };
@@ -218,11 +265,10 @@ test("what the loader says about modules goes to the owner alone", async (t) => 
 
     writeFileSync(join(dropIn, "tell.ts"), gated("tell", 1));
     await loader.reload("tell.ts");
-    loader.watch();
+    const events = watchDropIn(t, loader, dropIn);
 
     try {
-        // macOS's FSEvents can miss a write made just as the watch starts, more so on a busy runner.
-        await new Promise((resolve) => setTimeout(resolve, 500));
+        await watcherReady(dropIn, events);
         // An edit that fails to load names what failed: words for the owner, as they can quote a secret.
         writeFileSync(
             join(dropIn, "tell.ts"),
@@ -247,17 +293,22 @@ test("a load that never finishes fails after the limit, and installs nothing if 
 export default async (_host, web) => {
 	web.route("GET", "v", () => ({ v: "stuck" }));
 	await globalThis.gates.stuck;
+	globalThis.stuckFinished = true;
 };
 `,
     );
     const open = gate("stuck");
+
+    writeFileSync(join(dropIn, "alive.ts"), gated("alive", 1));
 
     await assert.rejects(
         loader.reload("stuck.ts"),
         /did not finish loading in time \(0\.2 s at most/,
     );
     open();
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await until(() => shared.stuckFinished === true, "the timed-out module finishes");
+    await loader.reload("alive.ts");
+    assert.deepEqual(answer(webs, "alive"), { v: 1 });
     assert.equal(answer(webs, "stuck"), undefined);
 });
 
@@ -285,16 +336,20 @@ test("while paused for an update, an edited module loads nothing; after the paus
         return t.skip(noDirectoryWatch);
     }
 
-    const { dropIn, loader, installed } = setUp();
+    const { dropIn, loader, installed, webs } = setUp();
 
     writeFileSync(join(dropIn, "paused.ts"), gated("paused", 1));
     await loader.reload("paused.ts");
-    loader.watch();
+    const events = watchDropIn(t, loader, dropIn);
 
     try {
+        await watcherReady(dropIn, events);
+        const touched = t.mock.method(webs, "touched");
+
         loader.pause(true);
         writeFileSync(join(dropIn, "paused.ts"), gated("paused", 2));
-        await new Promise((resolve) => setTimeout(resolve, 800));
+        await until(() => events.has("paused.ts"), "the watcher delivered the paused edit");
+        assert.ok(!touched.mock.calls.some((call) => call.arguments[1] === "paused.ts"));
         assert.deepEqual(installed(), ["t-paused@1"], "the new version does not load");
 
         loader.pause(false);

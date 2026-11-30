@@ -190,29 +190,6 @@ async function posted(id: ConversationId, endpoint: string, status: number): Pro
     assert.equal(responses.get(path), status);
 }
 
-/** Mark when the browser has processed a particular reply, not just when the server sent it. */
-async function watchReply(id: ConversationId, endpoint: string): Promise<void> {
-    const path = JSON.stringify(`/api/c/${id}/${endpoint}`);
-
-    await page.evaluate(`
-        const originalFetch = window.fetch;
-        window.queueReplyRead = false;
-        window.fetch = async (url, ...args) => {
-            const response = await originalFetch(url, ...args);
-            if (url === ${path}) {
-                const text = response.text.bind(response);
-                response.text = async () => {
-                    const body = await text();
-                    setTimeout(() => { window.queueReplyRead = true; }, 0);
-                    return body;
-                };
-            }
-            return response;
-        };
-        'watching';
-    `);
-}
-
 /** Let the server act, but replace what the gateway gives back to the tab. */
 async function replaceQueueReply(
     id: ConversationId,
@@ -653,14 +630,24 @@ test("a successful move waits for the queue view before another action", real, a
     const releaseViews = delayViews(t, id);
     const reply = holdReply(t, id, "move");
 
-    await watchReply(id, "move");
+    await page.evaluate(`
+        const { actions } = await import('/store.js');
+        const move = actions.move;
+        actions.move = (...args) => {
+            actions.move = move;
+            window.queueMoveReply = move(...args);
+            return window.queueMoveReply;
+        };
+        'watching';
+    `);
     await act(actions[0]);
     await checkPending(actions[0]);
     await until(reply.ready, "the held move reply");
     reply.release();
-    await until(
-        async () => (await page.evaluate("window.queueReplyRead")) === "true",
-        "the reply in the tab",
+    assert.equal(
+        await page.evaluate("(await window.queueMoveReply)?.ok", { timeoutMs: 10_000 }),
+        "true",
+        "the move reply was accepted in the tab",
     );
     assert.equal(await moveEnabled(), false, "another action cannot use an unconfirmed mode");
 
@@ -902,7 +889,6 @@ test("an Edit reply after a session switch goes only to the original draft", rea
     const reply = holdReply(t, id, "edit-queued");
 
     await page.type({ selector: box }, "Original draft");
-    await watchReply(id, "edit-queued");
     await act(actions[2]);
     await until(reply.ready, "the held Edit reply");
     await page.evaluate(`(await import('/store.js')).navigate(${Number(other)}); 'switched'`);
@@ -916,8 +902,13 @@ test("an Edit reply after a session switch goes only to the original draft", rea
     await page.type({ selector: box }, "Other draft");
     reply.release();
     await until(
-        async () => (await page.evaluate("window.queueReplyRead")) === "true",
-        "the reply in the other session",
+        async () =>
+            (await page.evaluate(`
+                const { personStorage } = await import('/person-storage.js');
+                const saved = JSON.parse(personStorage.get('takenBack.${id}') ?? '[]');
+                saved.some((item) => item.text === ${JSON.stringify(queuedText)});
+            `)) === "true",
+        "the Edit reply saved for the original session",
     );
     assert.equal(await boxText(), "Other draft");
     assert.equal(await textOf(card), "");
