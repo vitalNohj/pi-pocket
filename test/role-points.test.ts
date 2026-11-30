@@ -15,6 +15,7 @@ import {
     owner,
     root,
     scriptedModel,
+    until,
     work,
 } from "./helpers.ts";
 import assert from "node:assert/strict";
@@ -466,15 +467,10 @@ describe("what a page is told of a role, so that it compares none", () => {
                 200,
             );
 
-            const deadline = Date.now() + 10_000;
-
-            while (
-                tab.events.filter((each) => each.event === "hello").length === before &&
-                Date.now() < deadline
-            ) {
-                await new Promise((resolve) => setTimeout(resolve, 20));
-            }
-
+            await until(
+                () => tab.events.filter((each) => each.event === "hello").length > before,
+                "the tab's new hello after the role change",
+            );
             const told = tab.last("hello")?.user as Awaited<ReturnType<typeof flags>> & {
                 role: string;
             };

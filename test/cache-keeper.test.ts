@@ -9,6 +9,7 @@ import {
     type Model,
     type SimpleStreamOptions,
 } from "@earendil-works/pi-ai";
+import { until } from "./helpers.ts";
 import {
     CacheKeeper,
     decide,
@@ -113,6 +114,7 @@ function rig(
     let off = disabled;
     const timers: { at: number; fn: () => void }[] = [];
     let failNext = false;
+    let sentRefreshes = 0;
     const ended = new Set<number>();
     const calls: { maxTokens?: number; maxRetries?: number; disableContinuation?: boolean }[] = [];
     const hashes: unknown[] = [];
@@ -161,6 +163,10 @@ function rig(
                             : idle.payload(options?.maxTokens === 1),
                         m,
                     );
+
+                    if (options?.maxTokens === 1) {
+                        sentRefreshes++;
+                    }
 
                     if (sentFirst) {
                         await wait;
@@ -253,13 +259,35 @@ function rig(
         assert.ok(next, "a timer is pending");
         timers.splice(timers.indexOf(next), 1);
         now = next.at;
+        const before = calls.length;
+        const last = timers.at(-1);
+
         next.fn();
+
+        if (calls.length === before) {
+            return; // A tick that does not start a stream completes synchronously.
+        }
+
+        // The keeper installs the refresh's deadline before calling the model.
+        const deadline = timers.at(-1);
+
+        assert.ok(deadline && deadline !== last, "the refresh installed a deadline");
+
+        return deadline;
     };
 
-    const advance = async () => {
-        fireNext();
-        await new Promise((r) => setTimeout(r, 5));
+    const settled = async (deadline: ReturnType<typeof fireNext>) => {
+        if (deadline !== undefined) {
+            await until(() => !timers.includes(deadline), "the refresh deadline to clear");
+        }
     };
+
+    /**
+     * Fire the next timer, and wait for the refresh it starts, if any, to be over. A tick decides with no await before it
+     * calls the model (`cache-keeper.ts` `#tick`), so one that starts no refresh is over when it returns: a check that no
+     * refresh was sent needs no wait, and one sent by mistake is waited for and then counted.
+     */
+    const advance = async () => settled(fireNext());
 
     const drain = async (count: number) => {
         for (let i = 0; i < count && timers.length > 0; i++) {
@@ -273,6 +301,8 @@ function rig(
         advance,
         drain,
         fireNext,
+        settled,
+        sentRefreshes: () => sentRefreshes,
         calls,
         hashes,
         changed,
@@ -414,9 +444,10 @@ test("a timer that fires long after its due time sends nothing", async () => {
     assert.ok(timer);
     r.setNow(timer.at + 120_000); // slept through the refresh window; the entry is expired
     r.timers.splice(0, 1);
+    // A tick calls the model, if it does, before it returns (`rig` `advance`).
     timer.fn();
-    await new Promise((x) => setTimeout(x, 5));
     assert.equal(r.calls.length, 1, "only the real request");
+    assert.equal(r.timers.length, 0, "and no refresh on its way");
 });
 
 test("the age cap ends warming from the real request, not from the last warm", async () => {
@@ -801,13 +832,13 @@ test("keep warm: turned off while a refresh is on its way, it can still be turne
 
     await idleRun(r);
     const release = r.holdNext(true);
+    const deadline = r.fireNext();
 
-    r.fireNext();
     await new Promise((x) => setImmediate(x));
     policy = undefined;
     r.keeper.reconsider();
     release();
-    await new Promise((x) => setTimeout(x, 5));
+    await r.settled(deadline);
 
     policy = POLICY;
     r.keeper.reconsider();
@@ -821,8 +852,8 @@ test("keep warm: off and on while a refresh is on its way sends no second one be
     await idleRun(r);
     await r.advance();
     const release = r.holdNext(true);
+    const deadline = r.fireNext();
 
-    r.fireNext();
     await new Promise((x) => setImmediate(x));
     policy = undefined;
     r.keeper.reconsider();
@@ -838,7 +869,7 @@ test("keep warm: off and on while a refresh is on its way sends no second one be
     assert.equal(r.calls.length, 3, "nothing beside the refresh on its way");
 
     release();
-    await new Promise((x) => setTimeout(x, 5));
+    await r.settled(deadline);
     await r.drain(5);
     assert.equal(r.calls.length, 3, "the run's request and 2 refreshes: the cap of 2 holds");
     const capped = r.keeper.idleStatus(3);
@@ -1096,12 +1127,13 @@ test("keep warm: a run that ends while a tool-wait refresh is on its way leaves 
     assert.equal(r.timers.length, 1);
 
     // The tool-wait refresh starts; the run ends before its answer comes back.
-    r.fireNext();
+    const deadline = r.fireNext();
+
     r.endRun(3);
     r.keeper.runEnded(3);
     assert.equal(r.timers.length, 1, "only the refresh's own deadline: no idle timer yet");
 
-    await new Promise((x) => setTimeout(x, 5));
+    await r.settled(deadline);
     const status = r.keeper.idleStatus(3);
 
     assert.ok(status.warm, "the entry is kept warm");
@@ -1193,12 +1225,13 @@ test("keep warm: a refresh is not sent once its session is turned off", async ()
 
     await idleRun(r);
     const release = r.holdNext();
+    const deadline = r.fireNext();
 
-    r.fireNext();
     // Archived (or turned off) while the refresh is being prepared: it must not be sent.
     policy = undefined;
     release();
-    await new Promise((x) => setTimeout(x, 5));
+    await r.settled(deadline);
+    assert.equal(r.sentRefreshes(), 0, "its payload did not go out");
     assert.equal(r.keeper.status().warms, 0);
     const status = r.keeper.idleStatus(3);
 
@@ -1278,7 +1311,8 @@ test("keep warm: an in-flight refresh reserves the session budget for its subage
     const release = r.holdNext(true);
 
     try {
-        await r.advance();
+        r.fireNext();
+        await until(() => r.sentRefreshes() === 1, "the root refresh payload to be sent");
         assert.equal(r.calls.length, 3, "the root refresh is in flight");
         await r.advance();
         assert.equal(r.calls.length, 3, "the subagent cannot spend the reserved budget");
@@ -1298,7 +1332,8 @@ test("keep warm: a refresh dropped in flight still counts against the session co
     const release = r.holdNext(true);
 
     try {
-        await r.advance();
+        r.fireNext();
+        await until(() => r.sentRefreshes() === 1, "the root refresh payload to be sent");
         r.keeper.forget(3, "the model changed");
         release();
         await new Promise((resolve) => setImmediate(resolve));

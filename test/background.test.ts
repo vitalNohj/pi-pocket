@@ -36,9 +36,10 @@ import { blockedInPlanMode } from "../src/server/extensions/plan.ts";
 import { runningNow } from "../src/server/running.ts";
 
 const skip = existsSync("/proc/self/stat") ? false : "no /proc on this machine";
+const heldAnswer = Promise.withResolvers<void>();
+let holdingAnswer = false;
 
-/** Pi runs the background tool as the last message asks: `bg <json args>`. A message starting "hold" keeps the run
- * open for a moment, so a task can end while Pi works. */
+/** Pi runs the background tool as the last message asks: `bg <json args>`. The "hold" reply stays open until released. */
 const route: FauxResponseStep = async (request) => {
     const { role, text } = lastText(request as never);
 
@@ -46,8 +47,9 @@ const route: FauxResponseStep = async (request) => {
         return fauxAssistantMessage([fauxText(`tool said: ${text}`)]);
     }
 
-    if (text.startsWith("hold ")) {
-        await new Promise((resolve) => setTimeout(resolve, Number(text.slice(5)) * 1000));
+    if (text === "hold") {
+        holdingAnswer = true;
+        await heldAnswer.promise;
 
         return fauxAssistantMessage([fauxText(`held: ${text}`)]);
     }
@@ -193,15 +195,16 @@ test(
     async () => {
         const id = await session();
 
-        await say(
-            id,
-            `bg ${JSON.stringify({ action: "start", command: "echo one; sleep 0.4; echo two; exit 3" })}`,
-        );
+        const command =
+            "echo one; while [ ! -f go-first-job ]; do sleep 0.05; done; echo two; exit 3";
+
+        await say(id, `bg ${JSON.stringify({ action: "start", command })}`);
         const item = await one(id);
 
         assert.equal(item.status, "running");
         assert.equal(item.requestedBy, owner(app).id, "Pi works for whom asked");
 
+        writeFileSync(join(item.cwd, "go-first-job"), "");
         await until(async () => (await one(id)).status !== "running", "the command to end");
         const ended = await one(id);
 
@@ -377,32 +380,40 @@ test(
     async () => {
         const id = await session();
 
-        // A run that holds on for a second, so the task ends while it works.
-        await app.commands.submit(id, owner(app), {
-            text: "hold 1",
-            requestId: crypto.randomUUID(),
-        });
-        await until(() => app.isBusy(id), "the run to start");
-        const item = await app.background.start(id, {
-            requestedBy: owner(app).id,
-            command: "echo done; exit 0",
-        });
+        try {
+            await app.commands.submit(id, owner(app), {
+                text: "hold",
+                requestId: crypto.randomUUID(),
+            });
+            await until(() => holdingAnswer && app.isBusy(id), "the model to hold the reply");
+            const item = await app.background.start(id, {
+                requestedBy: owner(app).id,
+                command: "echo done; exit 0",
+            });
 
-        await until(
-            async () =>
-                ((await app.harness.snapshot(InboxDoc, id, context))?.items ?? []).length > 0,
-            "the notice to wait for the run's pause",
-        );
-        const queued = (await app.harness.snapshot(InboxDoc, id, context))!.items;
+            await until(
+                async () =>
+                    ((await app.harness.snapshot(InboxDoc, id, context))?.items ?? []).length > 0,
+                "the notice to wait for the run's pause",
+            );
+            const queued = (await app.harness.snapshot(InboxDoc, id, context))!.items;
 
-        assert.equal(queued.length, 1, "one message");
-        assert.equal(queued[0]!.mode, "steer", "it joins the run rather than waits for another");
+            assert.equal(queued.length, 1, "one message");
+            assert.equal(
+                queued[0]!.mode,
+                "steer",
+                "it joins the run rather than waits for another",
+            );
 
-        await until(
-            async () => (await userTexts(id)).some((text) => text.includes(item.id)),
-            "Pi's message about it",
-        );
-        await until(() => !app.isBusy(id), "Pi to answer the message");
+            heldAnswer.resolve();
+            await until(
+                async () => (await userTexts(id)).some((text) => text.includes(item.id)),
+                "Pi's message about it",
+            );
+            await until(() => !app.isBusy(id), "Pi to answer the message");
+        } finally {
+            heldAnswer.resolve();
+        }
     },
 );
 
@@ -669,11 +680,24 @@ test("a stop ends the whole group, a child that ignores SIGTERM too", { skip }, 
 
     assert.equal(stopped?.status, "stopped");
     await until(() => !running(child), "the stubborn child to be killed");
-    await wait(200);
-    assert.ok(
-        !(await userTexts(id)).some((text) => text.includes("[background]")),
-        "no message for a task that was stopped",
+
+    // A later completion travels through the same notice delivery for this session.
+    const allowed = await app.background.start(id, {
+        requestedBy: owner(app).id,
+        command: "echo allowed",
+    });
+    const marker = `[background] Task ${allowed.id} `;
+
+    await until(
+        async () => (await userTexts(id)).some((text) => text.includes(marker)),
+        "the allowed task's notice to arrive",
     );
+    const notices = (await userTexts(id)).filter((text) => text.includes("[background]"));
+
+    assert.equal(notices.length, 1);
+    assert.ok(notices[0]!.includes(marker));
+    assert.equal(notices[0]!.match(/\[background\]/g)?.length, 1, "no notice for the stopped task");
+    await until(() => !app.isBusy(id), "Pi to answer the allowed notice");
 });
 
 test("a task runs while a child it left runs, and a stop ends that child", { skip }, async () => {
@@ -1186,7 +1210,21 @@ test("a stop while the environment is made keeps the command from starting", { s
         assert.equal((await app.background.stop(id, reserved.id))?.status, "stopped");
         release();
         await assert.rejects(start, /stopped before it started/);
-        await wait(200);
+
+        // Let a later start go through the same environment and spawn path.
+        const allowed = await app.background.start(id, {
+            requestedBy: owner(app).id,
+            command: "true",
+            notify: false,
+        });
+
+        await until(
+            async () =>
+                (await items(id)).some(
+                    (item) => item.id === allowed.id && item.status === "exited",
+                ),
+            "the allowed command to run and exit",
+        );
         assert.deepEqual(markedProcesses(id, reserved.id), [], "nothing ran");
     } finally {
         remove();
@@ -1295,7 +1333,15 @@ test("a value split by a color code stays hidden across reads", { skip }, async 
 
             return hasLog(id, item.id);
         }, "a first read");
-        await wait(200);
+        const folder = join(dataDir, "background", String(id));
+
+        await until(
+            () =>
+                segments(id, item.id).some((name) =>
+                    readFileSync(join(folder, name), "utf8").includes("AB\x1b[0m"),
+                ),
+            "the first bytes and color reset to reach the log",
+        );
         seen += (await app.background.read(id, item.id))?.text ?? "";
         writeFileSync(join(item.cwd, "go-color"), "");
         await until(async () => (await one(id)).status !== "running", "the end");
@@ -1350,10 +1396,13 @@ test("a start cancelled while its environment is made runs nothing", { skip }, a
 
     let release = () => {};
 
+    let preparing = false;
+
     const held = new Promise<void>((resolve) => {
         release = resolve;
     });
     const remove = app.commandEnvs.add(async () => {
+        preparing = true;
         await held;
 
         return {};
@@ -1366,13 +1415,14 @@ test("a start cancelled while its environment is made runs nothing", { skip }, a
             controller.signal,
         );
 
-        await wait(50);
+        await until(() => preparing, "the command environment to be held");
         controller.abort();
         release();
         await assert.rejects(start);
         assert.deepEqual(await items(id), [], "nothing left of it");
     } finally {
         remove();
+        release();
     }
 });
 
