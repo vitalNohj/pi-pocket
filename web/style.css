@@ -1885,8 +1885,9 @@ kbd {
     flex: none;
 }
 
-/* A session opened rises into place; on a phone, where the route slides it in, the slide alone (`transcript.js`). */
-.transcript.rising {
+/* A session opened rises into place; on a phone, the route slide is enough (`transcript.js`). In reduced motion,
+ * even the first frame must not move the reader or add to the scroll height. */
+:root:not([data-motion="reduced"]) .transcript.rising {
     animation: rise-in 0.36s var(--ease-out);
 }
 

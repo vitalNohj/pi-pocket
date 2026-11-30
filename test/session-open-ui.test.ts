@@ -1373,6 +1373,13 @@ test(
         try {
             await open();
             assert.equal(
+                await page.evaluate(
+                    `getComputedStyle(document.querySelector('.scroller > .transcript')).animationName`,
+                ),
+                "none",
+                "reduced motion does not animate the transcript entrance",
+            );
+            assert.equal(
                 await inPage<boolean>(
                     `return JSON.stringify(window.find(${JSON.stringify(word(0))}));`,
                 ),

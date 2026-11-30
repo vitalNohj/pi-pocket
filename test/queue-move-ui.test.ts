@@ -887,9 +887,15 @@ test("an Edit reply after a session switch goes only to the original draft", rea
     assert.equal(await boxText(), "Other draft");
     assert.equal(await textOf(card), "");
 
+    const restored = `${queuedText}\nOriginal draft`;
+
     await page.navigate(`${base}/s/${id}`);
     await until(
-        async () => (await boxText()) === `${queuedText}\nOriginal draft`,
+        async () =>
+            (await page.evaluate(`
+                const field = document.querySelector(${JSON.stringify(box)});
+                !!field?.getClientRects().length && field.value === ${JSON.stringify(restored)};
+            `)) === "true",
         "the original session's confirmed edit after reload",
     );
     assert.equal(await textOf(card), "");
