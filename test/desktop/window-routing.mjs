@@ -232,8 +232,12 @@ async function settingsHistory() {
 
     await gui("settings", appTitle);
     await press("Window", settingsTitle);
-    await front("Window options", settingsTitle);
-    await gui(windows ? "mouse-back" : "back", settingsTitle, "Window options");
+    await front("How the app opens, closes, and handles links.", settingsTitle);
+    await gui(
+        windows ? "mouse-back" : "back",
+        settingsTitle,
+        "How the app opens, closes, and handles links.",
+    );
     await front(first);
     await windowsShown(0, settingsTitle);
     const restored = await measure(first);
@@ -246,7 +250,7 @@ async function settingsHistory() {
     await gui(windows ? "mouse-forward" : "forward", appTitle, list);
     await front(first);
     await gui(windows ? "mouse-forward" : "forward", appTitle, first);
-    await front("Window options", settingsTitle);
+    await front("How the app opens, closes, and handles links.", settingsTitle);
     await shot("settings-forward-kept-section", settingsTitle);
     await gui("back", settingsTitle);
     await front(first);
@@ -283,11 +287,11 @@ async function longSettingsHistory() {
 
     await gui("settings", appTitle);
     await press("Window", settingsTitle);
-    await front("Window options", settingsTitle);
+    await front("How the app opens, closes, and handles links.", settingsTitle);
     await gui("back", settingsTitle);
     await front(first);
     await gui("forward", appTitle);
-    await front("Window options", settingsTitle);
+    await front("How the app opens, closes, and handles links.", settingsTitle);
     await gui("back", settingsTitle);
     await front(first);
     await windowsShown(0, settingsTitle);
