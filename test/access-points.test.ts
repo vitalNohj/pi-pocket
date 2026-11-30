@@ -1374,6 +1374,70 @@ describe("starting sessions, as the app is told", () => {
     });
 });
 
+/** The default folder the newest hello a tab got named, if any. */
+const defaultFolderIn = (tab: ReturnType<typeof fakeTab>) =>
+    (tab.last("hello")?.server as { defaultCwd?: string } | undefined)?.defaultCwd;
+
+describe("this server's default folder, as the app is told", () => {
+    it("is named to the owner and to a guest who was given it", async () => {
+        for (const user of [owner(app), guest]) {
+            const tab = fakeTab(undefined, user);
+
+            await app.attach(tab.client);
+
+            try {
+                assert.equal(defaultFolderIn(tab), work, user.name);
+            } finally {
+                app.detach(tab.client);
+            }
+        }
+    });
+
+    it("is not named to someone nobody chose, a viewer, or a person invited to one session", async () => {
+        for (const user of [stranger, viewer, invited]) {
+            const tab = fakeTab(undefined, user);
+
+            await app.attach(tab.client);
+
+            try {
+                assert.equal(tab.last("hello") !== undefined, true, `${user.name} got a hello`);
+                assert.equal(defaultFolderIn(tab), undefined, user.name);
+                assert.equal(
+                    JSON.stringify(tab.last("hello")?.server).includes(work),
+                    false,
+                    `${user.name}: nothing else in it names the folder`,
+                );
+            } finally {
+                app.detach(tab.client);
+            }
+        }
+    });
+
+    it("leaves a guest's open tab when the folder is taken back, and comes back with it", async () => {
+        const tab = fakeTab(undefined, guest);
+        const given = [realpathSync(root)];
+
+        await app.attach(tab.client);
+
+        try {
+            assert.equal(defaultFolderIn(tab), work);
+            // Still chosen and still a user, with another folder: only the default one is no longer theirs.
+            app.config.setGivenFolders(THIS_SERVER, guest.id, [realpathSync(elsewhere)]);
+            app.accessChanged();
+            await until(
+                () => defaultFolderIn(tab) === undefined,
+                "a hello without the default folder",
+            );
+            assert.equal(startsIn(tab), true, "they still start sessions here");
+        } finally {
+            app.config.setGivenFolders(THIS_SERVER, guest.id, given);
+            app.accessChanged();
+            await until(() => defaultFolderIn(tab) === work, "a hello with the default folder");
+            app.detach(tab.client);
+        }
+    });
+});
+
 describe("linked sessions", () => {
     it("start with the rights of the person Pi works for, private to them", async () => {
         const { body } = await call<{ id: number }>(guest, "sessions", { cwd: work });

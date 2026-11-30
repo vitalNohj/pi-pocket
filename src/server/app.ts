@@ -654,6 +654,11 @@ type Rights = {
     seesEveryone: boolean;
     /** Do they reach this machine itself, outside any session (`access.ts` `reachesMachine`). */
     reachesMachine: boolean;
+    /**
+     * May they work in this server's default folder (`access.ts` `mayUseFolder`): a hello names that folder
+     * (`server.defaultCwd`) only then. Here so that a change of it sends a new hello (`accessChanged`).
+     */
+    usesDefaultFolder: boolean;
     /** The computers they are in charge of (`access.ts` `inCharge`): there they decide which projects Pi trusts. */
     inCharge: string[];
     rights: Record<PersonRight, boolean> & Record<ComputerRight, string[]>;
@@ -690,6 +695,8 @@ export class PocketApp {
     readonly canonicalDataDir: string;
     readonly managedStorage: ManagedStorage;
     readonly defaultCwd: string;
+    /** `defaultCwd` as its real path, which the policy judges a folder by: read again for each hello (`hello`). */
+    #realDefault: string;
     readonly supervised: boolean;
     readonly startedAt = Date.now();
     readonly #code = serverBuild();
@@ -902,6 +909,7 @@ export class PocketApp {
         this.now = options.now ?? Date.now;
         this.dataDir = options.dataDir;
         this.defaultCwd = options.defaultCwd;
+        this.#realDefault = options.defaultCwd;
         this.supervised = options.supervised;
         this.updates = new Updates({
             appRoot: this.#appRoot,
@@ -6243,7 +6251,13 @@ export class PocketApp {
     }
 
     async hello(user: User) {
-        const [models, guard] = await Promise.all([this.modelList(), this.guardStatus()]);
+        const [models, guard, realDefault] = await Promise.all([
+            this.modelList(),
+            this.guardStatus(),
+            realFolder(this.defaultCwd),
+        ]);
+
+        this.#realDefault = realDefault;
         // Read after the guard's wait, so a connecting device does not replace a live update with an older list.
         const [folderFavorites, runnerFavorites, pinnedSessions] = await Promise.all([
             this.folderFavorites.list(user),
@@ -6301,7 +6315,11 @@ export class PocketApp {
                 supervised: this.supervised,
                 startedAt: this.startedAt,
                 home: homedir(),
-                defaultCwd: this.defaultCwd,
+                // Where a new session starts when no folder is named: only for who may work in it (`access.ts`
+                // `mayUseFolder`). Anyone else is refused there, and is not told a folder they were not given.
+                ...(this.policy.mayUseFolder(user, THIS_SERVER, realDefault)
+                    ? { defaultCwd: this.defaultCwd }
+                    : {}),
                 extensions: this.loader.extensionNames(),
                 // The shortest repeat, so the Schedules sheet's editor keeps Save off for one the server refuses.
                 scheduleRepeatMinutes: this.schedules.limits.repeatMinutes,
@@ -8061,6 +8079,7 @@ export class PocketApp {
             syncsPins: this.policy.syncsPins(user),
             seesEveryone: this.policy.seesEveryone(user),
             reachesMachine: this.policy.reachesMachine(user),
+            usesDefaultFolder: this.policy.mayUseFolder(user, THIS_SERVER, this.#realDefault),
             inCharge: computers.filter((id) => this.policy.inCharge(user, id)),
             rights: {
                 ...Object.fromEntries(
