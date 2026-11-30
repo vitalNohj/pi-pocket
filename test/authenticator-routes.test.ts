@@ -1,6 +1,6 @@
 // Each person links their own authenticator app to their account over `/api/me/authenticator`: the secret is shown once,
 // the first code links it, a code removes it, and the owner can remove anyone's (a lost phone). Nobody else can.
-import { type App, cleanUp, openApp, owner, scriptedModel } from "./helpers.ts";
+import { type App, cleanUp, fakeTab, openApp, owner, scriptedModel, until } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -257,6 +257,46 @@ test("the owner sees who linked one, and removes anyone's; nobody else can", asy
         (await call(owner(app), "users/nobody/authenticator", undefined, "DELETE")).status,
         404,
     );
+});
+
+test("the owner's open tab learns at once that someone linked their first authenticator; nobody else's does", async () => {
+    const nia = person("Nia", "guest");
+    const owners = fakeTab(undefined, owner(app));
+    const others = fakeTab(undefined, alex);
+    /** What a tab's newest people list says of Nia's authenticator. */
+    const told = (tab: ReturnType<typeof fakeTab>) =>
+        ((tab.last("users") ?? []) as unknown as { id: string; authenticator?: true }[]).find(
+            (each) => each.id === nia.id,
+        )?.authenticator;
+
+    await app.attach(owners.client);
+    await app.attach(others.client);
+
+    try {
+        const before = owners.events.length;
+
+        assert.equal(
+            (await call<{ id: string; authenticator?: true }[]>(owner(app), "users")).body.find(
+                (each) => each.id === nia.id,
+            )?.authenticator,
+            undefined,
+        );
+        await link(nia);
+        // Nothing of theirs was paused, so no right changed: the list is sent for the authenticator alone.
+        await until(() => told(owners) === true, "the owner's tab to hear of Nia's authenticator");
+        assert.ok(
+            owners.events.slice(before).some((each) => each.event === "users"),
+            "a people list was pushed after the link",
+        );
+        assert.equal(
+            others.events.some((each) => JSON.stringify(each.data).includes('"authenticator"')),
+            false,
+            "who does not manage people is told of nobody's authenticator",
+        );
+    } finally {
+        app.detach(owners.client);
+        app.detach(others.client);
+    }
 });
 
 /** Open a device link as a browser does, or, with `form`, post its page. `who`: whom the answer signs in. */

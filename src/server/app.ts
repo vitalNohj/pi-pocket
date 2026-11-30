@@ -7512,25 +7512,27 @@ export class PocketApp {
         this.#peopleChanged();
     }
 
-    /** Confirm their authenticator and restore a paused user with what was saved when it was removed. */
+    /**
+     * Confirm their authenticator and restore a paused user with what was saved when it was removed. Who manages them
+     * reads that one is linked, and may make them a user only then: every people list follows, also when nothing was
+     * paused (a first link).
+     */
     confirmAuthenticator(user: User, code: string): void {
         this.authenticators.confirm(user.id, code);
 
         const person = this.config.userById(user.id);
-        const paused = person?.paused;
 
         if (
-            person === undefined ||
-            paused === undefined ||
-            this.policy.prompts(person) ||
-            person.temporary === true
+            person !== undefined &&
+            person.paused !== undefined &&
+            !this.policy.prompts(person) &&
+            person.temporary !== true
         ) {
-            return;
+            this.config.resumeUser(user.id);
+            void this.#refreshUser(user.id);
+            this.accessChanged();
         }
 
-        this.config.resumeUser(user.id);
-        void this.#refreshUser(user.id);
-        this.accessChanged();
         this.#peopleChanged();
     }
 
