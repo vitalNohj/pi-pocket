@@ -265,6 +265,7 @@ test("In a subagent, the last message's Retry shows greyed out and says why", re
     assert.equal(await shown(undoButton), false);
     // Pressing it does nothing: the subagent's conversation stays open, with no new session.
     await click(retryButton);
+    // An allowed retry would navigate away, so it cannot be a same-path barrier for this disabled button.
     await new Promise((resolve) => setTimeout(resolve, 400));
     assert.equal(await inPage<string>("location.pathname"), `/s/${helper}`);
 });
