@@ -8,7 +8,14 @@ import { useBack } from "./back.js";
 import { DiffReview, KIND_LETTERS, reloadChanges, useChanges, useWidth } from "./diff.js";
 import { loadFiles, suggestFiles } from "./files.js";
 import { FileView } from "./sheets/file.js";
-import { actions, canSteer, closePeople, panelsBeside, store } from "./store.js";
+import {
+    actions,
+    canSteer,
+    closePeople,
+    onSessionForgotten,
+    panelsBeside,
+    store,
+} from "./store.js";
 import {
     dragWidth,
     html,
@@ -81,6 +88,10 @@ function setTab(tab) {
 
 /** Folders' entries, per conversation and folder, kept while the tile is open again and again. */
 const folders = new Map();
+/** The reads of folders under way, each with its conversation: one taken out of here writes nothing when it answers. */
+const folderReads = new Map();
+/** Counts the times reads were cancelled (`onSessionForgotten`): a tree still drawn then reads its folders again. */
+let folderRevision = 0;
 /** How many folders are kept: the oldest go first. */
 const FOLDERS_KEPT = 300;
 /** Folders the tree shows open, per conversation: kept for the tab, so a reload keeps the tree as it was. */
@@ -88,6 +99,42 @@ const expandedKey = (id) => `pocket.filesTree.${id}`;
 
 /** The file open in the tile, per conversation: kept for the tab too, so a reload after a live edit shows it again. */
 const openKey = (id) => `pocket.filesOpenFile.${id}`;
+
+// A session this person may no longer see: its folders' entries go, a read on its way writes nothing, and the tab
+// forgets which of its folders were open and which file.
+onSessionForgotten((lost) => {
+    for (const key of folders.keys()) {
+        if (lost(key.slice(0, key.indexOf("\u0000")))) {
+            folders.delete(key);
+        }
+    }
+
+    let cancelled = false;
+
+    for (const [read, session] of folderReads) {
+        if (lost(String(session))) {
+            folderReads.delete(read);
+            cancelled = true;
+        }
+    }
+
+    if (cancelled) {
+        folderRevision++;
+    }
+
+    try {
+        for (let index = sessionStorage.length - 1; index >= 0; index--) {
+            const key = sessionStorage.key(index);
+            const prefix = [expandedKey(""), openKey("")].find((each) => key?.startsWith(each));
+
+            if (prefix !== undefined && lost(key.slice(prefix.length))) {
+                sessionStorage.removeItem(key);
+            }
+        }
+    } catch {
+        // A denied store must not stop the tab from forgetting the session.
+    }
+});
 
 function readOpen(id) {
     try {
@@ -111,42 +158,49 @@ const HIDDEN = new Set([".git"]);
 /** A folder's entries, `{ entries, truncated }` or `{ entries, error }`: the kept ones at once, then read again. */
 function useFolder(id, path, version) {
     const key = `${id}\u0000${path}`;
+    const revision = folderRevision;
     const [state, setState] = useState(() => folders.get(key) ?? null);
 
     useEffect(() => {
-        let live = true;
+        if (revision !== folderRevision || store.state.view.conversation?.id !== id) {
+            return;
+        }
 
         if (folders.has(key)) {
             setState(folders.get(key));
         }
 
+        const read = {};
+
+        folderReads.set(read, id);
         actions.view(path).then(
             (folder) => {
+                // Only the latest read of a folder still kept by the tab may put its entries back.
+                if (!folderReads.delete(read)) {
+                    return;
+                }
+
                 const entries =
                     folder.kind === "folder"
                         ? folder.entries.filter((entry) => !HIDDEN.has(entry.name))
                         : [];
                 const next = { entries, truncated: folder.truncated === true };
 
-                // A later read may have answered first: only the latest is kept.
-                if (live) {
-                    folders.delete(key);
+                folders.delete(key);
 
-                    if (folders.size >= FOLDERS_KEPT) {
-                        folders.delete(folders.keys().next().value);
-                    }
-
-                    folders.set(key, next);
-                    setState(next);
+                if (folders.size >= FOLDERS_KEPT) {
+                    folders.delete(folders.keys().next().value);
                 }
+
+                folders.set(key, next);
+                setState(next);
             },
-            (failure) => live && setState({ entries: [], error: failure.message }),
+            (failure) =>
+                folderReads.delete(read) && setState({ entries: [], error: failure.message }),
         );
 
-        return () => {
-            live = false;
-        };
-    }, [key, version]);
+        return () => folderReads.delete(read);
+    }, [key, version, revision]);
 
     return state;
 }
