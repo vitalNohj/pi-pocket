@@ -402,7 +402,9 @@ static class WindowInput
     {
         System.Windows.Point point;
         bool clickable = item.TryGetClickablePoint(out point);
-        // A section's page slides in for 400 ms; its controls can have no clickable point until it settles.
+        // A control scrolled above the window can still read as on screen, with no clickable point: scroll it back.
+        // A section's page also slides in for 400 ms; its controls can have no clickable point until it settles.
+        if (!clickable && ScrollIntoView(item)) { clickable = item.TryGetClickablePoint(out point); }
         for (int i = 0; !clickable && i < 10; i++)
         {
             Thread.Sleep(200);

@@ -604,10 +604,10 @@ if ["wait-full-screen", "shot-full-screen", "close-after-full-screen"].contains(
         // so a second key never closes the window behind it. Count windows: during the Space change Accessibility
         // can briefly find no content in a window that is still open.
         let app = AXUIElementCreateApplication(pid)
-        func shown() -> Int {
-            (attribute(app, kAXWindowsAttribute) as? [AXUIElement] ?? []).filter { hasName($0, title) }.count
-        }
+        // Every window of the app: each view's window has its own title.
+        func shown() -> Int { (attribute(app, kAXWindowsAttribute) as? [AXUIElement] ?? []).count }
         let before = shown()
+        guard before > 0 else { fail("Accessibility lists no Pi Pocket window before Cmd+W.") }
         for attempt in 1...3 {
             print("Post Cmd+W to Pi Pocket at uptime \(ProcessInfo.processInfo.systemUptime) (attempt \(attempt), \(before) windows).")
             key(13, flags: .maskCommand, recipient: pid)
