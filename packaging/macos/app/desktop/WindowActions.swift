@@ -4,6 +4,14 @@ import WebKit
 extension AppDelegate {
     func startWindowActions() {
         windowHotkey = WindowHotkey { [weak self] in self?.toggleMainWindow() }
+        // Cmd+W during a full-screen exit closes the window after the exit (PocketNativeWindow).
+        _ = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            guard isWindowCloseShortcut(event),
+                let window = (event.window ?? NSApp.keyWindow) as? PocketNativeWindow,
+                window.closeDuringFullScreenExit(event)
+            else { return event }
+            return nil
+        }
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(applyWindowOptions),
             name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
     }

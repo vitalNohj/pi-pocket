@@ -22,14 +22,10 @@ func traceWindowClose(_ stage: String, target: NSWindow? = nil) {
 
 final class PocketNativeWindow: NSWindow {
     private var leftDown: NSEvent?
-    private var fullScreenExitMonitor: Any?
+    private var exitingFullScreen = false
     private var closeAfterFullScreenExit = false
     var showTitlebarOptions: (() -> Void)?
     var chrome: WindowChrome? { contentView as? WindowChrome }
-
-    deinit {
-        if let monitor = fullScreenExitMonitor { NSEvent.removeMonitor(monitor) }
-    }
 
     private var canCloseFromShortcut: Bool {
         styleMask.contains(.closable) && attachedSheet == nil && NSApp.modalWindow == nil
@@ -48,24 +44,26 @@ final class PocketNativeWindow: NSWindow {
         return handled
     }
 
+    // The Intel installer trace showed that AppKit can receive Cmd+W before the Space transition finishes without
+    // invoking any key equivalent. During the Space animation the window's own isKeyWindow flag can be false while
+    // the event and NSApp.keyWindow both name this window. A monitor added only for the exit missed that key on
+    // the runner, so one monitor that the app adds at launch passes the key here (see closeDuringFullScreenExit).
     func watchCloseDuringFullScreenExit() {
-        guard fullScreenExitMonitor == nil else { return }
-        // The Intel installer trace showed that AppKit can receive Cmd+W before the
-        // Space transition finishes without invoking any key equivalent.
-        // During the Space animation the window's own isKeyWindow flag can be false
-        // while the event and NSApp.keyWindow both name this window.
-        fullScreenExitMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard isWindowCloseShortcut(event), let self = self else { return event }
-            let ownsEvent = event.window.map { $0 === self } ?? (NSApp.keyWindow === self)
-            guard ownsEvent, self.canCloseFromShortcut else {
-                let detail = "ownsEvent=\(ownsEvent), isKey=\(self.isKeyWindow), closable=\(self.canCloseFromShortcut)"
-                traceWindowClose("exit monitor: passed on (\(detail))", target: self)
-                return event
-            }
-            traceWindowClose("exit monitor: queued Close (isKey=\(self.isKeyWindow))", target: self)
-            self.closeAfterFullScreenExit = true
-            return nil
+        exitingFullScreen = true
+    }
+
+    // Returns whether this window took the key: it closes once the exit has finished.
+    func closeDuringFullScreenExit(_ event: NSEvent) -> Bool {
+        guard exitingFullScreen, isWindowCloseShortcut(event) else { return false }
+        let ownsEvent = event.window.map { $0 === self } ?? (NSApp.keyWindow === self)
+        guard ownsEvent, canCloseFromShortcut else {
+            let detail = "ownsEvent=\(ownsEvent), isKey=\(isKeyWindow), closable=\(canCloseFromShortcut)"
+            traceWindowClose("exit monitor: passed on (\(detail))", target: self)
+            return false
         }
+        traceWindowClose("exit monitor: queued Close (isKey=\(isKeyWindow))", target: self)
+        closeAfterFullScreenExit = true
+        return true
     }
 
     func finishFullScreenExit() {
@@ -83,8 +81,7 @@ final class PocketNativeWindow: NSWindow {
     }
 
     func stopWatchingCloseDuringFullScreenExit() {
-        if let monitor = fullScreenExitMonitor { NSEvent.removeMonitor(monitor) }
-        fullScreenExitMonitor = nil
+        exitingFullScreen = false
         closeAfterFullScreenExit = false
     }
 
