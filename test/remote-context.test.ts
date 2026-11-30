@@ -769,7 +769,7 @@ describe("a session on another computer", () => {
         assert.match(sent, /a note on the laptop/);
     });
 
-    it("a message sent while the computer is offline waits, and goes on when it is back, its files copied there", async () => {
+    it("a message sent while the computer is offline waits, and goes on when it is back, its files copied there", async (t) => {
         await runner.stop();
         await until(() => app.runners.list()[0]?.online === false, "the runner to go");
 
@@ -787,6 +787,10 @@ describe("a session on another computer", () => {
 
         writeFileSync(stored, "later\n");
         await issueUpload(app, id as never, later);
+        const link = app.runners.link(runnerId);
+        const online = t.mock.method(link, "whenOnline");
+        const env = app.runners.env(runnerId, app.cwdOf(id as never), app.runnerScope(id as never));
+        const write = t.mock.method(env, "writeFile");
 
         // Sent at once, with the path there; Pi does not start until the computer is back.
         const { submissionId } = await app.commands.submit(id as never, owner(app), {
@@ -798,7 +802,25 @@ describe("a session on another computer", () => {
         let answered = false;
 
         void done.then(() => (answered = true));
-        await new Promise((resolve) => setTimeout(resolve, 500));
+        await until(
+            () =>
+                write.mock.calls.some((call) => call.arguments[0] === copy) &&
+                online.mock.calls.some((call) => call.arguments[0] === undefined) &&
+                online.mock.calls.some((call) => call.arguments[0] !== undefined),
+            "the copy and the turn to reach the offline runner",
+        );
+        // Pi starts, and the file is written, only once their waits for the computer end: neither has ended. A turn or
+        // a copy that went on would show much later, so `answered` and the missing file alone say nothing here.
+        let waitsEnded = 0;
+        const end = () => waitsEnded++;
+
+        for (const call of online.mock.calls) {
+            void (call.result as Promise<void>).then(end, end);
+        }
+
+        // An ended wait tells it before this: no time passes here.
+        await setImmediate();
+        assert.equal(waitsEnded, 0, "the turn and the copy still wait for the computer");
         assert.equal(answered, false);
         assert.equal(existsSync(copy), false);
 

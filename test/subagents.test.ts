@@ -442,7 +442,9 @@ const held = async (id: ConversationId) => {
     };
 };
 
-test("past its spend limit, an idle parent starts no turn for a report: it waits, says why, and goes once the limit is raised", async () => {
+test("past its spend limit, an idle parent starts no turn for a report: it waits, says why, and goes once the limit is raised", async (t) => {
+    const limitWaits = t.mock.method(app.spend, "onLimitsChanged");
+
     slow = { paid: 2 };
     const id = await orchestrate({ spawn: ["paid"], rounds: 0, sleep: 0 });
 
@@ -458,8 +460,17 @@ test("past its spend limit, an idle parent starts no turn for a report: it waits
     await until(() => app.spend.heldBack(id) !== undefined, "the limit reached");
     await until(async () => (await held(id)).why !== undefined, "the report held back", 15_000);
     assert.match(String((await held(id)).why), /this session reached its \$1\.00 spend limit/);
-    // Longer than a courier gathers for an idle parent: still nothing reached Pi, and Pi did not start.
-    await new Promise((resolve) => setTimeout(resolve, 2500));
+    // A later limit change makes the same courier check again without making the report affordable.
+    await until(() => limitWaits.mock.callCount() > 0, "the courier to listen for a limit change");
+    const firstHold = limitWaits.mock.callCount();
+
+    await app.spend.setSessionBudget(owner(app), id, 1.5);
+    await until(
+        async () =>
+            limitWaits.mock.callCount() > firstHold &&
+            (await held(id)).why === "this session reached its $1.50 spend limit",
+        "the courier to hold the report again at the new limit",
+    );
     assert.deepEqual(await delivered(id), {});
     assert.equal(app.isBusy(id), false);
     assert.equal(await queued(id), 0);

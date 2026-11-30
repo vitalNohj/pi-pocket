@@ -476,58 +476,77 @@ test("a stream far behind is cut off only once it took nothing for long, and one
 
     const open = (tab: string) => {
         const socket = connect(port, "127.0.0.1");
+        const received = new Set<number>();
+        let tail = "";
         let got = 0;
+        let closed = false;
 
         socket.on("error", () => {});
-        socket.on("data", (chunk: Buffer) => (got += chunk.length));
+        socket.on("close", () => (closed = true));
+        socket.on("data", (chunk: Buffer) => {
+            got += chunk.length;
+            const text = tail + chunk.toString();
+
+            for (const match of text.matchAll(/\[sse-test-(\d+)\]"}\n\n/g)) {
+                received.add(Number(match[1]));
+            }
+
+            // The end of a notice can straddle two socket reads.
+            tail = text.slice(-32);
+        });
         socket.write(
             `GET /api/events?tab=${tab} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer ${app.config.ownerToken}\r\n\r\n`,
         );
 
-        return {
-            socket,
-            got: () => got,
-            closed: new Promise<void>((resolve) => socket.on("close", () => resolve())),
-        };
+        return { socket, got: () => got, received, closed: () => closed };
     };
 
     const reading = open("reading");
     const stalled = open("stalled");
+    let sent = 0;
 
-    await until(() => reading.got() > 0 && stalled.got() > 0, "both streams start");
-    // One reads nothing from here on.
-    stalled.socket.pause();
+    const notice = async (body: string) => {
+        const id = ++sent;
 
-    let cut = false;
+        app.notice("info", `${body}[sse-test-${id}]`);
+        await until(() => reading.received.has(id), `the reading stream takes notice ${id}`);
 
-    void stalled.closed.then(() => (cut = true));
+        return id;
+    };
 
     const flood = async (count: number) => {
+        const body = "x".repeat(1024 * 1024);
+
         for (let each = 0; each < count; each++) {
-            app.notice("info", "x".repeat(1024 * 1024));
-            await new Promise((resolve) => setTimeout(resolve, 5));
+            await notice(body);
         }
     };
 
-    // Far behind, but only for a moment: nothing is cut off yet.
-    await flood(20);
-    stalled.socket.resume();
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    assert.equal(cut, false, "not cut off for being behind a moment");
-    stalled.socket.pause();
-    await flood(20);
+    try {
+        await until(() => reading.got() > 0 && stalled.got() > 0, "both streams start");
+        // One reads nothing from here on.
+        stalled.socket.pause();
 
-    // Long after, the one that reads still gets everything; the one that took nothing is cut off.
-    let readingCut = false;
+        // Far behind, but only for a moment: prove this stream can now take a later notice.
+        await flood(20);
+        stalled.socket.resume();
+        const resumed = await notice("resumed");
 
-    void reading.closed.then(() => (readingCut = true));
-    await later(31_000, () => flood(3));
-    stalled.socket.resume();
-    await Promise.race([stalled.closed, new Promise((resolve) => setTimeout(resolve, 5000))]);
-    assert.equal(cut, true, "the stalled stream was cut off");
-    assert.equal(readingCut, false, "the stream that reads was not");
-    reading.socket.destroy();
-    stalled.socket.destroy();
+        await until(() => stalled.received.has(resumed), "the resumed stream takes a later notice");
+        assert.equal(stalled.closed(), false, "not cut off for being behind a moment");
+        stalled.socket.pause();
+        await flood(20);
+
+        // Long after, the one that reads still gets everything; the one that took nothing is cut off.
+        await later(31_000, () => flood(3));
+        stalled.socket.resume();
+        await until(stalled.closed, "the stalled stream closes", 5000);
+        assert.equal(stalled.closed(), true, "the stalled stream was cut off");
+        assert.equal(reading.closed(), false, "the stream that reads was not");
+    } finally {
+        reading.socket.destroy();
+        stalled.socket.destroy();
+    }
 });
 
 test("a file is served only when what was opened is the file that was checked", async () => {

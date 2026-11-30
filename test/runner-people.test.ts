@@ -590,13 +590,16 @@ describe("people granted a computer", () => {
                 runner: linked.id,
             });
             const open = fakeTab(spareSession, owner(app));
+            const view = () =>
+                open.field("conversation") as
+                    { runnerOnline?: boolean; archived?: boolean } | undefined;
 
             await app.attach(open.client);
-            await until(() => open.events.some((event) => event.event === "view"), "the view");
+            await until(() => view()?.runnerOnline === true, "the view of the online spare");
             app.runners.remove(linked.id);
-            // The view is pushed again on a timer (\`room.ts\`): give it time to run.
-            await new Promise((resolve) => setTimeout(resolve, 500));
+            await until(() => view()?.runnerOnline === false, "the view after removal");
             await app.commands.updateSession(spareSession, owner(app), { archived: true });
+            await until(() => view()?.archived === true, "the later archive view in the same tab");
             assert.deepEqual(thrown, []);
             await assert.rejects(
                 Promise.resolve().then(() => app.runnerScope(spareSession)),

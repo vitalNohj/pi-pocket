@@ -1,4 +1,4 @@
-import { cleanUp, context, newSession, openApp, scriptedModel } from "./helpers.ts";
+import { cleanUp, context, newSession, openApp, scriptedModel, until } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -25,11 +25,10 @@ import { loadDesignSystem } from "../src/server/design/tokens.ts";
 
 const browser = { skip: findBrowser() === undefined, timeout: 120_000 };
 
-const tick = () => new Promise((resolve) => setTimeout(resolve, 5));
-
 test("slots: work beyond the limit waits its turn, first in, first out", async () => {
     const slots = new Slots(2, 10);
     const order: number[] = [];
+    const held = Promise.withResolvers<void>();
     let running = 0;
     let most = 0;
 
@@ -39,12 +38,20 @@ test("slots: work beyond the limit waits its turn, first in, first out", async (
         order.push(id);
         running++;
         most = Math.max(most, running);
-        await tick();
+        await held.promise;
         running--;
         release();
     };
 
-    await Promise.all([1, 2, 3, 4, 5, 6].map(job));
+    const jobs = Promise.all([1, 2, 3, 4, 5, 6].map(job));
+
+    try {
+        await until(() => running === 2 && slots.waiting === 4, "two slots held and four queued");
+    } finally {
+        held.resolve();
+        await jobs;
+    }
+
     assert.deepEqual(order, [1, 2, 3, 4, 5, 6]);
     assert.equal(most, 2);
     assert.equal(slots.active, 0);
@@ -103,32 +110,23 @@ test("five renders at once all finish, and never more than two run together", br
     let running = 0;
     let most = 0;
 
-    let meet: () => void = () => {};
-
-    const together = new Promise<void>((resolve) => {
-        meet = resolve;
-    });
     const results = await Promise.all(
         [1, 2, 3, 4, 5].map((id) =>
             withRender(bundleOf("<h1>x</h1>"), host, undefined, async (view) => {
                 running++;
                 most = Math.max(most, running);
 
-                if (running === 2) {
-                    meet();
+                try {
+                    if (id <= 2) {
+                        await until(() => most >= 2, "two renders are active together", 30_000);
+                    }
+
+                    await view.load(viewportOf("mobile"));
+
+                    return id;
+                } finally {
+                    running--;
                 }
-
-                if (id <= 2) {
-                    await Promise.race([
-                        together,
-                        new Promise((resolve) => setTimeout(resolve, 30_000)),
-                    ]);
-                }
-
-                await view.load(viewportOf("mobile"));
-                running--;
-
-                return id;
             }),
         ),
     );
