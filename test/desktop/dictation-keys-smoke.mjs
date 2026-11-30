@@ -234,7 +234,7 @@ try {
         settingsFile,
         JSON.stringify({
             schemaVersion: 1,
-            windowPreferencesVersion: 1,
+            windowPreferencesVersion: 2,
             preferences: {
                 home: { mode: "remote", remoteAddress: `http://127.0.0.1:${host.address().port}/` },
                 dictation: {

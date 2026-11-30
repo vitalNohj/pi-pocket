@@ -66,6 +66,7 @@ namespace PiPocket
             if (RecoveryFixture && !IsMain) { Text = "Pi Pocket — Recovery extra"; }
 #endif
             Icon = icon;
+            frame = new WindowFrame(this);
             MinimumSize = new Size(420, 400);
             Rectangle work = Screen.PrimaryScreen.WorkingArea;
             Size = new Size(Math.Min(1200, work.Width), Math.Min(820, work.Height));

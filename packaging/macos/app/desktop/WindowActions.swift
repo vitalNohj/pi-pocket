@@ -125,11 +125,9 @@ extension AppDelegate {
 
     @objc func applyWindowOptions() {
         applyStatusTheme()
-        if window == nil {
-            let workspace = NSWorkspace.shared
-            reportWindowEffect(workspace.accessibilityDisplayShouldIncreaseContrast ||
-                workspace.accessibilityDisplayShouldReduceTransparency ? "unsupported" : "page")
-        }
+        // Without a page window, Desktop Settings itself shows the effect.
+        if window == nil { reportWindowEffect(WindowChrome.unavailable() ?? "available") }
+        settings?.apply(windowPrefs)
         for each in ([window].compactMap { $0 } + Array(popups.keys)) {
             if let chrome = (each as? PocketNativeWindow)?.chrome {
                 chrome.apply(windowPrefs)

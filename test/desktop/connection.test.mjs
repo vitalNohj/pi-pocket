@@ -164,7 +164,7 @@ test("a new install starts on Home and upgrades keep local startup", async (t) =
     await migration.controller.begin();
     assert.deepEqual(migration.hosts, ["local.inspect"]);
     assert.equal(migration.controller.snapshot().home.active.mode, "local");
-    assert.equal(migration.controller.snapshot().preferences.window.titleBar, "system");
+    assert.equal(migration.controller.snapshot().preferences.window.titleBar, "seamless");
     await migration.action("home.local.stop");
     assert.equal(migration.controller.snapshot().home.active, null);
 });

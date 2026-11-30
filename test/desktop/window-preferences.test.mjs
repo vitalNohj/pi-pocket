@@ -66,14 +66,14 @@ async function open(t, { folder, platform = "windows", existingInstall = false, 
     };
 }
 
-test("window and appearance defaults differ only where the platform or upgrade requires it", async (t) => {
+test("window and appearance defaults differ only where the platform requires it", async (t) => {
     for (const platform of ["windows", "macos"]) {
         for (const existingInstall of [false, true]) {
             const app = await open(t, { platform, existingInstall });
             const { preferences, window } = await app.state();
 
             assert.equal(window.loginEnabled, null);
-            assert.equal(preferences.window.titleBar, existingInstall ? "system" : "seamless");
+            assert.equal(preferences.window.titleBar, "seamless");
             assert.equal(preferences.window.closeToTray, true);
             assert.equal(preferences.window.links, "app");
             assert.equal(preferences.window.shortcutEnabled, false);
@@ -145,6 +145,51 @@ test("imports the old native options once and keeps later Desktop Settings choic
     assert.equal(saved.window.titleBar, "seamless");
     assert.equal(saved.window.startHidden, false);
     assert.equal(saved.appearance.opacity, 0);
+});
+
+test("version 2 moves the old upgrade default to Seamless once and keeps a later System choice", async (t) => {
+    const folder = await profile(t);
+    const file = join(folder, "desktop.json");
+
+    await writeFile(
+        file,
+        JSON.stringify({
+            schemaVersion: 1,
+            windowPreferencesVersion: 1,
+            preferences: { window: { titleBar: "system", closeToTray: false } },
+        }),
+    );
+    const upgraded = await open(t, { folder, existingInstall: true });
+
+    assert.equal((await upgraded.state()).preferences.window.titleBar, "seamless");
+    assert.equal((await upgraded.state()).preferences.window.closeToTray, false);
+    let stored = JSON.parse(await readFile(file, "utf8"));
+
+    assert.equal(stored.windowPreferencesVersion, 2);
+    assert.equal(stored.preferences.window.titleBar, "seamless");
+    await upgraded.patch({ window: { titleBar: "system" } });
+
+    const chosen = await open(t, { folder, existingInstall: true });
+
+    assert.equal((await chosen.state()).preferences.window.titleBar, "system");
+    stored = JSON.parse(await readFile(file, "utf8"));
+    assert.equal(stored.preferences.window.titleBar, "system");
+});
+
+test("a System title bar chosen in the old Window Options menu survives the migration", async (t) => {
+    for (const [legacy, expected] of [
+        // Setup wrote only these two fields: the upgrade default, not a choice.
+        [{ titleBar: "system", startHidden: true }, "seamless"],
+        // The old menu saved every field.
+        [{ titleBar: "system", closeToTray: true, opacity: 82, material: "acrylic" }, "system"],
+    ]) {
+        const folder = await profile(t);
+
+        await writeFile(join(folder, "window.json"), JSON.stringify(legacy));
+        const app = await open(t, { folder, existingInstall: true });
+
+        assert.equal((await app.state()).preferences.window.titleBar, expected);
+    }
 });
 
 test("invalid window edits never save and a shortcut collision leaves the existing binding intact", async (t) => {

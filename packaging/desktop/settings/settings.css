@@ -72,6 +72,27 @@ html:not([data-ready]) body {
     visibility: hidden;
 }
 
+/* The window's own buttons sit over the top of the page (Seamless title bar): on macOS at the top left,
+   on Windows at the top right. settings.js sets their size. A narrow window has one bar at the top, the
+   sidebar's row of buttons; a wide one has the sidebar on the left and the top bar beside it. */
+:root[data-window-overlay="left"] .side {
+    padding-top: max(12px, var(--controls-height));
+}
+
+:root[data-window-overlay="right"] .side {
+    padding-inline-end: var(--controls-width);
+}
+
+/* See-through: the window's ground lets the desktop through at the chosen opacity. Cards, fields and
+   dialogs stay solid, so text keeps its contrast. */
+:root[data-window-glass] {
+    background: color-mix(in srgb, var(--desk) var(--glass), transparent);
+}
+
+:root[data-window-glass] .side {
+    background: color-mix(in srgb, var(--desk) var(--glass), transparent);
+}
+
 /* The hidden attribute wins over a display set below. */
 [hidden] {
     display: none !important;
@@ -310,6 +331,28 @@ button.back[aria-disabled="true"] {
         background: transparent;
         backdrop-filter: none;
         overflow: auto;
+    }
+
+    :root[data-window-overlay="left"] .side {
+        padding-top: max(24px, var(--controls-height));
+    }
+
+    :root[data-window-overlay="right"] .side {
+        padding-inline-end: 16px;
+    }
+
+    :root[data-window-glass] .side {
+        background: transparent;
+    }
+
+    /* main is the container: the top bar is centered in it, at most --content wide, 40px from the
+       window's edge at the closest. Keep its status pill clear of the buttons. */
+    :root[data-window-overlay="right"] .topbar {
+        min-height: max(26px, calc(var(--controls-height) - 24px));
+        padding-inline-end: max(
+            0px,
+            calc(var(--controls-width) - 40px - (100cqi - min(var(--content), 100cqi)) / 2)
+        );
     }
 
     .side .brand {
@@ -1545,6 +1588,11 @@ dialog[open] {
 }
 
 @media (forced-colors: active) {
+    :root[data-window-glass],
+    :root[data-window-glass] .side {
+        background: Canvas;
+    }
+
     button.nav-item[aria-current="page"],
     button.choice-card[aria-current="true"] {
         border-color: Highlight;

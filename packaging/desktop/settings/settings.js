@@ -88,8 +88,59 @@
             applyState(packet.state);
         } else if (packet.type === "section") {
             showSection(packet.section);
+        } else if (packet.type === "window") {
+            applyWindow(packet.window);
         }
     }
+
+    // The native window tells this page where its own buttons are and whether the window is see-through. The
+    // page leaves room under the buttons, lets an empty spot of a bar move the window, and clears its grounds.
+    let frame = { side: "none", width: 0, height: 0, glass: false, tint: 100 };
+
+    function applyWindow(next) {
+        if (!next || typeof next !== "object") {
+            return;
+        }
+
+        frame = next;
+        const root = document.documentElement;
+        const overlay = next.side === "left" || next.side === "right";
+        const tint = Number.isInteger(next.tint) ? Math.min(100, Math.max(0, next.tint)) : 100;
+
+        // The buttons sit at the top left on macOS and at the top right on Windows.
+        if (overlay) {
+            root.dataset.windowOverlay = next.side;
+        } else {
+            delete root.dataset.windowOverlay;
+        }
+
+        root.toggleAttribute("data-window-glass", next.glass === true);
+        root.style.setProperty("--controls-height", `${overlay ? Math.max(0, next.height) : 0}px`);
+        root.style.setProperty("--controls-width", `${overlay ? Math.max(0, next.width) : 0}px`);
+        root.style.setProperty("--glass", `${tint}%`);
+    }
+
+    // An empty spot of the sidebar or the top bar, or of the band under the window's buttons.
+    const DRAG_BARS = ".side, .topbar";
+    const DRAG_CONTROLS =
+        "a, button, input, select, textarea, label, summary, dialog, [role], [tabindex]";
+
+    document.addEventListener("mousedown", (event) => {
+        const target = event.target;
+
+        if (
+            event.isTrusted &&
+            event.button === 0 &&
+            (frame.side === "left" || frame.side === "right") &&
+            target instanceof Element &&
+            (target.closest(DRAG_BARS) ||
+                (target.matches("html, body, .app, main") && event.clientY < frame.height)) &&
+            !target.closest(DRAG_CONTROLS) &&
+            getSelection()?.isCollapsed !== false
+        ) {
+            send({ v: 1, type: "drag", x: event.clientX, y: event.clientY, clicks: event.detail });
+        }
+    });
 
     Object.defineProperty(window, "desktopSettings", { value: Object.freeze(api) });
 
@@ -1830,6 +1881,13 @@
                 root.style.removeProperty(name);
             }
         }
+
+        // The native window draws its buttons and frame to match.
+        try {
+            send({ v: 1, type: "chrome", dark: root.dataset.theme === "dark" });
+        } catch {
+            // The window is closing.
+        }
     }
 
     // Dark text on a light accent, light text on a dark one.
@@ -2182,10 +2240,21 @@
             refreshControls(settings, "appearance");
             const on = state.preferences.appearance.transparent;
             const text = {
+                "basic-blur":
+                    "This version of Windows has no Acrylic or Mica, so See-through uses the Windows 10 blur. Blur has no effect.",
                 unsupported: windows
-                    ? "See-through needs Windows 11 version 22H2 or later, with transparency on and high contrast off."
-                    : "See-through is unavailable when Reduce Transparency or Increase Contrast is on.",
-                page: "See-through applies to supported Pi Pocket pages, not Desktop Settings or sign-in pages.",
+                    ? "See-through is unavailable: Windows is not composing windows with transparency."
+                    : "See-through is unavailable on this Mac.",
+                "effects-off":
+                    "See-through is off because Transparency effects is off in Windows Settings › Personalization › Colors.",
+                "high-contrast": "See-through is off while a contrast theme is on in Windows.",
+                "remote-desktop":
+                    "See-through is off in a Remote Desktop session: Windows draws remote windows without transparency.",
+                "increase-contrast":
+                    "See-through is off while Increase contrast is on in System Settings › Accessibility › Display.",
+                "reduce-transparency":
+                    "See-through is off while Reduce transparency is on in System Settings › Accessibility › Display.",
+                page: "The open page is not a Pi Pocket page, so it stays solid. Desktop Settings and Pi Pocket pages are see-through.",
                 "full-screen": "See-through pauses in full screen.",
                 "web-view":
                     "This version of macOS cannot make the Pi Pocket page see-through. The page uses a solid background.",
@@ -2195,11 +2264,18 @@
                 opacity.value = state.preferences.appearance.opacity;
             }
 
-            transparent.small.textContent = text ?? "Show the desktop behind Pi Pocket, with blur.";
+            // A reason that only matters while See-through is on stays quiet while it is off.
+            const quiet = !on && ["page", "full-screen", "web-view"].includes(state.window.effect);
+
+            transparent.small.textContent =
+                (quiet ? null : text) ?? "Show the desktop behind Pi Pocket, with blur.";
             // Only a system that cannot show see-through is a warning; the rest explain scope.
             transparent.small.classList.toggle(
                 "warn",
-                state.window.effect === "unsupported" || state.window.effect === "web-view",
+                !quiet &&
+                    !["page", "full-screen", "basic-blur", "available"].includes(
+                        state.window.effect,
+                    ),
             );
             opacityRow.row.classList.toggle("off", !on);
             material.row.classList.toggle("off", !on);

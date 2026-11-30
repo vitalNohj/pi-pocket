@@ -87,7 +87,7 @@ signed_in() { grep -q 'The window is signed in.' "$LOG" 2>/dev/null && has_windo
 
 # Capture the real page before the download smoke opens Finder.
 chrome=seamless
-printf '%s\n' '{"schemaVersion":1,"windowPreferencesVersion":1,"preferences":{"home":{"mode":"local"},"window":{"titleBar":"seamless"}}}' \
+printf '%s\n' '{"schemaVersion":1,"windowPreferencesVersion":2,"preferences":{"home":{"mode":"local"},"window":{"titleBar":"seamless"}}}' \
     > "$PI_POCKET_DESKTOP_STATE/desktop.json"
 . "$here/window-settings-macos.sh"
 
@@ -97,7 +97,7 @@ bounded 10 node "$here/window-fixture.mjs" "$MANIFEST" "$RUNNER_TEMP/window-file
 
 for chrome in system seamless; do
     # The existing chrome/download proof covers both styles. The Settings proof changes these with the UI.
-    printf '{"schemaVersion":1,"windowPreferencesVersion":1,"preferences":{"home":{"mode":"local"},"window":{"titleBar":"%s"}}}\n' "$chrome" \
+    printf '{"schemaVersion":1,"windowPreferencesVersion":2,"preferences":{"home":{"mode":"local"},"window":{"titleBar":"%s"}}}\n' "$chrome" \
         > "$PI_POCKET_DESKTOP_STATE/desktop.json"
     # The launcher rotates its log on each start. Wait only for this fixture's sign-in.
     if [ -f "$LOG" ]; then mv "$LOG" "$RUNNER_TEMP/window-before-$chrome.log"; fi

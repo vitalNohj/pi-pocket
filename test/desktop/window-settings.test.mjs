@@ -21,7 +21,6 @@ async function mountSettings(platform, currentSection) {
                 return this.children;
             },
             dataset: {},
-            style: { setProperty() {}, removeProperty() {} },
             add() {},
             focus() {},
             append(...items) {
@@ -31,9 +30,22 @@ async function mountSettings(platform, currentSection) {
                 this.children.length = 0;
                 this.append(...items);
             },
+            attributes: new Map(),
+            // The custom properties set on an element: get() reads one back.
+            style: Object.assign(new Map(), {
+                setProperty(name, value) {
+                    this.set(name, value);
+                },
+                removeProperty(name) {
+                    this.delete(name);
+                },
+            }),
             setAttribute() {},
             getAttribute() {},
             removeAttribute() {},
+            toggleAttribute(name, on) {
+                this.attributes.set(name, on);
+            },
             classList: { toggle() {}, add() {}, remove() {} },
             querySelector(selector) {
                 return this.children.find((child) => child.tag === selector);
@@ -58,6 +70,8 @@ async function mountSettings(platform, currentSection) {
     const state = initialState(platform, "1.0.0", false);
     const fields = new Map();
     const patches = [];
+    const sent = [];
+    const listeners = new Map();
     let receive;
     const document = {
         activeElement: null,
@@ -74,13 +88,17 @@ async function mountSettings(platform, currentSection) {
 
             return fields.get(selector);
         },
-        addEventListener() {},
+        addEventListener(type, listener) {
+            listeners.set(type, listener);
+        },
     };
 
     runInNewContext(source, {
         document,
         Option: class {},
         matchMedia: () => ({ matches: false, addEventListener() {} }),
+        Element: Object,
+        getSelection: () => ({ isCollapsed: true }),
         setTimeout,
         clearTimeout,
         window: {
@@ -90,6 +108,13 @@ async function mountSettings(platform, currentSection) {
                         receive = (data) => callback({ data: { v: 1, ...data } });
                     },
                     postMessage(packet) {
+                        if (!packet.command) {
+                            // Copy out of the page's realm for deepEqual.
+                            sent.push(JSON.parse(JSON.stringify(packet)));
+
+                            return;
+                        }
+
                         if (packet.command === "getState") {
                             receive({ type: "section", section: currentSection });
                         } else {
@@ -104,7 +129,7 @@ async function mountSettings(platform, currentSection) {
     });
     await Promise.resolve();
 
-    return { document, elements, patches, receive, state };
+    return { document, elements, listeners, patches, receive, sent, state };
 }
 
 async function recorder(platform) {
@@ -186,4 +211,101 @@ test("a window theme update keeps the Updates picker control available", async (
     assert.ok(!button.hidden && !button.disabled);
     await button.onclick();
     assert.equal(patches.at(-1).value.id, "updates.selectInstaller");
+});
+
+test("the native window packet makes Desktop Settings see-through and leaves room for the buttons", async () => {
+    const { document, receive } = await mountSettings("windows", "appearance");
+    const root = document.documentElement;
+
+    receive({
+        type: "window",
+        window: { side: "right", width: 138, height: 32, glass: true, tint: 40 },
+    });
+    assert.equal(root.dataset.windowOverlay, "right");
+    assert.equal(root.style.get("--controls-width"), "138px");
+    assert.equal(root.attributes.get("data-window-glass"), true);
+    assert.equal(root.style.get("--controls-height"), "32px");
+    assert.equal(root.style.get("--glass"), "40%");
+
+    receive({
+        type: "window",
+        window: { side: "none", width: 0, height: 0, glass: false, tint: 82 },
+    });
+    assert.equal(root.dataset.windowOverlay, undefined);
+    assert.equal(root.attributes.get("data-window-glass"), false);
+    assert.equal(root.style.get("--controls-height"), "0px");
+});
+
+test("Desktop Settings reports its theme to the window and moves it from an empty bar", async () => {
+    const { listeners, receive, sent, state } = await mountSettings("windows", "appearance");
+    const bar = {
+        closest: (selector) => (selector.includes(".topbar") ? {} : null),
+        matches: () => false,
+    };
+    const button = { closest: () => ({}), matches: () => false };
+    const press = (target, clientY = 10) =>
+        listeners.get("mousedown")({
+            isTrusted: true,
+            button: 0,
+            target,
+            clientX: 12,
+            clientY,
+            detail: 2,
+        });
+
+    assert.deepEqual(sent.at(-1), { v: 1, type: "chrome", dark: false });
+    receive({
+        type: "state",
+        state: { ...state, revision: 1, window: { ...state.window, theme: { dark: true } } },
+    });
+    assert.deepEqual(sent.at(-1), { v: 1, type: "chrome", dark: true });
+
+    // Without the overlay, the system title bar moves the window.
+    press(bar);
+    assert.equal(sent.at(-1).type, "chrome");
+    receive({
+        type: "window",
+        window: { side: "right", width: 138, height: 32, glass: false, tint: 82 },
+    });
+    press(button);
+    assert.equal(sent.at(-1).type, "chrome");
+    press(bar);
+    assert.deepEqual(sent.at(-1), { v: 1, type: "drag", x: 12, y: 10, clicks: 2 });
+});
+
+test("Appearance names why See-through is off, under the toggle", async () => {
+    const { elements, receive, state } = await mountSettings("windows", "appearance");
+    // The See-through row's description, the small text under its name.
+    const toggleName = elements.findIndex(
+        (element) => element.tag === "strong" && element.textContent === "See-through background",
+    );
+    const note = () => elements[toggleName + 1];
+    const show = (effect, transparent, revision) =>
+        receive({
+            type: "state",
+            state: {
+                ...state,
+                revision,
+                preferences: {
+                    ...state.preferences,
+                    appearance: { ...state.preferences.appearance, transparent },
+                },
+                window: { ...state.window, effect },
+            },
+        });
+
+    assert.equal(note().tag, "small");
+    show("effects-off", false, 1);
+    assert.match(note().textContent, /Transparency effects is off/);
+    show("remote-desktop", true, 2);
+    assert.match(note().textContent, /Remote Desktop/);
+    show("high-contrast", true, 3);
+    assert.match(note().textContent, /contrast theme/);
+    show("basic-blur", true, 4);
+    assert.match(note().textContent, /Windows 10 blur/);
+    // A reason that matters only while See-through is on stays quiet while it is off.
+    show("page", false, 5);
+    assert.equal(note().textContent, "Show the desktop behind Pi Pocket, with blur.");
+    show("available", true, 6);
+    assert.equal(note().textContent, "Show the desktop behind Pi Pocket, with blur.");
 });

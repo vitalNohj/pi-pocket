@@ -295,7 +295,7 @@ namespace PiPocket
             made.Activate();
             try
             {
-                await made.Initialize(this, Path.Combine(appDir, @"desktop-assets\settings"));
+                await made.Initialize(Path.Combine(appDir, @"desktop-assets\settings"));
             }
             catch (Exception)
             {

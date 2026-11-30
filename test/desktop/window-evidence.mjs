@@ -8,9 +8,160 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
+import { inflateSync } from "node:zlib";
 import { downloadFixture } from "./window-fixture.mjs";
 
 const [command, file, mode, ...rest] = process.argv.slice(2);
+
+// Decode an 8-bit RGB or RGBA PNG without interlacing, as screencapture and System.Drawing write it.
+export function readPng(file) {
+    const data = readFileSync(file);
+    let offset = 8;
+    let width;
+    let height;
+    let channels;
+    const parts = [];
+
+    while (offset < data.length) {
+        const length = data.readUInt32BE(offset);
+        const type = data.toString("latin1", offset + 4, offset + 8);
+        const body = data.subarray(offset + 8, offset + 8 + length);
+
+        if (type === "IHDR") {
+            width = body.readUInt32BE(0);
+            height = body.readUInt32BE(4);
+            channels = { 2: 3, 6: 4 }[body[9]];
+
+            if (body[8] !== 8 || !channels || body[12] !== 0) {
+                throw new Error(`${file} is not an 8-bit RGB or RGBA PNG without interlacing`);
+            }
+        } else if (type === "IDAT") {
+            parts.push(body);
+        } else if (type === "IEND") {
+            break;
+        }
+
+        offset += 12 + length;
+    }
+
+    const raw = inflateSync(Buffer.concat(parts));
+    const stride = width * channels;
+    const pixels = Buffer.alloc(height * stride);
+
+    for (let y = 0; y < height; y++) {
+        const filter = raw[y * (stride + 1)];
+        const line = raw.subarray(y * (stride + 1) + 1, (y + 1) * (stride + 1));
+        const out = pixels.subarray(y * stride, (y + 1) * stride);
+        const above = y ? pixels.subarray((y - 1) * stride, y * stride) : Buffer.alloc(stride);
+
+        for (let x = 0; x < stride; x++) {
+            const a = x >= channels ? out[x - channels] : 0;
+            const b = above[x];
+            const c = x >= channels ? above[x - channels] : 0;
+            const p = a + b - c;
+            const pa = Math.abs(p - a);
+            const pb = Math.abs(p - b);
+            const pc = Math.abs(p - c);
+            const predictor = [0, a, b, (a + b) >> 1, pa <= pb && pa <= pc ? a : pb <= pc ? b : c][
+                filter
+            ];
+
+            out[x] = (line[x] + predictor) & 255;
+        }
+    }
+
+    return {
+        width,
+        height,
+        at(x, y) {
+            const i = (Math.round(y) * width + Math.round(x)) * channels;
+
+            return [pixels[i], pixels[i + 1], pixels[i + 2]];
+        },
+    };
+}
+
+// How much magenta shows: no theme ground has red and blue well above green.
+const magenta = ([r, g, b]) => Math.min(r, b) - g;
+
+function median(colors) {
+    return [0, 1, 2].map((channel) => {
+        const values = colors.map((color) => color[channel]).sort((a, b) => a - b);
+
+        return values[values.length >> 1];
+    });
+}
+
+// The window's ground (the middle of the page) and, with band > 0, the rows under the window's own buttons. See-through
+// on: the magenta backdrop shows through most of both. Off: it shows nowhere, and the top rows are the same page
+// ground, not a separate title bar.
+export function checkSeeThrough(
+    image,
+    on,
+    { area, left, top, width, height, band, side, buttons },
+) {
+    const sample = (x0, x1, y0, y1) => {
+        const colors = [];
+
+        for (let y = y0; y < y1; y += Math.max(1, (y1 - y0) / 12)) {
+            for (let x = x0; x < x1; x += Math.max(1, (x1 - x0) / 24)) {
+                if (x >= 0 && y >= 0 && x < image.width && y < image.height) {
+                    colors.push(image.at(x, y));
+                }
+            }
+        }
+
+        return colors;
+    };
+
+    const share = (colors) => colors.filter((color) => magenta(color) > 20).length / colors.length;
+    // The ground: by default the middle of the page; the caller can name a part with no solid panels.
+    const body = sample(
+        left + width * area[0],
+        left + width * area[1],
+        top + height * area[2],
+        top + height * area[3],
+    );
+    const result = { on, body: { share: share(body), median: median(body) } };
+    const failures = [];
+
+    if (on ? result.body.share < 0.5 : result.body.share > 0.02) {
+        failures.push(`magenta in ${Math.round(result.body.share * 100)}% of the page ground`);
+    }
+
+    if (band > 0) {
+        const x0 = left + (side === "left" ? buttons : 0) + 16;
+        const x1 = left + width - (side === "right" ? buttons : 0) - 16;
+        const rows = sample(x0, x1, top + 3, top + band - 3);
+
+        result.band = { share: share(rows), median: median(rows) };
+
+        if (on && result.band.share < 0.5) {
+            failures.push("the top rows are not see-through like the page");
+        }
+
+        if (!on) {
+            const below = median(sample(x0, x1, top + band + 4, top + band + 24));
+            const difference = Math.max(
+                ...below.map((value, i) => Math.abs(value - result.band.median[i])),
+            );
+
+            result.band.below = below;
+
+            if (result.band.share > 0.02 || difference > 24) {
+                failures.push(`the top rows differ from the page just below them by ${difference}`);
+            }
+        }
+    }
+
+    result.ok = !failures.length;
+    result.summary =
+        `${on ? "see-through" : "opaque"}; magenta in ${Math.round(result.body.share * 100)}% of the ground` +
+        (result.band ? `, ${Math.round(result.band.share * 100)}% of the top rows` : "") +
+        (failures.length ? `. FAILED: ${failures.join("; ")}` : ". OK");
+
+    return result;
+}
 
 async function verifyDownloads(exe, input, out, panelDriver) {
     const windows = process.platform === "win32";
@@ -249,7 +400,7 @@ async function verifyDownloads(exe, input, out, panelDriver) {
             join(state, "desktop.json"),
             JSON.stringify({
                 schemaVersion: 1,
-                windowPreferencesVersion: 1,
+                windowPreferencesVersion: 2,
                 preferences: {
                     home: {
                         mode: "remote",
@@ -474,6 +625,51 @@ if (command === "theme" && ["dark", "light"].includes(mode)) {
     }
 
     writeFileSync(file, bmp);
+} else if (command === "solid") {
+    // One bright color that no theme uses: wherever it shows inside the window, the window is see-through.
+    const [r, g, b] = [mode, ...rest].map(Number);
+    const width = 64;
+    const height = 64;
+    const bmp = Buffer.alloc(54 + width * height * 3);
+
+    bmp.write("BM");
+    bmp.writeUInt32LE(bmp.length, 2);
+    bmp.writeUInt32LE(54, 10);
+    bmp.writeUInt32LE(40, 14);
+    bmp.writeInt32LE(width, 18);
+    bmp.writeInt32LE(height, 22);
+    bmp.writeUInt16LE(1, 26);
+    bmp.writeUInt16LE(24, 28);
+
+    for (let i = 54; i < bmp.length; i += 3) {
+        bmp[i] = b;
+        bmp[i + 1] = g;
+        bmp[i + 2] = r;
+    }
+
+    writeFileSync(file, bmp);
+} else if (command === "see-through") {
+    // see-through <capture.png> <on|off> <left> <top> <width> <height> <band> <buttons side> <buttons width> <name>
+    // [ground area as x0,x1,y0,y1 fractions of the window]
+    // The capture is of the screen, with a magenta backdrop behind the window. Coordinates are capture pixels.
+    const [left, top, width, height, band, side, buttons, name, area = "0.1,0.9,0.4,0.85"] = rest;
+    const result = checkSeeThrough(readPng(file), mode === "on", {
+        area: area.split(",").map(Number),
+        left: Number(left),
+        top: Number(top),
+        width: Number(width),
+        height: Number(height),
+        band: Number(band),
+        side,
+        buttons: Number(buttons),
+    });
+
+    console.log(`${name}: ${result.summary}`);
+    writeFileSync(`${file}.json`, JSON.stringify({ name, ...result }, null, 4) + "\n");
+
+    if (!result.ok) {
+        process.exitCode = 1;
+    }
 } else if (command === "downloads") {
     await verifyDownloads(file, mode, ...rest);
 } else if (command === "alternate-origin") {

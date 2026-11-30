@@ -14,13 +14,17 @@ function documentStart({
     effectiveOrigin = origin,
     legacy = false,
     downloadBase = "",
+    controls = false,
+    signIn = false,
 } = {}) {
     const attrs = new Map();
+    const loaded = [];
     const style = new Map();
     const html = {
         toggleAttribute(name, on) {
             attrs.set(name, on);
         },
+        hasAttribute: (name) => name === "data-window-controls" && controls,
         style: {
             setProperty(name, value) {
                 style.set(name, value);
@@ -40,7 +44,18 @@ function documentStart({
         window,
         navigator,
         location: { origin },
-        document: { documentElement: html, addEventListener() {} },
+        document: {
+            documentElement: html,
+            adoptedStyleSheets: [],
+            addEventListener: (kind, handler) => loaded.push([kind, handler]),
+            querySelector: () => null,
+            body: { classList: { contains: (name) => name === "plain-page" && signIn } },
+        },
+        CSSStyleSheet: class {
+            replaceSync(text) {
+                this.text = text;
+            }
+        },
         EventTarget,
         Event,
         Element: class {
@@ -74,7 +89,7 @@ function documentStart({
         downloadBase,
     );
 
-    return { ...scope, attrs, style, messages, handlers };
+    return { ...scope, attrs, style, messages, handlers, loaded };
 }
 
 test("the document-start overlay stays out of a frame or an opaque document", () => {
@@ -94,14 +109,53 @@ test("layout reads native button bounds at startup and after geometry changes", 
     env.window.__piPocketWindow.update({ side: "right", width: 140, height: 34, tint: 82 });
     assert.equal(events.length, 1);
     assert.equal(events[0].titlebarAreaRect.width, 760);
-    assert.equal(env.attrs.get("data-pocket-window-material"), false);
+    assert.equal(env.document.adoptedStyleSheets.length, 0);
     env.window.__piPocketWindow.ready(() => false);
-    assert.equal(env.attrs.get("data-pocket-window-material"), true);
-    assert.equal(env.style.get("--pocket-window-opacity"), "82%");
+    // The see-through grounds are the host's own sheet: an older server page turns see-through too.
+    assert.equal(env.document.adoptedStyleSheets.length, 1);
+    assert.match(env.document.adoptedStyleSheets[0].text, /var\(--pocket-glass-bg\) 82%/);
+    assert.match(env.document.adoptedStyleSheets[0].text, /var\(--pocket-glass-desk\) 47%/);
+    env.window.__piPocketWindow.update({ side: "right", width: 140, height: 34, tint: 40 });
+    assert.equal(env.document.adoptedStyleSheets.length, 1);
+    assert.match(env.document.adoptedStyleSheets[0].text, /var\(--pocket-glass-panel\) 40%/);
     env.window.__piPocketWindow.update({ side: "none", width: 0, height: 0, tint: null });
     assert.equal(overlay.visible, false);
-    assert.equal(env.attrs.get("data-pocket-window-material"), false);
-    assert.equal(env.style.has("--pocket-window-opacity"), false);
+    assert.equal(env.document.adoptedStyleSheets.length, 0);
+});
+
+test("a page that lays out under the buttons without calling ready() is adopted after it loads", () => {
+    const older = documentStart({ controls: true });
+
+    assert.equal(older.messages.length, 0);
+
+    for (const [, handler] of older.loaded) {
+        handler();
+    }
+
+    older.handlers.get("load")();
+    assert.deepEqual(
+        older.messages.map((message) => message.type),
+        ["ready"],
+    );
+
+    const signIn = documentStart({ signIn: true });
+
+    for (const [, handler] of signIn.loaded) {
+        handler();
+    }
+
+    assert.deepEqual(
+        signIn.messages.map((message) => message.type),
+        ["ready"],
+    );
+
+    const plain = documentStart();
+
+    for (const [, handler] of plain.loaded) {
+        handler();
+    }
+
+    assert.equal(plain.messages.length, 0);
 });
 
 test("only a user activation on an exact server route supplies direct-download provenance", () => {

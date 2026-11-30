@@ -443,7 +443,7 @@ extension AppDelegate {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
         if settings == nil {
-            settings = ShellSettings(assets: assets.appendingPathComponent("settings"), call: { [weak self] command, value, reply in
+            settings = ShellSettings(assets: assets.appendingPathComponent("settings"), prefs: windowPrefs, call: { [weak self] command, value, reply in
                 if let controller = self?.controller { controller.call(command, value, reply: reply) }
                 else { reply(.failure(shellError("The desktop controller is not available."))) }
             }, onClose: { [weak self] in

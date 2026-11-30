@@ -151,6 +151,34 @@ final class WindowChrome: NSView {
 
     required init?(coder: NSCoder) { fatalError("WindowChrome is not loaded from a nib") }
 
+    static func material(_ choice: String) -> NSVisualEffectView.Material {
+        switch choice {
+        case "sidebar": return .sidebar
+        case "dark": return .hudWindow
+        case "full-screen": return .fullScreenUI
+        default: return .underWindowBackground // The Electron app's "under-window" material.
+        }
+    }
+
+    // The installer test proves that the page is see-through on a runner whose virtual display may draw materials
+    // flat: with "clear", no material is drawn and the desktop itself shows through the clear page.
+    static var clearForTest: Bool {
+#if DESKTOP_STATUS_SMOKE
+        let environment = ProcessInfo.processInfo.environment
+        return environment["PI_POCKET_WINDOW_BACKDROP"] == "clear" && environment["PI_POCKET_DESKTOP_STATE"] != nil
+#else
+        return false
+#endif
+    }
+
+    // Why See-through cannot show now, or nil when it can.
+    static func unavailable() -> String? {
+        let workspace = NSWorkspace.shared
+        if workspace.accessibilityDisplayShouldIncreaseContrast { return "increase-contrast" }
+        if workspace.accessibilityDisplayShouldReduceTransparency { return "reduce-transparency" }
+        return nil
+    }
+
     func reset() {
         firstDownload = nil
         knownPage = false
@@ -181,24 +209,18 @@ final class WindowChrome: NSView {
         }
         let glass = webBackground == .clear
         let status: String
-        if noEffects { status = "unsupported" }
+        if contrast { status = "increase-contrast" }
+        else if noEffects { status = "reduce-transparency" }
         else if fullScreen { status = "full-screen" }
         else if !knownPage { status = "page" }
         else if wantsGlass && !glass { status = "web-view" }
         else { status = "available" }
         onEffect?(status)
-        switch preferences.material {
-        case "sidebar": effect.material = .sidebar
-        case "dark": effect.material = .hudWindow
-        case "full-screen": effect.material = .fullScreenUI
-        default:
-            // Match the Electron app's "under-window" material.
-            effect.material = .underWindowBackground
-        }
+        effect.material = WindowChrome.material(preferences.material)
         tint = glass ? preferences.tint : nil
         window.isOpaque = !glass
         window.backgroundColor = glass ? .clear : (contrast ? .windowBackgroundColor : self.palette?.panel ?? .windowBackgroundColor)
-        effect.isHidden = !glass
+        effect.isHidden = !glass || WindowChrome.clearForTest
         webView.underPageBackgroundColor = glass ? .clear : window.backgroundColor
         layout()
     }

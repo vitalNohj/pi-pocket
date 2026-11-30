@@ -63,17 +63,46 @@
     });
     Object.defineProperty(navigator, "windowControlsOverlay", { value: overlay });
 
+    // The see-through grounds, as in the Electron app. Unlayered, these rules win over Pi Pocket's layered
+    // styles (@layer pocket, palette, theme) and a theme's. The grounds (--bg, --panel, the desk between tiled
+    // windows) let the native material through at the chosen opacity; what floats over them (sheets, menus, the
+    // launcher) stays solid, and so do cards and text, which Pi Pocket mixes on :root from the solid ground.
+    // This sheet is the only see-through CSS: it does not need the server's stylesheets, so an older server and
+    // its sign-in pages turn see-through too.
+    let sheet = null;
+
+    function tintRules(opacity) {
+        const desk = Math.max(0, opacity - 35);
+
+        return `
+:root { --pocket-glass-bg: var(--bg); --pocket-glass-panel: var(--panel); --pocket-glass-desk: var(--desk, var(--bg)); }
+html { background: color-mix(in srgb, var(--pocket-glass-desk) ${desk}%, transparent); }
+body {
+    background: transparent;
+    --bg: color-mix(in srgb, var(--pocket-glass-bg) ${opacity}%, transparent);
+    --panel: color-mix(in srgb, var(--pocket-glass-panel) ${opacity}%, transparent);
+    --desk: color-mix(in srgb, var(--pocket-glass-desk) ${opacity}%, transparent);
+}
+.layout, .boot { background-color: transparent; }
+.sheet, .drawer, .pop-menu, .launcher, .reaction-picker, .mention-list, .branch-picker, .notice,
+.overlay, .launcher-overlay, .lightbox, .pip-panel, .notices {
+    --bg: var(--pocket-glass-bg);
+    --panel: var(--pocket-glass-panel);
+    --desk: var(--pocket-glass-desk);
+}`;
+    }
+
     function material() {
-        const html = document.documentElement;
         const tint = ready && Number.isInteger(state.tint) && state.tint >= 0 && state.tint <= 100;
 
-        html?.toggleAttribute("data-pocket-window-material", tint);
-
         if (tint) {
-            html.style.setProperty("--pocket-window-opacity", `${state.tint}%`);
-        } else {
-            html?.style.removeProperty("--pocket-window-opacity");
+            sheet ??= new CSSStyleSheet();
+            sheet.replaceSync(tintRules(state.tint));
         }
+
+        const sheets = document.adoptedStyleSheets.filter((each) => each !== sheet);
+
+        document.adoptedStyleSheets = tint && sheet ? [...sheets, sheet] : sheets;
     }
 
     function update(next) {
@@ -218,4 +247,68 @@
             },
         }),
     });
+
+    // A Pi Pocket page from before ready() lays itself out under the window's buttons (data-window-controls)
+    // but never says so, and a sign-in page (body.plain-page) has no layout of its own: both are Pi Pocket's
+    // pages on the server's origin. Treat them as ready, with the drag rule the newer page passes: an empty
+    // spot on a bar, or the page's drag strip by the buttons; on a sign-in page, the band under the buttons.
+    const BARS =
+        ".tabstrip, .topbar, .viewer-head, .lightbox-bar, .board-head, .files-bar, .ext-panel-bar, .browser-bar, .people-head, .sessions-head";
+    const CONTROLS =
+        "a, button, input, select, textarea, label, summary, [role], [tabindex], [contenteditable], .title, .resize-handle";
+
+    function inside(event, rect) {
+        return (
+            event.clientX >= rect.left &&
+            event.clientX < rect.right &&
+            event.clientY >= rect.top &&
+            event.clientY < rect.bottom
+        );
+    }
+
+    function pageDragTarget(event) {
+        const target = event.target;
+
+        if (!(target instanceof Element) || target.closest(CONTROLS)) {
+            return false;
+        }
+
+        if (target.closest(BARS)) {
+            return true;
+        }
+
+        const strip = document.querySelector(".window-drag")?.getBoundingClientRect();
+
+        return Boolean(
+            strip && target.matches("html, body, #app, .layout") && inside(event, strip),
+        );
+    }
+
+    function signInDragTarget(event) {
+        const target = event.target;
+
+        return (
+            target instanceof Element &&
+            !target.closest(CONTROLS) &&
+            target.matches("html, body, .plain") &&
+            event.clientY >= 0 &&
+            event.clientY < Math.max(state.height, 1)
+        );
+    }
+
+    function adoptOlderPage() {
+        if (ready) {
+            return;
+        }
+
+        if (document.documentElement?.hasAttribute("data-window-controls")) {
+            window.__piPocketWindow.ready(pageDragTarget);
+        } else if (document.body?.classList.contains("plain-page")) {
+            window.__piPocketWindow.ready(signInDragTarget);
+        }
+    }
+
+    // Module scripts run before DOMContentLoaded; load covers a page that sets the attribute later.
+    document.addEventListener("DOMContentLoaded", adoptOlderPage, { once: true });
+    addEventListener("load", adoptOlderPage, { once: true });
 });

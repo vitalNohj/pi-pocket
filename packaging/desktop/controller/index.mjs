@@ -37,6 +37,7 @@ import {
     readWindowThemes,
     savePreferences,
     saveWindowThemes,
+    WINDOW_PREFERENCES_VERSION,
     validWindowTheme,
     WINDOW_THEME_LIMIT,
     windowThemeKey,
@@ -44,6 +45,7 @@ import {
 import {
     importWindowPreferences,
     loginSetting,
+    migrateWindowPreferences,
     shortcutSetting,
     validWindowStatus,
 } from "./window-preferences.mjs";
@@ -282,8 +284,17 @@ export class DesktopController {
             saved.warnings.push("The saved server address is invalid. Choose a server on Home.");
         }
 
-        if (!saved.hasWindowPreferences) {
-            await importWindowPreferences(this.#legacyWindowFile, saved.preferences, this.#rules);
+        const upgrade = saved.windowPreferencesVersion < WINDOW_PREFERENCES_VERSION;
+
+        const chosenTitleBar =
+            saved.windowPreferencesVersion < 1 &&
+            (await importWindowPreferences(this.#legacyWindowFile, saved.preferences, this.#rules));
+
+        if (upgrade) {
+            // Before version 2, an upgraded install defaulted to the System title bar, and version 1
+            // stored that default like a choice. Move those installs to Seamless once; a System choice
+            // made in the old Window Options menu, or in Desktop Settings after this, is kept.
+            migrateWindowPreferences(saved.preferences, chosenTitleBar);
         }
 
         if (
@@ -311,7 +322,7 @@ export class DesktopController {
                 [...this.#themes].findLast(([key]) => key.startsWith("local:"))?.[1] ?? null;
         }
 
-        if (!saved.hasWindowPreferences && !saved.warnings.length) {
+        if (upgrade && !saved.warnings.length) {
             await savePreferences(this.#file, this.#state.preferences).catch(() => {
                 this.#state.warnings.push("Desktop settings could not be saved.");
             });
