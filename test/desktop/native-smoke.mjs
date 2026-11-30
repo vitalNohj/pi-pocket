@@ -1,12 +1,14 @@
 // Run the installed app, not a copy of the Settings page. Input and screenshots come from the OS.
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
-import { cp, mkdtemp, mkdir, open, readFile, readdir, stat, writeFile } from "node:fs/promises";
+import { cp, mkdtemp, mkdir, open, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { serverAddress } from "../../packaging/desktop/controller/connection/probe.mjs";
+import { windowThemeKey } from "../../packaging/desktop/controller/preferences.mjs";
 import { testBridge } from "./bridge-smoke.mjs";
 import { fixture } from "./fixture.mjs";
 
@@ -206,6 +208,34 @@ async function copyFromSettings(index) {
     return copied;
 }
 
+async function useDarkFixtureTheme() {
+    // The controller reads this cache at start. The fixture page never publishes its own palette.
+    const palette = {
+        background: "#1a1e28",
+        panel: "#242a37",
+        text: "#eff2fa",
+        accent: "#a6b6ff",
+        dark: true,
+    };
+    const key = windowThemeKey("remote", serverAddress(remote.address));
+
+    await writeFile(
+        join(stateFolder, "window-themes.json"),
+        JSON.stringify({ version: 1, entries: [[key, palette]] }),
+    );
+}
+
+async function expectSettingsTheme(name, dark) {
+    // The empty left gutter of the Settings sidebar has no text or controls.
+    const { stdout } = await exec(input, ["image-color", join(out, `${name}.png`), "12", "150"]);
+    const rgb = stdout.trim().split(/\s+/).map(Number);
+
+    assert(
+        rgb.length === 3 && rgb.every((value) => (dark ? value < 85 : value > 170)),
+        `Expected ${dark ? "dark" : "light"} Settings in ${name}; sampled ${rgb}`,
+    );
+}
+
 async function testRecentDictations() {
     const saved = await readFile(settings);
 
@@ -219,6 +249,7 @@ async function testRecentDictations() {
     assert(/ask what you can do for your country/i.test(completed));
     assert.notEqual(completed, interrupted, "The two buttons copy different recordings.");
     await shot(settingsTitle, "dictation-recent-results");
+    await expectSettingsTheme("dictation-recent-results", false);
     await gui("close", settingsTitle);
 
     const menu = join(out, "dictation-menu.png");
@@ -950,6 +981,8 @@ try {
         const beforeRestart = speechCount("ready");
 
         await stopApp();
+        // The restart run also proves the list in the dark Settings theme.
+        await useDarkFixtureTheme();
         app = await start();
         await until(
             "the restarted app reconnected to the fixture",
@@ -958,8 +991,27 @@ try {
         await openDictationSettings();
         await gui("expect-text", settingsTitle, "No recent dictations.");
         await shot(settingsTitle, "dictation-recent-restarted");
-        await stopApp();
+        await expectSettingsTheme("dictation-recent-restarted", true);
         console.log("Installed dictation: quitting with a nonempty list forgot every entry.");
+
+        if (windows) {
+            await gui("close", settingsTitle);
+        } else {
+            // As above: make the Pocket window key again before the focused-key take.
+            await gui("press-button", settingsTitle, "← Back to Pi Pocket");
+        }
+
+        await speechTake({ focusedKey: !windows });
+        await openDictationSettings();
+        await gui("expect-text", settingsTitle, "Copy dictation 1");
+        await shot(settingsTitle, "dictation-recent-dark");
+        await expectSettingsTheme("dictation-recent-dark", true);
+        await stopApp();
+        // Later checks start from the default palette again.
+        await rm(join(stateFolder, "window-themes.json"), { force: true });
+        console.log(
+            "Installed dictation: the dark Settings theme showed the empty and nonempty list.",
+        );
     }
 
     await testStartupRetry();
