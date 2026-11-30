@@ -1,7 +1,8 @@
 // App state, the server connection, and API calls. Components read `store.state` and re-render on `store.subscribe`.
 import { onRoute, popRoute, pushRoute, routeState, routeUnder } from "./back.js";
 import { callHost, hostCan, hostNotices, onHost, onPageVisibility, pageVisible } from "./host.js";
-import { sessionForest, unfolded } from "./session-tree.js";
+import { familyIndex, recentRows } from "./session-tree.js";
+import { familyPath, newFamilyVisit, restoreFamilyOpener, routeFamily } from "./family-route.js";
 import { liveMessage } from "./live.js";
 import { fitClock, moment } from "./clock.js";
 import { fingerprint } from "./text-hash.js";
@@ -19,6 +20,7 @@ import {
     remember,
     sameLayout,
 } from "./panel-layout.js";
+import { isOwner, isViewer } from "./roles.js";
 
 /** A random id. crypto.randomUUID only exists on https and localhost pages; plain-http network addresses lack it. */
 export function uid() {
@@ -54,6 +56,7 @@ function unreadOf() {
 
 /** How far this browser has read a session's chat: the time of the newest message seen, in `pocket.chatRead.<id>`. */
 const CHAT_READ_PREFIX = "pocket.chatRead.";
+const PROJECT_CHAT_READ_PREFIX = "pocket.projectChatRead.";
 
 /**
  * Every session's read time, by id, from local storage. Read once at load and kept in the store (`chatReads`): the list
@@ -93,6 +96,8 @@ const emptyView = () => ({
     approvals: [],
     artifacts: [],
     artifactsEnded: {},
+    /** Pocket Surfaces by id (`surfaces.js`): the server sends a surface again only when its revision is new. */
+    surfaces: {},
     subagents: [],
     authors: {},
     linkedPeers: {},
@@ -263,9 +268,6 @@ addEventListener("pocket:signedOut", () => {
     }
 });
 
-/** Where this browser keeps the sessions whose linked sessions are folded away (`toggleFoldedLinked`). */
-const FOLDED_LINKED_KEY = "pocket.foldedLinked";
-
 export const store = {
     state: {
         me: undefined, // undefined: unknown, null: signed out
@@ -312,8 +314,8 @@ export const store = {
         conversationId: routeConversation(),
         /** The route this one was opened over, as a board is (`navigate`'s `over`): `{ id }`, null for home; else null. */
         over: routeOver(),
-        /** Sessions whose linked sessions are folded away in the list: this browser's choice (`toggleFoldedLinked`). */
-        foldedLinked: readFoldedLinked(),
+        family: routeFamily(),
+        fromIndex: routeState("fromIndex") === true,
         view: emptyView(),
         /** How far this browser has read each session's chat, by id: what `pocket.chatRead.<id>` keeps. */
         chatReads: firstReads,
@@ -402,6 +404,8 @@ export const store = {
         peopleAsk: { tab: null, highlight: null, n: 0 },
         /** This person's PiP, as the server last told (`{ id, busy, endedAt }`); null when they have none yet. */
         pip: null,
+        /** Each provider's usage left, from its last response: `{ at, providers }`, for the owner only (`usage.js`). */
+        usage: null,
         /** The PiP panel shows; kept per tab, like the browser's, so the reload after a live edit keeps it. */
         pipOpen: sessionStorage.getItem("pocket.pip") === "1",
         /** PiP's conversation, while the panel shows. */
@@ -433,6 +437,9 @@ export const store = {
         this.listeners.add(listener);
 
         return () => this.listeners.delete(listener);
+    },
+    reconnectNow() {
+        reconnectNow();
     },
 };
 
@@ -506,6 +513,8 @@ const CHAT_LIMIT = 500;
 function peopleFor(id, reads = store.state.chatReads) {
     return {
         chat: [],
+        projectChat: null,
+        projectChatRead: 0,
         presence: [],
         notes: null,
         chatQuote: null,
@@ -519,6 +528,15 @@ addEventListener("storage", (event) => {
     if (event.key === null || event.key.startsWith(CHAT_READ_PREFIX)) {
         setChanged({ chatReads: kept(store.state.chatReads, readChatReads()) });
     }
+
+    const { projectChat } = store.state;
+
+    if (
+        projectChat &&
+        (event.key === null || event.key === PROJECT_CHAT_READ_PREFIX + projectChat.key)
+    ) {
+        setChanged({ projectChatRead: projectReadAt(projectChat.key) });
+    }
 });
 
 /** Someone else chatted in a session after this browser last read its chat. */
@@ -529,130 +547,42 @@ export function sessionUnread(session, state = store.state) {
     return session.chatAt !== undefined && session.chatBy !== state.me?.id && session.chatAt > read;
 }
 
-/**
- * Sessions in "workspace" order, as Alt+1…9 and the rail number them: pinned ones first (in the order they were
- * pinned), then the rest, newest first, each followed by the linked sessions under it, as the list shows them
- * (`session-tree.js`). Archived sessions are left out.
- */
+/** Number the recent sidebar's shortcuts, pins and ordinary roots. The launcher also searches quiet children. */
 export function workspaceOrder(state = store.state) {
-    const { sessions, pinned: pins, foldedLinked } = state;
+    const { sessions, pinned } = state;
     const open = openId(state);
 
-    // The list, the rail, the home screen, and peek tiles all ask as they draw: the order is made once for each list.
-    if (
-        ordered.sessions === sessions &&
-        ordered.pinned === pins &&
-        ordered.folded === foldedLinked &&
-        ordered.open === open
-    ) {
-        return ordered.order;
+    if (ordered.sessions !== sessions || ordered.pinned !== pinned || ordered.open !== open) {
+        const { shortcuts, roots } = recentRows(
+            sessions.filter((s) => !s.archived),
+            familyIndex(sessions),
+            pinned,
+            open,
+        );
+        const byId = new Map(roots.map((s) => [s.id, s]));
+        const pins = new Set(pinned);
+
+        ordered = {
+            sessions,
+            pinned,
+            open,
+            order: Object.freeze([
+                ...shortcuts,
+                ...pinned.map((id) => byId.get(id)).filter(Boolean),
+                ...roots.filter((s) => !pins.has(s.id)),
+            ]),
+        };
     }
 
-    // Linked sessions folded away are out of the order too: the numbers and Alt+arrows follow what shows.
-    const order = orderOf(state, foldsNow(state));
-
-    ordered = { sessions, pinned: pins, folded: foldedLinked, open, order };
-
-    return order;
+    return ordered.order;
 }
 
-/**
- * Every session that is not archived, in workspace order, folded ones too: for finding a session (the launcher), where a
- * fold must not hide one that waits.
- */
-export function sessionOrder(state = store.state) {
-    const { sessions, pinned: pins } = state;
-
-    if (orderedAll.sessions !== sessions || orderedAll.pinned !== pins) {
-        orderedAll = { sessions, pinned: pins, order: orderOf(state, new Set()) };
-    }
-
-    return orderedAll.order;
-}
-
-/** Sessions in workspace order, with the linked sessions under `folds` left out. */
-function orderOf(state, folds) {
-    const { sessions, pinned: pins } = state;
-    const active = sessions.filter((session) => !session.archived);
-    const { roots, rows } = sessionForest(active, { pinned: pins });
-    const family = (root) => unfolded(rows.get(root.id), folds).map((row) => row.session);
-    const byId = new Map(roots.map((root) => [root.id, root]));
-    const pinned = pins.map((id) => byId.get(id)).filter(Boolean);
-    const first = new Set(pinned);
-
-    // Shared by every caller until the next list: frozen, so none changes it for the others.
-    return Object.freeze([
-        ...pinned.flatMap(family),
-        ...roots.filter((root) => !first.has(root)).flatMap(family),
-    ]);
-}
-
-/** The last workspace order, and the lists it was made from. */
-let ordered = { sessions: null, pinned: null, folded: null, open: null, order: [] };
-/** The last order of every session, folded ones too. */
-let orderedAll = { sessions: null, pinned: null, order: [] };
-
-function readFoldedLinked() {
-    try {
-        const kept = JSON.parse(localStorage.getItem(FOLDED_LINKED_KEY) ?? "[]");
-
-        return Array.isArray(kept) ? kept.filter((id) => Number.isSafeInteger(id)) : [];
-    } catch {
-        return [];
-    }
-}
-
-/**
- * The folds that apply now: a session whose linked sessions are folded, but not one above the open session, which
- * always shows.
- */
-export function foldsNow(state = store.state) {
-    const folds = new Set(state.foldedLinked);
-    const byId = new Map(state.sessions.map((session) => [session.id, session]));
-    const seen = new Set();
-
-    for (
-        let at = byId.get(openId(state))?.linkedFrom?.id;
-        at !== undefined && !seen.has(at);
-        at = byId.get(at)?.linkedFrom?.id
-    ) {
-        seen.add(at);
-        folds.delete(at);
-    }
-
-    return folds;
-}
-
-/** Fold a session's linked sessions away in the list, or show them again; kept for this browser, its other tabs too. */
-export function toggleFoldedLinked(id) {
-    const known = new Set(store.state.sessions.map((session) => session.id));
-    // Sessions that are gone are let go of as the choice is saved.
-    const next = store.state.foldedLinked.filter((each) => each !== id && known.has(each));
-
-    if (!store.state.foldedLinked.includes(id)) {
-        next.push(id);
-    }
-
-    try {
-        localStorage.setItem(FOLDED_LINKED_KEY, JSON.stringify(next));
-    } catch {
-        // Storage refused: the fold holds until the page reloads.
-    }
-
-    store.set({ foldedLinked: next });
-}
-
-// Another tab of this browser folded or unfolded: this one follows.
-addEventListener("storage", (event) => {
-    if (event.key === FOLDED_LINKED_KEY) {
-        store.set({ foldedLinked: readFoldedLinked() });
-    }
-});
+let ordered = {};
 
 /** Server features the web app may use. `collab` 2 adds roles, take turns, reactions, pins, notes, mentions, push. */
 export const collab = () => (store.state.server?.collab ?? 0) >= 2;
 /** Viewers read and chat; they never steer Pi. */
-export const canSteer = () => store.state.me?.role !== "viewer";
+export const canSteer = () => !isViewer(store.state.me);
 
 /**
  * Whether this person may turn take turns on or off here, as the server decides: anyone who steers while it is off; the
@@ -672,6 +602,12 @@ export function canToggleTurns() {
             !presence.some((person) => person.id === turns.driver))
     );
 }
+
+/**
+ * Does this person reach the server's machine itself, outside any session (`access.ts` `reachesMachine`): its file
+ * manager, the servers that run on it, a file path in the browser tool, and every session's work on the Work map.
+ */
+export const reachesMachine = () => store.state.me?.reachesMachine === true;
 
 /** People invited to one session cannot start sessions or invite others. */
 export const scoped = () => Array.isArray(store.state.me?.sessions);
@@ -720,21 +656,15 @@ export const canInviteNew = () => store.state.me?.mayInvite ?? (canStart() && ca
  * Does this person manage people (`access.ts` `managesPeople`): the owner, and a user the owner lets. People shows them
  * each person's settings.
  */
-export const managesPeople = () => hasRight("managesUsers") ?? store.state.me?.role === "owner";
+export const managesPeople = () => hasRight("managesUsers") ?? isOwner(store.state.me);
 
-/**
- * Does this person manage runners (`access.ts` `managesRunners`): the owner, and a user the owner lets. They are in
- * charge of this server and of the runners the owner linked, and unlink any runner.
- */
-export const managesRunners = () => hasRight("managesRunners") ?? store.state.me?.role === "owner";
+/** Is this person in charge of this server: its owner, or someone with Manage this computer here. */
+export const managesThisServer = () =>
+    hasRight("manages", "this-server") ?? isOwner(store.state.me);
 
-/**
- * Whether the app offers this person the Runners sheet: who manages runners (the owner too), who may link computers
- * of their own, and who is in charge of one (`runners.ts` `RunnerView.inCharge`; a server from before it says who
- * linked it).
- */
+/** Offer computers to who is in charge of one or may link their own. */
 export const runnersOffered = () =>
-    managesRunners() ||
+    (store.state.me?.rights?.manages?.length ?? 0) > 0 ||
     canLink() ||
     store.state.runners.some(
         (each) => each.inCharge ?? (each.createdBy === store.state.me?.id && !each.blocked),
@@ -744,7 +674,7 @@ export const runnersOffered = () =>
  * Does this person manage this server (`access.ts` `managesServer`): the owner, and a user the owner lets. The app
  * offers them its settings: extensions, providers, models, themes, spend limits, memory lessons, and Restart.
  */
-export const managesServer = () => hasRight("managesServer") ?? store.state.me?.role === "owner";
+export const managesServer = () => hasRight("managesServer") ?? isOwner(store.state.me);
 
 /** The computer a session runs on, as the server names it (`access.ts` `THIS_SERVER`): a runner's id, or this server. */
 const computerOf = (session) => session?.runner ?? "this-server";
@@ -755,7 +685,7 @@ const computerOf = (session) => session?.runner ?? "this-server";
  * charge of and those where they were given it.
  */
 export const overridesTurns = (session) =>
-    hasRight("wheel", computerOf(session)) ?? store.state.me?.role === "owner";
+    hasRight("wheel", computerOf(session)) ?? isOwner(store.state.me);
 
 /**
  * May this person allow a call their own message led to in `session` while approvals need someone else (`access.ts`
@@ -813,6 +743,96 @@ export function markChatRead() {
     }
 
     setChatReadAt(conversationId, last);
+}
+
+function projectReadAt(key) {
+    return Number(localStorage.getItem(PROJECT_CHAT_READ_PREFIX + key)) || 0;
+}
+
+export function markProjectChatRead() {
+    const { projectChat, projectChatRead } = store.state;
+    const at = projectChat?.messages.at(-1)?.at ?? 0;
+
+    if (at > projectChatRead) {
+        localStorage.setItem(PROJECT_CHAT_READ_PREFIX + projectChat.key, String(at));
+        store.set({ projectChatRead: at });
+    }
+}
+
+let projectLoad;
+
+/** Project chat is not kept with the session's view. Only the latest load of the open session counts. */
+async function loadProjectChat() {
+    projectLoad?.controller.abort();
+    const { server, conversationId } = store.state;
+
+    if (!server?.projectChat || conversationId === null) {
+        setChanged({ projectChat: null, projectChatRead: 0 });
+
+        return;
+    }
+
+    const controller = new AbortController();
+    const load = { controller, events: [] };
+    const current = () =>
+        !controller.signal.aborted &&
+        !changingAccount &&
+        store.state.conversationId === conversationId;
+
+    projectLoad = load;
+
+    try {
+        const chat = await api(`sessions/${conversationId}/project-chat`, undefined, {
+            signal: controller.signal,
+        });
+
+        if (current()) {
+            const added = load.events
+                .filter((event) => event.key === chat.key)
+                .flatMap((event) => event.messages);
+
+            store.set({
+                projectChat: { ...chat, messages: mergeProjectMessages(chat.messages, added) },
+                projectChatRead: projectReadAt(chat.key),
+            });
+        }
+    } catch {
+        if (current()) {
+            setChanged({ projectChat: null, projectChatRead: 0 });
+        }
+    } finally {
+        if (projectLoad === load) {
+            projectLoad = undefined;
+        }
+    }
+}
+
+function mergeProjectMessages(messages, added) {
+    const byId = new Map([...messages, ...added].map((message) => [message.id, message]));
+
+    return [...byId.values()].slice(-CHAT_LIMIT);
+}
+
+function applyProjectChat(event) {
+    if (!store.state.server?.projectChat) {
+        return;
+    }
+
+    if (projectLoad && !projectLoad.controller.signal.aborted) {
+        projectLoad.events.push(event);
+
+        if (projectLoad.events.length > CHAT_LIMIT) {
+            projectLoad.events.shift();
+        }
+    }
+
+    const chat = store.state.projectChat;
+
+    if (chat?.key === event.key) {
+        store.set({
+            projectChat: { ...chat, messages: mergeProjectMessages(chat.messages, event.messages) },
+        });
+    }
 }
 
 /** The notices that announce messages of a chat with one person, by id: the other person's. Reading it takes them down. */
@@ -971,6 +991,17 @@ class ApiError extends Error {
     }
 }
 
+const NETWORK_ERROR_MESSAGE = "Cannot reach the server — check your connection and try again.";
+
+/** Whether a thrown error is a raw browser network failure rather than an API or abort error. */
+function isNetworkError(error) {
+    if (error?.name === "AbortError") {
+        return false;
+    }
+
+    return /^(Failed to fetch|Load failed|NetworkError)/i.test(error?.message ?? "");
+}
+
 /** Call the server's API: a GET without `body`, a POST with one, or `options.method`; `options.signal` stops it. */
 export async function api(path, body, options = {}) {
     if (changingAccount) {
@@ -981,6 +1012,7 @@ export async function api(path, body, options = {}) {
         method: body === undefined && !options.method ? "GET" : (options.method ?? "POST"),
         headers: { "X-Pocket": "1" },
         ...(options.signal ? { signal: options.signal } : {}),
+        ...(options.priority ? { priority: options.priority } : {}),
     };
 
     if (body !== undefined) {
@@ -993,14 +1025,33 @@ export async function api(path, body, options = {}) {
         }
     }
 
-    const response = await fetch(`/api/${path}`, init);
+    let response;
+
+    try {
+        response = await fetch(`/api/${path}`, init);
+    } catch (error) {
+        if (isNetworkError(error)) {
+            throw new ApiError(0, NETWORK_ERROR_MESSAGE);
+        }
+
+        throw error;
+    }
+
     const text = await response.text();
     let data;
 
     try {
         data = text ? JSON.parse(text) : {};
     } catch {
-        data = { error: text };
+        const looksHtml = /^\s*<(?:!doctype|html)\b/i.test(text);
+
+        data = {
+            error: looksHtml
+                ? response.status === 524 || response.status === 504
+                    ? `Request timed out (HTTP ${response.status}). The server may still be finishing in the background.`
+                    : `Proxy or server error (HTTP ${response.status}).`
+                : text,
+        };
     }
 
     if (!response.ok) {
@@ -1065,7 +1116,10 @@ export async function attempt(action) {
     try {
         return await action();
     } catch (error) {
-        notify("error", error.message ?? String(error));
+        notify(
+            "error",
+            isNetworkError(error) ? NETWORK_ERROR_MESSAGE : (error.message ?? String(error)),
+        );
 
         return undefined;
     }
@@ -1153,7 +1207,14 @@ function reloadAccount(to) {
     notesDrafts.clear();
     waitingInserts = [];
     source?.close();
-    store.set({ me: null, composerInsert: null, auth: null, pip: null, pipOpen: false });
+    store.set({
+        me: null,
+        composerInsert: null,
+        auth: null,
+        pip: null,
+        usage: null,
+        pipOpen: false,
+    });
 
     if (to === undefined) {
         location.reload();
@@ -1186,7 +1247,11 @@ addEventListener("storage", (event) => {
     }
 });
 accountChannel?.addEventListener("message", (event) => {
-    accountChanged(event.data.person, event.data.signedOut);
+    if (event.data.stopDeviceCache) {
+        stopDeviceCache();
+    } else {
+        accountChanged(event.data.person, event.data.signedOut);
+    }
 });
 
 /** Authenticate storage before any component can read a draft. A changed identity needs a fresh document. */
@@ -1225,6 +1290,32 @@ function acceptPerson(user, generation) {
     return true;
 }
 
+/** The server ended push delivery. Try to close notices already on this device without holding sign-out open. */
+async function closeNotifications() {
+    const deadline = AbortSignal.timeout(1000);
+
+    const close = async () => {
+        const worker = await navigator.serviceWorker?.getRegistration();
+
+        if (!worker || deadline.aborted) {
+            return;
+        }
+
+        const notices = await worker.getNotifications();
+
+        if (!deadline.aborted) {
+            for (const notice of notices) {
+                notice.close();
+            }
+        }
+    };
+
+    await Promise.race([
+        close(),
+        new Promise((resolve) => deadline.addEventListener("abort", resolve, { once: true })),
+    ]);
+}
+
 /** End this browser's sign-in, erase saved local content, and tell the other open tabs. */
 export function signOut() {
     return attempt(async () => {
@@ -1232,9 +1323,8 @@ export function signOut() {
         accountGeneration++;
         // What this browser kept of this person's sessions goes with their sign-in, and nothing saves it again: not a save
         // of this tab still to come, nor one of the other tabs, which hear of it through the storage event.
-        deviceCacheStopped = true;
-        dropTabPlaces();
-        dispatchEvent(new Event("pocket:signedOut"));
+        stopDeviceCache();
+        accountChannel?.postMessage({ stopDeviceCache: true });
 
         try {
             localStorage.setItem(SIGNED_OUT_KEY, String(Date.now()));
@@ -1245,11 +1335,11 @@ export function signOut() {
         try {
             await disk.clear().catch(() => {});
             await api("logout", {});
+            personStorage.clear();
+            await closeNotifications().catch(() => {});
         } finally {
             signingOut = false;
         }
-
-        personStorage.clear();
 
         try {
             localStorage.setItem(PERSON_KEY, "");
@@ -1301,7 +1391,7 @@ function keepable(view) {
         view.conversation != null &&
         view.build != null &&
         view.build === store.state.server?.build &&
-        loadedFrom(view) < view.order.length &&
+        (view.order.length === 0 || loadedFrom(view) < view.order.length) &&
         ![...view.entries.values()].some((entry) => entry.partial)
     );
 }
@@ -1328,8 +1418,16 @@ function keptRecord(view) {
     };
 }
 
-/** Whether the session `id` shows with a view the server sent since: not one this tab kept, which may be old. */
-export const viewSynced = (id) => synced === id && store.state.view.conversation?.id === id;
+/** A view from another build is only a head start; its entries must be checked before mixing in fetched entries. */
+function viewStale(view = store.state.view) {
+    return (
+        view.build != null && view.build !== (store.state.server?.build ?? knownFromPage()?.build)
+    );
+}
+
+/** Whether the session `id` shows a view from the current server, not one this tab kept, which may be old. */
+export const viewSynced = (id) =>
+    synced === id && store.state.view.conversation?.id === id && !viewStale();
 
 /** Keep the view of the session this tab leaves, to show it again at once (`keptView`), here and on the device. */
 function keepView(view) {
@@ -1433,14 +1531,25 @@ function newestOf(view) {
 
 /**
  * Forget every view this tab kept, here and on the device, and keep the one it shows from being kept or named (`build`
- * null, as for a view mixed from two builds): this person's access changed (a role, the sessions shared with them),
- * another person signed in, the server runs other code, or a session left the list. Until the server answers again, a
- * kept view could show what they may no longer see.
+ * null). This person's access changed (a role, the sessions shared with them), another person signed in, or a session
+ * left the list. Until the server answers again, a kept view could show what they may no longer see.
  */
 function forgetKept() {
+    accessRevision++;
+    requestedViews.clear();
+
+    if (waitingForView !== undefined) {
+        clearTimeout(waitingForView);
+        waitingForView = undefined;
+        queueMicrotask(show);
+    }
+
+    pausePinReads();
+    readPins.clear();
     keptViews.clear();
     unsaved.clear();
     dropTabPlaces();
+    synced = null;
     lastSaved = null;
     // A read ahead from the device that is under way keeps nothing it read before this.
     warmedFor = null;
@@ -1456,9 +1565,8 @@ function forgetKept() {
 // ─── Sessions kept on the device ───────────────────────────────────────────────────────────────────────────────────
 
 /**
- * Who is signed in, and this server's build, as the page carries them (`serveApp`): `{ user, build }`, the same shape
- * `hello` sends, so a session the device kept can be checked (`usable`) before `/api/me` answers. Null when the page
- * names neither, as for a signed-out request.
+ * The signed-in person, this server's build, and the session of this URL if allowed, as the page carries them
+ * (`serveApp`). With these a tab can check a device copy before `/api/me` answers.
  */
 function knownFromPage() {
     const text = document.getElementById("pocket-known")?.textContent;
@@ -1490,11 +1598,19 @@ const onDevice = () =>
 /** Set at sign-out, in this tab or another: the device keeps nothing more. */
 let deviceCacheStopped = false;
 
-addEventListener("storage", (event) => {
-    if (event.key === SIGNED_OUT_KEY) {
+function stopDeviceCache() {
+    if (!deviceCacheStopped) {
         deviceCacheStopped = true;
+        requestedViews.clear();
+        pausePinReads();
         dropTabPlaces();
         dispatchEvent(new Event("pocket:signedOut"));
+    }
+}
+
+addEventListener("storage", (event) => {
+    if (event.key === SIGNED_OUT_KEY) {
+        stopDeviceCache();
     }
 });
 
@@ -1502,7 +1618,30 @@ addEventListener("storage", (event) => {
  * Whose sessions these are, and what they may see: a person's id, role, and shared sessions. What the device kept for
  * another, or before this person's rights changed, is not shown.
  */
-const ownerOf = (me) => fingerprint(JSON.stringify([me.id, me.role, me.sessions ?? null]));
+const accessOf = (me) => JSON.stringify([me.id, me.role, me.sessions ?? null]);
+const ownerOf = (me) => fingerprint(accessOf(me));
+
+const accessKeys = new WeakMap();
+let accessRevision = 0;
+let pagePerson;
+
+/** Scope rendered content to the same person and rights, including an early view checked against the signed-in page. */
+export function renderAccess() {
+    const me =
+        store.state.me === undefined
+            ? (pagePerson ??= knownFromPage()?.user ?? null)
+            : store.state.me;
+
+    if (me === null) {
+        return "";
+    }
+
+    if (!accessKeys.has(me)) {
+        accessKeys.set(me, accessOf(me));
+    }
+
+    return `${accessRevision}:${accessKeys.get(me)}`;
+}
 
 if (hostCan("sessionFeed") || hostCan("pinned") || hostCan("badge")) {
     addEventListener("pocket:signedOut", resetBridgeAccount);
@@ -1549,13 +1688,8 @@ function tabPlaces() {
     }
 }
 
-function tabPlaceOwner(view, { me, server }) {
-    return onDevice() &&
-        !changingAccount &&
-        !signingOut &&
-        me &&
-        view.build != null &&
-        view.build === server?.build
+function tabPlaceOwner(view, { me }) {
+    return onDevice() && !changingAccount && !signingOut && me && view.build != null
         ? ownerOf(me)
         : null;
 }
@@ -1615,12 +1749,9 @@ function flushTabPlace() {
 
     const { view, from, keep } = pending;
     const known = store.state.me === undefined ? knownFromPage() : null;
-    const owner = tabPlaceOwner(
-        view,
-        known === null ? store.state : { me: known.user, server: known },
-    );
+    const owner = tabPlaceOwner(view, known === null ? store.state : { me: known.user });
 
-    if (owner === null) {
+    if (owner === null || viewStale(view)) {
         return;
     }
 
@@ -1677,11 +1808,15 @@ let lastSaved = null;
 async function saveToDevice(kept) {
     const me = store.state.me;
 
-    if (!onDevice() || !me) {
+    if (!onDevice() || !me || changingAccount || !keepable(kept.view)) {
         return;
     }
 
     kept.size ??= keptSize(kept.view);
+
+    if (kept.size > DEVICE_CHARS) {
+        return;
+    }
 
     try {
         await disk.save(
@@ -1738,49 +1873,69 @@ store.subscribe((state) => {
 document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "hidden") {
         saveShown();
-    } else if (source?.silent?.(1.5)) {
-        // Back from the background: a stream that missed its ping died there, though it never said so.
-        connect();
+    } else if (store.state.connection === "closed" || source?.silent?.(1.5)) {
+        // Back from the background: reconnect right away if closed or if a missed ping shows a dead stream.
+        reconnectNow();
+    }
+});
+window.addEventListener("online", () => {
+    if (store.state.connection === "closed") {
+        reconnectNow();
     }
 });
 
-/**
- * A session the device kept, as `keptView` gives one from memory, if it is this person's, from a server of this build,
- * and the session still shown: undefined otherwise. Only what the person may see now: one no longer shared with them is
- * not in their list, and the server says it is missing.
- */
+/** Whether a regular session is absent from this person's session list (PiP and subagents are not listed). */
+function unlisted(conversation, sessions) {
+    return (
+        conversation?.kind === "session" &&
+        !conversation.pip &&
+        !sessions.some((session) => session.id === conversation.id)
+    );
+}
+
+/** A session the device kept, as `keptView` gives one from memory, if the person can still see it. */
 async function deviceView(id) {
-    return onDevice() && store.state.me ? adopt(id, await readDevice(id)) : undefined;
+    if (!onDevice() || !store.state.me) {
+        return undefined;
+    }
+
+    const found = await readDevice(id);
+
+    return store.state.sessionsLoaded &&
+        unlisted(found?.record.view?.conversation, store.state.sessions)
+        ? undefined
+        : adopt(id, found);
 }
 
 /** What the device kept of a session, unchecked (`adopt` checks it): undefined if nothing, or it cannot be read. */
-function readDevice(id) {
+function readDevice(id, touch = true) {
     return typeof indexedDB === "undefined"
         ? Promise.resolve(undefined)
-        : disk.read(id).catch(() => undefined);
+        : disk.read(id, touch).catch(() => undefined);
 }
 
 /**
- * Whether what the device kept of session `id` may be used: this person's, with the same rights, of this build. Before
- * `/api/me` answers, the page's own word of who and which build (`knownFromPage`) stands in for the store's.
+ * Whether a device copy is this person's with the same rights. Its build marks provenance, not permission.
+ * Before `/api/me` the page's own word of who is signed in (`knownFromPage`) stands in for the store's.
  */
-function usable(found, id, { me, server } = store.state) {
+function usable(found, id, me = store.state.me) {
     return (
         found !== undefined &&
         onDevice() &&
         me != null &&
         found.info.owner === ownerOf(me) &&
-        found.info.build === server?.build &&
-        found.record.view?.build === server.build &&
+        typeof found.info.build === "string" &&
+        found.record.view?.build === found.info.build &&
         found.record.view.conversation?.id === id
     );
 }
 
 /** A session the device kept (`readDevice`), as `deviceView` gives it, once it is checked. */
-function adopt(id, found, identity = store.state) {
+function adopt(id, found, me = store.state.me) {
     if (
-        !usable(found, id, identity) ||
+        !usable(found, id, me) ||
         store.state.conversationId !== id ||
+        store.state.missing != null ||
         store.state.view.conversation != null
     ) {
         return undefined;
@@ -1788,7 +1943,7 @@ function adopt(id, found, identity = store.state) {
 
     keptViews.set(id, { ...found.record, size: found.info.size, device: true });
 
-    return keptView(id, identity);
+    return keptView(id, { me });
 }
 
 /** Whose and which build's sessions `warmFromDevice` last read ahead, so it does so once for each. */
@@ -1902,7 +2057,7 @@ function dropFromDevice(id) {
     }
 }
 
-/** Drop what the device kept that this server cannot use: another person's, older rights, or another build's. */
+/** Drop what the device kept for another person or under older rights. */
 function tidyDevice(me, server) {
     if (typeof indexedDB === "undefined") {
         return;
@@ -1917,7 +2072,7 @@ function tidyDevice(me, server) {
 
     const owner = ownerOf(me);
 
-    void disk.drop((info) => info.owner !== owner || info.build !== server.build).catch(() => {});
+    void disk.drop((info) => info.owner !== owner).catch(() => {});
 }
 
 /**
@@ -1942,7 +2097,11 @@ function seenOf(id) {
  * is open, which brings that view soon. Otherwise the kept view shows at once, and what came since slides in.
  */
 function holdsFor(kept) {
-    if (kept?.seen == null || store.state.appearance?.waitForUpdates !== true) {
+    if (
+        kept?.seen == null ||
+        viewStale(kept.view) ||
+        store.state.appearance?.waitForUpdates !== true
+    ) {
         return false;
     }
 
@@ -1999,13 +2158,13 @@ function keptView(id, identity = store.state) {
 
 /**
  * What this tab has of the session it shows, for the server (`have` in `/api/events`): the order's ids up to the last
- * one it has, as a fingerprint, and from where on it has their entries. The server checks it (`Room.push`), and then
- * leaves those out of the view it sends. Null with nothing to name.
+ * one it has, as a fingerprint, and from where on it has their entries. `Room.push` only counts them as sent for the
+ * same build. A different build sends that range again, whole, so the tab can compare its entries. Null with nothing to name.
  */
-function haveOf(view) {
+function haveOf(view, id = store.state.conversationId) {
     // A light entry (`partial`) is not had: the server sends it whole after it, and would not if it were named.
     if (
-        view.conversation?.id !== store.state.conversationId ||
+        view.conversation?.id !== id ||
         view.build == null ||
         [...view.entries.values()].some((entry) => entry.partial)
     ) {
@@ -2045,9 +2204,58 @@ function viewWithTabPlace(state, data) {
           };
 }
 
+/** Keep a whole first view off screen, without using the current session's view or scroll position. */
+function keepBackground(view, previous) {
+    const id = view.conversation.id;
+    const kept = newestOf(view);
+    const place = previous?.place;
+    const record = {
+        view: kept,
+        place: place && (place.from === null || kept.entries.has(place.from)) ? place : null,
+        seen: seenOf(id),
+    };
+
+    keptViews.delete(id);
+    keptViews.set(id, record);
+    trimKept();
+
+    return saveToDevice(record);
+}
+
+/** Finish only a first view this connection asked for, against the exact base it named. */
+function takeRequested(data, seq, shown = undefined) {
+    const id = data.conversation.id;
+    const requested = requestedViews.get(id);
+
+    if (!onDevice() || requested?.seq !== seq || (!data.full && !requested.full)) {
+        return;
+    }
+
+    if (shown === undefined && data.orderFrom !== undefined && !goesOn(requested.view, data)) {
+        finishRequest(id);
+
+        return;
+    }
+
+    requested.full = true;
+    requested.view = shown ?? mergeView(requested.view, data, false);
+
+    if (keepable(requested.view)) {
+        if (shown === undefined) {
+            void keepBackground(requested.view, keptViews.get(id) ?? requested.previous);
+        }
+
+        finishRequest(id);
+    }
+}
+
 function applyView(data) {
-    // One of a session this tab has left, sent before the server heard of the switch (`show`): not the one it shows.
-    if (data.conversation.id !== store.state.conversationId) {
+    const id = data.conversation.id;
+
+    if (!shownVisit() || id !== store.state.conversationId) {
+        // The first view, or its whole entries after the initial light batch, can arrive off screen.
+        takeRequested(data, heardSwitch);
+
         return;
     }
 
@@ -2066,12 +2274,16 @@ function applyView(data) {
         synced = data.conversation.id;
     }
 
+    // A delta without an inbox says nothing new about the queue.
+    if (data.inbox !== undefined || data.full) {
+        reconcileQueued(data.conversation.id, data.inbox ?? []);
+    }
+
     // A session held for its changes (`holdsFor`) shows with them.
-    store.set((state) => ({
-        ...viewWithTabPlace(state, data),
-        missing: null,
-        holding: null,
-    }));
+    const patch = viewWithTabPlace(store.state, data);
+
+    takeRequested(data, heardSwitch, patch.view);
+    store.set({ ...patch, missing: null, holding: null });
 }
 
 /**
@@ -2091,13 +2303,14 @@ function applyPipView(data) {
 }
 
 /**
- * A view after an update from the server: the full view, or what changed since the last one. A full view of the same
- * conversation, as after a reconnect, keeps the entries loaded before (`loadEarlier`): it brings only the newest.
+ * A view after an update from the server. A full view of the same build keeps earlier loaded entries. After a build
+ * change the new projection is authoritative: reuse an entry only if the server sent it again with the same content.
  */
-function mergeView(current, data) {
+function mergeView(current, data, repairLive = true) {
     const same = current.conversation?.id === data.conversation.id;
     const base = data.full || !same ? emptyView() : current;
     const build = store.state.server?.build;
+    const refreshed = data.full && same && data.orderFrom === undefined && current.build !== build;
 
     // Nothing came after what this tab kept (`have`): the same order and Map, as for an update that brings none.
     const nothingNew =
@@ -2110,9 +2323,9 @@ function mergeView(current, data) {
     // is not built again for each of them.
     const unchanged =
         nothingNew || (!data.full && same && data.entries.length === 0 && !data.order);
-    const entries = unchanged
+    let entries = unchanged
         ? current.entries
-        : new Map(data.full && same ? current.entries : base.entries);
+        : new Map(data.full && same && !refreshed ? current.entries : base.entries);
 
     // A light one held from before (the tab left before the whole one came) goes: past the newest rows, the server
     // counts it as sent, so only `loadEarlier` brings it whole, and it asks for what is missing.
@@ -2133,11 +2346,14 @@ function mergeView(current, data) {
             continue;
         }
 
-        entries.set(entry.id, entry);
+        entries.set(
+            entry.id,
+            data.full && same ? kept(current.entries.get(entry.id), entry) : entry,
+        );
     }
 
     // Only the end of the order comes after what this tab kept (`have`): it goes on from `orderFrom`.
-    const order = nothingNew
+    let order = nothingNew
         ? current.order
         : data.order === undefined
           ? base.order
@@ -2155,20 +2371,24 @@ function mergeView(current, data) {
         }
     }
 
+    if (data.full && same) {
+        order = kept(current.order, order);
+
+        if (
+            entries.size === current.entries.size &&
+            [...entries].every(([id, entry]) => current.entries.get(id) === entry)
+        ) {
+            entries = current.entries;
+        }
+    }
+
     return {
         ...base,
         conversation: data.conversation,
         entries,
         order,
-        // The build of the server that made these entries (an entry is as its code projects it), for what this tab tells
-        // the next one it has (`have`). A full view from another build, after a restart with new code, over entries the
-        // tab kept, mixes the two: null, and such a view is neither kept nor named.
-        build: !data.full
-            ? base.build
-            : !same || current.build === build || data.orderFrom !== undefined
-              ? build
-              : null,
-        live: mergeLive(base.live, data.live),
+        build: data.full ? build : base.build,
+        live: mergeLive(base.live, data.live, repairLive),
         agent: data.agent,
         stats: data.stats,
         clients: data.clients,
@@ -2178,6 +2398,7 @@ function mergeView(current, data) {
         inbox: data.inbox ?? base.inbox,
         artifacts: data.artifacts ?? base.artifacts,
         artifactsEnded: data.artifactsEnded ?? base.artifactsEnded,
+        surfaces: mergeSurfaces(base.surfaces, data),
         subagents: data.subagents ?? base.subagents,
         authors: data.authors ?? base.authors,
         linkedPeers: data.linkedPeers ?? base.linkedPeers,
@@ -2200,13 +2421,33 @@ function mergeView(current, data) {
     };
 }
 
+/**
+ * The surfaces after a view: a full one (`base` is empty then) holds them all; an update brings the ones whose revision
+ * is new (`surfaces`) and names the ones that left (`surfacesGone`). The same map when nothing changed.
+ */
+function mergeSurfaces(had, data) {
+    const gone = data.surfacesGone ?? [];
+
+    if (data.surfaces === undefined && gone.length === 0) {
+        return had;
+    }
+
+    const next = { ...had, ...data.surfaces };
+
+    for (const id of gone) {
+        delete next[id];
+    }
+
+    return next;
+}
+
 let reconnecting = false;
 
 /**
  * The live run from an update, whose message may come as what changed (`liveMessage`). One that does not fit what this
  * tab has, which should not happen, keeps the message as it was and connects again for a full view.
  */
-function mergeLive(current, live) {
+function mergeLive(current, live, repair) {
     if (live.generation?.message?.keep === undefined) {
         return live;
     }
@@ -2218,7 +2459,7 @@ function mergeLive(current, live) {
         message = had;
 
         // One batch of events may hold several such updates: connect once.
-        if (!reconnecting) {
+        if (repair && !reconnecting) {
             reconnecting = true;
             setTimeout(() => {
                 reconnecting = false;
@@ -2353,13 +2594,10 @@ const handlers = {
 
         helloAsked = undefined;
 
-        // A server that runs other code sends entries otherwise; and this person's rights may have changed (a role, the
-        // sessions shared with them), or another person signed in: what this tab kept goes, and the view it shows is not
-        // kept when it leaves. A restart with the same code keeps it all.
-        if (
-            (state.server != null && data.server?.build !== state.server.build) ||
-            (state.me && !sameJson(state.me, data.user))
-        ) {
+        const buildChanged = state.server != null && data.server?.build !== state.server.build;
+
+        // Changed sign-in or rights make the copy unusable. A new build alone makes it stale, not unusable.
+        if (state.me && !sameJson(state.me, data.user)) {
             forgetKept();
         }
 
@@ -2387,6 +2625,14 @@ const handlers = {
             // This connection's id, which peek lists name (`peeks.js`). `GET /api/me` answers without one.
             ...(data.connection === undefined ? {} : { streamId: data.connection }),
         });
+
+        // An automatic reconnect may have asked with no snapshot or an older range. On a build change ask once
+        // with the view on screen, so its older rows come back in the same batch as the newest ones.
+        if (buildChanged && viewStale()) {
+            connect();
+        }
+
+        void loadProjectChat();
         // The sessions used last, from the device into memory, once the page settles: after a reload they open at once.
         setTimeout(() => void warmFromDevice(), 1500);
     },
@@ -2405,7 +2651,16 @@ const handlers = {
             }
         }
 
+        // A first list can also rule out the device copy shown after startup, even if the page allowed it earlier.
+        const conversation = state.view.conversation;
+        const lost = unlisted(conversation, sessions) && !viewSynced(conversation.id);
+
+        if (lost) {
+            dropFromDevice(conversation.id);
+        }
+
         setChanged({
+            ...(lost ? { view: emptyView(), holding: null } : {}),
             sessions,
             sessionsLoaded: true,
             moving: kept(state.moving, stillMoving(state.moving, sessions)),
@@ -2423,10 +2678,29 @@ const handlers = {
     // Every subagent in every session, while this tab shows the subagents board (`subagents-board.js`).
     subagents: (agents) => store.state.board === "subagents" && store.set({ boardAgents: agents }),
     view: applyView,
+    // A superseded visit can still finish its first view, without being the current visit on the connection.
+    "cached-view": ({ seq, user, build, view, conversationId }) => {
+        const me = store.state.me;
+        const id = view?.conversation.id ?? conversationId;
+
+        if (requestedViews.get(id)?.seq !== seq) {
+            return;
+        }
+
+        if (view && me && ownerOf(user) === ownerOf(me) && build === store.state.server?.build) {
+            takeRequested(view, seq);
+        } else {
+            finishRequest(id);
+        }
+    },
     // A switch on this connection went through (`switchTo`): what comes of a session after it is the new one's.
     switched: (data) => {
+        heardSwitch = data.seq;
+
         if (data.seq === switchSeq) {
             switching = null;
+            void loadProjectChat();
+            queuePinReads();
         }
     },
     // This person's PiP: its conversation, whether it works, and when it last answered (`pip.js`); null for none.
@@ -2434,7 +2708,19 @@ const handlers = {
     pip: (pip) => setChanged({ ...pipLayout(pip), pip: kept(store.state.pip, pip) }),
     // PiP's conversation, while this tab's PiP panel is open.
     pipview: applyPipView,
+    // The owner's usage left of each provider, as its last response said (the server sends it to nobody else).
+    usage: (usage) => store.set({ usage }),
     chat: applyChat,
+    "project-chat": applyProjectChat,
+    "project-chat-access": ({ on }) => {
+        const { server } = store.state;
+
+        if (server && server.projectChat !== on) {
+            store.set({ server: { ...server, projectChat: on } });
+        }
+
+        void loadProjectChat();
+    },
     // Chat with one person (`sheets/direct.js`): a new message of mine or to me, and what I have not read.
     direct: applyDirect,
     "direct-unread": (data) => store.set({ directUnread: data }),
@@ -2463,16 +2749,31 @@ const handlers = {
     // Pi's lessons changed somewhere: a Memory sheet or menu that shows them fetches them again (`sheets/memory.js`).
     memory: () => store.set((state) => ({ memoryRev: (state.memoryRev ?? 0) + 1 })),
     // Not this person's to see (any more), or gone: nothing of it stays in this tab, kept or shown.
-    missing: (data) => {
-        keptViews.delete(data.conversationId);
-        dropFromDevice(data.conversationId);
-        store.set((state) => ({
-            // Said of a session this tab has since left (`show`), it is not what the tab shows.
-            ...(state.conversationId === data.conversationId
-                ? { missing: data.message, holding: null }
-                : {}),
-            ...(state.view.conversation?.id === data.conversationId ? { view: emptyView() } : {}),
-        }));
+    missing: ({ conversationId: id, message }) => {
+        const pending = requestedViews.get(id)?.seq === heardSwitch;
+        const selected = store.state.conversationId === id;
+
+        if (!pending && !(shownVisit() && selected)) {
+            return;
+        }
+
+        keptViews.delete(id);
+        dropFromDevice(id);
+
+        if (selected) {
+            projectLoad?.controller.abort();
+            store.set({
+                missing: message,
+                holding: null,
+                view: emptyView(),
+                projectChat: null,
+                projectChatRead: 0,
+            });
+        }
+
+        if (pending) {
+            finishRequest(id);
+        }
     },
     // An event an extension module sent its browser module (`extension-ui.js`).
     ext: (data) => {
@@ -2518,8 +2819,9 @@ const handlers = {
  * leaves it out. 3: it takes the message being written as what changed (`mergeLive`). 4: a full view brings only the
  * entries of the newest rows, and it loads earlier ones as it shows them (`loadEarlier`). 5: those entries come light
  * (`partial`) at first, whole in the update after. 6: it names what it kept of the session it opens (`have`), and takes a
- * view that leaves that out (`orderFrom`). 7: its own queue cards include the full draft for Edit. The server sends a
- * tab below 3 the whole message with each update, and one whose code names none the queue too.
+ * view that leaves that out (`orderFrom`). 7: its own queue cards include the full draft for Edit; on a build change
+ * it keeps old rows on screen and asks to compare that range with the new projection. The server sends a tab below 3
+ * the whole message with each update, and one whose code names none the queue too.
  */
 const PROTOCOL = 7;
 const TRANSPORT_KEY = "pocket.transport";
@@ -2557,10 +2859,10 @@ const connected = () => store.state.connection !== "open" && store.set({ connect
 
 export function connect() {
     source?.close();
-    // A new connection names the session itself: a switch still on its way is no longer awaited.
-    switching = null;
+    // Only the new connection can now supply its first view.
     switchSeq++;
-    store.set({ connection: "connecting" });
+    beginVisits(store.state.conversationId, store.state.view, going);
+    store.set({ connection: "connecting", streamId: null });
     source = pollHere() && !local ? pollEvents() : streamEvents(eventsQuery(true));
 }
 
@@ -2569,6 +2871,23 @@ onHost("primary", () => {
         connect();
     }
 });
+
+/** Reset reconnect backoff and open a fresh server connection right away. */
+export function reconnectNow() {
+    if (changingAccount) {
+        return;
+    }
+
+    if (accountCover !== null) {
+        void restoreAccount();
+
+        return;
+    }
+
+    streamRetries = 0;
+    quietStreams = 0;
+    connect();
+}
 
 /**
  * What a new connection asks for: this tab, what its code understands, the session it shows now (a switch changes it
@@ -2581,8 +2900,9 @@ function eventsQuery(kept) {
     const embedder = hostNotices() ? "&embedder=notify" : "";
     const session = id === null ? "" : `&c=${id}`;
     const resume = have === null ? "" : `&have=${have}`;
+    const cache = onDevice() ? "&cache=1" : "";
 
-    return `tab=${encodeURIComponent(TAB)}&p=${PROTOCOL}${session}${resume}${embedder}`;
+    return `tab=${encodeURIComponent(TAB)}&p=${PROTOCOL}${session}${resume}${embedder}${cache}`;
 }
 
 let accountCover = null;
@@ -2708,10 +3028,11 @@ function streamEvents(query) {
     helloAsked = moment();
     const events = new EventSource(`/api/events?${query}`);
     /** The session its address names: a retry by the browser asks for that one again. */
-    const named = store.state.conversationId;
+    const { conversationId: named, view } = store.state;
+    const turn = going;
     /** The first batch arrived whole: the session's view, or the session list when no session is open. */
     let settled = false;
-    const settles = named !== null ? ["view", "missing"] : ["sessions"];
+    const settles = named !== null ? ["view", "missing", "cached-view"] : ["sessions"];
     let heardAt = Date.now();
     let pingMs = pingPeriod;
     let pings = 0;
@@ -2802,17 +3123,28 @@ function streamEvents(query) {
                 return;
             }
 
-            if (settles.includes(name)) {
+            const data = JSON.parse(event.data);
+
+            if (settles.includes(name) || (name === "switched" && data.conversationId === null)) {
                 settled = true;
             }
 
-            heard(name, JSON.parse(event.data), handler, generation);
+            heard(name, data, handler, generation);
+
+            if (name === "hello" && source === connection && sentFor !== going) {
+                show();
+            }
         });
     }
 
     events.onopen = () => {
         if (source !== connection) {
             return;
+        }
+
+        if (store.state.connection === "closed") {
+            // EventSource retried the same URL after an error: this is another connection's first view.
+            beginVisits(named, view, turn);
         }
 
         streamRetries = 0;
@@ -2824,11 +3156,11 @@ function streamEvents(query) {
             return;
         }
 
-        store.set({ connection: "closed" });
+        store.set({ connection: "closed", streamId: null });
 
         // Switched on this connection since it opened (`show`): the browser's retry would ask for the session its address
         // names. A new connection names the one shown; it hears a 401 as this one does.
-        if (named !== store.state.conversationId) {
+        if (turn !== going) {
             connect();
 
             return;
@@ -2865,15 +3197,57 @@ function streamEvents(query) {
 // ─── Switching sessions on the connection the tab has ─────────────────────────────────────────────────────────────
 
 /** Events about the session a tab shows: while a switch is on its way, those that come are the old session's. */
-const SESSION_EVENTS = new Set(["view", "chat", "notes", "presence", "browser", "missing"]);
+const SESSION_EVENTS = new Set(["chat", "project-chat", "notes", "presence", "browser"]);
 /** The number of the last switch asked, so the server drops one that arrives after a newer one. */
 let switchSeq = 0;
 /** The switch on its way: its number, until the server's `switched` says it went through. */
 let switching = null;
+/** The last switch acknowledged on this connection, even if a newer one is already on its way. */
+let heardSwitch = 0;
+/** Which navigation the last open was for, and which one finished reading the device before it can ask. */
+let sentFor = -1;
+let readyFor = 0;
+let waitingForView;
+/** The first views still on their way on this connection, by id, with the exact base that went with the request. */
+const requestedViews = new Map();
 
-/** Pass an event on to its handler, unless it is about the session the tab is leaving. */
+function requestView(id, seq, view) {
+    if (id !== null && onDevice()) {
+        requestedViews.set(id, { seq, view, previous: keptRecordFor(view), full: false });
+    }
+}
+
+function keptRecordFor(view) {
+    return view.conversation == null ? undefined : keptRecord(view);
+}
+
+function beginVisits(id, view, turn) {
+    clearTimeout(waitingForView);
+    waitingForView = undefined;
+    requestedViews.clear();
+    heardSwitch = 0;
+    switching = null;
+    sentFor = turn;
+    requestView(id, 0, view);
+}
+
+function finishRequest(id) {
+    requestedViews.delete(id);
+
+    if (id === store.state.conversationId && sentFor !== going && waitingForView !== undefined) {
+        clearTimeout(waitingForView);
+        waitingForView = undefined;
+        show();
+    }
+
+    queuePinReads();
+}
+
+const shownVisit = () => switching === null && sentFor === going;
+
+/** Only requested views can go to the cache; other events of the old visit do not reach its UI. */
 function heard(name, data, handler, generation) {
-    if (changingAccount || (switching !== null && SESSION_EVENTS.has(name))) {
+    if (changingAccount || signingOut || (!shownVisit() && SESSION_EVENTS.has(name))) {
         return;
     }
 
@@ -2888,25 +3262,46 @@ function heard(name, data, handler, generation) {
 function show() {
     const connection = store.state.streamId;
 
-    if (
-        store.state.server?.switches !== true ||
-        !connection ||
-        !source ||
-        store.state.connection !== "open"
-    ) {
+    if (sentFor === going || readyFor !== going || changingAccount || signingOut) {
+        return;
+    }
+
+    const { conversationId: id, server } = store.state;
+
+    if (server?.switches !== true || !source || store.state.connection === "closed") {
         connect();
 
         return;
     }
 
-    const id = store.state.conversationId;
+    if (!connection || store.state.connection !== "open") {
+        // The opening stream or first poll can still bring a requested view. Switch on it once it says hello.
+        return;
+    }
+
+    if (store.state.view.conversation == null && keptViews.has(id)) {
+        store.set(keptView(id));
+    }
+
+    const view = store.state.view;
+    const have = id === null ? null : haveOf(view);
+
+    if (have === null && onDevice() && server.sessionPreview && requestedViews.has(id)) {
+        // Returning before the whole first view comes: let the original request finish instead of asking twice.
+        waitingForView ??= setTimeout(() => finishRequest(id), FIRST_POLL_MS);
+
+        return;
+    }
+
     const seq = ++switchSeq;
 
+    sentFor = going;
     switching = seq;
+    requestView(id, seq, view);
     api("switch", {
         connection,
         c: id,
-        have: id === null ? null : haveOf(store.state.view),
+        have,
         seq,
     }).catch(() => {
         // The connection closed, or the server started again: a new one, which names the session.
@@ -2964,7 +3359,8 @@ function pollEvents() {
         while (!stopped) {
             request = new AbortController();
             const asked = moment();
-            const named = store.state.conversationId;
+            const { conversationId: named, view } = store.state;
+            const turn = going;
             let fresh = false;
             const generation = accountGeneration;
             // A request that hears nothing for too long is given up and asked again: the next one, on a new
@@ -3020,11 +3416,11 @@ function pollEvents() {
                 if (data.session !== session) {
                     // A new session (first poll, or the server restarted): it starts with hello and a full view. The
                     // server made that session, and read the hello's clock, after this request went out.
+                    // Only the first poll named what it kept. A replacement for an expired session did not.
+                    beginVisits(named, session === null ? view : emptyView(), turn);
                     session = data.session;
                     ack = 0;
                     helloAsked = asked;
-                    // It named the session shown when it was asked: a switch still on its way went to the old one.
-                    switching = null;
                     switchSeq++;
                     fresh = true;
                 }
@@ -3033,6 +3429,10 @@ function pollEvents() {
                 connected();
 
                 for (const item of data.events) {
+                    if (stopped) {
+                        return;
+                    }
+
                     if (item.seq <= ack) {
                         continue;
                     }
@@ -3045,7 +3445,7 @@ function pollEvents() {
                 }
 
                 // The tab switched while it was asked: the new session shows the old one, so switch it too.
-                if (fresh && named !== store.state.conversationId) {
+                if (!stopped && fresh && turn !== going) {
                     show();
                 }
             } catch {
@@ -3148,23 +3548,43 @@ export function closeSignIn(flowId) {
  */
 export function navigate(
     conversationId,
-    { replace = false, sheet = null, over = null, back = false } = {},
+    { replace = false, sheet = null, over = null, back = false, family = null } = {},
 ) {
-    const path = conversationId === null ? "/" : `/s/${conversationId}`;
+    const path = family
+        ? familyPath(family.scope)
+        : conversationId === null
+          ? "/"
+          : "/s/" + conversationId;
+    const fromIndex = !!store.state.family && conversationId !== null;
 
     // A new route says what it is over; the same route keeps what its entry already says.
-    const route = location.pathname !== path || store.state.conversationId !== conversationId;
+    const route =
+        location.pathname !== path ||
+        store.state.conversationId !== conversationId ||
+        store.state.family?.scope !== family?.scope ||
+        (!!family && store.state.family?.key !== family.key);
 
     if (route && back) {
         popRoute(path);
     } else if (route) {
-        pushRoute(path, { replace, state: over === null ? {} : { over } });
+        pushRoute(path, {
+            replace,
+            state: {
+                ...(over === null ? {} : { over }),
+                ...(family ? { familyKey: family.key } : {}),
+                ...(fromIndex ? { fromIndex: true } : {}),
+            },
+        });
     }
 
     // The subagents board and extensions' pages show in the conversation's place: going to one, even the one under it,
     // closes them.
     if (store.state.board || store.state.page) {
         store.set({ board: false, boardAgents: null, page: null });
+    }
+
+    if (route || family) {
+        store.set({ family, fromIndex, drawer: false });
     }
 
     // Its row tapped again counts too.
@@ -3182,6 +3602,8 @@ export function navigate(
         return;
     }
 
+    const turn = ++going;
+
     keepView(store.state.view);
     store.set((state) => ({
         ...(route ? { over } : {}),
@@ -3196,7 +3618,41 @@ export function navigate(
         drawer: false,
         ...sheetChange(sheet, state),
     }));
-    showKept(conversationId);
+    showKept(conversationId, turn);
+}
+
+export function openFamily(scope, query = "", origin = document.activeElement, filter = "all") {
+    scope = String(scope);
+
+    const open = store.state.family?.scope === scope ? store.state.family : null;
+
+    // The index is open: a plain tap on its own link keeps the search it has.
+    if (
+        open &&
+        ((query === "" && filter === "all") || (query === open.query && filter === open.filter))
+    ) {
+        store.set({ board: false, page: null, drawer: false, sheet: null });
+
+        return;
+    }
+
+    const family = newFamilyVisit(scope, query, origin);
+
+    family.filter = filter;
+
+    // A new search takes the open index's place, still over the route it was opened over, so back leaves it once.
+    if (open) {
+        Object.assign(family, {
+            origin: open.origin,
+            opener: open.opener,
+            sideQuery: open.sideQuery,
+            sideTab: open.sideTab,
+            drawer: open.drawer,
+            sideScroll: open.sideScroll,
+        });
+    }
+
+    navigate(null, { family, replace: !!open });
 }
 
 /**
@@ -3218,10 +3674,13 @@ let going = 0;
  * Show the session gone to on the connection (`show`): kept in memory, it shows already; otherwise the device may have
  * it, which a moment's read brings, and the server then sends only what came since.
  */
-function showKept(id) {
-    const turn = ++going;
+function showKept(id, turn) {
+    projectLoad?.controller.abort();
+    clearTimeout(waitingForView);
+    waitingForView = undefined;
 
     if (id === null || store.state.view.conversation != null || !onDevice()) {
+        readyFor = turn;
         show();
 
         return;
@@ -3236,13 +3695,208 @@ function showKept(id) {
             store.set(found);
         }
 
+        readyFor = turn;
         show();
     });
 }
 
+// ─── First views of pinned sessions ────────────────────────────────────────────────────────────────────────────
+
+const PIN_READS = 2;
+const readPins = new Set();
+const readingPins = new Map();
+let pinOwner = null;
+let pinReadTimer;
+
+function pausePinReads() {
+    clearTimeout(pinReadTimer);
+    pinReadTimer = undefined;
+
+    for (const reading of readingPins.values()) {
+        reading.abort();
+    }
+}
+
+function pinsReady() {
+    const { me, server, sessionsLoaded, pinned, connection, streamId, conversationId, missing } =
+        store.state;
+
+    return (
+        pageVisible() &&
+        !changingAccount &&
+        !signingOut &&
+        onDevice() &&
+        me != null &&
+        server?.sessionPreview === true &&
+        sessionsLoaded &&
+        Array.isArray(pinned) &&
+        connection === "open" &&
+        streamId != null &&
+        shownVisit() &&
+        (conversationId === null ||
+            missing !== null ||
+            (viewSynced(conversationId) && !requestedViews.has(conversationId)))
+    );
+}
+
+/** Read pins in workspace order, including folded ones, but only once per tab for the current person and build. */
+function queuePinReads() {
+    if (!pinsReady()) {
+        pausePinReads();
+
+        return;
+    }
+
+    const state = store.state;
+    const owner = ownerOf(state.me);
+    const build = state.server.build;
+    const key = `${owner}:${build}`;
+
+    if (pinOwner !== key) {
+        pausePinReads();
+        pinOwner = key;
+        readPins.clear();
+    }
+
+    // Use the list on screen. When pin syncing is on, theme.js updates it from hello and from pinned-sessions.
+    const pinned = new Set(state.pinned);
+    const pins = new Set(
+        workspaceOrder(state)
+            .filter(({ id }) => pinned.has(id))
+            .map(({ id }) => id),
+    );
+
+    for (const [id, reading] of readingPins) {
+        if (!pins.has(id) || id === state.conversationId) {
+            reading.abort();
+        }
+    }
+
+    for (const id of readPins) {
+        if (!pins.has(id)) {
+            readPins.delete(id);
+        }
+    }
+
+    // The room already refreshed this pin; it saves through the same device cache.
+    if (pins.has(state.conversationId)) {
+        readPins.add(state.conversationId);
+    }
+
+    const next = [...pins].filter(
+        (id) => !readPins.has(id) && !readingPins.has(id) && !requestedViews.has(id),
+    );
+
+    if (readingPins.size < PIN_READS && next.length > 0 && pinReadTimer === undefined) {
+        // Let the foreground draw first. A new navigation, a hidden tab, or a different account cancels the batch.
+        pinReadTimer = setTimeout(() => {
+            pinReadTimer = undefined;
+
+            for (const id of next.slice(0, PIN_READS - readingPins.size)) {
+                const controller = new AbortController();
+
+                readingPins.set(id, controller);
+                void readPin(id, owner, build, controller.signal).finally(() => {
+                    readingPins.delete(id);
+                    queuePinReads();
+                });
+            }
+        }, 50);
+    }
+}
+
+async function readPin(id, owner, build, signal) {
+    const allowed = () => {
+        const state = store.state;
+
+        return (
+            !signal.aborted &&
+            pinsReady() &&
+            id !== state.conversationId &&
+            !requestedViews.has(id) &&
+            state.server.build === build &&
+            ownerOf(state.me) === owner &&
+            state.pinned.includes(id) &&
+            state.sessions.some((session) => session.id === id && !session.archived)
+        );
+    };
+
+    if (!allowed()) {
+        return;
+    }
+
+    const found = await readDevice(id, false);
+
+    if (!allowed()) {
+        return;
+    }
+
+    const previous = usable(found, id) ? found.record : undefined;
+    const base = previous?.view ?? emptyView();
+    const have = haveOf(base, id);
+
+    try {
+        const {
+            user,
+            view,
+            build: from,
+        } = await api(`c/${id}/first-view${have === null ? "" : `?have=${have}`}`, undefined, {
+            signal,
+            priority: "low",
+        });
+
+        if (
+            allowed() &&
+            from === build &&
+            ownerOf(user) === owner &&
+            view.conversation.id === id &&
+            (view.orderFrom === undefined || goesOn(base, view))
+        ) {
+            const merged = mergeView(base, view, false);
+
+            if (keepable(merged)) {
+                await keepBackground(merged, previous);
+            }
+        }
+    } catch (error) {
+        if (allowed() && error.status === 401) {
+            reloadAccount();
+        } else if (allowed() && error.status === 404) {
+            // Access changed before the list did. Do not keep a previous copy either.
+            keptViews.delete(id);
+            dropFromDevice(id);
+        }
+    } finally {
+        if (allowed()) {
+            readPins.add(id);
+        }
+    }
+}
+
+store.subscribe(queuePinReads);
+onPageVisibility(queuePinReads);
+
 // Back or forward to another route. Back that only closes a layer (a sheet, a panel) is back.js's.
 onRoute(() => {
     const id = routeConversation();
+    const previous = store.state.family;
+    const scope = /^\/s\/index\/([^/]+)$/.exec(location.pathname)?.[1];
+    const family = scope && previous?.scope === scope ? previous : routeFamily();
+    const returning = previous && previous !== family && previous.origin === location.pathname;
+
+    if (family !== previous || store.state.fromIndex !== (routeState("fromIndex") === true)) {
+        store.set({
+            family,
+            fromIndex: routeState("fromIndex") === true,
+            board: false,
+            page: null,
+        });
+    }
+
+    if (returning) {
+        restoreFamilyOpener(previous);
+    }
+
     // The entry says what its route is over: in the same change as the route, so the open mark never jumps between.
     const over = store.state.over?.id === routeOver()?.id ? {} : { over: routeOver() };
 
@@ -3251,6 +3905,8 @@ onRoute(() => {
             store.set(over);
         }
     } else {
+        const turn = ++going;
+
         opened(id);
         keepView(store.state.view);
         store.set({
@@ -3266,7 +3922,11 @@ onRoute(() => {
             sheet: null,
             drawer: false,
         });
-        showKept(id);
+        showKept(id, turn);
+    }
+
+    if (returning && previous.drawer) {
+        store.set({ drawer: true, drawerReturn: previous });
     }
 });
 
@@ -3290,18 +3950,17 @@ export async function start() {
 
     try {
         const asked = moment();
-        // Read the device while asking who this is. The signed-in page supplies the same identity and build for
-        // `usable`, never a browser-stored guess. Apply a checked copy as soon as the read finishes.
+        // Read the device while asking who this is, but only if the signed-in page granted this session. Apply
+        // the checked copy as soon as the read finishes, even if it was made by another build.
         const id = store.state.conversationId;
-        const onDisk = id === null ? undefined : readDevice(id);
+        const known = knownFromPage();
+        const onDisk = known?.session === id ? readDevice(id) : undefined;
         const answer = api("me");
 
         // The request may fail before IndexedDB answers; it is handled by the await below.
         void answer.catch(() => {});
         const cached = await onDisk;
-        const known = knownFromPage();
-        const early =
-            known === null ? undefined : adopt(id, cached, { me: known.user, server: known });
+        const early = known === null ? undefined : adopt(id, cached, known.user);
 
         if (early !== undefined) {
             shownEarly = { id, cached };
@@ -3332,8 +3991,8 @@ export async function start() {
             return;
         }
 
-        // Recheck the original record, including its owner, against `/api/me`. A changed sign-in, rights, build, or
-        // device-cache policy must remove the early view, and must not keep it for a later switch, including on retry.
+        // Recheck the original record, including its owner, against `/api/me`. A changed sign-in, rights, or device-cache
+        // policy must remove the early view, and must not keep it for a later switch, including on retry.
         const shown = early !== undefined ? { id, cached } : retained;
 
         if (
@@ -3389,7 +4048,7 @@ export async function start() {
 
 const current = () => store.state.conversationId;
 
-/** Whether a reply can still change this card: a newer copy of the queue wins. */
+/** A card's button can act only on a row still in the current view. */
 function isCurrentQueued(id, item) {
     const { view } = store.state;
 
@@ -3403,44 +4062,117 @@ function isCurrentQueued(id, item) {
     );
 }
 
-// The view owns the queue. A change belongs to the exact row it acted on, so a fresh inbox wins even before
-// a reply. The request owns the submission id until it settles, even when a fresh row for that id arrives.
-const queueChanges = new WeakMap();
-const queueRequests = new Set();
+// The view owns the queue. A tab can draw over a row, but it cannot add one or write the view.
+// Wait for both the reply and the server's change to that row, but do not wait forever for either.
+const QUEUE_ACTION_MS = 10_000;
+const queueActions = new Map();
 
-export const queuedChange = (item) => queueChanges.get(item);
-export const queuedBusy = (item) => queueRequests.has(item.id);
+function queuedAction(item) {
+    const action = queueActions.get(item.id);
+
+    return action?.conversation === current() ? action : undefined;
+}
+
+export function queuedChange(item) {
+    const action = queuedAction(item);
+
+    return action?.item === item ? action.change : undefined;
+}
+
+export const queuedBusy = (item) => queuedAction(item) !== undefined;
+
+function endQueueAction(action) {
+    if (queueActions.get(action.item.id) === action) {
+        clearTimeout(action.timer);
+        queueActions.delete(action.item.id);
+    }
+}
+
+/** A changed or missing row wins for good, even if a later inbox looks like the one we acted on. */
+function reconcileQueued(conversation, inbox) {
+    for (const action of queueActions.values()) {
+        if (action.conversation !== conversation || action.change === undefined) {
+            continue;
+        }
+
+        const row = inbox.find((item) => item.id === action.item.id);
+
+        if (sameJson(action.item, row)) {
+            // An unrelated change or a reorder did not change this row.
+            action.item = row;
+        } else {
+            action.change = undefined;
+
+            if (action.answered) {
+                endQueueAction(action);
+            }
+        }
+    }
+}
+
+/** If the view did not settle the question, ask for a full one of the session still on screen. */
+function refreshQueue(action) {
+    if (
+        action.change !== undefined &&
+        action.conversation === current() &&
+        !changingAccount &&
+        !signingOut
+    ) {
+        connect();
+    }
+}
 
 async function actOnQueued(item, change, request) {
     const id = current();
-    const before = queuedChange(item);
 
-    if (!isCurrentQueued(id, item) || queuedBusy(item) || before?.hidden || before?.sending) {
+    if (!isCurrentQueued(id, item) || queuedBusy(item)) {
         return;
     }
 
-    queueRequests.add(item.id);
-    queueChanges.set(item, change);
+    const controller = new AbortController();
+    const { signal } = controller;
+    const action = {
+        conversation: id,
+        item,
+        change,
+        answered: false,
+        timer: setTimeout(() => {
+            endQueueAction(action);
+            controller.abort(new Error("No reply to the queue action. Check the queue."));
+            refreshQueue(action);
+            store.set({});
+        }, QUEUE_ACTION_MS),
+    };
+
+    queueActions.set(item.id, action);
     store.set({});
 
     try {
-        const result = await request(id, item.id);
+        const result = await request(id, item.id, signal);
 
-        if (change.hideOnSuccess && isCurrentQueued(id, item)) {
-            queueChanges.set(item, { hidden: true });
+        signal.throwIfAborted();
+        action.answered = true;
+
+        if (action.change === undefined) {
+            endQueueAction(action);
+        } else if (change.hideOnSuccess) {
+            action.change = { hidden: true };
         }
 
         return result;
     } catch (error) {
-        if (before) {
-            queueChanges.set(item, before);
-        } else {
-            queueChanges.delete(item);
+        endQueueAction(action);
+
+        // A conflict can mean the row is out of date. An unclear reply does not say whether the server acted.
+        if (
+            !signal.aborted &&
+            (error.status === undefined || error.status === 409 || error.status >= 500)
+        ) {
+            refreshQueue(action);
         }
 
-        throw error;
+        throw signal.aborted ? signal.reason : error;
     } finally {
-        queueRequests.delete(item.id);
         store.set({});
     }
 }
@@ -3493,6 +4225,7 @@ export const actions = {
             requestId: uid(),
             ...(quote ? { quote: { entryId: quote.entryId } } : {}),
         }),
+    projectChat: (id, text) => api(`sessions/${id}/project-chat`, { text, requestId: uid() }),
     /** Write to `person` in the chat between the two of us. */
     direct: (person, text) =>
         api(`users/${encodeURIComponent(person)}/chat`, { text, requestId: uid() }),
@@ -3546,12 +4279,22 @@ export const actions = {
         actOnQueued(
             item,
             { label: "Withdrawing...", hideOnSuccess: true },
-            async (id, submissionId) => {
-                const answer = await api(`c/${id}/withdraw`, { submissionId });
+            async (id, submissionId, signal) => {
+                const answer = await api(`c/${id}/withdraw`, { submissionId }, { signal });
+                const result = answer?.result;
 
-                if (answer?.result !== "aborted") {
-                    throw new ApiError(409, "That message has already gone to Pi.");
+                if (result === "aborted") {
+                    return;
                 }
+
+                if (result === "already_placed" || result === "settled" || result === "not_found") {
+                    throw new ApiError(409, "That message is no longer waiting.");
+                }
+
+                throw new ApiError(
+                    undefined,
+                    "The server did not confirm the withdrawal. Check the queue.",
+                );
             },
         ),
     /** Move one's own queued message to "steer" or "followUp", or send it now with "interrupt". */
@@ -3559,8 +4302,8 @@ export const actions = {
         actOnQueued(
             item,
             mode === "interrupt" ? { sending: true } : { mode },
-            async (id, submissionId) => {
-                const result = await api(`c/${id}/move`, { submissionId, mode });
+            async (id, submissionId, signal) => {
+                const result = await api(`c/${id}/move`, { submissionId, mode }, { signal });
 
                 if (result?.ok !== true) {
                     throw new ApiError(
@@ -3574,8 +4317,8 @@ export const actions = {
         actOnQueued(
             item,
             { hidden: item.draft !== undefined, label: "Taking back...", hideOnSuccess: true },
-            async (id, submissionId) => {
-                const back = await api(`c/${id}/edit-queued`, { submissionId });
+            async (id, submissionId, signal) => {
+                const back = await api(`c/${id}/edit-queued`, { submissionId }, { signal });
 
                 if (typeof back?.text !== "string" || !Array.isArray(back.attachments)) {
                     throw new ApiError(
@@ -3670,7 +4413,11 @@ export const actions = {
     unwatchPr: () => api(`c/${current()}/watch`, { stop: true }),
     /** Allow or deny a call; an ask (`host.ask`) is allowed with what was typed in its fields. */
     approve: (id, allow, values) =>
-        api(`approvals/${encodeURIComponent(id)}`, { allow, ...(values ? { values } : {}) }),
+        api(`approvals/${encodeURIComponent(id)}`, {
+            source: "app",
+            allow,
+            ...(values ? { values } : {}),
+        }),
     /** `worktree`: the session works in a git worktree of its own, made from the folder. */
     createSession: (cwd, { worktree = false, runner } = {}, signal) =>
         api(
@@ -3724,7 +4471,7 @@ export function loadEarlier({ rows, from } = {}) {
     const conversationId = view.conversation?.id;
     const start = loadedFrom(view);
 
-    if (conversationId === undefined || start === 0) {
+    if (conversationId === undefined || start === 0 || viewStale(view)) {
         return Promise.resolve();
     }
 
@@ -3745,6 +4492,8 @@ export function loadEarlier({ rows, from } = {}) {
             store.set((state) => {
                 if (
                     state.view.conversation?.id !== conversationId ||
+                    state.view.build !== view.build ||
+                    viewStale(state.view) ||
                     !state.view.order.includes(before)
                 ) {
                     return {};
@@ -3888,7 +4637,7 @@ export function filesShown(state = store.state) {
         state.filesOpen &&
         state.conversationId !== null &&
         !state.missing &&
-        state.me?.role !== "viewer" &&
+        !isViewer(state.me) &&
         !browsing
     );
 }
@@ -3927,6 +4676,17 @@ PEOPLE_DOCK.addEventListener("change", () => {
 
 export function openSheet(sheet) {
     store.set((state) => ({ ...sheetChange(sheet, state), drawer: false }));
+}
+
+/** A rail or top-bar trigger starts a new navigation trail. Tapping the open destination closes it. */
+export function toggleNavigation(sheet) {
+    const current = store.state.sheet;
+
+    if (current?.type === sheet.type && current.section === sheet.section) {
+        closeSheet();
+    } else {
+        openSheet({ ...sheet, navigationRoot: true });
+    }
 }
 
 /**
@@ -3992,12 +4752,12 @@ export const showsPip = (state = store.state) =>
     state.conversationId !== null &&
     (state.conversationId === state.pip?.id || state.view.conversation?.pip === true);
 
-/** Reply to a passage of the conversation shown: on PiP's board, it is PiP's quote. */
-export function quoteReply(text) {
+/** Reply to a passage, with its source if any: on PiP's board, it is PiP's quote. */
+export function quoteReply(text, source) {
+    const quote = source ? { text, source } : { text };
+
     store.set((state) =>
-        showsPip(state)
-            ? { pipQuote: { text } }
-            : { replyQuotes: [...state.replyQuotes, { text }] },
+        showsPip(state) ? { pipQuote: quote } : { replyQuotes: [...state.replyQuotes, quote] },
     );
 }
 

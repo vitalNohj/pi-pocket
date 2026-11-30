@@ -1,10 +1,6 @@
-// People with access to this server, and invites for more. The People sheet is laid out as the Runners sheet is
-// (`pages.js`): everyone on the left, the chosen person's page beside it. The owner manages a person there, in two
-// parts: Folders and sessions (where they may work: their folders and their sessions on each computer, as in Runners:
-// `access.js`), and Permissions (what they may do, and their sign-in). A user the owner lets manage users (`store.js`
-// `managesPeople`) does the same for the people they may change. Whoever else prompts sees, on another person's page,
-// what they have to give that person: their own runners, and their sessions and folders on other computers. One search
-// and three filters stand over those lists (`Access`). Anyone else reads who is here, and has their own things.
+// People in the Access sheet: everyone on the left, the chosen person's page beside it. Computers says where
+// they work and opens the grid of one computer with that person shown. Permissions holds their account, what they
+// may do, and their sign-in. What can be changed follows what the server lets the reader do.
 import { useEffect, useRef, useState } from "preact/hooks";
 import { Avatar, avatarBlob } from "../avatar.js";
 import { shortPath } from "../folder-paths.js";
@@ -16,8 +12,8 @@ import {
     collab,
     declaredRights,
     managesPeople,
-    navigate,
     notify,
+    openSheet,
     serverClockOffset,
     signOut,
     store,
@@ -34,29 +30,24 @@ import {
     timeAgo,
     useMinute,
 } from "../ui.js";
-import { accessFolder, below, inFolder, keeps, wordsOf } from "./access-tree.js";
+import { accessFolder, matches, newest, wordsOf } from "./access-tree.js";
 import {
-    AccessRow,
     choosable,
+    choosePerson,
+    chosenFor,
+    ComputerDot,
     computers,
-    ComputerRights,
-    countOf,
-    groupsOf,
-    LevelMenu,
-    levelsFor,
     inCharge,
-    projectsOf,
-    SessionLine,
-    TreeGroup,
-    treeOf,
-    useGroups,
+    RightSwitch,
+    sessionsOf,
+    standing,
 } from "./access.js";
 import { ApprovalTime, TasksExpire } from "./approvals.js";
 import { MyAuthenticator } from "./authenticator.js";
 import { PageTabs } from "./pages.js";
-import { AccessKey, GroupBy, Pick, SearchField, TIMES, ACCESS, useFind } from "./access-grid.js";
 import { canShare } from "./session-share.js";
 import { DirectChat } from "./direct.js";
+import { isOwner, isViewer, isUser, prompts } from "../roles.js";
 
 /** How long an invite may last: minutes, its button, and how the help text says it. */
 const LASTS = [
@@ -103,6 +94,178 @@ const cancelInvite = (invite) => {
     }
 };
 
+/** A computer's name, for the heads of the custom invite's chooser: This server, or a linked one's. */
+const computerName = (runner) =>
+    runner === null
+        ? "This server"
+        : (store.state.runners.find((each) => each.id === runner)?.name ??
+          store.state.sessions.find((each) => each.runner === runner && each.runnerName)
+              ?.runnerName ??
+          "Another computer");
+
+/**
+ * The sessions a custom invite may give, as its chooser lists them: the ones not archived that this person may share
+ * (`session-share.js` `canShare`), by computer (this server first), then by folder (`access-tree.js` `accessFolder`),
+ * newest first in a folder. Each computer `{ runner, name, folders }`, each folder `{ key, folder, home, sessions }`.
+ */
+function choosableOf(sessions) {
+    const listed = sessions.filter((each) => !each.archived && canShare(each));
+    const runners = [...new Set(listed.map((each) => each.runner ?? null))].sort((one, other) =>
+        one === null
+            ? -1
+            : other === null
+              ? 1
+              : computerName(one).localeCompare(computerName(other)),
+    );
+
+    return runners.map((runner) => {
+        const there = sessions.filter((each) => (each.runner ?? null) === runner);
+        const folders = new Map();
+
+        for (const each of listed.filter((one) => (one.runner ?? null) === runner)) {
+            const folder = accessFolder(each, there);
+
+            folders.set(folder, [...(folders.get(folder) ?? []), each]);
+        }
+
+        return {
+            runner,
+            name: computerName(runner),
+            folders: [...folders.entries()]
+                .sort(([one], [other]) => one.localeCompare(other))
+                .map(([folder, list]) => ({
+                    key: `${runner ?? ""}\0${folder}`,
+                    folder,
+                    home:
+                        runner === null
+                            ? store.state.server?.home
+                            : store.state.runners.find((each) => each.id === runner)?.home,
+                    sessions: newest(list),
+                })),
+        };
+    });
+}
+
+/** A checkbox for many sessions at once: checked when all of them are picked, mixed when some are. */
+function CheckMany({ label, ids, picked, onChange, children }) {
+    const count = ids.filter((id) => picked.includes(id)).length;
+
+    return html`<label class="check invite-many">
+        <input
+            type="checkbox"
+            aria-label=${label}
+            checked=${ids.length > 0 && count === ids.length}
+            indeterminate=${count > 0 && count < ids.length}
+            disabled=${ids.length === 0}
+            onChange=${(event) =>
+                onChange(
+                    event.currentTarget.checked
+                        ? [...new Set([...picked, ...ids])]
+                        : picked.filter((id) => !ids.includes(id)),
+                )}
+        />
+        ${children}
+    </label>`;
+}
+
+/**
+ * The chooser of a custom invite: the sessions this person may share, to check one by one, a folder's at once, or all
+ * that show; a search keeps the ones whose name or folder has each word typed. `picked`: the ids checked.
+ */
+function InviteChooser({ groups, picked, onChange }) {
+    const [query, setQuery] = useState("");
+    const words = wordsOf(query);
+    const total = groups.flatMap((each) => each.folders.flatMap((folder) => folder.sessions));
+    const shown = groups
+        .map((computer) => ({
+            ...computer,
+            folders: computer.folders
+                .map((folder) => ({
+                    ...folder,
+                    sessions: folder.sessions.filter((each) =>
+                        matches(words, each.title || "New session", folder.folder, each.cwd),
+                    ),
+                }))
+                .filter((folder) => folder.sessions.length > 0),
+        }))
+        .filter((computer) => computer.folders.length > 0);
+    const ids = (list) => list.map((each) => each.id);
+    const count = total.filter((each) => picked.includes(each.id)).length;
+
+    if (total.length === 0) {
+        return html`<p class="muted small" data-part="invite-chooser">
+            No session of yours to share yet.
+        </p>`;
+    }
+
+    return html`<div class="invite-chooser" data-part="invite-chooser">
+        <label class="search">
+            <${Icon} name="search" size=${14} />
+            <input
+                placeholder="Find a session or folder"
+                aria-label="Find a session or folder"
+                value=${query}
+                onInput=${(event) => setQuery(event.currentTarget.value)}
+                onKeyDown=${(event) => {
+                    // Escape clears what is typed, not the sheet around it.
+                    if (event.key === "Escape" && query !== "") {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        setQuery("");
+                    }
+                }}
+            />
+        </label>
+        <${CheckMany}
+            label="Select all"
+            ids=${ids(shown.flatMap((each) => each.folders.flatMap((folder) => folder.sessions)))}
+            picked=${picked}
+            onChange=${onChange}
+        >
+            <span>Select all</span>
+            <span class="invite-count">${`${count} of ${total.length}`}</span>
+        <//>
+        <div class="invite-list">
+            ${shown.map(
+                (computer) => html`<div class="invite-computer" key=${computer.runner ?? ""}>
+                    <div class="invite-computer-name">${computer.name}</div>
+                    ${computer.folders.map(
+                        (folder) => html`<div class="invite-folder" key=${folder.key}>
+                            <${CheckMany}
+                                label=${`Give every session in ${folder.folder}`}
+                                ids=${ids(folder.sessions)}
+                                picked=${picked}
+                                onChange=${onChange}
+                            >
+                                <span class="mono invite-folder-name" title=${folder.folder}>
+                                    ${shortPath(folder.folder, folder.home)}
+                                </span>
+                            <//>
+                            ${folder.sessions.map(
+                                (each) => html`<label class="check invite-session" key=${each.id}>
+                                    <input
+                                        type="checkbox"
+                                        aria-label=${`Give ${each.title || "New session"}`}
+                                        checked=${picked.includes(each.id)}
+                                        onChange=${(event) =>
+                                            onChange(
+                                                event.currentTarget.checked
+                                                    ? [...picked, each.id]
+                                                    : picked.filter((id) => id !== each.id),
+                                            )}
+                                    />
+                                    <span>${each.title || "New session"}</span>
+                                </label>`,
+                            )}
+                        </div>`,
+                    )}
+                </div>`,
+            )}
+            ${shown.length === 0 && html`<p class="muted small">No session matches the search.</p>`}
+        </div>
+    </div>`;
+}
+
 export function InviteSheet({ session = null }) {
     const { view, sessions } = store.state;
     const here =
@@ -113,10 +276,23 @@ export function InviteSheet({ session = null }) {
               : null;
     // The session as the list has it: its folder, its computer, and whether this person may share it.
     const row = here ? (sessions.find((each) => each.id === here.id) ?? here) : null;
-    // "Only this session" is for who may share it (`access.ts` `mayShare`); the other two, for who may invite.
+    // "Only this session" is for who may share it (`access.ts` `mayShare`); the other three, for who may invite.
     const single = row !== null && canShare(row);
-    // What the invite shares: the open session when there is one, else its folder, else all of this person's.
+    // What the invite shares: the open session when there is one, else its folder, else all of this person's; or, with
+    // Custom, the sessions checked in its chooser.
     const [what, setWhat] = useState(single ? "session" : here ? "folder" : "mine");
+    const custom = collab() && what === "custom";
+    // The sessions Custom may give, and the ids of the ones checked; one no longer listed (archived, say) is not sent.
+    const groups = custom ? choosableOf(sessions) : [];
+    const offered = groups.flatMap((each) =>
+        each.folders.flatMap((folder) => folder.sessions.map((one) => one.id)),
+    );
+    const [picked, setPicked] = useState([]);
+    const giving = picked.filter((id) => offered.includes(id));
+    // What the sheet said when the newest invite was asked for: Custom shows that it is being made. The ref is the same
+    // for the effect below, which can run after Make invite was pressed for what the sheet says now.
+    const [requested, setRequested] = useState(null);
+    const requesting = useRef(null);
     const [minutes, setMinutes] = useState(15);
     const [account, setAccount] = useState(7 * 24 * 60);
     // Off until asked: whoever joins has a temporary account, which links no authenticator and so stays a viewer.
@@ -127,7 +303,13 @@ export function InviteSheet({ session = null }) {
     // The newest invite could not be made: the sheet offers to try again rather than wait for ever.
     const [failed, setFailed] = useState(false);
     // What the sheet says now: an invite shows only while it was made for exactly this.
-    const asked = JSON.stringify([what, minutes, temporary, ...(temporary ? [account] : [])]);
+    const asked = JSON.stringify([
+        what,
+        minutes,
+        temporary,
+        ...(temporary ? [account] : []),
+        ...(custom ? [[...giving].sort((one, other) => one - other)] : []),
+    ]);
     // Only the newest invite shows: one asked for before a change, answering late, must not stand for what the sheet says.
     const latest = useRef(0);
     // The invite the sheet last showed: a change to what it grants, or how long it lasts, ends it.
@@ -150,6 +332,8 @@ export function InviteSheet({ session = null }) {
 
             setMade(null);
             setFailed(false);
+            setRequested(asked);
+            requesting.current = asked;
             let answer;
 
             try {
@@ -157,9 +341,11 @@ export function InviteSheet({ session = null }) {
                     minutes,
                     ...(collab() ? { temporary } : {}),
                     ...(temporary && account !== null ? { accountMinutes: account } : {}),
-                    ...(collab() && here && what !== "mine"
-                        ? { session: here.id, ...(what === "folder" ? { folder: true } : {}) }
-                        : {}),
+                    ...(custom
+                        ? { sessions: giving }
+                        : collab() && here && what !== "mine"
+                          ? { session: here.id, ...(what === "folder" ? { folder: true } : {}) }
+                          : {}),
                 });
 
                 // A server from before folder invites made one to the session alone: never shown as the folder's.
@@ -167,6 +353,13 @@ export function InviteSheet({ session = null }) {
                     cancelInvite(answer);
 
                     throw new Error("Restart Pi Pocket to invite someone to a folder.");
+                }
+
+                // A server from before custom invites made one to all of its maker's sessions: never shown as custom.
+                if (custom && answer.grant?.chosen === undefined) {
+                    cancelInvite(answer);
+
+                    throw new Error("Restart Pi Pocket to make a custom invite.");
                 }
 
                 // A server from before temporary accounts made a full one: never shown as temporary.
@@ -200,6 +393,24 @@ export function InviteSheet({ session = null }) {
         });
 
     useEffect(() => {
+        // Custom makes no invite until Make invite is pressed, and a change to it ends the one shown: each check would
+        // else make a live code and cancel the one before. One asked for already for exactly this stays.
+        if (custom) {
+            if (requesting.current === asked) {
+                return;
+            }
+
+            requesting.current = null;
+            latest.current++;
+            cancelInvite(shown.current);
+            shown.current = null;
+            setMade(null);
+            setFailed(false);
+            setRequested(null);
+
+            return;
+        }
+
         create({ replacing: true });
     }, [asked]);
     useEffect(
@@ -220,15 +431,20 @@ export function InviteSheet({ session = null }) {
                   sessions.filter((each) => (each.runner ?? null) === (row.runner ?? null)),
               )
             : null);
-    const where =
-        what === "session" && here
-            ? `only “${here.title}”`
-            : what === "folder" && here
-              ? `the sessions you started in ${folder} so far, and later ones only when they are shared with them`
-              : "the sessions you started so far, and later ones only when they are shared with them";
+    // How many sessions Custom gives: as the server kept them once it answered, else as checked.
+    const chosen = invite?.grant?.chosen?.length ?? giving.length;
+    const where = custom
+        ? chosen === 1
+            ? "the session you chose"
+            : `the ${chosen} sessions you chose`
+        : what === "session" && here
+          ? `only “${here.title}”`
+          : what === "folder" && here
+            ? `the sessions you started in ${folder} so far, and later ones only when they are shared with them`
+            : "the sessions you started so far, and later ones only when they are shared with them";
     // An invite to all of its maker's sessions is the widest there is: the sheet says so, and what follows for an
     // account that is not temporary.
-    const all = what === "mine" || !here;
+    const all = what === "mine" || (!here && !custom);
     // As long as the invite shown lasts (a server that does not say: 15 minutes), or, while one is made, as chosen.
     const lasting = LASTS.find(
         ([each]) => each === (invite ? (invite.minutes ?? 15) : minutes),
@@ -247,9 +463,7 @@ export function InviteSheet({ session = null }) {
                         : "They join as a viewer. To prompt, they link an authenticator and are made a user in People."
                 }
             </p>
-            ${
-                here &&
-                html`<div class="field">
+            <div class="field">
                     <div class="label">Share</div>
                     <div class="invite-share">
                         <div class="segmented">
@@ -263,13 +477,16 @@ export function InviteSheet({ session = null }) {
                                     Only this session
                                 </button>`
                             }
-                            <button
-                                class=${what === "folder" ? "on" : ""}
-                                aria-pressed=${what === "folder"}
-                                onClick=${() => setWhat("folder")}
-                            >
-                                This folder
-                            </button>
+                            ${
+                                here &&
+                                html`<button
+                                    class=${what === "folder" ? "on" : ""}
+                                    aria-pressed=${what === "folder"}
+                                    onClick=${() => setWhat("folder")}
+                                >
+                                    This folder
+                                </button>`
+                            }
                             <button
                                 class=${what === "mine" ? "on" : ""}
                                 aria-pressed=${what === "mine"}
@@ -277,9 +494,17 @@ export function InviteSheet({ session = null }) {
                             >
                                 My sessions
                             </button>
+                            <button
+                                class=${custom ? "on" : ""}
+                                aria-pressed=${custom}
+                                onClick=${() => setWhat("custom")}
+                            >
+                                Custom
+                            </button>
                         </div>
                         ${
-                            what !== "mine" &&
+                            (what === "session" || what === "folder") &&
+                            row &&
                             html`<span
                                 class=${`invite-what${what === "folder" ? " mono" : ""}`}
                                 title=${what === "folder" ? folder : row.title || "New session"}
@@ -295,8 +520,22 @@ export function InviteSheet({ session = null }) {
                             </span>`
                         }
                     </div>
+                    ${
+                        custom &&
+                        html`<${InviteChooser}
+                                groups=${groups}
+                                picked=${giving}
+                                onChange=${setPicked}
+                            />
+                            <button
+                                class="button primary wide"
+                                disabled=${giving.length === 0}
+                                onClick=${create}
+                            >
+                                Make invite
+                            </button>`
+                    }
                 </div>`
-            }`
         }
         <div class="field">
             <div class="label">Invite expires in</div>
@@ -355,9 +594,13 @@ export function InviteSheet({ session = null }) {
                 }
             </div>`
         }
-        <p class="muted small">
-            ${`Scan this on the other device, or send it the link. It works once and expires ${lasting}. Whoever joins sees ${where}.`}
-        </p>
+        ${
+            // Custom says what an invite gives once one is shown or being made: before that there is nothing to scan.
+            (!custom || invite || failed || requested === asked) &&
+            html`<p class="muted small">
+                ${`Scan this on the other device, or send it the link. It works once and expires ${lasting}. Whoever joins sees ${where}.`}
+            </p>`
+        }
         ${
             invite?.access?.url &&
             html`<p class="muted small">Other devices connect through ${invite.access.label}.</p>`
@@ -366,10 +609,14 @@ export function InviteSheet({ session = null }) {
             invite
                 ? html`<${InviteShown} invite=${invite} />`
                 : failed
-                  ? html`<p class="muted small">No invite yet. Tap New invite to try again.</p>`
-                  : html`<${Loader} label="Making an invite" />`
+                  ? html`<p class="muted small">
+                        ${`No invite yet. Tap ${custom ? "Make invite" : "New invite"} to try again.`}
+                    </p>`
+                  : !custom || requested === asked
+                    ? html`<${Loader} label="Making an invite" />`
+                    : null
         }
-        <button class="button wide" onClick=${create}>New invite</button>
+        ${!custom && html`<button class="button wide" onClick=${create}>New invite</button>`}
         ${
             collab() &&
             html`<p class="muted small">
@@ -564,8 +811,8 @@ export function lastSeen(person) {
 }
 
 /**
- * Your own picture, on your own page in People: choose one (cropped and shrunk here before it is sent), or take it
- * away. The page head beside it shows the face, so here are only its buttons.
+ * Your own picture, in the head of your own page in People, after your name: choose one (cropped and shrunk here before
+ * it is sent), or take it away. The head shows the face, so here are only its buttons.
  */
 function MyPhoto() {
     const { me, users } = store.state;
@@ -582,23 +829,25 @@ function MyPhoto() {
         }
     };
 
-    return html`<${Setting} label="Photo" hint="Shown in place of your initials, to everyone who can see you.">
-        <div class="my-photo">
-            <input ref=${input} type="file" accept="image/*" hidden onChange=${choose} />
-            <button class="button small" onClick=${() => input.current.click()}>
-                ${person.avatar ? "Change photo" : "Add photo"}
-            </button>
-            ${
-                person.avatar &&
-                html`<button
-                    class="button small ghost"
-                    onClick=${() => attempt(() => api("me/avatar", undefined, { method: "DELETE" }))}
-                >
-                    Remove photo
-                </button>`
-            }
-        </div>
-    <//>`;
+    return html`<div class="my-photo">
+        <input ref=${input} type="file" accept="image/*" hidden onChange=${choose} />
+        <button
+            class="button small"
+            title="Shown in place of your initials, to everyone who can see you."
+            onClick=${() => input.current.click()}
+        >
+            ${person.avatar ? "Change photo" : "Add photo"}
+        </button>
+        ${
+            person.avatar &&
+            html`<button
+                class="button small ghost"
+                onClick=${() => attempt(() => api("me/avatar", undefined, { method: "DELETE" }))}
+            >
+                Remove photo
+            </button>`
+        }
+    </div>`;
 }
 
 /** Your own name, on your own page in People: as others see it on your messages. */
@@ -740,13 +989,16 @@ export function ordered(users) {
     );
 }
 
-/** What a person may do, in a word or two. */
+/** What a person is, in one word: the server's (`rights.ts` `roleWord`), or paused. */
 export function roleText(person) {
-    if (person.role === "viewer") {
-        return person.paused ? "paused" : "viewer";
-    }
+    return person.paused ? "paused" : person.word;
+}
 
-    return person.role === "owner" ? "owner" : "user";
+/** "This server", "This server and Macbook", "This server, Macbook, and Monolith". */
+function listed(names) {
+    return names.length < 3
+        ? names.join(" and ")
+        : `${names.slice(0, -1).join(", ")}, and ${names.at(-1)}`;
 }
 
 /**
@@ -764,8 +1016,8 @@ export function Face({ person, size = 28 }) {
 }
 
 /** One setting of a person: what it is, what it means now, and its control. */
-function Setting({ label, hint, children }) {
-    return html`<div class="setting wrap">
+function Setting({ label, hint, children, ...attrs }) {
+    return html`<div class="setting wrap" ...${attrs}>
         <div class="grow">
             <div class="small">${label}</div>
             ${hint && html`<div class="muted small">${hint}</div>`}
@@ -845,23 +1097,38 @@ function PersonRight({ person, each }) {
     <//>`;
 }
 
-/**
- * What a person is let do everywhere: steer Pi (which takes their own authenticator), link computers of their own, how
- * long their sessions' approvals last, and get in past the one session they were invited to. The owner sets it, or a
- * user who manages users; whether they manage users themselves is the owner's alone.
- */
-function Rights({ person, change }) {
+/** The account settings for a person I manage. */
+function Account({ person, change }) {
     const sessionTitle = (id) =>
         store.state.sessions.find((each) => each.id === id)?.title ?? `session ${id}`;
-    const steers = person.role === "guest";
+    const steers = isUser(person);
     const only =
         person.sessions &&
         (person.sessions.length > 0
             ? person.sessions.map((id) => `“${sessionTitle(id)}”`).join(", ")
             : "a session not shared with you");
 
-    return html`<div class="group">
-        <div class="group-title">What they may do</div>
+    return html`<div class="group" data-part="account">
+        <div class="group-title">Account</div>
+        <${Setting}
+            label="Can prompt"
+            hint=${
+                steers
+                    ? "On: a user. They prompt and start sessions in their folders."
+                    : person.temporary
+                      ? "Off: a viewer. Turn on Allow viewer to become a user and prompt first."
+                      : person.hasCode
+                        ? "Off: a viewer."
+                        : `Off: a viewer. ${person.name} must link an authenticator first.`
+            }
+        >
+            <${Switch}
+                on=${steers}
+                disabled=${!steers && (!person.hasCode || person.temporary === true)}
+                label=${`${person.name} can prompt: ${steers ? "on" : "off"}`}
+                onChange=${() => change({ role: steers ? "viewer" : "guest" })}
+            />
+        <//>
         ${
             !steers &&
             html`<${Setting}
@@ -904,40 +1171,6 @@ function Rights({ person, change }) {
                 />
             <//>`
         }
-        <${Setting}
-            label="Can prompt"
-            hint=${
-                steers
-                    ? "On: a user. They prompt and start sessions in their folders."
-                    : person.temporary
-                      ? "Off: a viewer. Turn on Allow viewer to become a user and prompt first."
-                      : person.hasCode
-                        ? "Off: a viewer."
-                        : `Off: a viewer. ${person.name} must link an authenticator first.`
-            }
-        >
-            <${Switch}
-                on=${steers}
-                disabled=${!steers && (!person.hasCode || person.temporary === true)}
-                label=${`${person.name} can prompt: ${steers ? "on" : "off"}`}
-                onChange=${() => change({ role: steers ? "viewer" : "guest" })}
-            />
-        <//>
-        ${declaredRights("person").map(
-            (each) =>
-                person.offer?.[each.key] !== undefined &&
-                html`<${PersonRight} key=${each.key} person=${person} each=${each} />`,
-        )}
-        ${
-            steers &&
-            person.approvalDays !== undefined &&
-            html`<${Setting}
-                label="Approvals last"
-                hint=${"A session of theirs locks this long after they last used it."}
-            >
-                <${ApprovalTime} person=${person} plain=${true} />
-            <//>`
-        }
         ${
             only &&
             html`<${Setting}
@@ -955,6 +1188,16 @@ function Rights({ person, change }) {
                 </button>
             <//>`
         }
+        ${
+            steers &&
+            person.approvalDays !== undefined &&
+            html`<${Setting}
+                label="Approvals last"
+                hint=${"A session of theirs locks this long after they last used it."}
+            >
+                <${ApprovalTime} person=${person} plain=${true} />
+            <//>`
+        }
     </div>`;
 }
 
@@ -963,18 +1206,70 @@ function placesFor(person) {
     return computers().filter((each) => inCharge(each) && choosable(each, person));
 }
 
+/** The person rights I may give, in their declared order. */
+function PocketRights({ person }) {
+    const rights = declaredRights("person").filter(
+        (each) => person.offer?.[each.key] !== undefined,
+    );
+
+    if (rights.length === 0) {
+        return null;
+    }
+
+    return html`<div class="group" data-part="pi-pocket">
+        <div class="group-title">Pi Pocket</div>
+        ${rights.map((each) => html`<${PersonRight} key=${each.key} person=${person} each=${each} />`)}
+    </div>`;
+}
+
+/** The choice and rights for one computer. */
+function ComputerPermissions({ computer, person }) {
+    const [busy, setBusy] = useState(false);
+    const chosen = chosenFor(computer, person);
+
+    const choose = async () => {
+        setBusy(true);
+
+        try {
+            await choosePerson(computer, person, true);
+        } finally {
+            setBusy(false);
+        }
+    };
+
+    const rights = declaredRights("computer").filter(
+        (each) => each.key !== "manages" || computer.gives?.includes(each.key),
+    );
+
+    return html`<div class="access-row" data-part="computer" data-computer=${computer.id}>
+        <div class="group-title">${computer.name}</div>
+        ${
+            chosen
+                ? rights.map(
+                      (each) => html`<${RightSwitch}
+                      key=${each.key}
+                      computer=${computer}
+                      person=${person}
+                      each=${each}
+                  />`,
+                  )
+                : html`<div class="setting wrap">
+                  <div class="grow muted small">Not chosen for ${computer.name}.</div>
+                  <button class="button small" disabled=${busy} onClick=${choose}>Choose</button>
+              </div>`
+        }
+    </div>`;
+}
+
 /**
  * What the server says of one person and me (`GET /api/users/:id/sharing`): my sessions with how they have each, the
- * folders I can give them on the computers I am not in charge of, and the computers they are in charge of. Asked while
- * `on`, and again when what the answer stands on changes: my sessions and whom each is shared with, who they are, and
- * where they are chosen. `reload` asks again after a change the server does not tell this tab of (a folder I gave on
- * someone else's computer). `ready`: the server has answered, or refused, or is not asked: until then nobody knows
- * what there is to give.
+ * folders I can give them, the computers they are in charge of, and where I can share my new sessions with them. Asked
+ * while `on`, and again when what the answer stands on changes: my sessions and whom each is shared with, who they are, and
+ * where they are chosen. `ready`: the server has answered, refused, or is not asked.
  */
 function useSharing(person, on) {
     const [told, setTold] = useState(null);
     const [ready, setReady] = useState(false);
-    const [turn, setTurn] = useState(0);
     const path = `users/${encodeURIComponent(person.id)}/sharing`;
     const stamp = JSON.stringify([
         store.state.sessions.map((each) => [
@@ -989,6 +1284,8 @@ function useSharing(person, on) {
         person.sessions,
         computers().map((each) => [
             each.id,
+            each.mayUse,
+            each.inCharge,
             (each.users ?? []).map((user) => user.id),
             each.given?.[person.id],
             each.sees?.[person.id],
@@ -1017,536 +1314,179 @@ function useSharing(person, on) {
         return () => {
             live = false;
         };
-    }, [path, stamp, on, turn]);
+    }, [path, stamp, on]);
 
-    return {
-        told,
-        setTold,
-        ready: !on || ready,
-        path,
-        reload: () => setTurn((now) => now + 1),
-    };
+    return { told, setTold, ready: !on || ready };
 }
 
-/** Whether a person has a session of mine now, whichever way (`commands.ts` `SharingRow` `state`). */
-const theirs = (row) => row.state !== "none" && row.state !== "blocked";
+/** Share the sessions I start from now on with this person, on each computer where I can. */
+function NewSessions({ person, sharing }) {
+    const [saving, setSaving] = useState(false);
+    const rows = sharing.told?.shareNew ?? [];
 
-/**
- * What I can give `person` on the computers I am not in charge of, from the server's answer (`told`: `useSharing`):
- * one card for each such computer (`cards`), with the folders I can give them there or gave them, my sessions there
- * under the folder each counts as working in (`access-tree.js` `inFolder`, the deepest one), and the rest of them. A
- * session they cannot have (they cannot use its computer) is not listed: the card says why (`note`). A folder with no
- * session of mine to list, which they do not have and I can neither give them nor take back, is left out: it would
- * say nothing. `charge`: the computers they are in charge of, where every session is theirs already, by name.
- */
-function reachOf(told, person) {
-    const mine = (id) => computers().some((each) => each.id === id && inCharge(each));
-    const cards = new Map();
-
-    const card = (id, name) => {
-        if (!cards.has(id)) {
-            cards.set(id, { id, name, starts: true, folders: [], other: [], rows: [], blocked: 0 });
-        }
-
-        return cards.get(id);
-    };
-
-    for (const each of told?.computers ?? []) {
-        if (!mine(each.id)) {
-            const at = card(each.id, each.name);
-
-            at.reason = each.reason;
-            at.folders = each.folders.map((folder) => ({
-                folder: folder.path,
-                info: folder,
-                rows: [],
-            }));
-        }
-    }
-
-    for (const each of told?.sessions ?? []) {
-        if (mine(each.computer)) {
-            continue;
-        }
-
-        const at = card(each.computer, each.computerName);
-
-        if (each.state === "blocked") {
-            at.blocked += 1;
-            at.why = each.reason;
-
-            continue;
-        }
-
-        let best;
-
-        for (const node of at.folders) {
-            if (
-                inFolder(each.folder, node.folder) &&
-                (best === undefined || node.folder.length > best.folder.length)
-            ) {
-                best = node;
-            }
-        }
-
-        const row = {
-            ...each,
-            has: theirs(each),
-            starter: each.starter.id,
-            places: best === undefined ? [each.cwd] : [each.cwd, best.folder],
-        };
-
-        (best?.rows ?? at.other).push(row);
-        at.rows.push(row);
-    }
-
-    for (const at of cards.values()) {
-        at.folders = at.folders.filter(
-            (each) => each.rows.length > 0 || each.info.has || each.info.give || each.info.take,
-        );
-
-        if (at.blocked > 0) {
-            const yours = at.blocked === 1 ? "your session" : `your ${at.blocked} sessions`;
-
-            at.note =
-                at.why === "invited to one session only"
-                    ? `${person.name} is invited to one session only, so ${yours} here cannot be shared with them.`
-                    : `${person.name} cannot use ${at.name}, so ${yours} here cannot be shared with them. Whoever is in charge of it chooses who uses it.`;
-        } else if (at.reason && at.folders.every((each) => !each.info.has)) {
-            at.note = at.reason;
-        }
-    }
-
-    return {
-        cards: [...cards.values()],
-        charge: (told?.charge ?? []).filter((each) => !mine(each.id)).map((each) => each.name),
-    };
-}
-
-/**
- * One person on a computer someone else is in charge of, for me who share what I have there (`reachOf`): its folders I
- * can give them, or gave them, and my sessions there, as the tree of a computer of my own (`access.js` `TreeGroup`).
- * A folder they do not have ends in Add; one I gave them, in Remove, and its switch lets them access all sessions in
- * it while I see them all myself (`access.ts` `mayGiveFolder`, `mayTakeFolder`, `maySetSees`). A session ends in
- * Invite, or in Revoke where the share is mine to end (`mayUnshare`): one someone else shared says who, and has
- * neither. Whether they use the computer at all is its one in charge's choice, so there is no switch for it here.
- */
-function OtherComputer({ card, person, sharing, find }) {
-    const [busy, setBusy] = useState(false);
-    const groups = useGroups(find);
-    const { me } = store.state;
-    const on = `${person.name} on ${card.name}`;
-    const shown = groupsOf(card, find);
-
-    if (find.active && shown.length === 0) {
+    if (rows.length === 0) {
         return null;
     }
 
-    const act = async (run) => {
-        setBusy(true);
-
-        try {
-            await attempt(run);
-        } finally {
-            setBusy(false);
-        }
-    };
-
-    const share = (row, body) => {
-        find.keep([row.id]);
-
-        return act(async () => {
-            const answer = await api(sharing.path, body);
+    const change = async (computer, on) => {
+        setSaving(true);
+        await attempt(async () => {
+            const answer = await api(`users/${encodeURIComponent(person.id)}/share-new`, {
+                computer,
+                on,
+            });
 
             sharing.setTold(answer);
-
-            if (answer.refused.length > 0) {
-                notify("error", answer.refused[0].reason);
-            }
         });
+        setSaving(false);
     };
 
-    const revoke = (row) =>
-        confirm(`Stop sharing “${row.title}” with ${person.name}?`) &&
-        share(row, { revoke: [row.id] });
+    return html`<div class="group">
+        <div class="group-title">New sessions</div>
+        ${rows.map(({ id, name, on }) => {
+            const label = `Share my new sessions on ${name}`;
+            const hint = on
+                ? `Each session you start there from now on is shared with ${person.name}.`
+                : "Your new sessions there start private.";
 
-    const folderRoute = (part) => `runners/${encodeURIComponent(card.id)}/${part}`;
-
-    // The server tells this tab of no change on a computer it is not in charge of: asked again after each. Taken
-    // back, the sessions they started in it go to whoever is in charge: said first.
-    const setLevel = (node, level) => {
-        if (
-            level === "none" &&
-            !confirm(
-                `Take ${node.folder} from ${person.name}? The sessions they started in it move to whoever is in charge of ${card.name}, with the tasks they set up there. Sessions shared with them stay.`,
-            )
-        ) {
-            return undefined;
-        }
-
-        find.keep(node.rows.map((each) => each.id));
-
-        return act(async () => {
-            await api(folderRoute("level"), { person: person.id, folder: node.folder, level });
-            sharing.reload();
-        });
-    };
-
-    const how = (row) =>
-        row.state === "started"
-            ? "started it"
-            : row.state === "invited"
-              ? "invited to it alone"
-              : row.state === "folder"
-                ? "accesses all sessions in its folder"
-                : row.state === "none"
-                  ? "not shared with them"
-                  : row.by === undefined
-                    ? "shared with them"
-                    : `shared by ${row.by.id === me?.id ? "you" : row.by.name}`;
-
-    const go = (row) => {
-        closeSheet();
-        navigate(row.id);
-    };
-
-    const inside = (key, rows, folder) => html`
-        ${rows.length === 0 && html`<div class="ft-row muted at-note" style="--depth:1">No session of yours ${folder === undefined ? "here" : "in it"}.</div>`}
-        ${groups.inOrder(key, rows).map(
-            (row) =>
-                html`<${SessionLine}
-                    key=${row.id}
-                    name=${row.title}
-                    how=${how(row)}
-                    where=${folder === undefined ? row.cwd : below(row.cwd, folder)}
-                    used=${row.usedAt}
-                    words=${find.words}
-                    off=${!row.has}
-                >
-                    <button
-                        class="button small"
-                        aria-label=${`Go to ${row.title}`}
-                        onClick=${() => go(row)}
-                    >
-                        Go to session
-                    </button>
-                    ${
-                        // A share that is mine to end: Revoke. One I can give them: Invite in its place. Neither (a
-                        // share someone else made): the place stays, so the buttons before it are one column.
-                        row.take
-                            ? html`<button
-                                  class="button small ghost at-end"
-                                  disabled=${busy}
-                                  aria-label=${`Revoke ${row.title} from ${person.name}`}
-                                  onClick=${() => revoke(row)}
-                              >
-                                  Revoke
-                              </button>`
-                            : row.give
-                              ? html`<button
-                                    class="button small at-end"
-                                    disabled=${busy}
-                                    aria-label=${`Invite ${person.name} to ${row.title}`}
-                                    title=${
-                                        row.state === "folder"
-                                            ? "They have it through the folder now. Invited, they keep it when that ends."
-                                            : undefined
-                                    }
-                                    onClick=${() => share(row, { share: [row.id] })}
-                                >
-                                    Invite
-                                </button>`
-                              : html`<span class="at-end" aria-hidden="true"></span>`
-                    }
-                <//>`,
-        )}
-    `;
-
-    const rest = card.folders.length > 0 ? "Your other sessions" : "Your sessions";
-
-    return html`<div class="access-row" data-computer=${card.id}>
-        <div class="setting wrap">
-            <div class="grow">
-                <div class="small"><strong>${card.name}</strong></div>
-                <div class="muted small">
-                    ${card.note ?? "Someone else is in charge here. You share what you have here."}
-                </div>
-            </div>
-        </div>
-        ${
-            shown.length > 0 &&
-            html`<div class="at-tree" role="group" aria-label=${`Folders and sessions of ${on}`}>
-                ${shown.map((each) => {
-                    if (each.folder === undefined) {
-                        return html`<${TreeGroup}
-                            key=${each.key}
-                            name=${rest}
-                            label=${`${rest} on ${card.name}: ${countOf(each.rows)}`}
-                            count=${countOf(each.rows)}
-                            title=${card.folders.length > 0 ? "In none of these folders." : undefined}
-                            open=${groups.isOpen(each.key)}
-                            onToggle=${() => groups.toggle(each.key)}
-                        >
-                            <div class="at-group" role="group">
-                                ${inside(each.key, each.listed, undefined)}
-                            </div>
-                        <//>`;
-                    }
-
-                    const { info } = each;
-
-                    return html`<${TreeGroup}
-                        key=${each.key}
-                        folder=${true}
-                        name=${each.folder}
-                        label=${`Folder ${each.folder} of ${on}: ${countOf(each.rows)}`}
-                        count=${countOf(each.rows)}
-                        open=${groups.isOpen(each.key)}
-                        onToggle=${() => groups.toggle(each.key)}
-                        words=${find.words}
-                        off=${!info.has}
-                        actions=${html`${
-                            info.has &&
-                            info.by &&
-                            info.by.id !== me?.id &&
-                            html`<span class="at-sees">given by ${info.by.name}</span>`
-                        }
-                            <${LevelMenu}
-                                person=${person}
-                                folder=${each.folder}
-                                where=${card.name}
-                                level=${info.level}
-                                levels=${levelsFor(person).filter((one) => info.levels.includes(one))}
-                                reason=${
-                                    info.levels.length > 1
-                                        ? undefined
-                                        : card.reason
-                                          ? "Cannot be given here"
-                                          : "Not yours to change"
-                                }
-                                busy=${busy}
-                                onPick=${(level) => setLevel(each, level)}
-                            />`}
-                    >
-                        <div class="at-group" role="group">
-                            ${inside(each.key, each.listed, each.folder)}
-                        </div>
-                    <//>`;
-                })}
-            </div>`
-        }
+            return html`<${Setting}
+                key=${id}
+                label=${label}
+                hint=${hint}
+                data-part="share-new"
+                data-computer=${id}
+            >
+                <${Switch}
+                    on=${on}
+                    disabled=${saving}
+                    label=${`${label} with ${person.name}: ${on ? "on" : "off"}`}
+                    onChange=${() => change(id, !on)}
+                />
+            <//>`;
+        })}
     </div>`;
 }
 
-/**
- * A person's folders and sessions, for whoever can give them some: one card for each computer, under one search and
- * three filters over them all.
- *
- * A computer I am in charge of is the record Runners shows by computer (`access.js` `AccessRow`): whether they use it,
- * the folders given to them there, and every session there that is theirs or mine to share, each given and taken back
- * alone. The owner, and whoever manages this person, has those on the page (`direct`); a runner's linker who manages
- * nobody opens their own from Invite to your runner, greyed out with no runner. Any other computer shows what I have
- * there to share (`OtherComputer`).
- *
- * The search finds a session by its name or its folder, and a folder by its path. The filters keep the sessions they
- * have or do not have, the ones I last used within a time, and the ones one person started. Under either, a folder or
- * a computer with nothing to list is left out and the others are open. In an open row the session I used last is
- * first. A row changed since the search last changed stays listed, to be changed back where it stands. An archived
- * session is not listed.
- */
-function Access({ person, direct, rights, sharing, reach }) {
-    const { me } = store.state;
-    const state = useFind();
-    const { query, filters, kept } = state;
-    const own = placesFor(person);
-    // A linker who manages nobody: their runners open from the button, and are open where the person is there already.
-    const [opened, setOpened] = useState(() =>
-        own.some((each) => treeOf(each, person, false) !== null),
-    );
+/** A count with its word: "1 session", "2 sessions". */
+const countOf = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
 
-    useMinute();
+/** What one person's row says here, and whether it can lead to a column or a switch. */
+function computerRow(computer, person, told) {
+    if (computer.mayUse === false) {
+        return undefined;
+    }
 
-    const mine = direct || opened ? own : [];
-    // Grouped by projects where the projects of a computer are known (I am in charge of it), else by folders.
-    const known = mine.some((each) => projectsOf(each) !== undefined);
-    const group = state.group ?? (known ? "projects" : "folders");
-
-    const grouping = (computer) => {
-        const projects = projectsOf(computer)?.projects;
-
-        return group === "projects" && projects === undefined
-            ? { group: "folders" }
-            : { group, projects };
-    };
-
-    const trees = mine.map((computer) => ({
-        computer,
-        tree: treeOf(computer, person, true, grouping(computer)),
-    }));
-    const rows = [
-        ...trees.flatMap((each) => each.tree?.rows ?? []),
-        ...reach.cards.flatMap((each) => each.rows),
-    ];
-    // What there is to search: the sessions listed, and the folders. A search is offered over more than one session,
-    // or more than one folder: there is nothing to find among less.
-    const folders =
-        trees.reduce((sum, each) => sum + (each.tree?.folders.length ?? 0), 0) +
-        reach.cards.reduce((sum, each) => sum + each.folders.length, 0);
-    const searched = rows.length > 1 || folders > 1;
-    const name = (id) =>
-        id === me?.id
-            ? "You"
-            : (store.state.users.find((each) => each.id === id)?.name ?? "Someone");
-    const starters = [...new Set(rows.map((each) => each.starter))]
-        .filter(Boolean)
-        .sort((one, other) =>
-            one === me?.id ? -1 : other === me?.id ? 1 : name(one).localeCompare(name(other)),
-        );
-    const by = starters.includes(filters.by) ? filters.by : "";
-    const words = wordsOf(query);
-    const active = words.length > 0 || filters.access !== "" || filters.time !== "" || by !== "";
-    const find = {
-        words,
-        access: filters.access,
-        time: filters.time,
-        by,
-        active,
-        kept,
-        group,
-        now: Date.now(),
-        stamp: JSON.stringify([words, filters.access, filters.time, by, group]),
-        keep: state.keep,
-        clear: state.clear,
-    };
-    const found = rows.filter((each) => keeps(find, each)).length;
-    // Whether anything is drawn under what is searched for: a folder found by its path counts, with no session in it.
-    const none =
-        active &&
-        trees.every((each) => each.tree === null || groupsOf(each.tree, find).length === 0) &&
-        reach.cards.every((each) => groupsOf(each, find).length === 0);
-
-    const { filter, clear } = state;
-
-    return html`<div class="group access">
-        <div class="group-title">${direct ? "Where they may work" : "What they have from you"}</div>
-        ${
-            !direct &&
-            html`<div class="reach">
-                <div class="row reach-buttons">
-                    <button
-                        class="button small"
-                        aria-expanded=${opened && own.length > 0}
-                        disabled=${own.length === 0}
-                        onClick=${() => setOpened(!opened)}
-                    >
-                        Invite to your runner
-                    </button>
-                </div>
-                ${own.length === 0 && html`<div class="muted small">You have no runner of your own.</div>`}
-            </div>`
+    if (inCharge(computer)) {
+        if (!choosable(computer, person)) {
+            return { line: "In charge here: every session there is theirs." };
         }
-        ${
-            searched &&
-            html`<div class="access-find" role="search" aria-label=${`Find among the folders and sessions of ${person.name}`}>
-                <div class="ak-tools">
-                    <${SearchField}
-                        state=${state}
-                        active=${active}
-                        found=${found}
-                        total=${rows.length}
-                        placeholder="Search sessions and folders"
-                    />
-                    <div class="ak-tools-row">
-                <div class="access-picks">
-                    <${Pick}
-                        name="Access"
-                        value=${filters.access}
-                        choices=${ACCESS}
-                        onChange=${(value) => filter("access", value)}
-                    />
-                    <${Pick}
-                        name="Last used by you"
-                        value=${filters.time}
-                        choices=${TIMES}
-                        onChange=${(value) => filter("time", value)}
-                    />
-                    ${
-                        starters.length > 1 &&
-                        html`<${Pick}
-                            name="Started by"
-                            value=${by}
-                            choices=${[
-                                ["", "Anyone"],
-                                ...starters.map((id) => [
-                                    id,
-                                    name(id),
-                                    `Started by ${id === me?.id ? "you" : name(id)}`,
-                                ]),
-                            ]}
-                            onChange=${(value) => filter("by", value)}
-                        />`
-                    }
-                </div>
-                        <${GroupBy}
-                            value=${group}
-                            projects=${known}
-                            onChange=${state.setGroup}
-                        />
-                    </div>
-                </div>
-                <${AccessKey} />
-            </div>`
+
+        const sessions = sessionsOf(computer, person).length;
+        const { chosen, manager } = standing(computer, person);
+
+        if (person.sessions) {
+            return sessions === 0
+                ? { line: "Invited to one session only: nothing here." }
+                : {
+                      jump: true,
+                      line: `Invited to one session only · ${countOf(sessions, "session")}`,
+                  };
         }
-        ${
-            none &&
-            html`<p class="muted small access-none">
-                ${words.length > 0 ? `No session matches “${query.trim()}”${filters.access !== "" || filters.time !== "" || by !== "" ? " with these filters" : ""}.` : "No session matches these filters."}${" "}
-                <button type="button" class="access-clear" onClick=${clear}>Clear</button>
-            </p>`
+
+        // A manager has no column in its grid: nothing of theirs there can be changed.
+        if (manager) {
+            return { line: "In charge here: every session there is theirs." };
         }
-        ${trees.map(
-            ({ computer }) =>
-                html`<${AccessRow}
-                    key=${computer.id}
-                    computer=${computer}
-                    person=${person}
-                    rights=${rights}
-                    title=${computer.name}
-                    find=${find}
-                    grouping=${grouping(computer)}
-                    lead=${html`<span
-                        class=${`runner-dot ${computer.id === "this-server" || computer.online ? "on" : computer.away ? "away" : ""}`}
-                        aria-hidden="true"
-                    ></span>`}
-                />`,
-        )}
-        ${reach.cards.map(
-            (card) =>
-                html`<${OtherComputer}
-                    key=${card.id}
-                    card=${card}
-                    person=${person}
-                    sharing=${sharing}
-                    find=${find}
-                />`,
-        )}
-        ${
-            !active &&
-            reach.charge.length > 0 &&
-            person.role !== "owner" &&
-            html`<p class="muted small">
-                ${
-                    rows.length === 0
-                        ? `${person.name} is in charge of ${reach.charge.join(", ")}: every session there is theirs.`
-                        : `Not listed: your sessions on ${reach.charge.join(", ")}. ${person.name} is in charge there, so every session there is theirs.`
-                }
-            </p>`
-        }
-    </div>`;
+
+        const folders = (computer.given?.[person.id] ?? []).length;
+        const line = chosen
+            ? `${countOf(folders, "folder")} · ${countOf(sessions, "session")}`
+            : sessions > 0
+              ? `Not chosen · ${countOf(sessions, "session")} shared`
+              : "Not chosen";
+
+        return { jump: true, line };
+    }
+
+    const { id, name } = computer;
+
+    if (told?.charge.some((each) => each.id === id)) {
+        return { line: "In charge there: every session there is theirs." };
+    }
+
+    const sessions = told?.sessions.filter((each) => each.computer === id) ?? [];
+    const place = told?.computers.find((each) => each.id === id);
+
+    if (person.sessions) {
+        const titles = sessions
+            .filter((each) => each.state === "invited")
+            .map((each) => `“${each.title}”`);
+
+        return titles.length > 0
+            ? { line: `${person.name} is invited to one session only: ${titles.join(", ")}.` }
+            : sessions.length > 0
+              ? { line: `${person.name} is invited to one session only.` }
+              : undefined;
+    }
+
+    const folders = place?.folders ?? [];
+    const offered = folders.filter((each) => each.has || each.levels.length > 1);
+    const jump =
+        sessions.some((each) => each.give || each.take) ||
+        offered.some((each) => each.levels.length > 1);
+    const possible = sessions.filter((each) => each.state !== "blocked");
+
+    if (jump || possible.length > 0 || offered.length > 0) {
+        const has = possible.filter((each) => each.state !== "none").length;
+        const given = offered.filter((each) => each.has).length;
+        const line =
+            `${has} of ${sessions.length} of your sessions` +
+            (offered.length > 0 ? ` · ${given} of ${offered.length} of your folders` : "");
+
+        return { jump, line };
+    }
+
+    if (sessions.length > 0) {
+        return {
+            line: `${person.name} cannot use ${name}. Whoever is in charge of it chooses who uses it.`,
+        };
+    }
+
+    return undefined;
+}
+
+/** A row opens Computer for this person when there is something to show or a switch to turn on. */
+function PersonComputer({ person, computer, line, jump }) {
+    const body = html`<${ComputerDot} computer=${computer} />
+        <span class="grow">
+            <strong>${computer.name}</strong>
+            <span class="muted small person-computer-line">${line}</span>
+        </span>`;
+
+    return jump
+        ? html`<button
+            class="setting person-computer"
+            type="button"
+            data-part="person-computer"
+            data-computer=${computer.id}
+            aria-label=${`${person.name} on ${computer.name}: open in Computer`}
+            onClick=${() =>
+                openSheet({
+                    type: "access",
+                    view: "computer",
+                    computer: computer.id,
+                    only: person.id,
+                    person: person.id,
+                })}
+        >
+            ${body}
+            <${Icon} name="chevron" size=${13} />
+        </button>`
+        : html`<div class="setting person-computer" data-computer=${computer.id}>${body}</div>`;
 }
 
 /** Their authenticator, for the owner: that one is linked, and its removal for a lost phone. */
-function Authenticator({ person }) {
+function Authenticator({ person, children }) {
     return html`<div class="group">
         <div class="group-title">Sign-in</div>
         <${Setting}
@@ -1566,7 +1506,7 @@ function Authenticator({ person }) {
                     aria-label="Remove authenticator"
                     onClick=${() =>
                         confirm(
-                            `Remove ${person.name}'s authenticator?${person.role === "guest" ? " They can only view until they link a new one. Then they are a user again." : ""}`,
+                            `Remove ${person.name}'s authenticator?${isUser(person) ? " They can only view until they link a new one. Then they are a user again." : ""}`,
                         ) &&
                         attempt(async () =>
                             store.set({
@@ -1582,53 +1522,45 @@ function Authenticator({ person }) {
                 </button>`
             }
         <//>
+        ${children}
     </div>`;
 }
 
 /**
- * One person: who they are, then what there is to do with them. For the owner, and for a user who manages users on the
- * people they may change (`mine`), another person's page has two parts (`pages.js` `PageTabs`): Folders and sessions
- * (each computer with their folders and the sessions there, each session given and taken back on its row, as in
- * Runners), and Permissions (what they may do, on this server and on each computer, and their sign-in). The part shown stays
- * the same from one person to the next (`part`, kept by the sheet). Whoever prompts and manages nobody gets the first
- * part alone, of what they have to give: their own runners, and their sessions and folders on other computers
- * (`Access`). With nothing to give, the page has no such part. Anyone else reads who they are. One's own page is one's
- * account: photo, name, another device of one's own, the authenticator, and Sign out.
+ * A person's page: Computers and Permissions, with Chat when the server offers it. The part shown stays from one
+ * person to the next. The reader sees what they can give that person or change for them. One's own page is one's
+ * account: photo, sign out, name, access request, approval time, pins, another device, and authenticator.
  */
+
 export function PersonPage({ person, part, onPart }) {
     const { me } = store.state;
-    const owner = me?.role === "owner";
+    const owner = isOwner(me);
     const myself = person.id === me?.id;
-    const viewer = person.role === "viewer";
+    const viewer = isViewer(person);
     // Is this person mine to change (`access.ts` `mayManagePerson`): the owner changes everyone else; a user who manages
     // users changes neither themselves nor another who manages users.
     const mine =
         managesPeople() &&
-        person.role !== "owner" &&
+        !isOwner(person) &&
         (owner || (!myself && person.rights?.includes("managesUsers") !== true));
-    // What is decided for a person; the owner themselves can do everything.
-    const rules = mine && collab();
-    // Where a person may work, on the computers I am in charge of. A runner's linker who manages nobody sets it under
-    // their computer, in Runners.
-    const places = (owner || mine) && placesFor(person).length > 0;
+    // Account settings are separate from the rights given on a computer in my charge.
+    const account = mine && collab();
+    const cards =
+        !myself && collab() && prompts(person) && !person.sessions ? placesFor(person) : [];
+    const rules = account || cards.length > 0;
     // One's own approval time counts only on a computer someone else is in charge of.
     const asked = owner && myself && computers().some((each) => !inCharge(each));
-    // What I give them: for whoever prompts and starts sessions, on someone else's page. The server says what I have
-    // for them on the computers I am not in charge of (`useSharing`).
-    const gives = !myself && collab() && (owner || me?.role === "guest") && !me?.sessions;
+    const gives = !myself && collab() && (owner || isUser(me)) && !me?.sessions;
     const sharing = useSharing(person, gives);
-    const reach = reachOf(sharing.told, person);
-    // Whether what I have to give them is known: on a computer of my own at once, on someone else's once the server has
-    // said. Until then the page draws none of its parts, so that none shows first and then gives way to another.
-    const known = placesFor(person).length > 0 || sharing.ready;
-    // Their folders and sessions show to whoever has something to give them: a computer of one's own, or a session or
-    // a folder on someone else's.
-    const access =
-        places ||
-        (gives &&
-            (placesFor(person).length > 0 ||
-                reach.cards.length > 0 ||
-                (reach.charge.length > 0 && person.role !== "owner")));
+    const rows = gives
+        ? computers().flatMap((computer) => {
+              const row = computerRow(computer, person, sharing.told);
+
+              return row === undefined ? [] : [{ computer, ...row }];
+          })
+        : [];
+    const known = rows.some((row) => inCharge(row.computer)) || sharing.ready;
+    const access = rows.length > 0 || (sharing.told?.shareNew.length ?? 0) > 0;
     // A sign-in link: one's own (`access.ts` `mayAddDevice`: no viewer's, but a paused user's, who links an
     // authenticator again on that device), the owner's for anyone, and for a viewer whoever manages them
     // (`maySignInAs`).
@@ -1641,7 +1573,7 @@ export function PersonPage({ person, part, onPart }) {
     // The parts of another person's page; one part alone shows without tabs.
     const tabs = known
         ? [
-              access && ["access", "Folders and sessions"],
+              access && ["access", "Computers"],
               rules && ["rules", "Permissions"],
               chat && ["chat", "Chat", store.state.directUnread[person.id] ?? 0],
           ].filter(Boolean)
@@ -1660,28 +1592,35 @@ export function PersonPage({ person, part, onPart }) {
         });
 
     return html`<div class="sheet-page">
-        <div class="sheet-page-head">
+        <div class=${myself ? "sheet-page-head my-head" : "sheet-page-head"}>
             <${Face} person=${person} size=${36} />
             <h3 class="sheet-page-title">
                 ${person.name}${myself ? html` <span class="muted small">(you)</span>` : ""}
             </h3>
-            <div class="sheet-page-actions">
-                ${
-                    mine &&
-                    html`<button class="button small ghost danger" onClick=${remove}>Remove</button>`
-                }
-            </div>
+            ${myself && !viewer && html`<${MyPhoto} />`}
+            ${
+                myself
+                    ? html`<div class="sheet-page-actions my-signout">
+                          <button class="button small ghost danger signout" onClick=${signOut}>
+                              <${Icon} name="logout" size=${14} /> Sign out
+                          </button>
+                      </div>`
+                    : html`<div class="sheet-page-actions">
+                          ${
+                              mine &&
+                              html`<button class="button small ghost danger" onClick=${remove}>Remove</button>`
+                          }
+                      </div>`
+            }
         </div>
         <div class="muted small">
             ${[
-                person.role === "owner" ? "owner · in charge of this server" : roleText(person),
+                roleText(person),
                 person.sessions && "one session only",
                 person.temporary && "temporary account",
                 lastSeen(person),
-                // The rights said in this line (`rights.ts` `line`): links runners, manages users.
-                ...declaredRights("person")
-                    .filter((each) => each.line && person.rights?.includes(each.key))
-                    .map((each) => each.says),
+                // The computers they are in charge of, as the server named them (`app.ts` `people`).
+                person.inCharge?.length > 0 && `in charge of ${listed(person.inCharge)}`,
             ]
                 .filter(Boolean)
                 .join(" · ")}
@@ -1714,63 +1653,48 @@ export function PersonPage({ person, part, onPart }) {
         <${PageTabs} label=${`${person.name}: parts`} tabs=${tabs} shown=${shown} onShow=${onPart} />
         ${!known && html`<${Loader} />`}
         ${
-            // With Permissions beside it, the rights given on each computer are there (`rights`). No comment goes inside
-            // the tag: a slash there ends it, and what follows is not passed.
             shown === "access" &&
             html`<div class="sheet-pane" data-part="person-access">
-                <${Access}
-                    person=${person}
-                    direct=${places}
-                    rights=${!rules}
-                    sharing=${sharing}
-                    reach=${reach}
-                />
+                ${
+                    rows.length > 0 &&
+                    html`<div class="group">
+                    <div class="group-title">Computers</div>
+                    ${rows.map(
+                        ({ computer, line, jump }) => html`<${PersonComputer}
+                        key=${computer.id}
+                        person=${person}
+                        computer=${computer}
+                        line=${line}
+                        jump=${jump}
+                    />`,
+                    )}
+                </div>`
+                }
+                <${NewSessions} person=${person} sharing=${sharing} />
             </div>`
-        }
-        ${myself && !viewer && html`<${MyPhoto} />`}
-        ${myself && html`<${MyName} key=${person.name} person=${person} />`}
-        ${
-            // A paused person asks for nothing: linking an authenticator gives back what they had.
-            myself && viewer && !person.paused && html`<${RequestAccess} person=${person} />`
         }
         ${
             // Someone else's, with their permissions: there (below).
-            device &&
-            (myself || !rules) &&
-            html`<${DeviceLink} key=${person.id} person=${person} />`
-        }
-        ${
-            asked &&
-            person.approvalDays !== undefined &&
-            html`<${Setting}
-                label="Approvals last"
-                hint="How long your session stays open on a computer someone else is in charge of, after you last used it."
-            >
-                <${ApprovalTime} person=${person} plain=${true} />
-            <//>`
-        }
-        ${myself && !viewer && html`<${PinSync} />`}
-        ${
-            // A temporary account gets nothing here: it links none.
-            myself && html`<${MyAuthenticator} paused=${person.paused} />`
+            device && !myself && !rules && html`<${DeviceLink} key=${person.id} person=${person} />`
         }
         ${
             shown === "rules" &&
             html`<div class="sheet-pane" data-part="person-rules">
-                <${Rights} person=${person} change=${change} />
+                ${account && html`<${Account} person=${person} change=${change} />`}
+                <${PocketRights} person=${person} />
+                ${cards.map(
+                    (computer) => html`<${ComputerPermissions}
+                        key=${computer.id}
+                        computer=${computer}
+                        person=${person}
+                    />`,
+                )}
                 ${
-                    places &&
-                    placesFor(person).map(
-                        (computer) =>
-                            html`<${ComputerRights}
-                                key=${computer.id}
-                                computer=${computer}
-                                person=${person}
-                            />`,
-                    )
+                    account &&
+                    html`<${Authenticator} person=${person}>
+                        ${device && !myself && html`<${DeviceLink} key=${person.id} person=${person} />`}
+                    <//>`
                 }
-                <${Authenticator} person=${person} />
-                ${device && !myself && html`<${DeviceLink} key=${person.id} person=${person} />`}
             </div>`
         }
         ${
@@ -1780,40 +1704,99 @@ export function PersonPage({ person, part, onPart }) {
             </div>`
         }
         ${
-            !rules &&
-            !places &&
-            // Not before the page's parts are known, nor under the chat: there it would read as a line about the chat.
-            known &&
-            shown !== "chat" &&
-            // The owner's own page says nothing of what they may do: they know.
-            !(myself && person.role === "owner") &&
-            html`<p class="muted small">
-                ${
-                    person.role === "owner"
-                        ? "They see every session on this server and on the runners they linked."
-                        : person.role === "viewer"
-                          ? `${myself ? "You read" : "They read"} the sessions shared with ${myself ? "you" : "them"}, and cannot prompt.`
-                          : `${myself ? "You prompt" : "They prompt"} and start sessions in ${myself ? "your" : "their"} folders.`
-                }
-            </p>`
-        }
-        ${
-            // Last, away from the rest, in the color of what signs this device out.
+            // One's own account; the authenticator last.
             myself &&
-            html`<div class="my-signout">
-                <button class="button ghost sheet-footer signout" onClick=${signOut}>
-                    <${Icon} name="logout" size=${16} /> Sign out
-                </button>
-            </div>`
+            html`<${MyName} key=${person.name} person=${person} />
+                ${
+                    // A paused person asks for nothing: linking an authenticator gives back what they had.
+                    viewer && !person.paused && html`<${RequestAccess} person=${person} />`
+                }
+                ${
+                    asked &&
+                    person.approvalDays !== undefined &&
+                    html`<${Setting}
+                        label="Approvals last"
+                        hint="How long your session stays open on a computer someone else is in charge of, after you last used it."
+                    >
+                        <${ApprovalTime} person=${person} plain=${true} />
+                    <//>`
+                }
+                ${!viewer && html`<${PinSync} />`}
+                ${device && html`<${DeviceLink} key=${person.id} person=${person} />`}
+                ${
+                    // A temporary account gets nothing here: it links none.
+                    html`<${MyAuthenticator} paused=${person.paused} />`
+                }`
         }
     </div>`;
 }
 
-/** What holds for everyone on this server: the owner sets it, and a user who manages the server. */
+function deletedText(deleted) {
+    if (deleted === 0) {
+        return "No project chat was stored.";
+    }
+
+    return `Deleted the chat of ${deleted} ${deleted === 1 ? "folder" : "folders"}.`;
+}
+
+/** Off closes project chat and keeps its history. Delete history removes the chat of every folder, on or off. */
+function ProjectChatSetting() {
+    const on = store.state.server?.projectChat === true;
+    const [saving, setSaving] = useState(false);
+    const [result, setResult] = useState(null);
+
+    const toggle = async () => {
+        setSaving(true);
+        await attempt(() => api("project-chat", { on: !on }));
+        setSaving(false);
+    };
+
+    const remove = async () => {
+        if (!confirm("Delete the project chat of every folder? This cannot be undone.")) {
+            return;
+        }
+
+        setSaving(true);
+        const answer = await attempt(() => api("project-chat", undefined, { method: "DELETE" }));
+
+        setSaving(false);
+
+        if (answer !== undefined) {
+            setResult(deletedText(answer.deleted));
+        }
+    };
+
+    return html`<div class="setting wrap" data-part="project-chat-setting">
+        <div class="grow">
+            <div class="small">Project chat</div>
+            <div class="muted small">
+                ${
+                    on
+                        ? "Each folder has a chat for the people who have it, beside each session's chat."
+                        : "Off. Its history is kept."
+                }
+            </div>
+            ${result !== null && html`<div class="muted small" role="status">${result}</div>`}
+        </div>
+        <${Switch} on=${on} disabled=${saving} label="Project chat" onChange=${toggle} />
+        <button
+            class="button ghost"
+            type="button"
+            data-part="project-chat-delete"
+            disabled=${saving}
+            onClick=${remove}
+        >
+            Delete history
+        </button>
+    </div>`;
+}
+
+/** What holds for everyone on this server: the owner sets it, and a user who manages Pi Pocket. */
 export function SettingsPage() {
     return html`<div class="sheet-page">
         <h3 class="sheet-page-title">Settings</h3>
         <p class="muted small">For everyone on this server.</p>
         <${TasksExpire} />
+        <${ProjectChatSetting} />
     </div>`;
 }

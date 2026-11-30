@@ -4,6 +4,7 @@
 import { Component } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Avatar, initials, personColor } from "./avatar.js";
+import { shortPath } from "./folder-paths.js";
 import { notesDrafts } from "./notes-drafts.js";
 import {
     actions,
@@ -19,6 +20,7 @@ import {
     isLoaded,
     loadEarlier,
     markChatRead,
+    markProjectChatRead,
     notify,
     openSheet,
     peopleDocked,
@@ -32,12 +34,23 @@ const coarse = matchMedia("(pointer: coarse)").matches;
 
 /** Chat messages from others that this browser has not seen yet. Activity lines do not count. */
 export function chatUnread(state = store.state) {
-    return state.chat.filter(
-        (message) =>
-            message.kind !== "event" &&
-            message.userId !== state.me?.id &&
-            message.at > state.chatRead,
+    return sessionChatUnread(state) + projectChatUnread(state);
+}
+
+function unread(messages, read, me) {
+    return messages.filter(
+        (message) => message.kind !== "event" && message.userId !== me?.id && message.at > read,
     ).length;
+}
+
+function sessionChatUnread(state) {
+    return unread(state.chat, state.chatRead, state.me);
+}
+
+function projectChatUnread(state) {
+    return state.projectChat
+        ? unread(state.projectChat.messages, state.projectChatRead, state.me)
+        : 0;
 }
 
 /** The current name of whoever sent a message, or the name they had when they sent it. */
@@ -251,7 +264,7 @@ class ChatLine extends Component {
     shouldComponentUpdate(next) {
         const now = this.props;
 
-        return !["message", "grouped", "open", "pinned", "users", "me", "steer"].every(
+        return !["message", "grouped", "open", "pinned", "users", "me", "steer", "onSelect"].every(
             (key) => now[key] === next[key],
         );
     }
@@ -284,7 +297,7 @@ class ChatLine extends Component {
                     ${message.quote.text}
                 </button>`
             }
-            <div class="chat-text" onClick=${() => collab() && onSelect(open ? null : message.id)}>
+            <div class="chat-text" onClick=${onSelect && (() => collab() && onSelect(open ? null : message.id))}>
                 <${MessageText}
                     text=${message.text}
                     mentions=${message.mentions}
@@ -339,6 +352,9 @@ function mentionQuery(value, caret) {
  * message's id) is shown instead. Returns the ref for the log's element.
  */
 export function useFollowLog(newest, highlight) {
+    const [hasNew, setHasNew] = useState(false);
+    const seenNewest = useRef(newest);
+    const highlighted = useRef(null);
     const log = useRef(null);
     // Whether the log follows its newest message, and where it last put itself: a scroll to anywhere else is the reader's.
     const follow = useRef({ on: !highlight, at: -1 });
@@ -359,16 +375,23 @@ export function useFollowLog(newest, highlight) {
             return;
         }
 
-        const target = highlight && element.querySelector(`[data-chat="${CSS.escape(highlight)}"]`);
+        const target =
+            highlight &&
+            highlighted.current !== highlight &&
+            element.querySelector(`[data-chat="${CSS.escape(highlight)}"]`);
 
         if (target) {
+            highlighted.current = highlight;
             follow.current.on = false;
             target.scrollIntoView({ block: "center" });
-        } else {
-            follow.current.on = true;
+        } else if (follow.current.on) {
             stick();
+        } else if (newest !== undefined && newest !== seenNewest.current) {
+            setHasNew(true);
         }
-    }, [newest]);
+
+        seenNewest.current = newest;
+    }, [newest, highlight]);
     // Following, it stays at the bottom while things settle: the panel opening, a pin showing above it, the box under it
     // growing, a message taking its room.
     useEffect(() => {
@@ -384,8 +407,13 @@ export function useFollowLog(newest, highlight) {
                 return;
             }
 
-            follow.current.on =
-                element.scrollHeight - element.scrollTop - element.clientHeight < 24;
+            const atBottom = element.scrollHeight - element.scrollTop - element.clientHeight < 24;
+
+            follow.current.on = atBottom;
+
+            if (atBottom) {
+                setHasNew(false);
+            }
         };
 
         const sizes = new ResizeObserver(stick);
@@ -412,33 +440,97 @@ export function useFollowLog(newest, highlight) {
         };
     }, []);
 
-    return log;
+    const resume = () => {
+        follow.current.on = true;
+        setHasNew(false);
+        stick();
+    };
+
+    return { log, hasNew, resume };
 }
 
 /** The chat. `focus` puts the caret in its box on desktops: not when a reload brings back the People panel. */
-function ChatTab({ highlight, focus }) {
-    const { chat, me, users, conversationId, chatQuote, view } = store.state;
-    const draftKey = `chat-${conversationId}`;
+function ChatTab({ highlight, focus, onHighlight }) {
+    const state = store.state;
+    const { view, users, projectChat } = state;
+    const [project, setProject] = useState(false);
+    const thread = project ? projectChat : null;
+    const featured = !thread && view.pins?.at(-1);
+
+    useEffect(() => {
+        if (!projectChat) {
+            setProject(false);
+        }
+    }, [projectChat?.key]);
+
+    return html`
+        ${
+            projectChat &&
+            html`<div class="segmented tabs" role="group" aria-label="Which chat">
+            ${[
+                [false, "Session", sessionChatUnread(state)],
+                [true, "Project", projectChatUnread(state)],
+            ].map(
+                ([which, label, count]) => html`
+                <button
+                    class=${project === which ? "on" : ""}
+                    aria-pressed=${project === which ? "true" : "false"}
+                    onClick=${() => setProject(which)}
+                >${label}${count > 0 ? ` ${count}` : ""}</button>`,
+            )}
+        </div>`
+        }
+        ${
+            featured &&
+            html`<button
+            class="people-pin"
+            onClick=${() => (featured.entryId !== undefined ? jumpToEntry(featured.entryId) : onHighlight(featured.chatId))}
+        >
+            <${Icon} name="pin" size=${13} />
+            <span><b>Pinned by ${users.find((user) => user.id === featured.by)?.name ?? "someone"}</b> · ${featured.text}</span>
+        </button>`
+        }
+        <${ChatView} key=${thread?.key ?? "session"} project=${thread} highlight=${thread ? null : highlight} focus=${focus} />`;
+}
+
+function ProjectLabel({ chat }) {
+    const { runners, server, view } = store.state;
+    const local = chat.computer === "this-server";
+    const runner = runners.find((each) => each.id === chat.computer);
+    const name = local
+        ? "This server"
+        : (runner?.name ?? view.conversation?.runnerName ?? chat.computer);
+    const folder = shortPath(chat.folder, local ? server?.home : runner?.home);
+
+    return html`For everyone who has ${folder} on ${name}. Pi does not get it.`;
+}
+
+function ChatView({ project, highlight, focus }) {
+    const { me, users, conversationId, view } = store.state;
+    const chat = project?.messages ?? store.state.chat;
+    const chatQuote = project ? null : store.state.chatQuote;
+    const draftKey = project ? `project-chat-${project.key}` : `chat-${conversationId}`;
     const [text, setText] = useState(() => drafts.get(draftKey));
     const [sending, setSending] = useState(false);
     const [selected, setSelected] = useState(highlight ?? null);
     const [mention, setMention] = useState(null);
+    const [mentionPick, setMentionPick] = useState(0);
     const box = useRef(null);
     const pinned = new Set((view.pins ?? []).map((pin) => pin.chatId).filter(Boolean));
 
     // The newest message, not the count: the chat keeps its last 500, so the count stops changing.
     const newest = chat.at(-1)?.id;
 
-    useEffect(() => markChatRead(), [newest]);
-    useEffect(() => chatLogShown(), []);
-    const log = useFollowLog(newest, highlight);
+    useEffect(() => (project ? markProjectChatRead() : markChatRead()), [newest]);
+    useEffect(() => (project ? undefined : chatLogShown()), []);
+    const { log, hasNew, resume } = useFollowLog(newest, highlight);
 
     useEffect(() => {
         if (focus && !coarse) {
             box.current?.focus();
         }
 
-        return () => typing(null);
+        return project ? undefined : () => typing(null);
     }, []);
     useEffect(() => {
         const element = box.current;
@@ -454,8 +546,13 @@ function ChatTab({ highlight, focus }) {
     const update = (value, caret = value.length) => {
         setText(value);
         drafts.set(draftKey, value);
-        typing(value.trim() === "" ? null : "chat");
-        setMention(collab() ? mentionQuery(value, caret) : null);
+
+        if (!project) {
+            typing(value.trim() === "" ? null : "chat");
+        }
+
+        setMention(project || collab() ? mentionQuery(value, caret) : null);
+        setMentionPick(0);
     };
 
     const candidates = mention
@@ -467,6 +564,8 @@ function ChatTab({ highlight, focus }) {
               )
               .slice(0, 5)
         : [];
+    const activeMention =
+        candidates.length > 0 ? Math.max(0, Math.min(mentionPick, candidates.length - 1)) : 0;
 
     const pick = (user) => {
         const element = box.current;
@@ -489,13 +588,19 @@ function ChatTab({ highlight, focus }) {
         }
 
         setSending(true);
-        const ok = await attempt(() => actions.chat(text, chatQuote));
+        const ok = await attempt(() =>
+            project ? actions.projectChat(conversationId, text) : actions.chat(text, chatQuote),
+        );
 
         setSending(false);
 
         if (ok) {
+            resume();
             update("");
-            store.set({ chatQuote: null });
+
+            if (!project) {
+                store.set({ chatQuote: null });
+            }
 
             if (!coarse) {
                 box.current?.focus();
@@ -504,7 +609,7 @@ function ChatTab({ highlight, focus }) {
     };
 
     return html`<div class="chat-label">
-        <${Icon} name="eye" size=${12} />Side chat · Pi does not see this chat.
+        <${Icon} name="eye" size=${12} />${project ? html`<${ProjectLabel} chat=${project} />` : "Side chat · Pi does not see this chat."}
     </div>
     <div class="chat-log" ref=${log}>
         ${chat.length === 0 && html`<div class="muted">No messages yet.</div>`}
@@ -521,16 +626,26 @@ function ChatTab({ highlight, focus }) {
                 key=${message.id}
                 message=${message}
                 grouped=${grouped}
-                open=${selected === message.id}
-                pinned=${pinned.has(message.id)}
+                open=${!project && selected === message.id}
+                pinned=${!project && pinned.has(message.id)}
                 users=${users}
                 me=${me}
                 steer=${canSteer()}
-                onSelect=${setSelected}
+                onSelect=${project ? undefined : setSelected}
             />`;
         })}
     </div>
-    <${TypingLine} where="chat" />
+    ${
+        hasNew &&
+        html`<button
+            type="button"
+            class="chat-jump button small"
+            onClick=${resume}
+        >
+            New messages ↓
+        </button>`
+    }
+${!project && html`<${TypingLine} where="chat" />`}
     ${
         chatQuote &&
         html`<div class="quote-draft">
@@ -546,11 +661,16 @@ function ChatTab({ highlight, focus }) {
     }
     ${
         candidates.length > 0 &&
-        html`<div class="mention-list">
+        html`<div class="mention-list" role="listbox" aria-label="Mention someone">
             ${candidates.map(
-                (user) =>
+                (user, index) =>
                     html`<button
-                        class="list-item"
+                        key=${user.id}
+                        type="button"
+                        role="option"
+                        aria-selected=${index === activeMention}
+                        class=${`list-item ${index === activeMention ? "on" : ""}`}
+                        onMouseMove=${() => index !== activeMention && setMentionPick(index)}
                         onMouseDown=${(event) => event.preventDefault()}
                         onClick=${() => pick(user)}
                     >
@@ -568,17 +688,27 @@ function ChatTab({ highlight, focus }) {
             rows="1"
             maxlength="4000"
             value=${text}
-            placeholder=${collab() ? "Message… @ to mention" : "Message the people here…"}
+            placeholder=${project || collab() ? "Message… @ to mention" : "Message the people here…"}
             onInput=${(event) => update(event.currentTarget.value, event.currentTarget.selectionStart)}
             onKeyDown=${(event) => {
-                if (
-                    candidates.length > 0 &&
-                    (event.key === "Tab" || (event.key === "Enter" && !event.shiftKey))
-                ) {
-                    event.preventDefault();
-                    pick(candidates[0]);
+                if (candidates.length > 0 && !event.isComposing) {
+                    const move = { ArrowDown: 1, ArrowUp: -1 }[event.key];
 
-                    return;
+                    if (move !== undefined) {
+                        event.preventDefault();
+                        setMentionPick(
+                            (activeMention + move + candidates.length) % candidates.length,
+                        );
+
+                        return;
+                    }
+
+                    if (event.key === "Tab" || (event.key === "Enter" && !event.shiftKey)) {
+                        event.preventDefault();
+                        pick(candidates[activeMention]);
+
+                        return;
+                    }
                 }
 
                 if (event.key === "Escape" && mention) {
@@ -756,7 +886,7 @@ function PeopleRoster() {
 
     return html`<div class="people-roster">
         ${presence.map((person) => {
-            const role = users.find((user) => user.id === person.id)?.role;
+            const known = users.find((user) => user.id === person.id);
             const writing = person.typing && person.id !== me?.id;
             const state = writing
                 ? person.typing === "pi"
@@ -767,8 +897,8 @@ function PeopleRoster() {
                   : person.id === me?.id
                     ? "here · you"
                     : "here";
-            const roleLabel =
-                role === "owner" ? "owner" : role === "viewer" ? "view only" : "can steer";
+            // Their one word (`rights.ts` `roleWord`): the people list's, which follows a change of rights.
+            const roleLabel = (known ?? person).word;
 
             return html`<div class="people-person" key=${person.id}>
                 <span class="people-here">
@@ -814,9 +944,7 @@ function PeopleRoster() {
 
 /** Chat, pinned, and notes: the People sheet's on phones, the People panel's on wide screens. `ask` picks what shows first. */
 function PeopleTabs({ ask, focus }) {
-    const { view, users } = store.state;
-    const featured = view.pins?.at(-1);
-    const pinnedBy = users.find((user) => user.id === featured?.by)?.name ?? "someone";
+    const { view } = store.state;
     const [tab, setTab] = useState(ask.tab ?? "chat");
     const [highlight, setHighlight] = useState(ask.highlight ?? null);
     const pins = view.pins?.length ?? 0;
@@ -841,18 +969,7 @@ function PeopleTabs({ ask, focus }) {
         ${tabs}
         ${
             tab === "chat" &&
-            featured &&
-            html`<button
-                class="people-pin"
-                onClick=${() => (featured.entryId !== undefined ? jumpToEntry(featured.entryId) : setHighlight(featured.chatId))}
-            >
-                <${Icon} name="pin" size=${13} />
-                <span><b>Pinned by ${pinnedBy}</b> · ${featured.text}</span>
-            </button>`
-        }
-        ${
-            tab === "chat" &&
-            html`<${ChatTab} key=${highlight ?? "chat"} highlight=${highlight} focus=${focus} />`
+            html`<${ChatTab} key=${highlight ?? "chat"} highlight=${highlight} focus=${focus} onHighlight=${setHighlight} />`
         }
         ${
             tab === "pins" &&

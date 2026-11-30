@@ -32,7 +32,7 @@ let manager: User;
 let guest: User;
 let restarts = 0;
 const tokens = new Map<string, string>();
-const noRight = "Only someone who manages the server can do that.";
+const noRight = "Only someone who manages Pi Pocket can do that.";
 
 type Request = [path: string, body?: unknown, method?: string];
 
@@ -141,7 +141,7 @@ test("themes and app icon: managers can see problems and change the shared look"
         name: "Manager's look",
     });
 
-    // A live change tells each open tab the list its person reads: with a theme's problem only for who manages the server.
+    // A live change tells each open tab the list its person reads: with a theme's problem only for who manages Pi Pocket.
     const tabs = [manager, guest].map((user) => fakeTab(undefined, user));
 
     for (const tab of tabs) {
@@ -205,6 +205,22 @@ test("extensions: managers see details and can enable, configure, and reload a m
     await refused(manager, [`x/${extension}/private`], "Unknown extension route", 404);
 });
 
+test("Gondolin and classifier controls still belong to the owner", async (t) => {
+    const info = await done<Awaited<ReturnType<App["extensions"]>>>(manager, ["extensions"]);
+
+    for (const name of ["gondolin", "classifier-hub"]) {
+        assert.equal(info.modules.find((module) => module.file === `${name}.ts`)?.canManage, false);
+        const error = "Only the owner can change this extension.";
+
+        await refused(manager, [`extensions/${name}.ts`, { enabled: true }], error);
+        await refused(manager, [`extensions/${name}.ts/reload`, {}], error);
+        await refused(manager, [`extension-settings/${name}`, {}, "PUT"], error);
+    }
+
+    t.mock.getter(app.guard, "directory", () => undefined);
+    await refused(manager, ["guard/model", {}], "Only the owner can install LANCET Guard.");
+});
+
 test("providers: managers get full sign-in details and can manage shared credentials", async (t) => {
     const check = t.mock.method(app.providers, "checkAll", async () => {});
     const list = t.mock.method(app.providers, "list");
@@ -245,10 +261,7 @@ test("restart: only managers can request a supervised restart", async (t) => {
 });
 
 test("server setters: managers can change task expiry, guard settings, and model settings", async (t) => {
-    const directory = app.guard.directory;
-
-    Object.defineProperty(app.guard, "directory", { value: root });
-    t.after(() => Object.defineProperty(app.guard, "directory", { value: directory }));
+    t.mock.getter(app.guard, "directory", () => root);
     t.mock.method(app.guard, "model", async () => ({ state: "ready" as const, detail: "Ready" }));
 
     await managed("guard/model", {});
@@ -307,7 +320,7 @@ test("spend: managers set session and guest limits, but only the owner sets a ma
         await refused(
             manager,
             budget(target, null),
-            "Only the owner can change the spend limit of someone who manages the server.",
+            "Only the owner can change the spend limit of someone who manages Pi Pocket.",
         );
     }
 
@@ -356,7 +369,7 @@ test("memory: managers' writes take effect, Pi's wait, and only managers approve
     await refused(
         guest,
         [`${path}/${proposed.id}/approve`, { text: proposed.text }],
-        "Only someone who manages the server can approve lessons.",
+        "Only someone who manages Pi Pocket can approve lessons.",
     );
     assert.equal(
         (await done<Lesson>(manager, [`${path}/${pi.id}/approve`, { text: pi.text }])).pending,
@@ -365,7 +378,7 @@ test("memory: managers' writes take effect, Pi's wait, and only managers approve
     await refused(
         guest,
         [`${path}/${own.id}`, { text: "Other words." }],
-        "Only someone who manages the server, or whoever saved it, can change or forget this lesson.",
+        "Only someone who manages Pi Pocket, or whoever saved it, can change or forget this lesson.",
     );
     const edit = await done<Lesson>(manager, [
         `${path}/${proposed.id}`,
@@ -374,11 +387,11 @@ test("memory: managers' writes take effect, Pi's wait, and only managers approve
 
     assert.equal(edit.pending, undefined);
     assert.equal(edit.text, "Approved with an edit.");
-    // Manage server does not grant a PiP or remove the requirement to review from one's private PiP.
+    // Manage Pi Pocket does not grant a PiP or remove the requirement to review from one's private PiP.
     await refused(
         guest,
         [`${path}?pending=all`],
-        "Only someone who manages the server can review all pending lessons.",
+        "Only someone who manages Pi Pocket can review all pending lessons.",
     );
     await refused(
         manager,

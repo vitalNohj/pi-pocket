@@ -34,6 +34,7 @@ import {
 import { RUNNING_FILE, removeRunning, writeRunning } from "./desktop.ts";
 import { fail, parseArgs } from "./options.ts";
 import { removeStaleServe, TailscaleServe } from "./serve.ts";
+import { createStopWatchdog } from "./stop-watchdog.ts";
 // The two server modules the launcher runs itself: both import only Node's own, so an update cannot break the launcher.
 import { takeLock } from "../server/lock.ts";
 import {
@@ -635,6 +636,29 @@ function startServer(first: boolean): void {
     });
     /** This start said it was ready: a stop after that is not a new version that cannot start. */
     let ready = false;
+    let runningRetry: NodeJS.Timeout | undefined;
+
+    function publishRunning(left = 5): void {
+        if (child !== proc || quitting) {
+            return;
+        }
+
+        try {
+            noteRunning();
+        } catch (error) {
+            const { code } = error as NodeJS.ErrnoException;
+
+            // On Windows a reader can briefly prevent replacing the previous launcher's record.
+            if (left > 0 && (code === "EBUSY" || code === "EACCES" || code === "EPERM")) {
+                runningRetry = setTimeout(() => publishRunning(left - 1), 50).unref();
+
+                return;
+            }
+
+            log(yellow(`  Could not write ${RUNNING_FILE}: ${(error as Error).message}`));
+        }
+    }
+
     // A new version that hangs before it is ready never exits: stop it, so the exit goes back to the version before.
     const watchdog = readPending(APP_ROOT)
         ? setTimeout(() => {
@@ -648,12 +672,35 @@ function startServer(first: boolean): void {
               }
           }, UPDATE_START_LIMIT_MS)
         : undefined;
+    const stopWatchdog = createStopWatchdog(() => {
+        if (child !== proc || !proc.kill("SIGKILL")) {
+            return false;
+        }
+
+        log(yellow("  The server did not finish exiting after closing: stopped it."));
+
+        return true;
+    });
 
     child = proc;
     pipeLines(proc.stdout, (line) => log(line));
     pipeLines(proc.stderr, (line) => log(line));
-    proc.on("message", (message: { type?: string; loginPath?: string }) => {
-        if (message?.type !== "ready" || child !== proc) {
+    proc.on("message", (message: { type?: string; loginPath?: string; code?: number }) => {
+        if (child !== proc) {
+            return;
+        }
+
+        if (message?.type === "stopping") {
+            clearTimeout(runningRetry);
+
+            if (typeof message.code === "number" && Number.isInteger(message.code)) {
+                stopWatchdog.noteStopping(message.code);
+            }
+
+            return;
+        }
+
+        if (message?.type !== "ready") {
             return;
         }
 
@@ -667,7 +714,7 @@ function startServer(first: boolean): void {
 
         state.everReady = true;
         sendAccess();
-        noteRunning();
+        publishRunning();
 
         if (state.panelPending) {
             maybeShowPanel();
@@ -681,8 +728,11 @@ function startServer(first: boolean): void {
         }
     });
 
-    const exited = (code: number | null, signal: NodeJS.Signals | null) => {
+    const exited = (rawCode: number | null, rawSignal: NodeJS.Signals | null) => {
         clearTimeout(watchdog);
+        clearTimeout(runningRetry);
+
+        const { code, signal } = stopWatchdog.resolveExit(rawCode, rawSignal);
 
         if (child !== proc) {
             return;
@@ -765,16 +815,12 @@ function startServer(first: boolean): void {
 
 /** Say in the data folder where this launcher's server answers, for the desktop app (`desktop.ts`). */
 function noteRunning(): void {
-    try {
-        writeRunning(options.data, {
-            version: 1,
-            pid: process.pid,
-            url: state.mode === "socket" ? null : localUrl(),
-            desktop: options.desktop,
-        });
-    } catch (error) {
-        log(yellow(`  Could not write ${RUNNING_FILE}: ${(error as Error).message}`));
-    }
+    writeRunning(options.data, {
+        version: 1,
+        pid: process.pid,
+        url: state.mode === "socket" ? null : localUrl(),
+        desktop: options.desktop,
+    });
 }
 
 function restartServer(): void {

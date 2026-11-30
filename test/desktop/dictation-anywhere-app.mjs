@@ -174,6 +174,7 @@ async function start() {
         await settings("shot", join(artifacts, "anywhere-settings-navigation-failed.png")).catch(
             () => {},
         );
+
         throw error;
     }
 }
@@ -217,6 +218,7 @@ async function wordsHeard() {
         await input(app, "peek-words", pillTitle, spoken);
     } catch (error) {
         await picture("anywhere-transcript-failed").catch(() => {});
+
         throw error;
     }
 }
@@ -334,6 +336,7 @@ try {
             "The newer copy must stay on the clipboard.",
         );
     }
+
     await menu("copyDictation", "Copy Last Dictation", join(artifacts, "anywhere-copy-menu.png"));
     assert.match(await clipboard(), recognized);
 
@@ -415,6 +418,7 @@ try {
         join(artifacts, "fixture-error.log"),
         [error.stack, error.stderr].filter(Boolean).join("\n"),
     ).catch(() => {});
+
     throw error;
 } finally {
     if (app) {

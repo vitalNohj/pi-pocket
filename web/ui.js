@@ -4,13 +4,22 @@ import DOMPurify from "dompurify";
 import htm from "htm";
 import { marked } from "marked";
 import { Component, createContext, h } from "preact";
-import { useContext, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { shortPath } from "./folder-paths.js";
 import { useDragToClose } from "./gestures.js";
 import { highlight, langOf } from "./highlight.js";
 import { blockMath, inlineMath } from "./math.js";
-import { fenceFor, markdownRevision, mathOn, mountMath } from "./markdown-ext.js";
-import { actions, filesShown, notify, openSheet, store } from "./store.js";
+import { fenceFor, markdownRevision, mathFor, mathOn, mountMath } from "./markdown-ext.js";
+import {
+    actions,
+    filesShown,
+    notify,
+    openSheet,
+    reachesMachine,
+    renderAccess,
+    store,
+} from "./store.js";
+import { markdownThemeRevision } from "./theme.js";
 
 // `this[0] = 3` stops htm from keeping the elements a template makes: a kept element keeps the app's tree it was first
 // drawn in, and through the rows of the session list, every tree after it. Templates stay parsed once.
@@ -296,18 +305,24 @@ function richKind(name, source) {
     return undefined;
 }
 
+/** Count lines in a code block, ignoring one trailing newline. */
+const lineCount = (text) => text.replace(/\n$/, "").split("\n").length;
+
 /**
  * A code block as the app draws it: a bar with its language (or "text") and a copy button above it, its code colored,
  * and a long one folded. A block that shows something besides its code is marked with its kind for `markdownParts`.
  */
-function codeBlock(pre, fold) {
+function codeBlock(pre, fold, fences) {
     const source = pre.textContent ?? "";
     const name = FENCE_NAME.test(pre.dataset.lang ?? "") ? pre.dataset.lang : "";
     const lang = langOf(name);
     const code = pre.querySelector("code") ?? pre;
     const wrap = document.createElement("div");
     const copy = document.createElement("button");
-    const kind = fenceFor(name) ? "extension" : richKind(name, source);
+    const renderer = fenceFor(name);
+    const kind = renderer ? "extension" : richKind(name, source);
+
+    fences?.set(name, renderer);
 
     // The highlighter's output is the source, escaped, in spans of its own: nothing from the reply becomes markup.
     if (lang && source.length <= COLOR_LIMIT) {
@@ -337,12 +352,19 @@ function codeBlock(pre, fold) {
     head.append(label, copy);
     wrap.append(head, pre);
 
-    const lines = source.split("\n").length;
+    const lines = lineCount(source);
 
     if (fold && lines > LONG_CODE) {
+        const foldTop = document.createElement("button");
         const more = document.createElement("button");
 
         wrap.classList.add("long");
+        foldTop.className = "code-fold";
+        foldTop.type = "button";
+        foldTop.dataset.more = "";
+        foldTop.textContent = "Fold";
+        foldTop.hidden = true;
+        head.append(foldTop);
         more.className = "code-more";
         more.type = "button";
         more.dataset.more = "";
@@ -356,7 +378,7 @@ function codeBlock(pre, fold) {
  * attribute into markup. An image from another site becomes a link, since its address could carry data out the moment
  * it loads, and code blocks are drawn by `codeBlock` (folded when long, if `fold`). Returns the element holding it.
  */
-function sanitize(html, fold) {
+function sanitize(html, fold, fences) {
     const fragment = purify.sanitize(html);
 
     // `src/app.ts` in a reply opens the file: inline code that is a path, not code blocks.
@@ -394,7 +416,7 @@ function sanitize(html, fold) {
     }
 
     for (const pre of fragment.querySelectorAll("pre")) {
-        codeBlock(pre, fold);
+        codeBlock(pre, fold, fences);
     }
 
     for (const image of fragment.querySelectorAll("img")) {
@@ -529,6 +551,28 @@ purify.addHook("afterSanitizeAttributes", (node) => {
 const markdownCache = new Map();
 
 const MARKDOWN_CACHE = 500;
+let cacheScope;
+const MarkdownContext = createContext(null);
+
+function markdownScope() {
+    const scope = `${markdownThemeRevision()}:${renderAccess()}`;
+
+    if (scope !== cacheScope) {
+        markdownCache.clear();
+        cacheScope = scope;
+    }
+
+    return scope;
+}
+
+/** Let Markdown under a memoized row see presentation changes even when nothing in that row changed. */
+export function MarkdownPresentation({ children }) {
+    const scope = markdownScope();
+    const revision = markdownRevision();
+    const value = useMemo(() => ({ scope, revision }), [scope, revision]);
+
+    return h(MarkdownContext.Provider, { value }, children);
+}
 
 /**
  * Markdown as sanitized parts (`partsOf`). Cached, least recently used out first: a transcript renders its rows in
@@ -536,51 +580,58 @@ const MARKDOWN_CACHE = 500;
  * (`cache` false) is not kept, and its long code blocks are not folded while they grow. With `breaks`, a single line
  * break is a new line rather than a space.
  */
-function markdownParts(
-    text,
-    conversationId = currentConversation(),
-    cache = true,
-    base = null,
-    breaks = true,
-) {
-    const key = [
-        markdownRevision(),
-        conversationId ?? "",
-        base ?? "",
-        breaks ? "br" : "",
-        text,
-    ].join("\u0000");
-    let out = markdownCache.get(key);
+function markdownParts(text, conversationId, cache, base, breaks, revision) {
+    if (!cache) {
+        return {
+            revision,
+            parts: renderParts(fencePage(text), conversationId, base, breaks, false),
+        };
+    }
 
-    if (out !== undefined) {
+    const key = JSON.stringify([conversationId ?? null, base, breaks, text]);
+    const saved = markdownCache.get(key);
+
+    if (saved !== undefined) {
         markdownCache.delete(key);
-        markdownCache.set(key, out);
 
-        return out;
-    }
+        // Registration can change the treatment of a fence we saw, including one that did not yet have a renderer.
+        // Inline math can change tokenization even if it emitted no marker during the earlier parse.
+        if (
+            saved.checked === revision ||
+            ((!saved.mayHaveMath || saved.math === mathFor()) &&
+                [...saved.fences].every(([lang, renderer]) => fenceFor(lang) === renderer))
+        ) {
+            saved.checked = revision;
+            markdownCache.set(key, saved);
 
-    out = renderParts(fencePage(text), conversationId, base, breaks, cache);
-
-    if (cache) {
-        if (markdownCache.size >= MARKDOWN_CACHE) {
-            markdownCache.delete(markdownCache.keys().next().value);
+            return saved;
         }
-
-        markdownCache.set(key, out);
     }
+
+    const fences = new Map();
+    const mayHaveMath = text.includes("$");
+    const math = mayHaveMath ? mathFor() : undefined;
+    const parts = renderParts(fencePage(text), conversationId, base, breaks, true, fences);
+    const out = { parts, revision, checked: revision, fences, mayHaveMath, math };
+
+    if (markdownCache.size >= MARKDOWN_CACHE) {
+        markdownCache.delete(markdownCache.keys().next().value);
+    }
+
+    markdownCache.set(key, out);
 
     return out;
 }
 
 /** Markdown parsed, sanitized, and split into parts (`partsOf`), for the conversation and folder given. */
-function renderParts(text, conversationId, base, breaks, fold) {
+function renderParts(text, conversationId, base, breaks, fold, fences) {
     rendering = conversationId ?? null;
     linkBase = base;
 
     mathMarkers = new Map();
 
     try {
-        return partsOf(sanitize(marked.parse(text, { async: false, breaks }), fold));
+        return partsOf(sanitize(marked.parse(text, { async: false, breaks }), fold, fences));
     } finally {
         mathMarkers = null;
         rendering = null;
@@ -643,14 +694,17 @@ export function Markdown({
 }) {
     const live = useRef(null);
     const root = useRef(null);
+    const { scope, revision } = useContext(MarkdownContext) ?? {
+        scope: markdownScope(),
+        revision: markdownRevision(),
+    };
 
     useEffect(() => mountMath(root.current));
 
     // Growing text, block by block (`liveBlocks`); a whole page is fenced as one block (`fencePage`), as before.
     if (!cache && fencePage(text) === text) {
-        const settings = [markdownRevision(), conversationId ?? "", base ?? "", breaks].join(
-            "\u0000",
-        );
+        const renderer = `${revision}:${scope}`;
+        const settings = JSON.stringify([renderer, conversationId ?? null, base, breaks]);
 
         if (live.current?.settings !== settings) {
             live.current = { settings, kept: new Map() };
@@ -659,7 +713,7 @@ export function Markdown({
         const blocks = liveBlocks(text, conversationId, base, breaks, live.current.kept);
 
         return html`<div
-            key=${markdownRevision()}
+            key=${renderer}
             ref=${root}
             class=${`md ${className}`}
         >
@@ -672,11 +726,13 @@ export function Markdown({
     }
 
     live.current = null;
-    const parts = markdownParts(text, conversationId, cache, base, breaks);
+    const saved = markdownParts(text, conversationId, cache, base, breaks, revision);
+    const { parts } = saved;
+    const renderer = `${saved.revision}:${scope}`;
 
     if (parts.length === 1 && parts[0].kind === undefined) {
         return html`<div
-            key=${markdownRevision()}
+            key=${renderer}
             ref=${root}
             class=${`md ${className}`}
             dangerouslySetInnerHTML=${{ __html: parts[0].html }}
@@ -684,7 +740,7 @@ export function Markdown({
     }
 
     return html`<div
-        key=${markdownRevision()}
+        key=${renderer}
         ref=${root}
         class=${`md ${className}`}
     >
@@ -825,7 +881,7 @@ export function openFile(path) {
  * computer shows it there.
  */
 export const revealOffered = () =>
-    store.state.me?.role === "owner" &&
+    reachesMachine() &&
     (Boolean(store.state.view.conversation?.runner) || store.state.server?.canReveal === true);
 
 /**
@@ -963,10 +1019,17 @@ document.addEventListener("click", (event) => {
     }
 
     const open = block.classList.toggle("open");
+    const lines = lineCount(block.querySelector("pre")?.textContent ?? "");
+    const more = block.querySelector(".code-more");
+    const fold = block.querySelector(".code-fold");
 
-    button.textContent = open
-        ? "Fold"
-        : `Show all ${block.querySelector("pre")?.textContent.split("\n").length ?? ""} lines`;
+    if (more) {
+        more.textContent = open ? "Fold" : `Show all ${lines} lines`;
+    }
+
+    if (fold) {
+        fold.hidden = !open;
+    }
 });
 
 /** Copy text, with a fallback for plain-http addresses, where the clipboard API does not exist. */
@@ -1214,12 +1277,12 @@ export const ATTACHMENTS_HEADING = "\n\nAttached files (saved on the server):\n"
  * before 0.14.0, has the heading without the blank line before it.
  */
 export function splitAttachments(text) {
-    // Files copied to the computer a session runs on have their own heading (`entry-format.ts`).
-    const heading = /\n\nAttached files \((?:saved on the server|copied to [^()\n]*)\):\n/;
-    const whole = /^Attached files \(/.test(text) ? `\n\n${text}` : text;
-    const match = heading.exec(whole);
+    const heading = /\n\nAttached files \((?:saved on the server|copied to [^()\n]*)\):\n/g;
+    const whole = text.startsWith("Attached files (") ? `\n\n${text}` : text;
+    // Use only the final attachment heading, never one quoted inside a linked session's message.
+    const match = [...whole.matchAll(heading)].at(-1);
 
-    return match === null
+    return !match || match.index < whole.lastIndexOf("\n</linked-session-message>")
         ? [whole]
         : [whole.slice(0, match.index), whole.slice(match.index + match[0].length)];
 }
@@ -1242,6 +1305,8 @@ const ICONS = {
     // PiP: a small orb with a glint.
     pip: "M12 20a8 8 0 100-16 8 8 0 000 16zM8.5 11a3.5 3.5 0 013.5-3.5",
     more: "M5 12h.01M12 12h.01M19 12h.01",
+    // A page with lines of text: Plan, in the message box's ⋯ menu.
+    plan: "M6 3h9l4 4v14H6zM9 12h7M9 16h5",
     close: "M6 6l12 12M18 6L6 18",
     reply: "M9 14L4 9l5-5M4 9h10a6 6 0 016 6v4",
     send: "M12 19V5M5 12l7-7 7 7",
@@ -1300,6 +1365,10 @@ const ICONS = {
     fit: "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5",
     // Compact: two rules, and what is between them pressed toward the middle.
     compact: "M4 3h16M4 21h16M12 6v5M9 8l3 3 3-3M12 18v-5M9 16l3-3 3 3",
+    // Fold all folders: two chevrons pointing toward the middle.
+    collapse: "M7 20l5-5 5 5M7 4l5 5 5-5",
+    // Settings: three horizontal sliders.
+    sliders: "M4 6h5M13 6h7M9 4v4M4 12h11M19 12h1M15 10v4M4 18h3M11 18h9M7 16v4",
     // Taking turns: a steering wheel.
     wheel: "M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18zM12 10a2 2 0 1 0 0 4 2 2 0 1 0 0-4zM3.3 11.2l6.7.6M20.7 11.2l-6.7.6M12 14v6.9",
 };
@@ -1939,12 +2008,12 @@ export const BOTTOM_SHEETS = matchMedia("(max-width: 699px)");
  */
 export const WIDE = matchMedia("(min-width: 960px)");
 
-/** No pointer that hovers (a touch screen): what only hovering shows, such as a row's buttons, is not drawn. */
-export const NO_HOVER = matchMedia("(hover: none)");
+/** A session list, a working pane, and a navigation drawer fit side by side. */
+export const NAV_BESIDE = matchMedia("(min-width: 1200px)");
 
 // Each changing (a window resized, a phone turned, a mouse plugged in) draws the app again, with or without them: a sheet
 // open as the phone turns gets its drag to close, or lets go of it.
-for (const query of [WIDE, NO_HOVER, BOTTOM_SHEETS]) {
+for (const query of [WIDE, NAV_BESIDE, BOTTOM_SHEETS]) {
     query.addEventListener("change", () => store.set({}));
 }
 
@@ -1976,23 +2045,41 @@ export function Sheet({
     wide = false,
     actions = null,
     className = "",
+    eyebrow = null,
     style = undefined,
 }) {
     const ref = useRef(null);
     const onBack = useContext(SheetBack);
     const info = useContext(SheetInfo);
 
+    const beside = info?.navigation === "beside";
+    const hosted = info !== null;
+
     useDragToClose(ref, { dir: "down", onClose, enabled: BOTTOM_SHEETS.matches });
 
     // Not the Esc that ends an input method's composing, which belongs to the field.
     useEffect(() => {
-        const onKey = (event) =>
-            event.key === "Escape" && !event.isComposing && event.keyCode !== 229 && onClose();
+        const onKey = (event) => {
+            if (
+                event.key !== "Escape" ||
+                event.isComposing ||
+                event.keyCode === 229 ||
+                event.defaultPrevented ||
+                store.state.launcher ||
+                (store.state.auth && hosted) ||
+                info?.closing
+            ) {
+                return;
+            }
+
+            event.preventDefault();
+            (info?.navigationTrail ? (onBack ?? onClose) : onClose)();
+        };
 
         addEventListener("keydown", onKey);
 
         return () => removeEventListener("keydown", onKey);
-    }, [onClose]);
+    }, [onClose, onBack, hosted, info?.closing]);
     // Keys go to the sheet, not the message box behind it, unless something inside already took focus. Its field marked
     // autofocus takes them where a keyboard is at hand (the browser skips the attribute, the page already having focus);
     // on touch screens the sheet does, so no keyboard pops up over it.
@@ -2006,7 +2093,7 @@ export function Sheet({
 
             (field ?? sheet).focus({ preventScroll: true });
         }
-    }, []);
+    }, [beside]);
 
     return html`<div
         class="overlay"
@@ -2022,8 +2109,8 @@ export function Sheet({
             data-size=${wide ? "wide" : undefined}
             data-state=${info?.closing ? "closing" : undefined}
             ref=${ref}
-            role="dialog"
-            aria-modal="true"
+            role=${beside ? "region" : "dialog"}
+            aria-modal=${beside ? undefined : "true"}
             aria-label=${title}
             tabindex="-1"
             onKeyDown=${scrollFromKeys}
@@ -2036,6 +2123,7 @@ export function Sheet({
                         <${Icon} name="back" size=${18} />
                     </button>`
                 }
+                ${eyebrow && html`<div class="sheet-eyebrow"><${Icon} name="grid" size=${13} /> ${eyebrow}</div>`}
                 <h2>${title}</h2>
                 ${actions}
                 <button class="icon-button" onClick=${onClose} aria-label="Close">
@@ -2043,6 +2131,13 @@ export function Sheet({
                 </button>
             </header>
             <div class="sheet-body" data-part="sheet-body">${children}</div>
+            ${
+                info?.navigation &&
+                !BOTTOM_SHEETS.matches &&
+                html`<footer class="navigation-keys">
+                    <kbd>Esc</kbd> ${onBack ? "Go back" : "Close menu"}
+                </footer>`
+            }
         </section>
     </div>`;
 }
@@ -2171,12 +2266,13 @@ export const shortModelName = (name) =>
         .toLowerCase();
 
 /** An on and off switch, named for screen readers by `label`. */
-export function Switch({ on, disabled, label, onChange }) {
+export function Switch({ on, disabled, label, title, onChange }) {
     return html`<button
         type="button"
         role="switch"
         aria-checked=${on ? "true" : "false"}
         aria-label=${label}
+        title=${title}
         class=${`switch ${on ? "on" : ""}`}
         disabled=${disabled}
         onClick=${onChange}

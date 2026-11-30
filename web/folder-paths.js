@@ -33,6 +33,14 @@ export function shortPath(path, home) {
         return "";
     }
 
+    const sandbox = String(path).match(/^gondolin:\/\/([^/]+)(?:\/(.*))?$/);
+
+    if (sandbox) {
+        const sub = sandbox[2] && sandbox[2] !== "workspace" ? `/${sandbox[2]}` : "";
+
+        return `sandbox:${sandbox[1]}${sub}`;
+    }
+
     if (home && isInside(path, home)) {
         return `~${path.slice(home.length)}`;
     }

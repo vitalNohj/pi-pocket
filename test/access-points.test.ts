@@ -223,7 +223,7 @@ describe("the session list", () => {
 });
 
 describe("the session cleanup browser module", () => {
-    it("loads the built-in for a runner manager and updates an open tab when the permission changes", async () => {
+    it("loads the built-in for a computer manager and updates an open tab when the permission changes", async () => {
         const manager = person("Cleanup manager", "guest");
         const tab = fakeTab(undefined, manager);
         const hasCleanup = (modules: readonly { module: string }[]) =>
@@ -237,14 +237,25 @@ describe("the session cleanup browser module", () => {
         try {
             assert.equal(offered(), false);
             assert.equal(cleanup(), undefined);
-            app.setRight(owner(app), { person: manager.id, right: "managesRunners", on: true });
+            await app.choosePerson(THIS_SERVER, manager.id, true);
+            app.setRight(owner(app), {
+                person: manager.id,
+                right: "manages",
+                on: true,
+                computer: THIS_SERVER,
+            });
             await until(offered, "hello adding the cleanup browser module");
             assert.equal(hasCleanup(app.webs.clients(manager)), true);
             assert.equal(hasCleanup(app.webs.clients(guest)), false);
             assert.ok(cleanup() !== undefined);
             assert.equal(app.webs.file("session-cleanup", ["index.js"], guest), undefined);
 
-            app.setRight(owner(app), { person: manager.id, right: "managesRunners", on: false });
+            app.setRight(owner(app), {
+                person: manager.id,
+                right: "manages",
+                on: false,
+                computer: THIS_SERVER,
+            });
             await until(() => !offered(), "hello removing the cleanup browser module");
             assert.equal(cleanup(), undefined);
         } finally {
@@ -255,7 +266,13 @@ describe("the session cleanup browser module", () => {
     it("keeps a drop-in named session-cleanup owner-only", async () => {
         const manager = person("Another cleanup manager", "guest");
 
-        app.setRight(owner(app), { person: manager.id, right: "managesRunners", on: true });
+        await app.choosePerson(THIS_SERVER, manager.id, true);
+        app.setRight(owner(app), {
+            person: manager.id,
+            right: "manages",
+            on: true,
+            computer: THIS_SERVER,
+        });
         const directory = join(root, "cleanup-drop-in");
 
         mkdirSync(directory);
@@ -290,7 +307,13 @@ describe("notification preferences", () => {
         const linker = person("Notification linker", "guest");
 
         app.setRight(owner(app), { person: peopleManager.id, right: "managesUsers", on: true });
-        app.setRight(owner(app), { person: runnerManager.id, right: "managesRunners", on: true });
+        await app.choosePerson(THIS_SERVER, runnerManager.id, true);
+        app.setRight(owner(app), {
+            person: runnerManager.id,
+            right: "manages",
+            on: true,
+            computer: THIS_SERVER,
+        });
         const runner = app.config.addRunner(
             "Notification laptop",
             linker.id,
@@ -591,6 +614,17 @@ describe("steering and viewing", () => {
         assert.equal(answer.status, 200);
     });
 
+    it("requires both the session and the folder for project chat GET and POST", async () => {
+        for (const body of [undefined, { text: "hello from the folder", requestId: "project" }]) {
+            assert.equal((await call(guest, `sessions/${shared}/project-chat`, body)).status, 200);
+            assert.equal((await call(guest, `sessions/${hidden}/project-chat`, body)).status, 404);
+            assert.equal(
+                (await call(invited, `sessions/${shared}/project-chat`, body)).status,
+                404,
+            );
+        }
+    });
+
     it("lets a viewer read and use the people chat, but not the agent chat", async () => {
         assert.equal((await call(viewer, `c/${shared}/history`)).status, 200);
         assert.equal(
@@ -884,6 +918,49 @@ describe("sharing and invites", () => {
         );
         assert.ok(!listed(friend).includes(String(shared)), "not someone else's session");
         assert.ok(!listed(friend).includes(String(hidden)));
+    });
+
+    it("lets who may invite make an invite to sessions they chose and may share; refuses it to who may not, and for a session not theirs to share", async () => {
+        const { body } = await call<{ id: number }>(guest, "sessions", { cwd: work });
+        const made = await call<{ code: string; grant: unknown }>(guest, "invite", {
+            sessions: [body.id],
+        });
+
+        assert.equal(made.status, 200);
+        assert.deepEqual(made.body.grant, {
+            role: "viewer",
+            chosen: [String(body.id)],
+            temporary: true,
+        });
+
+        const joined = await fetch(`${address}/join/${made.body.code}`, {
+            method: "POST",
+            body: "name=Chosen%20friend",
+            headers: { "content-type": "application/x-www-form-urlencoded" },
+            redirect: "manual",
+        });
+
+        assert.equal(joined.status, 303);
+
+        const friend = app.config.users.find((each) => each.name === "Chosen friend")!;
+
+        assert.deepEqual(listed(friend), [String(body.id)]);
+
+        // The owner's session is shared with the guest, and not theirs to share: it answers as one they cannot see.
+        assert.equal(
+            (await call(guest, "invite", { sessions: [body.id, Number(shared)] })).status,
+            400,
+        );
+        assert.equal((await call(guest, "invite", { sessions: [Number(hidden)] })).status, 400);
+
+        // A viewer, someone invited to one session, and someone nobody chose invite nobody to chosen sessions.
+        for (const user of [viewer, invited, stranger]) {
+            assert.equal(
+                (await call(user, "invite", { sessions: [Number(shared)] })).status,
+                403,
+                user.name,
+            );
+        }
     });
 
     it("refuses a folder invite from who may not invite, and for a session they cannot see", async () => {
@@ -1742,6 +1819,7 @@ describe("a folder's level, for a viewer and a user", () => {
             assert.deepEqual(app.config.givenFolders(THIS_SERVER, vera.id), [folder]);
             assert.deepEqual(app.config.seenFolders(THIS_SERVER, vera.id), [folder]);
             assert.deepEqual(app.config.seenUntil(THIS_SERVER, vera.id), {});
+            assert.deepEqual(app.config.seenFrom(THIS_SERVER, vera.id), {});
             assert.deepEqual(listed(vera), [String(before1)]);
             await until(() => everListed(watching).has(String(before1)), "the list, sent again");
 
@@ -1792,12 +1870,13 @@ describe("a folder's level, for a viewer and a user", () => {
             assert.deepEqual(app.config.givenFolders(THIS_SERVER, vera.id), []);
             assert.deepEqual(app.config.seenFolders(THIS_SERVER, vera.id), []);
             assert.deepEqual(app.config.seenUntil(THIS_SERVER, vera.id), {});
+            assert.deepEqual(app.config.seenFrom(THIS_SERVER, vera.id), {});
         } finally {
             app.detach(tab.client);
         }
     });
 
-    it("at Sessions so far shows what was made before the change, not what another person makes after it", async () => {
+    it("at Current sessions shows what was made before the change, not what another person makes after it", async () => {
         const watching = fakeTab(undefined, vera);
 
         await app.attach(watching.client);
@@ -1823,7 +1902,7 @@ describe("a folder's level, for a viewer and a user", () => {
             assert.ok(listed(vera).includes(String(after1)));
             await until(() => everListed(watching).has(String(after1)), "the later one, now");
 
-            // Back to Sessions so far: nothing that exists is hidden; what starts after it is.
+            // Back to Current sessions: nothing that exists is hidden; what starts after it is.
             await pause();
             await level(owner(app), { person: vera.id, folder, level: "past" });
             assert.ok(listed(vera).includes(String(before1)));
@@ -1839,7 +1918,52 @@ describe("a folder's level, for a viewer and a user", () => {
         }
     });
 
-    it("lets a user at Sessions so far start sessions there and keep their own later ones; a viewer is refused Start sessions", async () => {
+    it("at New sessions shows what another person makes after the change, not what was made before it", async () => {
+        const watching = fakeTab(undefined, vera);
+
+        await app.attach(watching.client);
+
+        try {
+            await pause();
+            const answer = await level(owner(app), { person: vera.id, folder, level: "new" });
+
+            assert.equal(answer.status, 200, JSON.stringify(answer.body));
+            assert.equal(app.config.folderLevel(THIS_SERVER, vera.id, folder), "new");
+            assert.equal(typeof app.config.seenFrom(THIS_SERVER, vera.id)[folder], "number");
+            assert.deepEqual(app.config.seenUntil(THIS_SERVER, vera.id), {});
+            // The computer's record sent to the page says the time.
+            assert.deepEqual(
+                (answer.body as { seesFrom?: Record<string, unknown> }).seesFrom?.[vera.id],
+                app.config.seenFrom(THIS_SERVER, vera.id),
+            );
+            assert.deepEqual(app.thisServer(owner(app))?.seesFrom[vera.id], {
+                ...app.config.seenFrom(THIS_SERVER, vera.id),
+            });
+
+            // Made before: not in the list, not by its id, not in a live update.
+            assert.ok(!listed(vera).includes(String(before1)));
+            assert.equal((await call(vera, `c/${before1}/history`)).status, 404);
+            await pause();
+
+            const after1 = await newSession(app, levelled);
+
+            // Made after: in the list, by its id to read, and in the live updates.
+            assert.ok(listed(vera).includes(String(after1)));
+            assert.equal((await call(vera, `c/${after1}/history`)).status, 200);
+            await until(() => everListed(watching).has(String(after1)), "the later session");
+            assert.equal(everSent(watching, before1), false);
+
+            // Set again, it keeps its time: what was made before stays out, what was made after stays in.
+            await level(owner(app), { person: vera.id, folder, level: "new" });
+            assert.ok(!listed(vera).includes(String(before1)));
+            assert.ok(listed(vera).includes(String(after1)));
+        } finally {
+            app.detach(watching.client);
+            await level(owner(app), { person: vera.id, folder, level: "none" });
+        }
+    });
+
+    it("lets a user at Current sessions start sessions there and keep their own later ones; a viewer is refused Start sessions", async () => {
         assert.equal(
             (await level(owner(app), { person: ulla.id, folder, level: "past" })).status,
             200,
@@ -1857,7 +1981,10 @@ describe("a folder's level, for a viewer and a user", () => {
         const refused = await level(owner(app), { person: vera.id, folder, level: "start" });
 
         assert.equal(refused.status, 400);
-        assert.match(String((refused.body as { error?: string }).error), /viewer/);
+        assert.match(
+            String((refused.body as { error?: string }).error),
+            /is a viewer: they start nothing\. Choose Current sessions, New sessions, or All sessions\./,
+        );
         await level(owner(app), { person: ulla.id, folder, level: "none" });
     });
 
@@ -1877,7 +2004,7 @@ describe("a folder's level, for a viewer and a user", () => {
         );
     });
 
-    it("at Sessions so far hides a session whose making ended after the change, though it began before", async () => {
+    it("at Current sessions hides a session whose making ended after the change, though it began before", async () => {
         const harness = app.harness;
         const make = harness.createConversation;
 
@@ -1915,7 +2042,7 @@ describe("a folder's level, for a viewer and a user", () => {
 
             assert.ok(
                 !listed(vera).includes(String(late)),
-                "a session that did not exist when Sessions so far was set is shown",
+                "a session that did not exist when Current sessions was set is shown",
             );
         } finally {
             Reflect.deleteProperty(harness, "createConversation");
@@ -1950,12 +2077,12 @@ describe("a folder's level, for a viewer and a user", () => {
 
         // Made a user later, the viewer keeps the folder and its level, and starts there.
         await level(owner(app), { person: vera.id, folder, level: "all" });
-        app.config.updateUser(vera.id, { role: "guest" });
+        app.config.giveRole(vera.id, "guest");
         app.accessChanged();
         assert.equal(app.config.folderLevel(THIS_SERVER, vera.id, folder), "all");
         assert.equal(app.policy.mayUseFolder(now(vera), THIS_SERVER, folder), true);
         assert.ok(listed(now(vera)).includes(String(before1)));
-        app.config.updateUser(vera.id, { role: "viewer" });
+        app.config.giveRole(vera.id, "viewer");
         app.accessChanged();
     });
 });

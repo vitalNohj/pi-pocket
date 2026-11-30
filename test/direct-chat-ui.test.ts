@@ -141,7 +141,7 @@ const messages = () =>
 /** The count on the rail's Access button: its text, or null for none. */
 const railCount = () =>
     inPage<string | null>(
-        `return JSON.stringify(document.querySelector('.rail-button[aria-label="Access"] .rail-count')?.textContent.trim() ?? null)`,
+        `return JSON.stringify(document.querySelector('[data-nav="account"] .rail-count')?.textContent.trim() ?? null)`,
     );
 
 /** The count on `name`'s row in People: its text, or null for none. */
@@ -269,7 +269,7 @@ test("a user's page has a Chat tab; a viewer's page and one's own have none", re
     await openPeople();
     await show("Gina");
     await until(async () => (await tabs()).length > 0, "Gina's tabs");
-    assert.deepEqual(await tabs(), ["Folders and sessions (shown)", "Permissions", "Chat"]);
+    assert.deepEqual(await tabs(), ["Computers (shown)", "Permissions", "Chat"]);
 
     await show("Vera");
     assert.equal(
@@ -350,7 +350,7 @@ test(
                 ),
             "the notice naming Gina",
         );
-        await until(async () => (await railCount()) === "1", "1 on the rail's People button");
+        await until(async () => (await railCount()) === "1", "1 on the rail's Account button");
 
         await inPage(`
         const { openSheet } = await import("/store.js");
@@ -592,9 +592,9 @@ test(
     },
 );
 
-test("a page's line about what its person may do is not under the chat", real, async () => {
-    // A user has nothing to give a viewer or the owner here: a viewer's page is that line alone, and the owner's is
-    // the chat alone, with no tabs.
+test("no page has a line about what its person may do, nor under the chat", real, async () => {
+    // A user has nothing to give a viewer or the owner here: a viewer's page is its head and role line alone, and the
+    // owner's is the chat alone, with no tabs.
     const theirs = new Browsers({
         dataDir: mkdtempSync(join(root, "direct-chat-gina-")),
         load: async () => undefined,
@@ -616,8 +616,17 @@ test("a page's line about what its person may do is not under the chat", real, a
         await openPeople();
         await show("Vera");
         await until(
-            () => says("They read the sessions shared with them, and cannot prompt."),
-            "the line on a viewer's page",
+            async () =>
+                await inPage<boolean>(
+                    `return JSON.stringify(document.querySelector(".pages-detail .sheet-page-head + .muted.small")?.textContent.trim().startsWith("viewer") === true && document.querySelector(".pages-detail .loader") === null)`,
+                ),
+            "a viewer's page and its role line",
+        );
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        assert.equal(
+            await says("They read the sessions"),
+            false,
+            "no line about what a viewer does",
         );
 
         await show("Owner");
@@ -648,14 +657,11 @@ const names = () =>
         );
     `);
 
-/** The switches of the page shown that say what a person may do, as they read. */
+/** The switches of the Permissions pane shown, in every group of it (Account, Pi Pocket, each computer), as they read. */
 const rights = () =>
     inPage<string[]>(`
-        const group = [...document.querySelectorAll(".pages-detail .group")]
-            .find((each) => each.querySelector(".group-title")?.textContent.trim() === "What they may do");
-
         return JSON.stringify(
-            [...(group?.querySelectorAll("[role=switch]") ?? [])].map(
+            [...document.querySelectorAll(".pages-detail .group [role=switch]")].map(
                 (each) => each.getAttribute("aria-label") + (each.disabled ? " (disabled)" : ""),
             ),
         );

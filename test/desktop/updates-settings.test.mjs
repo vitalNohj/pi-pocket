@@ -25,9 +25,14 @@ async function harness(t, { version = current, now, request, checkAtStartup = tr
     let checks = 0;
     let reply = null;
     let id = 0;
+    const desktops = [];
 
-    t.after(fixture.close);
-    t.after(() => rm(folder, { force: true, recursive: true }));
+    t.after(async () => {
+        // Each controller can still append to its diagnostics log after the last assertion.
+        await Promise.all(desktops.map((desktop) => desktop.close()));
+        await fixture.close();
+        await rm(folder, { force: true, recursive: true });
+    });
 
     await writeFile(
         join(folder, "desktop.json"),
@@ -64,6 +69,8 @@ async function harness(t, { version = current, now, request, checkAtStartup = tr
                 }
             },
         });
+
+        desktops.push(desktop);
         const begin = await registerDesktopUpdates(desktop, {
             version,
             platform: "win32",
@@ -80,7 +87,6 @@ async function harness(t, { version = current, now, request, checkAtStartup = tr
 
         await desktop.load();
         await desktop.receive({ id: ++id, command: "subscribe" });
-        t.after(() => desktop.close());
 
         return { desktop, begin };
     }

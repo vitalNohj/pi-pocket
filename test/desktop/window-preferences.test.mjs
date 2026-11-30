@@ -7,7 +7,9 @@ import { DesktopController } from "../../packaging/desktop/controller/index.mjs"
 
 async function profile(t) {
     const folder = await mkdtemp(join(tmpdir(), "pocket-window-settings-"));
+
     t.after(() => rm(folder, { recursive: true, force: true }));
+
     return folder;
 }
 
@@ -24,6 +26,7 @@ async function open(t, { folder, platform = "windows", existingInstall = false, 
                 results.set(packet.id, packet);
             } else if (packet.type === "host") {
                 const { id, action, data } = packet;
+
                 requests.push([action, data]);
                 let value;
 
@@ -37,18 +40,24 @@ async function open(t, { folder, platform = "windows", existingInstall = false, 
             }
         },
     });
+
     t.after(() => controller.close());
     await controller.load();
     let id = 0;
+
     async function call(command, value) {
         const current = ++id;
+
         await controller.receive({ id: current, command, value });
         const result = results.get(current);
+
         if (!result.ok) {
             throw Object.assign(new Error(result.error.message), result.error);
         }
+
         return result.value;
     }
+
     return {
         requests,
         call,
@@ -62,6 +71,7 @@ test("window and appearance defaults differ only where the platform or upgrade r
         for (const existingInstall of [false, true]) {
             const app = await open(t, { platform, existingInstall });
             const { preferences, window } = await app.state();
+
             assert.equal(window.loginEnabled, null);
             assert.equal(preferences.window.titleBar, existingInstall ? "system" : "seamless");
             assert.equal(preferences.window.closeToTray, true);
@@ -84,6 +94,7 @@ test("window and appearance defaults differ only where the platform or upgrade r
 test("imports the old native options once and keeps later Desktop Settings choices", async (t) => {
     const folder = await profile(t);
     const file = join(folder, "window.json");
+
     await writeFile(
         join(folder, "desktop.json"),
         JSON.stringify({
@@ -109,6 +120,7 @@ test("imports the old native options once and keeps later Desktop Settings choic
     );
     const app = await open(t, { folder });
     const { preferences } = await app.state();
+
     assert.equal(preferences.window.titleBar, "system");
     assert.equal(preferences.window.closeToTray, false);
     assert.equal(preferences.window.startHidden, true);
@@ -129,6 +141,7 @@ test("imports the old native options once and keeps later Desktop Settings choic
     assert.deepEqual(app.requests, [["window.login.prepare", undefined]]);
     const relaunched = await open(t, { folder, existingInstall: true });
     const saved = (await relaunched.state()).preferences;
+
     assert.equal(saved.window.titleBar, "seamless");
     assert.equal(saved.window.startHidden, false);
     assert.equal(saved.appearance.opacity, 0);
@@ -141,12 +154,15 @@ test("invalid window edits never save and a shortcut collision leaves the existi
         folder,
         handle(action, data) {
             assert.equal(action, "window.shortcut");
+
             if (data.shortcut === "Ctrl+Shift+O") {
                 throw new Error("The show/hide shortcut is already in use.");
             }
+
             registered = data.enabled ? data.shortcut : null;
         },
     });
+
     await assert.rejects(
         app.patch({ window: { closeToTray: false }, appearance: { material: "sidebar" } }),
         { code: "invalid" },
@@ -164,6 +180,7 @@ test("invalid window edits never save and a shortcut collision leaves the existi
     assert.equal(registered, "Ctrl+Shift+P");
     assert.equal((await app.state()).preferences.window.shortcut, registered);
     const stored = JSON.parse(await readFile(join(folder, "desktop.json"), "utf8"));
+
     assert.equal(stored.preferences.window.shortcut, registered);
     await app.patch({ window: { shortcut: "Ctrl+Alt+S" }, appearance: { opacity: 100 } });
     assert.equal(registered, "Ctrl+Alt+S");
@@ -180,11 +197,13 @@ test("auto-save retries a sharing error without changing the old settings first"
 
     t.mock.method(fs, "rename", async (source, target) => {
         assert.equal(target, file);
+
         if (++attempts === 1) {
             assert.equal(
                 JSON.parse(await readFile(file, "utf8")).preferences.appearance.opacity,
                 82,
             );
+
             throw Object.assign(new Error("The file is open"), { code: "EBUSY" });
         }
 
@@ -198,9 +217,11 @@ test("auto-save retries a sharing error without changing the old settings first"
 
 test("the Mac web view fallback does not turn off the saved see-through preference", async (t) => {
     const app = await open(t, { platform: "macos" });
+
     await app.patch({ appearance: { transparent: true } });
     await app.call("host.report", { event: "window.status", data: { effect: "web-view" } });
     const { preferences, window } = await app.state();
+
     assert.equal(window.effect, "web-view");
     assert.equal(preferences.appearance.transparent, true);
     await assert.rejects(
@@ -216,9 +237,11 @@ test("launch at login reflects native registration instead of a saved preference
         platform: "macos",
         handle(action, data) {
             assert.equal(action, "window.login.set");
+
             return data.enabled;
         },
     });
+
     await assert.rejects(app.patch({ window: { loginEnabled: true } }), { code: "invalid" });
     await assert.rejects(
         app.call("action", { id: "window.login.set", data: { enabled: "true" } }),
@@ -229,5 +252,6 @@ test("launch at login reflects native registration instead of a saved preference
     await app.call("host.report", { event: "platform", data: { loginEnabled: false } });
     assert.equal((await app.state()).window.loginEnabled, false);
     const stored = JSON.parse(await readFile(join(folder, "desktop.json"), "utf8"));
+
     assert(!Object.hasOwn(stored.preferences.window, "loginEnabled"));
 });

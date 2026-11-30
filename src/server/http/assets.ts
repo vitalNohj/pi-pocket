@@ -3,6 +3,9 @@ import { createHash } from "node:crypto";
 import { closeSync, createReadStream, openSync, readFileSync, readSync, statSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { extname, join, posix } from "node:path";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import { type ReadableFile, withUploadBytes } from "../upload-content.ts";
 import { APP_ROOT, modulesWith } from "../config.ts";
 import { HttpError } from "../errors.ts";
 import type { PocketApp } from "../app.ts";
@@ -296,14 +299,13 @@ function preloads(imports: Record<string, string>): string[] {
 
 /**
  * The app page, with its content security policy, and the modules it loads listed for the browser to fetch at once.
- * `facts`, when the request is signed in, is who and which build (`{ user, build }`, as `hello` says them): the page
- * carries them so a tab can check a session the device kept before `/api/me` answers. Absent when signed out or
- * device caching is off.
+ * `facts`, when signed in, names the person and build as `hello` does, and the session of this URL if allowed.
+ * The tab can then check a device copy before `/api/me` answers. Absent when signed out or device caching is off.
  */
 export function serveApp(
     response: ServerResponse,
     icon: string | null = null,
-    facts?: { user: unknown; build: string },
+    facts?: { user: unknown; build: string; session?: number },
 ): void {
     let body: string;
 
@@ -323,7 +325,7 @@ export function serveApp(
         );
     }
 
-    // Who is signed in and which build this is, for the device cache's check (`usable` in store.js) before `/api/me`.
+    // Who is signed in, which build this is, and whether the page can show a cached session before `/api/me`.
     // JSON in a script the policy allows by hash: a name or a title cannot close the tag.
     if (facts !== undefined) {
         const json = JSON.stringify(facts).replace(/</g, "\\u003c");
@@ -356,7 +358,8 @@ export function serveApp(
     }
 
     send(response, 200, body, "text/html; charset=utf-8", {
-        "cache-control": "no-cache",
+        // With the facts, the page names who is signed in: no shared cache (a proxy, a tunnel) may keep it.
+        "cache-control": facts === undefined ? "no-cache" : "private, no-cache",
         "content-security-policy": policy,
     });
 }
@@ -494,9 +497,35 @@ function imageHeaders(size: number, mtime: number) {
 }
 
 /** An image file from this machine, for `![alt](path)` in replies and for uploaded attachments. */
-export function serveImage(request: IncomingMessage, response: ServerResponse, file: string): void {
-    if (!IMAGE_EXTENSIONS.has(extname(file).toLowerCase())) {
+export function serveImage(
+    request: IncomingMessage,
+    response: ServerResponse,
+    file: ReadableFile,
+): void | Promise<void> {
+    if (!IMAGE_EXTENSIONS.has(extname(typeof file === "string" ? file : file.path).toLowerCase())) {
         throw new HttpError(415, "Only image files can be shown");
+    }
+
+    if (typeof file !== "string") {
+        if (file.content.size > MAX_IMAGE_FILE) {
+            throw new HttpError(413, "Image too large to show");
+        }
+
+        return withUploadBytes(file, async (bytes) => {
+            const type = sniffImage(bytes.subarray(0, 1024));
+
+            if (!type) {
+                throw new HttpError(415, "That file is not an image");
+            }
+
+            response.writeHead(200, {
+                "content-type": type,
+                "content-length": bytes.length,
+                "cache-control": "private, no-store",
+                "content-security-policy": IMAGE_CSP,
+            });
+            await pipeline(Readable.from([bytes]), response);
+        });
     }
 
     let size: number;

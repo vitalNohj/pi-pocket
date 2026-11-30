@@ -5,11 +5,10 @@
  * command checks who may do it, and changes others should know about become activity lines in the session's chat.
  */
 import { randomUUID } from "node:crypto";
-import { constants, statSync } from "node:fs";
-import { mkdtemp, open, rm, writeFile } from "node:fs/promises";
+import { existsSync, statSync } from "node:fs";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { basename, extname, join, sep } from "node:path";
-import { pipeline } from "node:stream/promises";
+import { basename, extname, join } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
 import { copyJson, type JsonValue } from "@earendil-works/chord/json";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
@@ -54,6 +53,7 @@ import {
     HeldDoc,
     type HeldMessage,
     InterruptsDoc,
+    IssuedUploadsDoc,
     NotesDoc,
     PinsDoc,
     PlanDoc,
@@ -66,6 +66,7 @@ import {
 } from "./docs.ts";
 import {
     ATTACHMENTS_HEADING,
+    UPLOAD_INPUT,
     CONTEXT_BLOCK,
     attachmentsHeading,
     FILE_BLOCK,
@@ -74,14 +75,35 @@ import {
     splitAttachments,
 } from "./entry-format.ts";
 import { describe, HttpError, optionalFlag, optionalText } from "./errors.ts";
+import {
+    type Attachment,
+    checkedUploads,
+    createUpload,
+    uploadData,
+    uploadInput,
+    uploadRefs,
+} from "./upload-references.ts";
 import { attribute } from "./fence.ts";
 import { homePath } from "./paths.ts";
 import { localRepo, remoteRepo } from "./repo.ts";
-import { forModel, MAX_INLINE_IMAGE, modelImage, modelImageOf } from "./model-images.ts";
+import {
+    forModel,
+    issuedModelImage,
+    MAX_INLINE_IMAGE,
+    modelImage,
+    modelImageOf,
+} from "./model-images.ts";
 import { noteShares, THIS_SERVER } from "./access.ts";
 import { localAccess, Unreachable } from "./folder-access.ts";
 import { clearUploads, copyUploads, uploadedThere, uploadsFolder } from "./remote-context.ts";
 import { type FileView, mentionedPaths, viewFile } from "./files.ts";
+import {
+    type ReadableFile,
+    sameContent,
+    uploadContent,
+    type UploadContent,
+    withUploadBytes,
+} from "./upload-content.ts";
 import { isThinkingLevel, THINKING_LEVELS } from "./models.ts";
 import { keepWarmLabel } from "./keep-warm.ts";
 import { writePiSession } from "./pi-sessions.ts";
@@ -94,16 +116,18 @@ import {
     rememberedLevel,
 } from "./project-model.ts";
 import { expandPromptTemplate, expandSkillCommand, unwrapSkill } from "./prompts.ts";
+import type { RoleWord } from "./rights.ts";
 import { clientKey, ownRequest, requestFor, requestPerson } from "./requests.ts";
 import { newestOf } from "./room.ts";
 import {
+    canRequeue,
+    type CanSteer,
     type Interrupt,
     interruptTask,
     type Requeue,
     type Resend,
-    resendContent,
-    resendRequest,
-    ResendTask,
+    resendDraft,
+    resendTask,
     userContent,
 } from "./resend.ts";
 import { whyUnanswered } from "./subagent-runs.ts";
@@ -120,6 +144,8 @@ import {
 } from "./worktrees.ts";
 
 const context = BACKGROUND_CONTEXT;
+
+export type { Attachment } from "./upload-references.ts";
 
 /** A mentioned file's text as it goes with a message, cut to `room` and `MAX_MENTIONED_FILE`; none without room. */
 function fileBlock(
@@ -142,104 +168,89 @@ function fileBlock(
     };
 }
 
-export type Attachment = { path: string; name: string; mime: string; size: number };
-export const MAX_UPLOAD = 50 * 1024 * 1024;
-
-/**
- * The copy here of a file a session on another computer got as `<temp>/pi-pocket-uploads/<conversation>/<name>` there
- * (`copyUploads`): the same name in the conversation's uploads, when it is still there.
- */
-function uploadedCopy(path: string, uploads: string): string | undefined {
-    // `<session>`: the session's permission id since 0.28.0, its number before.
-    const stored = /[/\\]pi-pocket-uploads[/\\][A-Za-z0-9._-]+[/\\]([^/\\]+)$/.exec(path)?.[1];
-
-    if (stored === undefined || stored === "." || stored === "..") {
-        return undefined;
-    }
-
-    const copy = join(uploads, stored);
-
-    try {
-        return statSync(copy).isFile() ? copy : undefined;
-    } catch {
-        return undefined;
-    }
+function attachmentLine(file: Attachment): string {
+    return `- ${file.path} (${file.name}, ${file.mime || "unknown type"}, ${file.size} bytes)`;
 }
 
-// A name can hold " (", so the path is the part that ends with "-name". Exported for tests.
-export function attachedFile(line: string, uploads: string): Attachment[] {
-    const tail = /, ([^,]+), (\d+) bytes\)(?: \[Image: .*)?$/.exec(line);
-
-    if (!line.startsWith("- ") || tail === null) {
-        return [];
-    }
-
-    const head = line.slice(2, tail.index);
-
-    for (let at = head.indexOf(" ("); at !== -1; at = head.indexOf(" (", at + 1)) {
-        const path = head.slice(0, at);
-        const name = head.slice(at + 2);
-
-        if (!path.endsWith(`-${name}`)) {
-            continue;
-        }
-
-        const here = path.startsWith(uploads + sep) ? path : uploadedCopy(path, uploads);
-
-        if (here !== undefined) {
-            const mime = tail[1] === "unknown type" ? "" : tail[1]!;
-
-            return [{ path: here, name, mime, size: Number(tail[2]) }];
-        }
-    }
-
-    return [];
-}
-
-/** Copy a stored upload to a new session's upload directory. Missing or changed files leave no attachment. */
-async function restoreUpload(file: Attachment, uploads: string): Promise<Attachment | undefined> {
-    const path = join(uploads, basename(file.path));
-    let created = false;
-
-    try {
-        const input = await open(
-            file.path,
-            constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+/** Do not withdraw what the composer cannot represent, including images with no uploaded original. */
+async function editableInput(
+    app: PocketApp,
+    id: ConversationId,
+    content: UserInput,
+    entry: unknown,
+) {
+    const { text: body, images } = userContent({ content });
+    const written = body.replace(FROM_PREFIX, "");
+    const data = uploadData(entry);
+    const refs = uploadRefs(entry);
+    const unsafe = () =>
+        new HttpError(
+            409,
+            "The attachment list cannot be verified. This message has not changed. Attach the files again in a new message.",
         );
 
-        try {
-            const stat = await input.stat();
-
-            if (!stat.isFile() || stat.size !== file.size || stat.size > MAX_UPLOAD) {
-                return undefined;
-            }
-
-            const output = await open(path, "wx", 0o600);
-
-            created = true;
-
-            try {
-                if (stat.size > 0) {
-                    await pipeline(
-                        input.createReadStream({ end: stat.size - 1 }),
-                        output.createWriteStream(),
-                    );
-                }
-            } finally {
-                await output.close();
-            }
-
-            return { ...file, path };
-        } finally {
-            await input.close();
-        }
-    } catch {
-        if (created) {
-            await rm(path, { force: true }).catch(() => {});
-        }
-
-        return undefined;
+    if (
+        Array.isArray(content) &&
+        content.some((part, index) => index > 0 && part.type === "text")
+    ) {
+        // An inline file or quoted session context has no attachment the composer can restore.
+        throw unsafe();
     }
+
+    if (data === undefined && images.length === 0 && splitAttachments(written)[1] === undefined) {
+        return { text: written, attachments: [] };
+    }
+
+    if (!Array.isArray(data?.uploads) || refs.length === 0 || refs.length !== data.uploads.length) {
+        throw unsafe();
+    }
+
+    const at = written.lastIndexOf(ATTACHMENTS_HEADING);
+
+    if (at < 0) {
+        throw unsafe();
+    }
+
+    const lines = written.slice(at + ATTACHMENTS_HEADING.length).split("\n");
+    const attachments = await checkedUploads(app, id, { refs }).catch(() => {
+        throw unsafe();
+    });
+
+    if (
+        lines.length !== attachments.length ||
+        !attachments.every((file, index) => {
+            const line = attachmentLine(file);
+
+            return lines[index] === line || lines[index]!.startsWith(line + " [Image: ");
+        })
+    ) {
+        throw unsafe();
+    }
+
+    if (images.length !== 0) {
+        const originals = attachments.filter((file) => forModel(file.mime, file.size));
+        const model = (await app.agentState(id))?.model;
+
+        if (
+            images.length !== originals.length ||
+            model === undefined ||
+            !app.models.getModel(model.provider, model.modelId)?.input.includes("image")
+        ) {
+            throw unsafe();
+        }
+
+        for (const [index, file] of originals.entries()) {
+            const { image } = await modelImage(file.path, file.mime).catch(() => {
+                throw unsafe();
+            });
+
+            if (image.mimeType !== images[index]!.mimeType || image.data !== images[index]!.data) {
+                throw unsafe();
+            }
+        }
+    }
+
+    return { text: written.slice(0, at), attachments };
 }
 
 export interface SubmitRequest {
@@ -464,6 +475,9 @@ export type SharingRow = {
     reason?: string;
 };
 
+/** What a viewer who asks what they can share is told: they share nothing. */
+const VIEWERS_SHARE_NOTHING = "Viewers cannot share sessions. Ask to be made a user.";
+
 /** One folder on a computer whoever asks is not in charge of, with how one person has it (`Commands` `sharingWith`). */
 export type SharingFolder = {
     path: string;
@@ -488,6 +502,23 @@ export type SharingComputer = {
     /** Why nothing can be given to that person there. */
     reason?: string;
     folders: SharingFolder[];
+};
+
+/**
+ * What whoever asks can give on one computer, to each person there (`Commands` `sharingOn`): the grid of a computer
+ * someone else is in charge of.
+ */
+export type SharingOn = {
+    id: string;
+    name: string;
+    /** The people there is something to give to there, or to take back from, in the order of People. */
+    people: {
+        id: string;
+        /** By session id: how they have each session whoever asks can share with them now, or take back from them. */
+        sessions: Record<string, Pick<SharingRow, "state" | "give" | "take" | "by">>;
+        /** The folders whoever asks can set to another level for them: to give, to take back, or to change. */
+        folders: SharingFolder[];
+    }[];
 };
 
 /**
@@ -580,20 +611,27 @@ export class Commands {
     /** An Interrupt (`submit`, `moveQueued`): it stops the run it was made for, by that run's id. */
     readonly interruptTask: Task<Interrupt, { phase: "send" }, null, object>;
 
+    readonly resendTask: ReturnType<typeof resendTask>;
+    readonly #canSteer: CanSteer;
+
     constructor(app: PocketApp) {
         this.#app = app;
-        this.interruptTask = interruptTask(async (run, context) => {
+        this.#canSteer = (id, by) => app.steeringUser(id, by) !== undefined;
+        this.resendTask = resendTask(this.#canSteer, (id, resend) =>
+            this.#resendGrants(id, resend),
+        );
+        this.interruptTask = interruptTask(async (run, context, allowed) => {
             const harness = this.#app.harness;
             const task = run as unknown as TaskId;
             const record = await harness.getTask(task, context);
 
-            if (record === undefined || record.state.status === "terminal") {
+            if (record === undefined || record.state.status === "terminal" || !allowed()) {
                 return;
             }
 
             await harness.abortTask(task, context);
             await harness.waitForTask(task, context);
-        });
+        }, this.#canSteer);
         this.followTask = defineTask<Followed, { phase: "wait" }, null>({
             name: "pocket.follow-failure",
             version: 1,
@@ -683,7 +721,7 @@ export class Commands {
                             // This initializer only adds the new session's record.
                             const sessions = await tx.doc(SessionsDoc);
                             // When its record is written, not when the request came: a worktree is made between the
-                            // two, and "Sessions so far" (`access.ts` `seesFolder`) goes by this time.
+                            // two, and "Current sessions" and "New sessions" (`access.ts` `seesFolder`) go by this time.
                             const now = Date.now();
 
                             (await tx.doc(AgentDoc, id)).extensions = app.remoteExtensions();
@@ -793,7 +831,7 @@ export class Commands {
                             // This initializer only adds the new session's record.
                             const sessions = await tx.doc(SessionsDoc);
                             // When its record is written, not when the request came: a worktree is made between the
-                            // two, and "Sessions so far" (`access.ts` `seesFolder`) goes by this time.
+                            // two, and "Current sessions" and "New sessions" (`access.ts` `seesFolder`) go by this time.
                             const now = Date.now();
 
                             sessions.items[String(id)] = {
@@ -1031,6 +1069,21 @@ export class Commands {
         }
     }
 
+    #checkWorktree(worktree: Worktree): void {
+        const app = this.#app;
+        const name = basename(worktree.path);
+        const root = app.managedStorage.root("worktrees");
+
+        if (
+            worktree.path !== join(app.dataDir, "worktrees", name) &&
+            worktree.path !== join(root, name)
+        ) {
+            throw new HttpError(409, "That worktree is outside the managed folder.");
+        }
+
+        app.managedStorage.folder("worktrees", name);
+    }
+
     /**
      * Run `create` with the folder a new session works in: `cwd` itself, or, when `isolated`, the matching folder in a
      * new git worktree made from it, named after `label`. A worktree whose session `create` did not make is discarded.
@@ -1059,12 +1112,29 @@ export class Commands {
                 ? // By its real path, as a session's folder is saved: the data folder may be reached through a link.
                   join(await realFolder(this.#app.dataDir), "worktrees")
                 : access.path.join(info.home, ".pi-pocket", "worktrees", remote.scope.id);
-        const made = await createWorktree(cwd, folder, label, access);
+        const storage = this.#app.managedStorage;
+        const made = await createWorktree(
+            cwd,
+            folder,
+            label,
+            access,
+            remote === undefined
+                ? {
+                      root: () => storage.root("worktrees"),
+                      created: (worktree) => storage.recordWorktree(basename(worktree.path)),
+                      check: (worktree) => this.#checkWorktree(worktree),
+                  }
+                : undefined,
+        );
 
         try {
             return await create(made);
         } catch (error) {
-            await discardWorktree(made.worktree, access).catch((cleanup: unknown) =>
+            await discardWorktree(
+                made.worktree,
+                access,
+                remote === undefined ? () => this.#checkWorktree(made.worktree) : undefined,
+            ).catch((cleanup: unknown) =>
                 this.#app.log(`worktree ${made.worktree.path} left behind: ${describe(cleanup)}`),
             );
 
@@ -1129,7 +1199,12 @@ export class Commands {
 
         // Checked again after the reads above: the worktree goes only for who still drives the session.
         app.recheck(id, user);
-        await removeWorktree(worktree, force === true, access);
+        await removeWorktree(
+            worktree,
+            force === true,
+            access,
+            runner === undefined ? () => this.#checkWorktree(worktree) : undefined,
+        );
 
         const cwd = moves.find((each) => each.id === id)?.cwd ?? app.cwdOf(id);
 
@@ -1254,6 +1329,11 @@ export class Commands {
             id: string;
             name: string;
             role: User["role"];
+            /** What the page asks of the role (`roles.ts` `roleSaid`). */
+            owner: boolean;
+            prompts: boolean;
+            /** The one word the page says of them (`rights.ts` `roleWord`). */
+            word: RoleWord;
             notChosen?: true;
             /** They see it anyway: it is in a folder they see every session of (`access.ts` `seesFolder`). */
             byFolder?: true;
@@ -1291,7 +1371,7 @@ export class Commands {
             .map((person) => ({
                 id: person.id,
                 name: person.name,
-                role: person.role,
+                ...app.policy.said(person),
                 ...(app.policy.mayUse(person, computer) ? {} : { notChosen: true as const }),
                 ...(app.seesByFolder(person, root) ? { byFolder: true as const } : {}),
                 ...(shared.includes(person.id) &&
@@ -1489,8 +1569,8 @@ export class Commands {
     #sharee(user: User, personId: string): User {
         const app = this.#app;
 
-        if (user.role === "viewer") {
-            throw new HttpError(403, "Viewers cannot share sessions. Ask to be made a user.");
+        if (!app.policy.prompts(user)) {
+            throw new HttpError(403, VIEWERS_SHARE_NOTHING);
         }
 
         const person = app.people(user).some((each) => each.id === personId)
@@ -1535,39 +1615,33 @@ export class Commands {
         return { root, meta };
     }
 
+    /** A person as a row names them; undefined for one who is gone. */
+    #named(id: string | undefined): { id: string; name: string } | undefined {
+        const found = id === undefined ? undefined : this.#app.config.userById(id);
+
+        return found === undefined ? undefined : { id: found.id, name: found.name };
+    }
+
+    /** A computer's name, as the sheets show it. */
+    #placed(computer: string): string {
+        return computer === THIS_SERVER ? "This server" : this.#app.runners.name(computer);
+    }
+
     /**
-     * What `user` can give `personId`, and take back from them, as a person's page in People lists it.
-     *
-     * `sessions`: the ones `user` may share (`access.ts` `mayShare`) or take back from that person (`mayUnshare`), each
-     * with how the person has it now, newest first; none of them archived. A session on a computer that person is in
-     * charge of is left out: every one there is theirs, and `charge` names those computers.
-     *
-     * `computers`: where `user` is not in charge, the folders they can give that person (their own, while they share
-     * what they were given: `mayGiveFolder`) and the ones they gave them. Where `user` is in charge, the Runners rules
-     * tell them every folder (`app.ts` `thisServer`, `runners.ts` `list`), so none is told here.
+     * Of `list` (the session list as `user` is told it: `app.ts` `sessions`), the sessions `user` may share with
+     * `person` (`access.ts` `mayShare`) or take back from them (`mayUnshare`), each with how `person` has it now; none
+     * of them archived. One on a computer `person` is in charge of is left out: every one there is theirs, and that
+     * computer is added to `charge`, by name.
      */
-    sharingWith(
+    #sharingRows(
         user: User,
-        personId: string,
-    ): {
-        person: { id: string; name: string };
-        sessions: SharingRow[];
-        charge: { id: string; name: string }[];
-        computers: SharingComputer[];
-    } {
+        person: User,
+        list: ReturnType<PocketApp["sessions"]>,
+        charge: Map<string, string>,
+    ): SharingRow[] {
         const app = this.#app;
-        const person = this.#sharee(user, personId);
-        const charge = new Map<string, string>();
 
-        const named = (id: string | undefined): { id: string; name: string } | undefined => {
-            const found = id === undefined ? undefined : app.config.userById(id);
-
-            return found === undefined ? undefined : { id: found.id, name: found.name };
-        };
-
-        const placed = (computer: string): string =>
-            computer === THIS_SERVER ? "This server" : app.runners.name(computer);
-        const sessions = app.sessions(user).flatMap((row): SharingRow[] => {
+        return list.flatMap((row): SharingRow[] => {
             const id = row.id as unknown as ConversationId;
             const meta = app.sessionMeta(id);
             const computer = row.runner ?? THIS_SERVER;
@@ -1581,7 +1655,7 @@ export class Commands {
             }
 
             const mine = app.policy.inCharge(user, computer);
-            const name = placed(computer);
+            const name = this.#placed(computer);
 
             if (app.policy.inCharge(person, computer)) {
                 charge.set(computer, name);
@@ -1603,7 +1677,7 @@ export class Commands {
                           : app.policy.mayUse(person, computer)
                             ? "none"
                             : "blocked";
-            const by = state === "shared" ? named(meta.sharedBy?.[person.id]) : undefined;
+            const by = state === "shared" ? this.#named(meta.sharedBy?.[person.id]) : undefined;
 
             return [
                 {
@@ -1615,7 +1689,7 @@ export class Commands {
                     folder: app.folderOf(id)?.path ?? meta.cwd,
                     updatedAt: meta.updatedAt,
                     ...(row.usedAt === undefined ? {} : { usedAt: row.usedAt }),
-                    starter: named(starter) ?? { id: starter, name: "someone" },
+                    starter: this.#named(starter) ?? { id: starter, name: "someone" },
                     state,
                     // One they have by its folder can be shared with them as well: it stays when the folder goes.
                     give: row.mayShare === true && (state === "none" || state === "folder"),
@@ -1638,81 +1712,190 @@ export class Commands {
                 },
             ];
         });
+    }
 
-        const computers = [THIS_SERVER, ...app.config.runners.map((each) => each.id)].flatMap(
-            (id): SharingComputer[] => {
-                if (
-                    app.policy.inCharge(user, id) ||
-                    app.policy.inCharge(person, id) ||
-                    !app.policy.mayUse(user, id)
-                ) {
-                    return [];
-                }
+    /**
+     * The folders `user` can give `person` on computer `id` (their own, while they share what they were given:
+     * `mayGiveFolder`), and the ones they gave them. Undefined where `user` is in charge (the computer's record tells
+     * them every folder: `app.ts` `thisServer`, `runners.ts` `list`), where `person` is, where `user` does not use the
+     * computer, and where there is no such folder.
+     */
+    #sharingFolders(user: User, person: User, id: string): SharingComputer | undefined {
+        const app = this.#app;
 
-                const theirs = app.config.givenFolders(id, person.id);
-                const sees = app.config.seenFolders(id, person.id);
-                const givers = app.config.givenBy(id, person.id);
-                const mine = app.policy.reshares(user, id)
-                    ? (app.policy.givenFolders(user, id) ?? [])
-                    : [];
-                const paths = [
-                    ...new Set([...mine, ...theirs.filter((each) => givers[each] === user.id)]),
-                ];
+        if (
+            app.policy.inCharge(user, id) ||
+            app.policy.inCharge(person, id) ||
+            !app.policy.mayUse(user, id)
+        ) {
+            return undefined;
+        }
 
-                if (paths.length === 0) {
-                    return [];
-                }
+        const theirs = app.config.givenFolders(id, person.id);
+        const sees = app.config.seenFolders(id, person.id);
+        const givers = app.config.givenBy(id, person.id);
+        const mine = app.policy.reshares(user, id) ? (app.policy.givenFolders(user, id) ?? []) : [];
+        const paths = [...new Set([...mine, ...theirs.filter((each) => givers[each] === user.id)])];
 
-                // Folders are for someone who uses the computer already, a viewer too, to read: who uses a computer is
-                // its one in charge's choice. A user gets one to start sessions in.
-                const uses = app.policy.mayUse(person, id) && person.sessions === undefined;
+        if (paths.length === 0) {
+            return undefined;
+        }
 
-                return [
-                    {
-                        id,
-                        name: placed(id),
-                        ...(uses
-                            ? {}
-                            : {
-                                  reason:
-                                      person.sessions !== undefined
-                                          ? `${person.name} is invited to one session only.`
-                                          : `${person.name} cannot use ${placed(id)}. Whoever is in charge of it chooses who uses it.`,
-                              }),
-                        folders: paths.map((path) => {
-                            const has = theirs.includes(path);
-                            const on = has && sees.includes(path);
-                            const by = has ? named(givers[path]) : undefined;
-                            const level = app.config.folderLevel(id, person.id, path);
+        // Folders are for someone who uses the computer already, a viewer too, to read: who uses a computer is
+        // its one in charge's choice. A user gets one to start sessions in.
+        const uses = app.policy.mayUse(person, id) && person.sessions === undefined;
 
-                            return {
-                                path,
-                                has,
-                                sees: on,
-                                give: !has && uses && app.policy.mayGiveFolder(user, id, path),
-                                take: has && app.policy.mayTakeFolder(user, id, person.id, path),
-                                see: has && app.policy.maySetSees(user, id, person.id, path, !on),
-                                ...(by === undefined ? {} : { by }),
-                                level,
-                                // The Access menu offers the levels it can be set to, and the one it has.
-                                levels: FOLDER_LEVELS.filter(
-                                    (each) =>
-                                        each === level ||
-                                        app.policy.maySetLevel(user, id, person, path, level, each),
-                                ),
-                            };
-                        }),
-                    },
-                ];
-            },
-        );
+        return {
+            id,
+            name: this.#placed(id),
+            ...(uses
+                ? {}
+                : {
+                      reason:
+                          person.sessions !== undefined
+                              ? `${person.name} is invited to one session only.`
+                              : `${person.name} cannot use ${this.#placed(id)}. Whoever is in charge of it chooses who uses it.`,
+                  }),
+            folders: paths.map((path) => {
+                const has = theirs.includes(path);
+                const on = has && sees.includes(path);
+                const by = has ? this.#named(givers[path]) : undefined;
+                const level = app.config.folderLevel(id, person.id, path);
+                // The Access menu offers the levels it can be set to, and the one it has.
+                const levels = FOLDER_LEVELS.filter(
+                    (each) =>
+                        each === level ||
+                        app.policy.maySetLevel(user, id, person, path, level, each),
+                );
+
+                return {
+                    path,
+                    has,
+                    sees: on,
+                    // Theirs to be given only when some level of it can be set for them (`maySetLevel`). A viewer
+                    // gets no folder to start sessions in, and one to read only from someone who sees every
+                    // session in it: without that there is nothing to give them, though the folder is `user`'s to
+                    // pass on.
+                    give: !has && uses && levels.length > 1,
+                    take: has && app.policy.mayTakeFolder(user, id, person.id, path),
+                    see: has && app.policy.maySetSees(user, id, person.id, path, !on),
+                    ...(by === undefined ? {} : { by }),
+                    level,
+                    levels,
+                };
+            }),
+        };
+    }
+
+    /**
+     * What `user` can give `personId`, and take back from them, as a person's page in People says it.
+     *
+     * `sessions`: the ones `user` may share or take back from that person (`#sharingRows`), newest first. `charge`
+     * names the computers that person is in charge of, where every session is theirs.
+     *
+     * `computers`: where `user` is not in charge, the folders they can give that person, and the ones they gave them
+     * (`#sharingFolders`).
+     *
+     * `shareNew`: where `user` can share the sessions they start from now on, and whether they do.
+     */
+    sharingWith(
+        user: User,
+        personId: string,
+    ): {
+        person: { id: string; name: string };
+        sessions: SharingRow[];
+        charge: { id: string; name: string }[];
+        computers: SharingComputer[];
+        shareNew: { id: string; name: string; on: boolean }[];
+    } {
+        const app = this.#app;
+        const person = this.#sharee(user, personId);
+        const charge = new Map<string, string>();
+        const sessions = this.#sharingRows(user, person, app.sessions(user), charge);
+        const places = [THIS_SERVER, ...app.config.runners.map((each) => each.id)];
 
         return {
             person: { id: person.id, name: person.name },
             sessions,
             charge: [...charge].map(([id, name]) => ({ id, name })),
-            computers,
+            computers: places.flatMap((id) => this.#sharingFolders(user, person, id) ?? []),
+            shareNew: places
+                .filter((id) => app.policy.mayShareNew(user, id, person))
+                .map((id) => ({
+                    id,
+                    name: this.#placed(id),
+                    on: app.config.sharesNew(id, user.id).includes(person.id),
+                })),
         };
+    }
+
+    /**
+     * What `user` can give on computer `computer`, to each person there: the grid of a computer in the Access sheet,
+     * for someone who uses it and is not in charge of it. The same answers as `sharingWith`, by computer: each
+     * person's sessions (`#sharingRows`) and folders (`#sharingFolders`). A person is named when `user` can do
+     * something for them there: share a session or take one back, give a folder, take it back, or change its level.
+     * Only that is told: what they have from someone else is not `user`'s to change, so the grid does not show it, and
+     * with nothing of `user`'s to give or take there, nobody is named. Who is in charge of the computer is never
+     * named: everything there is theirs, so there is no row and no folder for them.
+     *
+     * For whoever prompts and may use the computer (`access.ts` `mayUse`). One they may not use answers as one that is
+     * not linked, so nothing tells them it is there.
+     */
+    sharingOn(user: User, computer: string): SharingOn {
+        const app = this.#app;
+
+        if (!app.policy.prompts(user)) {
+            throw new HttpError(403, VIEWERS_SHARE_NOTHING);
+        }
+
+        if (!app.policy.mayUse(user, computer)) {
+            throw new HttpError(404, "That computer is not linked to this server.");
+        }
+
+        const list = app.sessions(user).filter((row) => (row.runner ?? THIS_SERVER) === computer);
+        const people: SharingOn["people"] = [];
+
+        for (const told of app.people(user)) {
+            const person = told.id === user.id ? undefined : app.config.userById(told.id);
+
+            if (person === undefined) {
+                continue;
+            }
+
+            // The grid shows whoever asks only what is theirs to change: a session to share with this person or to
+            // take back from them, and a folder with a level to set (its cell acts only by its Access menu). What the
+            // person has from someone else is not told: a session someone else shared with them, one they started, a
+            // folder someone else gave them.
+            const rows = this.#sharingRows(user, person, list, new Map()).filter(
+                (row) => row.give || row.take,
+            );
+            const folders = (this.#sharingFolders(user, person, computer)?.folders ?? []).filter(
+                (each) => each.levels.length > 1,
+            );
+
+            // Nothing to do for them here: they are not named.
+            if (rows.length === 0 && folders.length === 0) {
+                continue;
+            }
+
+            people.push({
+                id: person.id,
+                sessions: Object.fromEntries(
+                    rows.map((row) => [
+                        String(row.id),
+                        {
+                            state: row.state,
+                            give: row.give,
+                            take: row.take,
+                            ...(row.by === undefined ? {} : { by: row.by }),
+                        },
+                    ]),
+                ),
+                folders,
+            });
+        }
+
+        return { id: computer, name: this.#placed(computer), people };
     }
 
     /**
@@ -1732,6 +1915,7 @@ export class Commands {
         sessions: SharingRow[];
         charge: { id: string; name: string }[];
         computers: SharingComputer[];
+        shareNew: { id: string; name: string; on: boolean }[];
         refused: { id: number; reason: string }[];
     }> {
         const app = this.#app;
@@ -1982,17 +2166,35 @@ export class Commands {
             afterSubmit(): void;
         },
         task?: boolean,
+        checkCurrent?: () => void,
+        checkPolicy?: (tx: Tx) => Promise<void>,
     ): Promise<{ submissionId: SubmissionId; requestId: string }> {
         const app = this.#app;
 
         app.requireSee(user, id);
-        // A task's run follows the session's tasks rule (`app.ts` `tasksMayRun`), not a person's use of it.
-        await app.requireDriver(id, user, task);
+        const current = app.config.userById(user.id);
+
+        if (current === undefined) {
+            throw new HttpError(404, "This session is not shared with you.");
+        }
+
+        // Keep the initial role, turn and blocked-computer errors. After any approval wait, check the requester again.
+        await app.requireDriver(id, current, task);
+        user = this.#requireRequester(id, current.id);
 
         // PiP turned off takes nothing, from its person either: it would run without its rules, and be compacted without
         // its own summary (`pip-compact.ts`). What else goes to it (reports, schedules, watches) waits meanwhile.
         if (app.pip.ownerOf(id) !== undefined && !app.pip.available(user)) {
             throw new HttpError(409, "PiP is turned off in Extensions.");
+        }
+
+        const workspaceUnavailable =
+            typeof app.workspaceUnavailable === "function" && typeof app.cwdOf === "function"
+                ? app.workspaceUnavailable(app.cwdOf(id))
+                : undefined;
+
+        if (workspaceUnavailable !== undefined) {
+            throw new HttpError(409, workspaceUnavailable);
         }
 
         const conversation = await app.conversation(id);
@@ -2022,7 +2224,10 @@ export class Commands {
 
         // A value an extension hides (`host.hide`), pasted into the message, is never stored nor sent to the model.
         const text = app.hidden.replace(expanded, id);
-        const attachments = request.attachments ?? [];
+        const attachments = await checkedUploads(app, id, {
+            attachments: request.attachments ?? [],
+        });
+        const refs = attachments.map((file) => `${id}/${basename(file.path)}`);
 
         if (text === "" && attachments.length === 0) {
             throw new HttpError(400, "Nothing to send");
@@ -2045,9 +2250,7 @@ export class Commands {
         const images = model.input.includes("image")
             ? attachments.filter((file) => forModel(file.mime, file.size))
             : [];
-        const made = await Promise.allSettled(
-            images.map((file) => modelImage(file.path, file.mime)),
-        );
+        const made = await Promise.allSettled(images.map(issuedModelImage));
         const placed = this.#placeAttachments(id, attachments);
         // What differs between a file and the image the model gets goes on the file's line.
         const notes = new Map<Attachment, string>();
@@ -2060,7 +2263,7 @@ export class Commands {
 
         const lines = attachments.map((file, index) => {
             const note = notes.get(file);
-            const line = `- ${placed[index]} (${file.name}, ${file.mime || "unknown type"}, ${file.size} bytes)`;
+            const line = attachmentLine({ ...file, path: placed[index]! });
 
             return note === undefined ? line : `${line} ${note}`;
         });
@@ -2110,9 +2313,14 @@ export class Commands {
         // A failed subagent's failure as the person writes to it: what their message comes to settles it.
         const failure = await this.#failureOf(id);
 
+        // A retry of a request finds its first submission: it is no new message, and no event goes out for it again.
+        const known =
+            app.pip.ownerOf(id) === undefined &&
+            (await app.harness.commit((tx) => tx.submissionByRequest(id, requestId), context)) !==
+                undefined;
         // Checked at the top, then prepared (the skill, the files, the model's images): where the message is saved, the
         // person must still see and steer the session, have the wheel, and its approval be live (`app.ts` `admission`).
-        const how = task === true ? { task } : {};
+        const how = task === true ? { task, also: checkCurrent } : { also: checkCurrent };
         let submitContext = app.admission(id, user, how);
 
         // Human extension starts acquire a short policy lease after preparation. Its context checks policy again
@@ -2125,24 +2333,30 @@ export class Commands {
             submitContext.abortSignal?.throwIfAborted();
         }
 
-        // A retry of a request finds its first submission: it is no new message, and no event goes out for it again.
-        const known =
-            app.pip.ownerOf(id) === undefined &&
-            (await app.harness.commit((tx) => tx.submissionByRequest(id, requestId), context)) !==
-                undefined;
         // Only a person's own message interrupts, never one sent for them (`via`). The same durable handoff as a
         // queued message's Interrupt keeps everything waiting, before it stops the run. Admission releases its lease
         // once that handoff is stored, not while the task stops the run and puts the messages back.
         const draft = {
             type: "input" as const,
             content,
+            ...uploadInput(refs),
             whenBusy: request.mode === "steer" ? ("steer" as const) : ("followUp" as const),
             requestId,
         };
         const admitted = await (
             request.mode === "interrupt" && via === undefined
-                ? this.#interrupt(id, { content, requestId }, submitContext)
-                : this.#submitInput(conversation, draft, user, via, text, known, submitContext)
+                ? this.#interrupt(id, draft, submitContext)
+                : this.#submitInput(
+                      conversation,
+                      draft,
+                      user,
+                      via,
+                      text,
+                      known,
+                      submitContext,
+                      checkCurrent,
+                      checkPolicy,
+                  )
         ).finally(() => admission?.afterSubmit());
         let submissionId: SubmissionId;
 
@@ -2208,8 +2422,18 @@ export class Commands {
         text: string,
         known: boolean,
         submitContext: Context,
+        checkCurrent?: () => void,
+        checkPolicy?: (tx: Tx) => Promise<void>,
     ): Promise<{ submissionId: SubmissionId }> {
         const app = this.#app;
+
+        const check = () => {
+            checkCurrent?.();
+            submitContext.abortSignal?.throwIfAborted();
+            app.spend.check(this.#requireRequester(conversation.id, user.id), conversation.id);
+        };
+
+        check();
         const noted =
             !known && app.pip.ownerOf(conversation.id) === undefined
                 ? await app.turnNotes.submit(
@@ -2217,6 +2441,8 @@ export class Commands {
                       draft,
                       { by: user.id, ...(via === undefined ? {} : { via }), text, at: app.now() },
                       submitContext,
+                      check,
+                      checkPolicy,
                   )
                 : undefined;
 
@@ -2224,7 +2450,18 @@ export class Commands {
             return { submissionId: noted };
         }
 
-        return { submissionId: (await conversation.submit(draft, submitContext)).id };
+        const submissionId = await app.harness.commit(async (tx) => {
+            await checkPolicy?.(tx);
+            check();
+
+            const id = await conversation.admit(tx, draft);
+
+            check();
+
+            return id;
+        }, submitContext);
+
+        return { submissionId };
     }
 
     /** Submissions `message.sent` went out for lately: a retry that raced its first try finds its id here. */
@@ -2476,7 +2713,7 @@ export class Commands {
 
         return [
             `${CONTEXT_BLOCK} session="${session}" title="${title}" folder="${folder}">`,
-            `The quoted passage at the start of this message comes from Pi's reply in session ${session}.`,
+            `The quoted passage at the start of this message comes from session ${session}.`,
             "Read that session with session_read for more context when the question needs it.",
             "</pocket-context>",
         ].join("\n");
@@ -2508,13 +2745,13 @@ export class Commands {
         }
 
         for (const mention of mentionedPaths(text).slice(0, MAX_MENTIONED)) {
-            let file: string | undefined;
+            let file: ReadableFile | undefined;
 
             for (const candidate of mention.candidates) {
                 try {
                     const resolved = app.workspace.readableFile(user, id, candidate);
 
-                    if (statSync(resolved).isFile()) {
+                    if (typeof resolved !== "string" || statSync(resolved).isFile()) {
                         file = resolved;
                         break;
                     }
@@ -2528,11 +2765,21 @@ export class Commands {
             }
 
             try {
-                const mime = IMAGE_MIME[extname(file).toLowerCase()];
+                const path = typeof file === "string" ? file : file.path;
+                const mime = IMAGE_MIME[extname(path).toLowerCase()];
 
                 if (mime !== undefined) {
-                    if (images && statSync(file).size <= MAX_INLINE_IMAGE) {
-                        parts.push((await modelImage(file, mime)).image);
+                    if (
+                        images &&
+                        (typeof file === "string" ? statSync(file).size : file.content.size) <=
+                            MAX_INLINE_IMAGE
+                    ) {
+                        parts.push(
+                            (typeof file === "string"
+                                ? await modelImage(file, mime)
+                                : await withUploadBytes(file, (bytes) => modelImage(bytes, mime))
+                            ).image,
+                        );
                     }
 
                     continue;
@@ -2541,7 +2788,11 @@ export class Commands {
                 const view = await viewFile(file);
                 const part =
                     view.kind === "text"
-                        ? fileBlock(file, view, MAX_MENTIONED_TOTAL - total)
+                        ? fileBlock(
+                              typeof file === "string" ? file : file.path,
+                              view,
+                              MAX_MENTIONED_TOTAL - total,
+                          )
                         : undefined;
 
                 if (part !== undefined) {
@@ -2889,18 +3140,99 @@ export class Commands {
 
     /** A subagent a person stops: its report to its parent says a person did, not that it failed. */
     async #stoppedByPerson(id: ConversationId): Promise<void> {
+        if (this.#app.parentOf(id) !== undefined && this.#app.isBusy(id)) {
+            await this.#app.harness.commit((tx) => this.#markStopped(tx, id), context);
+        }
+    }
+
+    async #markStopped(tx: Tx, id: ConversationId): Promise<void> {
         const parent = this.#app.parentOf(id);
 
-        if (parent === undefined || !this.#app.isBusy(id)) {
-            return;
-        }
-
-        await this.#app.harness.commit(async (tx) => {
+        if (parent !== undefined) {
             const agents = (await tx.doc(SubagentsDoc, parent)).agents;
             const name = Object.keys(agents).find((each) => agents[each]!.conversationId === id);
 
             if (name !== undefined) {
                 agents[name]!.stoppedBy = "person";
+            }
+        }
+    }
+
+    #requireRequester(id: ConversationId, person: string | undefined): User {
+        const user = this.#app.steeringUser(id, person);
+
+        if (user === undefined) {
+            throw new HttpError(403, "This person can no longer steer this session.");
+        }
+
+        return user;
+    }
+
+    /** Drop revoked people's queued and held inputs before recovery resumes or revoked runs stop. */
+    async pruneQueued(ids: Iterable<ConversationId>, personId?: string): Promise<void> {
+        if (personId !== undefined) {
+            // Join the mutation line synchronously, before a later boundary can select the queued inputs.
+            await Promise.all(
+                Array.from(ids, (id) =>
+                    this.#canSteer(id, personId)
+                        ? undefined
+                        : this.#pruneQueue(id, personId, true, true),
+                ),
+            );
+
+            return;
+        }
+
+        // Startup runs with the harness paused. Do not create inbox or held documents for empty sessions.
+        for (const id of ids) {
+            const inbox = (await this.#app.harness.snapshot(InboxDoc, id, context))?.items.length;
+            const held = (await this.#app.harness.snapshot(HeldDoc, id, context))?.items.length;
+
+            if (inbox || held) {
+                await this.#pruneQueue(id, undefined, Boolean(inbox), Boolean(held));
+            }
+        }
+    }
+
+    async #pruneQueue(
+        id: ConversationId,
+        personId: string | undefined,
+        hasInbox: boolean,
+        hasHeld: boolean,
+    ): Promise<void> {
+        const drop = (requestId: string | undefined) =>
+            personId === undefined
+                ? !canRequeue(id, requestId, this.#canSteer)
+                : requestPerson(requestId)?.userId === personId;
+
+        await this.#app.harness.commit(async (tx) => {
+            if (hasHeld) {
+                const held = await tx.doc(HeldDoc, id);
+
+                for (let at = held.items.length - 1; at >= 0; at--) {
+                    if (drop(held.items[at]!.requestId)) {
+                        held.items.splice(at, 1);
+                    }
+                }
+            }
+
+            if (hasInbox) {
+                const inbox = await tx.doc(InboxDoc, id);
+                const removed = new Set<SubmissionId>();
+
+                for (const item of inbox.items) {
+                    if (item.mode !== "write" && drop((await tx.submission(item.id))?.requestId)) {
+                        removed.add(item.id);
+                    }
+                }
+
+                if (removed.size > 0) {
+                    inbox.items = inbox.items.filter((item) => !removed.has(item.id));
+
+                    for (const item of removed) {
+                        tx.settleSubmission(item, { status: "unanswered", reason: "aborted" });
+                    }
+                }
             }
         }, context);
     }
@@ -2911,92 +3243,67 @@ export class Commands {
      */
     async #hold(id: ConversationId): Promise<number> {
         const app = this.#app;
-        // Request ids of the queued messages, from Pi Durable's records: a commit cannot read a submission by its id.
-        const requests = new Map<number, string | undefined>();
 
-        for (let attempt = 0; ; attempt++) {
-            const queued = (await app.harness.snapshot(InboxDoc, id, context))?.items ?? [];
+        return app.harness.commit(async (tx) => {
+            const items = (await tx.doc(InboxDoc, id)).items;
+            // Every table read comes before the commit's first table write.
+            const subagents = await tx.doc(SubagentsDoc, id);
+            const batch =
+                subagents.sending === undefined
+                    ? undefined
+                    : await tx.submissionByRequest(id, subagents.sending.request);
+            const now = app.now();
+            const taken = new Set<SubmissionId>();
+            const adding: HeldMessage[] = [];
 
-            for (const item of queued) {
-                if (item.mode !== "write" && !requests.has(Number(item.id))) {
-                    const record = await (
-                        await app.harness.submission(item.id, context)
-                    )?.status(context);
+            for (const item of items) {
+                if (item.mode === "write" || item.id === batch?.id) {
+                    continue;
+                }
 
-                    requests.set(Number(item.id), record?.requestId);
+                const first = (await tx.submission(item.id))?.requestId;
+                const person = requestPerson(first);
+
+                taken.add(item.id);
+
+                if (first === undefined || !canRequeue(id, first, this.#canSteer)) {
+                    continue;
+                }
+
+                adding.push({
+                    key: String(item.id),
+                    content: copyJson(item.content) as JsonValue,
+                    mode: item.mode,
+                    // The person is in the request id: the new one keeps it, for who wrote it and whose work it is.
+                    requestId: `${first.replace(/(~\d+)+$/, "")}~${String(item.id)}`,
+                    ...(item.entry === undefined
+                        ? {}
+                        : { entry: copyJson(item.entry) as JsonValue }),
+                    ...(person?.wrote === true ? { by: person.userId } : {}),
+                    heldAt: now,
+                });
+            }
+
+            if (taken.size === 0) {
+                return 0;
+            }
+
+            for (let at = items.length - 1; at >= 0; at--) {
+                if (taken.has(items[at]!.id)) {
+                    items.splice(at, 1);
                 }
             }
 
-            const held = await app.harness.commit(async (tx) => {
-                const items = (await tx.doc(InboxDoc, id)).items;
-                // Every table read comes before the commit's first table write.
-                const subagents = await tx.doc(SubagentsDoc, id);
-                const batch =
-                    subagents.sending === undefined
-                        ? undefined
-                        : await tx.submissionByRequest(id, subagents.sending.request);
-                const now = app.now();
-                const taken = new Set<SubmissionId>();
-                const adding: HeldMessage[] = [];
-
-                for (const item of items) {
-                    if (item.mode === "write" || item.id === batch?.id) {
-                        continue;
-                    }
-
-                    if (!requests.has(Number(item.id))) {
-                        // Queued since the requests were read. Stop must not fail: after a few tries, it goes.
-                        if (attempt < 3) {
-                            return "again";
-                        }
-
-                        continue;
-                    }
-
-                    const first = requests.get(Number(item.id));
-                    const person = requestPerson(first);
-
-                    taken.add(item.id);
-                    adding.push({
-                        key: String(item.id),
-                        content: copyJson(item.content) as JsonValue,
-                        mode: item.mode,
-                        // The person is in the request id: the new one keeps it, for who wrote it and whose work it is.
-                        requestId:
-                            first === undefined
-                                ? `held-${String(item.id)}`
-                                : `${first.replace(/(~\d+)+$/, "")}~${String(item.id)}`,
-                        ...(item.entry === undefined
-                            ? {}
-                            : { entry: copyJson(item.entry) as JsonValue }),
-                        ...(person?.wrote === true ? { by: person.userId } : {}),
-                        heldAt: now,
-                    });
-                }
-
-                if (taken.size === 0) {
-                    return 0;
-                }
-
-                for (let at = items.length - 1; at >= 0; at--) {
-                    if (taken.has(items[at]!.id)) {
-                        items.splice(at, 1);
-                    }
-                }
-
-                for (const item of taken) {
-                    tx.settleSubmission(item, { status: "unanswered", reason: "aborted" });
-                }
-
+            if (adding.length > 0) {
                 (await tx.doc(HeldDoc, id)).items.push(...adding);
-
-                return taken.size;
-            }, context);
-
-            if (held !== "again") {
-                return held;
             }
-        }
+
+            for (const item of taken) {
+                tx.settleSubmission(item, { status: "unanswered", reason: "aborted" });
+            }
+
+            return adding.length;
+        }, context);
     }
 
     /**
@@ -3030,18 +3337,24 @@ export class Commands {
                     return false;
                 }
 
-                await conversation.submit(tx, {
-                    type: "input",
-                    content: item.content as unknown as UserInput,
-                    whenBusy: item.mode,
-                    requestId: item.requestId,
-                    ...(item.entry === undefined
-                        ? {}
-                        : { entry: item.entry as unknown as InputEntry }),
-                });
+                app.spend.check(this.#requireRequester(id, user.id), id);
+                const allowed = canRequeue(id, item.requestId, this.#canSteer);
+
+                if (allowed) {
+                    await conversation.admit(tx, {
+                        type: "input",
+                        content: item.content as unknown as UserInput,
+                        whenBusy: item.mode,
+                        requestId: item.requestId,
+                        ...(item.entry === undefined
+                            ? {}
+                            : { entry: item.entry as unknown as InputEntry }),
+                    });
+                }
+
                 doc.items = doc.items.filter((each) => each.key !== key);
 
-                return true;
+                return allowed;
             }, saving);
 
             sent += went ? 1 : 0;
@@ -3094,19 +3407,11 @@ export class Commands {
             throw new HttpError(403, "Only its sender can edit a held message.");
         }
 
-        await this.#unhold(id, key);
-        const [written, files] = splitAttachments(
-            userContent({ content: item.content as unknown as UserInput }).text.replace(
-                FROM_PREFIX,
-                "",
-            ),
-        );
-        const uploads = app.workspace.uploadDirectory(id);
+        const draft = await editableInput(app, id, item.content as UserInput, item.entry);
 
-        return {
-            text: written,
-            attachments: (files ?? "").split("\n").flatMap((line) => attachedFile(line, uploads)),
-        };
+        await this.#unhold(id, key);
+
+        return draft;
     }
 
     async #heldItem(id: ConversationId, key: string): Promise<HeldMessage> {
@@ -3190,6 +3495,21 @@ export class Commands {
         return result;
     }
 
+    queuedDraft(
+        content: UserInput,
+        entry: unknown,
+    ): { text: string; attachments: Attachment[] } | undefined {
+        const { text: body, images } = userContent({ content });
+        const text = body.replace(FROM_PREFIX, "");
+
+        return uploadData(entry) === undefined &&
+            images.length === 0 &&
+            splitAttachments(text)[1] === undefined &&
+            (!Array.isArray(content) || content.length === 1)
+            ? { text, attachments: [] }
+            : undefined;
+    }
+
     async editQueued(
         id: ConversationId,
         user: User,
@@ -3210,37 +3530,23 @@ export class Commands {
         const item = (await app.harness.snapshot(InboxDoc, id, context))?.items.find(
             (entry) => Number(entry.id) === submissionId,
         );
-        const result =
-            item === undefined || item.mode === "write"
-                ? "not_found"
-                : await app.harness.abortSubmission(
-                      submissionId as unknown as SubmissionId,
-                      context,
-                      id,
-                  );
 
-        if (item === undefined || item.mode === "write" || result !== "aborted") {
+        if (item === undefined || item.mode === "write") {
             throw new HttpError(409, "That message has already gone to Pi.");
         }
 
-        return this.queuedDraft(id, item.content);
-    }
-
-    /** What Edit returns, also sent to the sender with the waiting card so the box can show it at once. */
-    queuedDraft(
-        id: ConversationId,
-        content: UserInput,
-    ): { text: string; attachments: Attachment[] } {
-        // A `/skill:` or prompt template message comes back as it was sent: expanded.
-        const [written, files] = splitAttachments(
-            userContent({ content }).text.replace(FROM_PREFIX, ""),
+        const draft = await editableInput(app, id, item.content, item.entry);
+        const result = await app.harness.abortSubmission(
+            submissionId as unknown as SubmissionId,
+            context,
+            id,
         );
-        const uploads = this.#app.workspace.uploadDirectory(id);
 
-        return {
-            text: written,
-            attachments: (files ?? "").split("\n").flatMap((line) => attachedFile(line, uploads)),
-        };
+        if (result !== "aborted") {
+            throw new HttpError(409, "That message has already gone to Pi.");
+        }
+
+        return draft;
     }
 
     /**
@@ -3291,6 +3597,7 @@ export class Commands {
                         return false;
                     }
 
+                    this.#requireRequester(id, user.id);
                     item.mode = mode;
 
                     return true;
@@ -3316,154 +3623,140 @@ export class Commands {
     /** Store an Interrupt and every waiting input together, before stopping only the run seen in this commit. */
     async #interrupt(
         id: ConversationId,
-        input: { requestId: string } & ({ content: UserInput } | { submissionId: number }),
+        input: { requestId: string } & (
+            { content: UserInput; entry?: InputEntry } | { submissionId: number }
+        ),
         admissionContext: Context = context,
     ): Promise<{ submissionId: SubmissionId } | { task: TaskId; started: boolean }> {
         const app = this.#app;
         const conversation = await app.conversation(id);
-        // Request ids of the queued messages, from Pi Durable's records: a commit cannot read a submission by its id.
-        const requests = new Map<number, string | undefined>();
 
-        await this.#stoppedByPerson(id);
+        const check = () => {
+            admissionContext.abortSignal?.throwIfAborted();
+            app.spend.check(this.#requireRequester(id, requestPerson(input.requestId)?.userId), id);
+        };
 
-        for (let attempt = 0; ; attempt++) {
-            const queued = (await app.harness.snapshot(InboxDoc, id, context))?.items ?? [];
+        return app.harness.commit(async (tx) => {
+            const known = await tx.submissionByRequest(id, input.requestId);
+            const interrupts = await tx.doc(InterruptsDoc, id);
+            const pending = interrupts.pending[input.requestId];
 
-            for (const item of queued) {
-                if (item.mode !== "write" && !requests.has(Number(item.id))) {
-                    const record = await (
-                        await app.harness.submission(item.id, context)
-                    )?.status(context);
-
-                    requests.set(Number(item.id), record?.requestId);
-                }
+            // The task is the receipt until the actual submission exists. Two concurrent POSTs, and a retry after
+            // a restart between stop and send, find that same handoff rather than stopping a newer run.
+            if (known !== undefined) {
+                return { submissionId: known.id };
             }
 
-            const admitted = await app.harness.commit(async (tx) => {
-                const known = await tx.submissionByRequest(id, input.requestId);
-                const interrupts = await tx.doc(InterruptsDoc, id);
-                const pending = interrupts.pending[input.requestId];
+            if (pending !== undefined) {
+                return { task: pending as unknown as TaskId, started: false };
+            }
 
-                // The task is the receipt until the actual submission exists. Two concurrent POSTs, and a retry after
-                // a restart between stop and send, find that same handoff rather than stopping a newer run.
-                if (known !== undefined) {
-                    return { submissionId: known.id };
-                }
+            const items = (await tx.doc(InboxDoc, id)).items;
+            const item =
+                "submissionId" in input
+                    ? items.find((entry) => Number(entry.id) === input.submissionId)
+                    : undefined;
 
-                if (pending !== undefined) {
-                    return { task: pending as unknown as TaskId, started: false };
-                }
+            if (item?.mode === "write" || ("submissionId" in input && item === undefined)) {
+                throw new HttpError(409, "That message has already gone to Pi.");
+            }
 
-                const items = (await tx.doc(InboxDoc, id)).items;
-                const item =
-                    "submissionId" in input
-                        ? items.find((entry) => Number(entry.id) === input.submissionId)
-                        : undefined;
+            // Every table read comes before the commit's first table write.
+            const subagents = await tx.doc(SubagentsDoc, id);
+            const batch =
+                subagents.sending === undefined
+                    ? undefined
+                    : await tx.submissionByRequest(id, subagents.sending.request);
+            const live = await tx.doc(LiveDoc, id);
 
-                if (item?.mode === "write" || ("submissionId" in input && item === undefined)) {
-                    throw new HttpError(409, "That message has already gone to Pi.");
-                }
+            if (live.run === undefined && "content" in input) {
+                check();
 
-                // Every table read comes before the commit's first table write.
-                const subagents = await tx.doc(SubagentsDoc, id);
-                const batch =
-                    subagents.sending === undefined
-                        ? undefined
-                        : await tx.submissionByRequest(id, subagents.sending.request);
-                const live = await tx.doc(LiveDoc, id);
-
-                if (live.run === undefined && "content" in input) {
-                    return {
-                        submissionId: await conversation.submit(tx, {
-                            type: "input",
-                            content: input.content,
-                            requestId: input.requestId,
-                        }),
-                    };
-                }
-
-                const others: Requeue[] = [];
-                const stay = new Set<SubmissionId>();
-
-                for (const other of items) {
-                    // Writes stay in the queue by themselves; the reports go back to their courier when withdrawn.
-                    if (other.id === item?.id || other.mode === "write" || other.id === batch?.id) {
-                        continue;
-                    }
-
-                    if (!requests.has(Number(other.id))) {
-                        // Queued since the requests were read.
-                        if (attempt >= 3) {
-                            throw new HttpError(409, "The queue is changing; try again.");
-                        }
-
-                        return "again";
-                    }
-
-                    const first = requests.get(Number(other.id));
-
-                    stay.add(other.id);
-                    others.push({
-                        content: copyJson(other.content) as UserInput,
-                        mode: other.mode,
-                        // The person is in the request id: the new one keeps it, for who wrote it and whose work it is.
-                        requestId:
-                            first === undefined
-                                ? `interrupt-${input.requestId}-${others.length}`
-                                : `${first.replace(/(~\d+)+$/, "")}~${other.id}`,
-                        ...(other.entry === undefined
-                            ? {}
-                            : { entry: copyJson(other.entry) as InputEntry }),
-                    });
-                }
-
-                const content =
-                    "content" in input ? input.content : (copyJson(item!.content) as UserInput);
-                const run = live.run === undefined ? undefined : Number(live.run.taskId);
-
-                // Taken out of the queue here, so the stop's withdrawal cannot reach them: the task puts them back.
-                for (let at = items.length - 1; at >= 0; at--) {
-                    const queued = items[at]!.id;
-
-                    if (queued === item?.id || stay.has(queued)) {
-                        items.splice(at, 1);
-                    }
-                }
-
-                if (item !== undefined) {
-                    tx.settleSubmission(item.id, { status: "unanswered", reason: "aborted" });
-                }
-
-                for (const taken of stay) {
-                    tx.settleSubmission(taken, {
-                        status: "unanswered",
-                        reason: "aborted",
-                    });
-                }
-
-                const task = await tx.createTask(
-                    this.interruptTask,
-                    {
-                        content,
+                return {
+                    submissionId: await conversation.admit(tx, {
+                        type: "input",
+                        content: input.content,
+                        ...(input.entry === undefined ? {} : { entry: input.entry }),
                         requestId: input.requestId,
-                        ...(item?.entry === undefined
-                            ? {}
-                            : { entry: copyJson(item.entry) as InputEntry }),
-                        ...(run === undefined ? {} : { run }),
-                        others,
-                    },
-                    { ownership: { kind: "conversation" }, background: true, conversationId: id },
-                );
-
-                interrupts.pending[input.requestId] = Number(task);
-
-                return { task, started: true };
-            }, admissionContext);
-
-            if (admitted !== "again") {
-                return admitted;
+                    }),
+                };
             }
-        }
+
+            const others: Requeue[] = [];
+            const stay = new Set<SubmissionId>();
+
+            for (const other of items) {
+                // Writes stay in the queue by themselves; the reports go back to their courier when withdrawn.
+                if (other.id === item?.id || other.mode === "write" || other.id === batch?.id) {
+                    continue;
+                }
+
+                const first = (await tx.submission(other.id))?.requestId;
+
+                stay.add(other.id);
+
+                if (first === undefined || !canRequeue(id, first, this.#canSteer)) {
+                    continue;
+                }
+
+                others.push({
+                    content: copyJson(other.content) as UserInput,
+                    mode: other.mode,
+                    // The person is in the request id: the new one keeps it, for who wrote it and whose work it is.
+                    requestId: `${first.replace(/(~\d+)+$/, "")}~${other.id}`,
+                    ...(other.entry === undefined
+                        ? {}
+                        : { entry: copyJson(other.entry) as InputEntry }),
+                });
+            }
+
+            const content =
+                "content" in input ? input.content : (copyJson(item!.content) as UserInput);
+            const entry = "content" in input ? input.entry : item?.entry;
+            const run = live.run === undefined ? undefined : Number(live.run.taskId);
+
+            // Taken out of the queue here, so the stop's withdrawal cannot reach them: the task puts them back.
+            for (let at = items.length - 1; at >= 0; at--) {
+                const queued = items[at]!.id;
+
+                if (queued === item?.id || stay.has(queued)) {
+                    items.splice(at, 1);
+                }
+            }
+
+            if (run !== undefined) {
+                await this.#markStopped(tx, id);
+            }
+
+            check();
+
+            if (item !== undefined) {
+                tx.settleSubmission(item.id, { status: "unanswered", reason: "aborted" });
+            }
+
+            for (const taken of stay) {
+                tx.settleSubmission(taken, {
+                    status: "unanswered",
+                    reason: "aborted",
+                });
+            }
+
+            const task = await tx.createTask(
+                this.interruptTask,
+                {
+                    content,
+                    requestId: input.requestId,
+                    ...(entry === undefined ? {} : { entry: copyJson(entry) as InputEntry }),
+                    ...(run === undefined ? {} : { run }),
+                    others,
+                },
+                { ownership: { kind: "conversation" }, background: true, conversationId: id },
+            );
+
+            interrupts.pending[input.requestId] = Number(task);
+
+            return { task, started: true };
+        }, admissionContext);
     }
 
     async configure(
@@ -3544,6 +3837,21 @@ export class Commands {
             current?.thinkingLevel ??
             "off") as ModelThinkingLevel;
         const thinkingLevel = model === undefined ? wanted : clampThinkingLevel(model, wanted);
+        const currentCwd = current?.cwd ?? app.cwdOf(id);
+
+        if (
+            request.cwd !== undefined &&
+            request.cwd !== currentCwd &&
+            (app.isIsolatedWorkspace(currentCwd) ||
+                app.isIsolatedWorkspace(request.cwd) ||
+                app.isIsolatedConversation(id))
+        ) {
+            throw new HttpError(
+                400,
+                "Isolated sandbox sessions cannot be moved to another folder or workspace.",
+            );
+        }
+
         const runner = app.runnerOf(id);
 
         // A new folder on a computer is like a new session there: only the people who may start sessions on it.
@@ -3571,6 +3879,19 @@ export class Commands {
 
         // Where the change is saved: they still drive the session, and the new folder is still theirs.
         const saving = app.admission(id, user, moving === undefined ? {} : { also: moving.check });
+
+        if (
+            cwd !== undefined &&
+            cwd !== currentCwd &&
+            (app.isIsolatedWorkspace(currentCwd) ||
+                app.isIsolatedWorkspace(cwd) ||
+                app.isIsolatedConversation(id))
+        ) {
+            throw new HttpError(
+                400,
+                "Isolated sandbox sessions cannot be moved to another folder or workspace.",
+            );
+        }
 
         const change = {
             ...(request.model === undefined
@@ -4313,7 +4634,7 @@ export class Commands {
 
         const entry = await app.transcripts.visibleEntry(id, entryId);
 
-        if (entry?.kind !== "pi.user") {
+        if (entry?.kind !== "pi.user" && entry?.kind !== UPLOAD_INPUT) {
             throw new HttpError(404, "No such message to Pi");
         }
 
@@ -4359,8 +4680,21 @@ export class Commands {
             (await app.harness.snapshot(AuthorsDoc, id, context))?.entries[String(entryId)] ??
             user.id;
         const images = model.input.includes("image") ? original.images : [];
+        const allows = await this.#approvedUploads(id);
+        const contentByRef: Record<string, UploadContent> = {};
+
+        for (const ref of new Set(uploadRefs(entry))) {
+            const content = await allows(ref);
+
+            if (content) {
+                contentByRef[ref] = content;
+            }
+        }
+
+        const refs = Object.keys(contentByRef);
         const resend: Resend = {
             text,
+            ...(refs.length === 0 ? {} : { uploads: refs, uploadsApproved: true, contentByRef }),
             by: user.id,
             ...(images.length === 0 ? {} : { images: { entry: entryId as unknown as EntryId } }),
         };
@@ -4391,16 +4725,18 @@ export class Commands {
             },
             signal,
         );
-        const submission = await (
-            await app.conversation(forked)
-        ).submit(
-            {
-                type: "input",
-                content: resendContent(text, images),
-                requestId: resendRequest(resend),
-            },
-            context,
-        );
+        const conversation = await app.conversation(forked);
+        const grants = await this.#resendGrants(forked, resend);
+        const submissionId = await app.commit(async (tx) => {
+            const fork = (await app.sessionsIn(tx)).items[String(forked)];
+
+            this.#requireRequester(forked, user.id);
+            const placed = await conversation.admit(tx, resendDraft(resend, images, grants, fork));
+
+            this.#requireRequester(forked, user.id);
+
+            return placed;
+        }, context);
         const whose =
             author === user.id
                 ? "a message"
@@ -4413,6 +4749,8 @@ export class Commands {
                   : `sent ${whose} again`;
 
         await app.collab.activity(forked, user, line, false);
+        const submission = (await app.harness.submission(submissionId, context))!;
+
         this.#reportUnanswered(forked, submission.wait(context));
 
         return { id: forked };
@@ -4444,6 +4782,7 @@ export class Commands {
         starts();
         await app.requireDriver(id, user);
         const entryId = entryIdOf(request.entryId);
+        const inheritedUploadContent = await this.#forkUploads(id, entryId - 1);
 
         // Where it is saved: the session is still theirs to steer, with the wheel, its approval live, and they may
         // still start sessions here.
@@ -4514,6 +4853,7 @@ export class Commands {
                 title: source.title,
                 cwd,
                 worktree: source.worktree === undefined ? undefined : { ...source.worktree },
+                inheritedUploadContent,
                 // It takes the session's place, so it stays its starter's, shared with the same people.
                 keeps: {
                     createdBy: source.createdBy,
@@ -4540,32 +4880,53 @@ export class Commands {
         const lines = files?.split("\n") ?? [];
 
         if (lines.length > 0) {
-            // An inherited message's uploads belong to the session where the entry was written, and a message sent
-            // again keeps the paths of the session it came from. Submit accepts only uploads of the new session, so
-            // restore them there rather than loosening that check.
-            try {
-                const sources = this.#uploadLineage(entry.conversationId, user);
-                const to = app.workspace.uploadDirectory(forked);
+            const allows = await this.#approvedUploads(id);
 
-                for (const line of lines) {
-                    for (const from of sources) {
-                        const [file] = attachedFile(line, from);
+            for (const ref of uploadRefs(entry)) {
+                try {
+                    const source = Number(ref.split("/", 1)[0]) as ConversationId;
+                    const content = await allows(ref);
 
-                        if (file === undefined || file.path !== join(from, basename(file.path))) {
-                            continue;
-                        }
-
-                        const restored = await restoreUpload(file, to);
-
-                        if (restored !== undefined) {
-                            attachments.push(restored);
-                        }
-
-                        break;
+                    if (content === undefined || app.steeringUser(id, user.id) === undefined) {
+                        continue;
                     }
+
+                    const [file] = await checkedUploads(app, source, { refs: [ref] });
+
+                    if (file === undefined) {
+                        continue;
+                    }
+
+                    const upload = await createUpload(app, forked, basename(file.path));
+
+                    try {
+                        const restored = await withUploadBytes(
+                            { path: file.path, content },
+                            async (bytes) => {
+                                await upload.handle.writeFile(bytes);
+
+                                if (app.steeringUser(id, user.id) === undefined) {
+                                    throw new HttpError(
+                                        403,
+                                        "You can no longer steer the original session.",
+                                    );
+                                }
+
+                                return upload.accept(
+                                    user.id,
+                                    { name: file.name, mime: file.mime, size: file.size },
+                                    content.sha256,
+                                );
+                            },
+                        );
+
+                        attachments.push(restored);
+                    } finally {
+                        await upload.close();
+                    }
+                } catch {
+                    // One missing or changed file does not prevent recovering the others and the draft.
                 }
-            } catch {
-                // A draft can still be restored if its files are no longer available.
             }
         }
 
@@ -4595,34 +4956,15 @@ export class Commands {
         };
     }
 
-    /**
-     * The upload folders a message of session `id` can name: its own, then each session it was forked from, as long as
-     * `user` may see that session.
-     */
-    #uploadLineage(id: ConversationId, user: User): string[] {
-        const app = this.#app;
-        const folders: string[] = [];
-        const seen = new Set<number>();
-        let current: ConversationId | undefined = id;
-
-        while (current !== undefined && !seen.has(Number(current)) && app.canSee(user, current)) {
-            seen.add(Number(current));
-            folders.push(app.workspace.uploadDirectory(current));
-            const parent: number | undefined = app.sessionMeta(current)?.forkedFrom?.id;
-
-            current = parent === undefined ? undefined : (parent as unknown as ConversationId);
-        }
-
-        return folders;
-    }
-
     /** Only the newest input can be undone; skip replies, tools and notes after it. */
     async #newestUserMessage(tx: Tx, conversationId: ConversationId, minEntryId: EntryId) {
         let cursor: Cursor | undefined;
 
         do {
             const page = await tx.scanEntries({ conversationId, minEntryId }, 64, cursor);
-            const entry = page.items.find((each) => each.kind === "pi.user");
+            const entry = page.items.find(
+                (each) => each.kind === "pi.user" || each.kind === UPLOAD_INPUT,
+            );
 
             if (entry !== undefined) {
                 return entry;
@@ -4871,6 +5213,10 @@ export class Commands {
         const title = `${sourceTitle} · ${branch.label}`.slice(0, MAX_TITLE);
         const destination = await this.#destination(id, user, branch.place, branch.worktree);
 
+        if (branch.worktree && this.#app.workspaceScheme(destination.cwd) !== undefined) {
+            throw new HttpError(400, "Remote workspaces do not support worktrees.");
+        }
+
         const runner = destination.runner;
         const runnerPermission = runner === undefined ? undefined : randomUUID();
 
@@ -4909,6 +5255,98 @@ export class Commands {
         );
     }
 
+    async #approvedUploads(id: ConversationId) {
+        const app = this.#app;
+        const allows = app.workspace.uploadGrant(id);
+        const own = String(id) + "/";
+        const issued = (await app.harness.snapshot(IssuedUploadsDoc, id, context))?.files ?? {};
+
+        return (ref: string) =>
+            allows(
+                ref,
+                ref.startsWith(own) && Object.hasOwn(issued, ref.slice(own.length))
+                    ? issued[ref.slice(own.length)]
+                    : undefined,
+            );
+    }
+
+    async #resendGrants(id: ConversationId, resend: Resend): Promise<Set<string>> {
+        const refs = new Set<string>();
+
+        if (
+            resend.uploadsApproved === true &&
+            resend.contentByRef &&
+            Array.isArray(resend.uploads)
+        ) {
+            const allows = this.#app.workspace.uploadGrant(id);
+
+            for (const ref of new Set(resend.uploads)) {
+                if (
+                    typeof ref === "string" &&
+                    sameContent(await allows(ref), uploadContent(resend.contentByRef[ref]))
+                ) {
+                    refs.add(ref);
+                }
+            }
+        }
+
+        return refs;
+    }
+
+    /** Only placed inputs in the durable branch through `at` can pass their uploads on. */
+    async #forkUploads(
+        id: ConversationId,
+        at: number | undefined,
+        resend?: Resend,
+    ): Promise<Record<string, UploadContent>> {
+        const app = this.#app;
+        const inherited = app.sessionMeta(id)?.inheritedUploads;
+        const refs = new Set<string>();
+
+        if (
+            at !== undefined &&
+            (inherited?.length || existsSync(join(app.dataDir, "uploads", String(id))))
+        ) {
+            const source = await app.conversation(id);
+            let cursor: Cursor | undefined;
+
+            do {
+                const page = await source.entries(
+                    { maxEntryId: at as unknown as EntryId },
+                    32,
+                    cursor,
+                    context,
+                );
+
+                for (const entry of page.items) {
+                    for (const ref of uploadRefs(entry)) {
+                        refs.add(ref);
+                    }
+                }
+
+                cursor = page.next;
+            } while (cursor !== undefined);
+        }
+
+        const content: Record<string, UploadContent> = {};
+
+        if (refs.size === 0 && !resend?.uploads?.length) {
+            return content;
+        }
+
+        const allowed = await this.#approvedUploads(id);
+
+        for (const ref of new Set([...refs, ...(resend?.uploads ?? [])])) {
+            const verified = await allowed(ref);
+
+            if (verified && (refs.has(ref) || sameContent(verified, resend?.contentByRef?.[ref]))) {
+                content[ref] = verified;
+            }
+        }
+
+        return content;
+    }
+
     /**
      * Make the fork in `place`. It starts its own chat, with the pins of messages it inherited; both sessions get an
      * activity line about it. With `resend`, the fork comes with the task that sends that message.
@@ -4934,6 +5372,7 @@ export class Commands {
         // The worktree and the copied files took time: the copy is saved only for who may still make it.
         const saving = checkedContext(context, fork.check);
         const { at, title, place, destination } = fork;
+        const inheritedUploadContent = await this.#forkUploads(id, at, fork.resend);
         // A copy runs on the computer it was sent to: one on another computer with the extensions that work there, one
         // here with all of them, also when its session ran elsewhere (the inherited list goes). A fresh one copies no
         // agent state.
@@ -4950,21 +5389,34 @@ export class Commands {
             from === undefined
                 ? undefined
                 : `made this copy to run on ${this.#where(runner, place.cwd)}. Paths earlier in this conversation were on ${this.#where(from.runner, from.cwd)}`;
-        const init: ConversationCreateOptions["init"] = (tx, forked) =>
-            this.#initFork(tx, id, user, forked, {
+
+        const init: ConversationCreateOptions["init"] = (tx, forked) => {
+            this.#requireForkable(id, this.#requireRequester(id, user.id));
+
+            return this.#initFork(tx, id, user, forked, {
                 at,
                 title,
                 cwd: place.cwd,
+                inheritedUploadContent,
                 worktree: place.worktree,
-                // A copy is a new session: it starts shared as its computer says, not as the one it came from.
+                // A copy is a new session: it takes its starter's shares, not the shares of the original.
                 ...app.initialShares(runner, user),
                 ...(runner === undefined ? {} : { runner, runnerPermission }),
                 fromRunner,
                 ...(moved === undefined ? {} : { moved }),
                 ...(fork.resend === undefined ? {} : { resend: fork.resend }),
             });
+        };
 
         const ownership = { kind: "ownerless" } as const;
+
+        if (
+            at !== undefined &&
+            (await app.harness.snapshot(DeletedDoc, context))?.items[String(id)] !== undefined
+        ) {
+            throw new HttpError(409, "That session was removed.");
+        }
+
         const forked =
             at === undefined
                 ? // Before the first message there is nothing to fork: a new session that runs like this one.
@@ -4988,7 +5440,20 @@ export class Commands {
                   )
                 : await (
                       await app.conversation(id)
-                  ).fork(at as unknown as EntryId, { ownership, agent, init }, saving);
+                  )
+                      .fork(at as unknown as EntryId, { ownership, agent, init }, saving)
+                      .catch(async (error: unknown) => {
+                          if (
+                              !(error instanceof HttpError) &&
+                              (await app.harness.snapshot(DeletedDoc, context))?.items[
+                                  String(id)
+                              ] !== undefined
+                          ) {
+                              throw new HttpError(409, "That session was removed.");
+                          }
+
+                          throw error;
+                      });
         const where =
             place.worktree !== undefined
                 ? ` into a worktree on ${place.worktree.branch}${place.skipped.length === 0 ? "" : ` (${place.skipped.length} big new files were not copied)`}`
@@ -5032,6 +5497,7 @@ export class Commands {
                 sharedBy?: Record<string, string> | undefined;
                 usedBy?: Record<string, number> | undefined;
             };
+            inheritedUploadContent?: Record<string, UploadContent>;
             /** The computer it runs on, with its permission there; absent: this server. */
             runner?: string;
             runnerPermission?: string;
@@ -5066,6 +5532,12 @@ export class Commands {
             ...(fork.keeps?.sharedBy === undefined ? {} : { sharedBy: fork.keeps.sharedBy }),
             ...(fork.keeps?.usedBy === undefined ? {} : { usedBy: fork.keeps.usedBy }),
             forkedFrom: { id: Number(id), ...(at === undefined ? {} : { entryId: at }) },
+            ...(fork.inheritedUploadContent === undefined
+                ? {}
+                : {
+                      inheritedUploads: Object.keys(fork.inheritedUploadContent),
+                      inheritedUploadContent: fork.inheritedUploadContent,
+                  }),
             ...(runner === undefined ? {} : { runner, runnerPermission }),
             ...(worktree === undefined ? {} : { worktree }),
         };
@@ -5097,7 +5569,7 @@ export class Commands {
         await app.memory.forked(tx, id, forked, title ?? "");
 
         if (resend !== undefined) {
-            await tx.createTask(ResendTask, resend, {
+            await tx.createTask(this.resendTask, resend, {
                 ownership: { kind: "conversation" },
                 background: true,
                 conversationId: forked,

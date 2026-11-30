@@ -49,6 +49,33 @@ export async function browserRoutes(
         throw new HttpError(404, "The browser is off. The owner turns it on in Extensions.");
     }
 
+    if (app.isIsolatedConversation(id)) {
+        const problem = "The host browser is not available in an isolated sandbox.";
+
+        if (method === "GET") {
+            if (action === undefined) {
+                return json(response, 200, { available: false, open: false, problem });
+            }
+
+            if (action === "frame") {
+                response.writeHead(204, { "cache-control": "no-store", "x-closed": "1" });
+                response.end();
+
+                return;
+            }
+
+            if (action === "console") {
+                return json(response, 200, { entries: [] });
+            }
+
+            if (action === "servers") {
+                return json(response, 200, { servers: [] });
+            }
+        }
+
+        throw new HttpError(403, problem);
+    }
+
     const browsers = app.browsers;
     const key = Number(id);
 
@@ -104,7 +131,7 @@ export async function browserRoutes(
 
     if (action === "servers" && method === "GET") {
         // What runs on this machine, and its pages' titles, is the owner's to see.
-        if (user.role !== "owner") {
+        if (!app.policy.reachesMachine(user)) {
             return json(response, 200, { servers: [] });
         }
 
@@ -186,7 +213,7 @@ export async function browserRoutes(
     const target =
         action === "navigate"
             ? normalizeUrl(String(body.url ?? ""), {
-                  trusted: user.role === "owner",
+                  trusted: app.policy.reachesMachine(user),
                   cwd: app.cwdOf(id),
                   files,
               })
@@ -195,7 +222,7 @@ export async function browserRoutes(
     if (action === "navigate" && target === undefined) {
         throw new HttpError(
             400,
-            user.role === "owner" && files
+            app.policy.reachesMachine(user) && files
                 ? "That is not an address: try localhost:5173, example.com, or a file path."
                 : "That is not a web address: try localhost:5173 or example.com.",
         );

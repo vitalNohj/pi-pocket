@@ -17,6 +17,7 @@ import {
     chooseLook,
     chooseTheme,
     colorsOnly,
+    DEFAULT_COLORS,
     folderPaletteIds,
     lookIds,
     paletteOf,
@@ -468,7 +469,7 @@ function ColorsTools() {
         ) &&
         attempt(async () => {
             await api(`themes/${encodeURIComponent(own.id)}`, undefined, { method: "DELETE" });
-            setPrefs({ theme: "desktop" });
+            setPrefs({ theme: DEFAULT_COLORS });
         });
 
     return html`<div class="look-tools">
@@ -498,10 +499,10 @@ function DefaultTools() {
         ? p.look
         : BASE_LOOK;
     const colors = paletteOf(p.theme).id;
-    // What new browsers get already: the default, or with none, Pocket and the desktop's colors.
+    // What new browsers get already: the default, or with none, Pocket and Pocket neutral.
     const same = current
         ? current.look === look && current.colors === colors
-        : look === BASE_LOOK && p.theme === "desktop";
+        : look === BASE_LOOK && p.theme === DEFAULT_COLORS;
     // A theme with its own colors is named once: "My Lantern", not "My Lantern with My Lantern". The desktop's colors
     // are Tokyo Night where the server has no desktop.
     const name = (look, colors) =>
@@ -521,7 +522,7 @@ function DefaultTools() {
 
     return html`<div class="look-tools">
         <span class="muted small grow">
-            ${current ? `For new browsers: ${name(current.look, current.colors)}.` : `New browsers start with ${name(BASE_LOOK, "desktop")}.`}
+            ${current ? `For new browsers: ${name(current.look, current.colors)}.` : `New browsers start with ${name(BASE_LOOK, DEFAULT_COLORS)}.`}
         </span>
         ${
             !same &&
@@ -581,6 +582,7 @@ function SlotLayout({ slot }) {
                 const at = movable.indexOf(item.id);
                 const detail = [
                     item.module && `From ${item.module}`,
+                    item.note,
                     hiddenBy && `Hidden by ${hiddenBy}`,
                     item.fixed && "Always shown",
                 ]
@@ -630,6 +632,7 @@ export function AppearanceSheet() {
         <div class="look-grid">
             ${lookIds().map((id) => html`<${LookCard} key=${id} id=${id} />`)}
         </div>
+        ${galleryAvailable() && html`<button class="link small" onClick=${() => openSheet({ type: "gallery" })}>Browse the gallery</button>`}
         ${managesServer() && html`<${LookTools} />`}
         ${managesServer() && html`<${FontTools} />`}
         <div class="label">Colors</div>
@@ -869,7 +872,7 @@ export function AppearanceSheet() {
             }
             <${SettingRow}
                 title="Reply to a passage"
-                detail="Select words in one of Pi's replies, and a Reply button by them quotes them in your next message"
+                detail="Select words in a reply, a file, or an artifact, and a Reply button by them quotes them in your next message"
             >
                 <${Switch}
                     on=${p.quoteReply}
@@ -901,7 +904,7 @@ export function AppearanceSheet() {
                 pipAvailable() &&
                 html`<${SettingRow}
                     title="Ask PiP about a passage"
-                    detail="Select words in one of Pi's replies, and PiP's orb by them asks PiP about them, and tells it which session they came from"
+                    detail="Select words in a reply, a file, or an artifact, and PiP's orb by them asks PiP about them, with the session they came from"
                 >
                     <${Switch}
                         on=${p.askPipQuote}
@@ -918,6 +921,16 @@ export function AppearanceSheet() {
                     on=${p.waitForUpdates}
                     label="Wait for updates"
                     onChange=${() => setPrefs({ waitForUpdates: !p.waitForUpdates })}
+                />
+            <//>
+            <${SettingRow}
+                title="Draw only rows near the screen (experimental)"
+                detail="On the next session open, draw fewer rows first. Browser Find (Ctrl+F) and screen readers miss rows not yet drawn. Use session Find for all messages. Needs the Pocket look and a browser with scroll anchoring."
+            >
+                <${Switch}
+                    on=${p.nearRows === true}
+                    label="Draw only rows near the screen (experimental)"
+                    onChange=${() => setPrefs({ nearRows: p.nearRows !== true })}
                 />
             <//>
         </div>

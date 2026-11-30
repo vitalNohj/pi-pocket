@@ -19,6 +19,7 @@ import { extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { User } from "./config.ts";
 import { describe } from "./errors.ts";
+import { isOwner, prompts } from "./roles.ts";
 import type {
     CommandInfo,
     ConversationWebRequest,
@@ -46,6 +47,7 @@ import {
     settingValue,
 } from "./extension-settings.ts";
 import type { PublicLinks } from "./public-links.ts";
+import { checkComponentSpec, type RegisteredComponent } from "./surfaces/components.ts";
 
 /**
  * The version of the extension API: the server's `web` and the app's `pocket`. It goes up only when something modules
@@ -167,7 +169,7 @@ export type WebUser = Pick<User, "id" | "role" | "sessions">;
  * alone, for a module's parts tested on their own. The owner always may; people invited to one session never.
  */
 function byRole(user: WebUser, access: WebAccess): boolean {
-    if (user.role === "owner") {
+    if (isOwner(user)) {
         return true;
     }
 
@@ -175,7 +177,7 @@ function byRole(user: WebUser, access: WebAccess): boolean {
         return false;
     }
 
-    return access === "view" || (access === "steer" && user.role === "guest");
+    return access === "view" || (access === "steer" && prompts(user));
 }
 
 /** Only these first-party static clients work without broader extension permissions. */
@@ -255,6 +257,8 @@ export class WebPart {
     readonly commands: RegisteredCommand[] = [];
     /** How this module's own inputs show (`web.presentEntry`). Gone when this version goes. */
     readonly presentations: RegisteredPresentation[] = [];
+    /** The surface components it added (`web.surfaceComponent`). Gone when this version goes. */
+    readonly surfaceComponents: RegisteredComponent[] = [];
     /** The tools the module installed with this version: its browser module may describe only their calls. */
     tools: readonly string[] = [];
     readonly disposers: (() => void)[] = [];
@@ -291,7 +295,8 @@ export class WebPart {
             this.service === undefined &&
             this.settings === undefined &&
             this.commands.length === 0 &&
-            this.presentations.length === 0
+            this.presentations.length === 0 &&
+            this.surfaceComponents.length === 0
         );
     }
 }
@@ -452,6 +457,23 @@ export class ExtensionWebs {
                 this.#presentationClash(part, registered);
                 part.presentations.push(registered);
             },
+            surfaceComponent: (spec) => {
+                open("surfaceComponent");
+
+                const registered = checkComponentSpec(part.module, spec);
+
+                if (part.surfaceComponents.some((each) => each.type === registered.type)) {
+                    throw new Error(`web.surfaceComponent: ${registered.type} is registered twice`);
+                }
+
+                if (part.surfaceComponents.length >= 20) {
+                    throw new Error(
+                        "web.surfaceComponent: a module registers 20 components at most",
+                    );
+                }
+
+                part.surfaceComponents.push(registered);
+            },
             publicPage: (handle) => {
                 open("publicPage");
 
@@ -485,7 +507,7 @@ export class ExtensionWebs {
                 }
 
                 // Only a version that is on: one still loading, or replaced, offers nothing.
-                return this.#parts.get(module)?.service;
+                return this.serviceOf(module);
             },
             onService: (module, listener) => {
                 if (typeof module !== "string" || typeof listener !== "function") {
@@ -807,6 +829,19 @@ export class ExtensionWebs {
     }
 
     /** How every module that is on shows its own inputs. Empty when none do. */
+    /** The surface components of the modules that are on, by type (`surfaces/components.ts` reads them). */
+    surfaceComponents(): ReadonlyMap<string, RegisteredComponent> {
+        const found = new Map<string, RegisteredComponent>();
+
+        for (const part of this.#parts.values()) {
+            for (const each of part.surfaceComponents) {
+                found.set(each.type, each);
+            }
+        }
+
+        return found;
+    }
+
     presentations(): EntryPresentations {
         if (this.#presentations === undefined) {
             const compiled = compilePresentations(this.#parts.values());
@@ -913,6 +948,11 @@ export class ExtensionWebs {
                 this.#options.log?.(`${part!.file}: web.onSettings failed: ${safeDescribe(error)}`);
             }
         }
+    }
+
+    /** What an installed module offers, if it is on. */
+    serviceOf(module: string): unknown {
+        return this.#parts.get(module)?.service;
     }
 
     /** The settings a module that is on declares, for the owner's sheet and its browser module. */
@@ -1139,6 +1179,19 @@ export class ExtensionWebs {
 
         for (const part of this.#parts.values()) {
             this.#rewatch(part);
+        }
+    }
+
+    /** Release directory handles without disposing the installed browser modules. */
+    stopWatching(): void {
+        this.#watching = false;
+
+        for (const part of this.#parts.values()) {
+            for (const watcher of part.watchers.values()) {
+                watcher.close();
+            }
+
+            part.watchers.clear();
         }
     }
 

@@ -46,7 +46,7 @@ export class ExtensionRequest implements RequestActor {
     }
 
     async createSession(request: { cwd: string; title?: string }): Promise<{ id: number }> {
-        if (this.#access !== "owner" || this.current().role !== "owner") {
+        if (this.#access !== "owner" || !this.#app.policy.isOwner(this.current())) {
             throw new HttpError(403, "Only the owner can start an app-wide session here.");
         }
 
@@ -58,6 +58,31 @@ export class ExtensionRequest implements RequestActor {
             cwd: request.cwd,
             ...(request.title === undefined ? {} : { title: request.title }),
         });
+    }
+
+    async archiveSession(id: number, archived = true): Promise<void> {
+        if (this.#access !== "owner" || !this.#app.policy.isOwner(this.current())) {
+            throw new HttpError(403, "Only the owner can archive a session here.");
+        }
+
+        if (!Number.isSafeInteger(id) || id <= 0) {
+            throw new HttpError(400, "Invalid session id.");
+        }
+
+        await this.#app.commands.updateSession(id as unknown as ConversationId, this.current(), {
+            archived: Boolean(archived),
+        });
+        this.#app.refreshViews();
+    }
+
+    async folders(): Promise<{ defaultCwd: string; favorites: string[] }> {
+        if (this.#access !== "owner" || !this.#app.policy.isOwner(this.current())) {
+            throw new HttpError(403, "Only the owner can list folders here.");
+        }
+
+        const favorites = await this.#app.folderFavorites.list(this.current());
+
+        return { defaultCwd: this.#app.defaultCwd, favorites };
     }
 
     close = (): void => {

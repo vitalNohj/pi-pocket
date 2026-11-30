@@ -43,12 +43,17 @@ import {
     type SubagentRecord,
     STOPPED,
     SubagentsDoc,
+    SurfacesDoc,
     type Turns,
     TurnsDoc,
     WatchDoc,
 } from "./docs.ts";
 import { COMMAND_ENTRY, SHELL_ENTRY } from "./entry-format.ts";
-import { presentationOptions, queuePresentation } from "./entry-presentation.ts";
+import {
+    type ProjectOptions,
+    presentationOptions,
+    queuePresentation,
+} from "./entry-presentation.ts";
 import { describe } from "./errors.ts";
 import { limitParallel } from "./folder-access.ts";
 import { agentInfo } from "./models.ts";
@@ -63,13 +68,17 @@ import {
     PEEK_LINES,
     type PeekLine,
     peekLines,
+    projectedKind,
     projectEntry,
     projectLimit,
     projectLive,
     projectStats,
     turnStart,
 } from "./projection.ts";
+import type { RoleWord } from "./rights.ts";
 import { describeRepeat } from "./when.ts";
+import type { Surface } from "./surfaces/types.ts";
+import { viewOf } from "./surfaces/view.ts";
 import { fingerprint } from "../../web/text-hash.js";
 
 const context = BACKGROUND_CONTEXT;
@@ -92,6 +101,7 @@ export const ROOM_DOCS = new Set(
         WatchDoc,
         LinkedSessionPeersDoc,
         HeldDoc,
+        SurfacesDoc,
     ].map((doc) => doc.definition.kind),
 );
 /** A typing indicator lasts this long unless the browser renews it. */
@@ -194,6 +204,8 @@ export interface Client {
      * then leaves those out, with that part of the order. Used once, then cleared.
      */
     have?: { from: number; count: number; key: string; build: string };
+    /** This tab can keep a first view after it has moved on to another visit. */
+    readonly cacheViews?: boolean;
     /**
      * This connection, apart from others of the same tab id: a duplicated browser tab keeps the id, and a reconnect
      * briefly overlaps the old connection. Sent in `hello`; peek lists name it.
@@ -224,7 +236,22 @@ export interface Client {
     pipSeq?: number;
     /** The JSON of the PiP state this tab last got (`pip` events), so an unchanged one is not sent again. */
     pipSent?: string;
+    /** The JSON of the usage providers this tab last got (`usage` events, the owner's only), so an unchanged one is not sent again. */
+    usageSent?: string;
 }
+
+/** The per-reader state that builds a view, independent of whether the reader joined the room. */
+type ViewReader = Pick<
+    Client,
+    | "user"
+    | "protocol"
+    | "have"
+    | "sentEntries"
+    | "orderKey"
+    | "orderCount"
+    | "sentFields"
+    | "liveBlocks"
+>;
 
 export type TypingPlace = "chat" | "pi";
 
@@ -232,6 +259,11 @@ export type Person = {
     id: string;
     name: string;
     role: string;
+    /** What the page asks of the role (`roles.ts` `roleSaid`). */
+    owner: boolean;
+    prompts: boolean;
+    /** The one word the page says of them (`rights.ts` `roleWord`). */
+    word: RoleWord;
     tabs: number;
     typing?: TypingPlace;
     away?: boolean;
@@ -390,6 +422,29 @@ function hasReplyText(message: { content?: unknown } | undefined): boolean {
     );
 }
 
+type DeferredProjection = Required<ProjectOptions>;
+type CachedProjection = ClientEntry | DeferredProjection | null;
+type IndexedEntry = Pick<ClientEntry, "id" | "kind"> & { record: EntryRecord };
+type TranscriptIndex = {
+    source: readonly EntryRecord[];
+    entries: IndexedEntry[];
+    order: number[];
+};
+
+function deferred(entry: CachedProjection): entry is DeferredProjection {
+    return entry !== null && !("kind" in entry);
+}
+
+/** Whether the ids the tab kept are still the start of this projection's order. */
+function fitsOrder(have: NonNullable<Client["have"]>, order: readonly number[]): boolean {
+    return (
+        have.count > 0 &&
+        have.count <= order.length &&
+        have.from <= have.count &&
+        fingerprint(order.slice(0, have.count).join(",")) === have.key
+    );
+}
+
 /** The view of one conversation, shared by every client attached to it. */
 export class Room {
     readonly id: ConversationId;
@@ -408,7 +463,8 @@ export class Room {
     #headTimer: NodeJS.Timeout | undefined;
     /** The branch this view last read, as JSON. */
     #head = "";
-    readonly #projected = new Map<number, ClientEntry | null>();
+    readonly #projected = new Map<number, CachedProjection>();
+    #index: TranscriptIndex | undefined;
     /** The live run as tabs get it, projected once for each state of it, not once for each tab. */
     #live: { from: LiveState | undefined; limit: string; projected: ClientLive } | undefined;
     /** Each waiting message's text for the queue, and the subagents it reports from: what it says does not change. */
@@ -425,6 +481,8 @@ export class Room {
     /** The last version number of each deleted artifact: cards that name one say it was deleted. */
     artifactsEnded: Record<string, number> = {};
     subagents: Record<string, SubagentRecord> = {};
+    /** The conversation's surfaces (`surfaces/`): each tab gets them projected for its person. */
+    surfaces: Record<string, Surface> = {};
     /** The subagents whose reports are on their way to this conversation: waiting, or sent and still queued. */
     #reporting = new Set<string>();
     /** Why their reports wait, while a spend limit holds them back. */
@@ -469,8 +527,36 @@ export class Room {
         const watch = await conversation.watch(context);
 
         this.#watch = watch;
+
         // Register the watch before reading the transcript. The watch keeps later updates until start().
-        const initial = watch.value;
+        await this.#load(conversation, watch.value, watch);
+        // Every update reads the branch; this catches a switch made in a terminal while nothing else changes. Started
+        // last, so a room that failed to open leaves no timer behind.
+        this.#readHead();
+        this.#headTimer = setInterval(() => {
+            const before = this.#head;
+
+            if (JSON.stringify(this.#readHead()) !== before) {
+                this.schedule();
+            }
+        }, HEAD_MS);
+        this.#headTimer.unref();
+    }
+
+    /** Read a first view without starting a follower or any timers. This room is never registered with the app. */
+    async read(conversation: Conversation): Promise<void> {
+        const watch = await conversation.watch(context);
+        const first = watch.value;
+
+        await watch.stop();
+        await this.#load(conversation, first);
+    }
+
+    async #load(
+        conversation: Conversation,
+        initial: ConversationView,
+        watch?: ConversationWatch,
+    ): Promise<void> {
         const owner = initial.conversation.owner;
         // Take turns belongs to the session: a subagent's view shows (and follows) its session's.
         const root = owner === undefined ? this.id : this.#app.rootOf(owner.conversationId);
@@ -528,6 +614,9 @@ export class Room {
         this.authors = { ...(authors?.entries ?? {}) };
         this.artifacts = { ...(artifacts?.items ?? {}) } as Record<string, ArtifactMeta>;
         this.artifactsEnded = { ...(artifacts?.ended ?? {}) };
+        this.surfaces = {
+            ...((await harness.snapshot(SurfacesDoc, this.id, context))?.items ?? {}),
+        };
         this.subagents = { ...(subagents?.agents ?? {}) } as Record<string, SubagentRecord>;
         this.#reporting = reportingOf(subagents);
         this.#held = subagents?.held;
@@ -552,23 +641,11 @@ export class Room {
         }
 
         // Apply queued updates only after the initial view and its documents are ready.
-        watch.start(async (call) => {
+        watch?.start(async (call) => {
             if (call.kind === "value") {
                 await this.#follow(conversation, call.value);
             }
         });
-
-        // Every update reads the branch; this catches a switch made in a terminal while nothing else changes. Started
-        // last, so a room that failed to open leaves no timer behind.
-        this.#readHead();
-        this.#headTimer = setInterval(() => {
-            const before = this.#head;
-
-            if (JSON.stringify(this.#readHead()) !== before) {
-                this.schedule();
-            }
-        }, HEAD_MS);
-        this.#headTimer.unref();
     }
 
     setDoc(kind: string, value: Record<string, unknown> | null): void {
@@ -619,6 +696,8 @@ export class Room {
             this.watch = (value?.watch as PrWatch | undefined) ?? undefined;
         } else if (kind === LinkedSessionPeersDoc.definition.kind) {
             this.peers = { ...((value?.peers as Record<string, number>) ?? {}) };
+        } else if (kind === SurfacesDoc.definition.kind) {
+            this.surfaces = { ...((value?.items as Record<string, Surface>) ?? {}) };
         }
 
         if (kind === AuthorsDoc.definition.kind) {
@@ -715,6 +794,10 @@ export class Room {
                                     entry.kind === "pi.assistant" && hasReplyText(entry.model?.[0]),
                             )));
 
+                if (entries !== held.entries) {
+                    this.#index = undefined;
+                }
+
                 this.#view = { conversation: view.conversation, docs: view.docs, entries };
                 this.schedule(early);
             }
@@ -766,6 +849,8 @@ export class Room {
     #reprojectEntries(only: ReadonlySet<number> | undefined): void {
         const view = this.#view;
 
+        this.#index = undefined;
+
         if (view === undefined) {
             this.#projected.clear();
 
@@ -773,6 +858,7 @@ export class Room {
         }
 
         const changed: number[] = [];
+        const presentations = this.#app.webs.presentations();
 
         for (const record of view.entries) {
             const id = record.id as unknown as number;
@@ -781,14 +867,31 @@ export class Room {
                 continue;
             }
 
-            const before = this.#projected.get(id);
+            let before = this.#projected.get(id);
 
-            this.#projected.delete(id);
-
-            // Never projected, so never sent: its first projection is already the new one.
+            // Never indexed or projected, so never sent: its first projection is already the new one.
             if (before === undefined) {
                 continue;
             }
+
+            if (deferred(before)) {
+                // A skipped entry can already be in the tab (from a scroll or `have`). Compare both versions just
+                // as for a cached body, but only a registered kind or a prefix match could have changed it.
+                const canChange =
+                    record.kind === "pi.user"
+                        ? (!before.authored && before.presentations.prefixes.length > 0) ||
+                          (this.authors[id] === undefined && presentations.prefixes.length > 0)
+                        : before.presentations.byKind.has(record.kind) ||
+                          presentations.byKind.has(record.kind);
+
+                if (!canChange) {
+                    continue;
+                }
+
+                before = projectEntry(record, false, before) ?? null;
+            }
+
+            this.#projected.delete(id);
 
             if (JSON.stringify(before) !== JSON.stringify(this.#entry(record))) {
                 changed.push(id);
@@ -812,13 +915,11 @@ export class Room {
         const id = entry.id as unknown as number;
         let projected = this.#projected.get(id);
 
-        if (projected === undefined) {
-            projected =
-                projectEntry(
-                    entry,
-                    false,
-                    presentationOptions(this.#app.webs.presentations(), this.authors, id),
-                ) ?? null;
+        if (projected === undefined || deferred(projected)) {
+            const options =
+                projected ?? presentationOptions(this.#app.webs.presentations(), this.authors, id);
+
+            projected = projectEntry(entry, false, options) ?? null;
             this.#projected.set(id, projected);
         }
 
@@ -832,7 +933,40 @@ export class Room {
      * protocol 5 gets those entries light (`lightEntry`), so the rows show at once, and whole in an update right after:
      * what shows only when a step is opened was most of what it waited for.
      */
-    push(client: Client, full: boolean): void {
+    push(client: Client, full: boolean, left?: () => void): void {
+        const result = this.#viewFor(client, full, true);
+
+        if (result === undefined) {
+            return;
+        }
+
+        // Send whole entries after the rest of what a tab gets on opening. If it left in the meantime, the original
+        // request can still finish off screen, without touching the new visit's per-client state.
+        if (result.partial) {
+            const visit = client.visit;
+
+            setImmediate(() => {
+                if (this.clients.has(client) && client.visit === visit) {
+                    this.push(client, false);
+                } else {
+                    left?.();
+                }
+            });
+        }
+
+        client.send("view", result.data, this.id);
+    }
+
+    /** The same first view as a tab gets, with its entries whole: a single answer with no later update. */
+    firstView(user: User, have: Client["have"]) {
+        return this.#viewFor(
+            { user, have, protocol: 7, sentEntries: new Set(), orderKey: "" },
+            true,
+            false,
+        )?.data;
+    }
+
+    #viewFor(client: ViewReader, full: boolean, mayLighten: boolean) {
         const view = this.#view;
 
         if (view === undefined || !this.#may(client)) {
@@ -848,46 +982,44 @@ export class Room {
             client.liveBlocks = undefined;
         }
 
-        const projected = this.#projectedEntries(view.entries);
-        const order = projected.map((entry) => entry.id);
-        // What the tab kept from before, when it is what this server would send it: those entries count as sent.
+        const { entries: indexed, order } = this.#transcript(view.entries);
+        const have = full ? client.have : undefined;
         const kept = full ? this.#kept(client, order) : 0;
-        const from = full && (client.protocol ?? 1) >= 4 ? firstEntries(projected) : 0;
-        const light = full && (client.protocol ?? 1) >= 5;
+        // Another build's copy is only a head start on screen. Send its range whole, never counting those entries
+        // as sent. If the order shifted, send the whole context: a row the reader was on can now be anywhere in it.
+        const refresh =
+            have !== undefined && (client.protocol ?? 1) >= 7 && have.build !== this.#app.build;
+        const first = full && (client.protocol ?? 1) >= 4 ? firstEntries(indexed) : 0;
+        const from = refresh ? (fitsOrder(have, order) ? Math.min(first, have.from) : 0) : first;
+        const light = mayLighten && !refresh && full && (client.protocol ?? 1) >= 5;
         const entries: ClientEntry[] = [];
         let partial = false;
 
-        projected.forEach((entry, index) => {
-            if (client.sentEntries.has(entry.id)) {
-                return;
+        for (let index = 0; index < indexed.length; index++) {
+            const { id, record } = indexed[index]!;
+
+            if (client.sentEntries.has(id)) {
+                continue;
             }
 
             // One before the newest rows is the tab's to ask for: it is not sent with a later update either.
             if (index < from) {
-                client.sentEntries.add(entry.id);
+                client.sentEntries.add(id);
 
-                return;
+                continue;
             }
 
+            const entry = this.#entry(record)!;
             const lighter = light ? lightEntry(entry) : null;
 
             // A light one is not counted as sent: the next update brings it whole.
             if (lighter === null) {
-                client.sentEntries.add(entry.id);
+                client.sentEntries.add(id);
             } else {
                 partial = true;
             }
 
             entries.push(lighter ?? entry);
-        });
-
-        // That update goes at once, after the rest of what a tab gets as it opens the session (`PocketApp.attach`).
-        if (partial) {
-            setImmediate(() => {
-                if (this.clients.has(client)) {
-                    this.push(client, false);
-                }
-            });
         }
 
         const orderKey = order.join(",");
@@ -933,16 +1065,26 @@ export class Room {
                 })),
             })),
             artifactsEnded: this.artifactsEnded,
-            subagents: Object.entries(this.subagents).map(([name, record]) =>
-                subagentView(
-                    name,
-                    record,
-                    this.#app.isBusy(record.conversationId),
-                    this.#reporting.has(name),
-                    this.#app.limits.waitFor(Number(record.conversationId))?.until,
-                    this.#app.subagentModel(record.conversationId),
-                ),
-            ),
+            subagents: Object.entries(this.subagents).map(([name, record]) => {
+                const ask = this.#app.approvals.forConversation(record.conversationId)[0];
+
+                return {
+                    ...subagentView(
+                        name,
+                        record,
+                        this.#app.isBusy(record.conversationId),
+                        this.#reporting.has(name),
+                        this.#app.limits.waitFor(Number(record.conversationId))?.until,
+                        this.#app.subagentModel(record.conversationId),
+                    ),
+                    ...(ask === undefined
+                        ? {}
+                        : {
+                              waiting: true,
+                              approval: { tool: ask.tool, subject: ask.subject.slice(0, 200) },
+                          }),
+                };
+            }),
             // Reports on their way that a spend limit holds back, and why: the subagents bar says so.
             subagentsHeld: this.#reporting.size > 0 ? (this.#held ?? null) : null,
             authors: this.authors,
@@ -961,8 +1103,8 @@ export class Room {
                 .sort((a, b) => a.next - b.next)
                 // `every` and `zone` as data too, for the Schedules sheet's editor, and `version`, which each edit
                 // changes (a pause does not), so a save made from an older copy is refused instead of undoing that edit.
-                .map(
-                    ({
+                .map((schedule) => {
+                    const {
                         id,
                         text,
                         next,
@@ -976,7 +1118,13 @@ export class Room {
                         skipped,
                         skippedAt,
                         compactBefore,
-                    }) => ({
+                    } = schedule;
+                    const held =
+                        paused === undefined
+                            ? this.#app.schedules.held(this.id, schedule)
+                            : undefined;
+
+                    return {
                         id,
                         version: String(revision ?? 0),
                         text,
@@ -988,9 +1136,10 @@ export class Room {
                         ...(skipped === undefined ? {} : { skipped, skippedAt }),
                         createdAt,
                         ...(paused === undefined ? {} : { paused: paused.at, pausedBy: paused.by }),
+                        ...(held === undefined ? {} : { held }),
                         ...(compactBefore === true ? { compactBefore } : {}),
-                    }),
-                ),
+                    };
+                }),
             // What a Stop held: each message's start and who wrote it, as the queue shows them.
             held: this.held.map((item) => ({
                 key: item.key,
@@ -1000,6 +1149,8 @@ export class Room {
             })),
             // The branch is read from the repository each time, so one Pi or a person switched to shows on the next update.
             branch: this.#readHead(),
+            workspaceUnavailable:
+                this.#app.workspaceUnavailable(agentState.cwd ?? this.#app.cwdOf(this.id)) ?? null,
             goal:
                 this.goal === undefined
                     ? null
@@ -1042,14 +1193,26 @@ export class Room {
             }
         }
 
+        // Surfaces go one by one, each when its revision is new to this tab (a person's typing changes one), and
+        // `surfacesGone` names the ones that left: a full view clears what was sent, so it has them all.
+        const surfaceChanges = this.#surfaceChanges(client, sentFields);
+
+        if (surfaceChanges.changed !== undefined) {
+            fields.surfaces = surfaceChanges.changed;
+        }
+
+        if (surfaceChanges.gone !== undefined) {
+            fields.surfacesGone = surfaceChanges.gone;
+        }
+
         // Older browser code drops a queue that an update leaves out: it gets the queue with each update, as before.
         if ((client.protocol ?? 1) < 2) {
             fields.inbox = queue;
         }
 
-        client.send(
-            "view",
-            {
+        return {
+            partial,
+            data: {
                 full,
                 conversation: this.#app.conversationInfo(this, client.user),
                 entries,
@@ -1068,8 +1231,39 @@ export class Room {
                 approvals: this.#app.approvals.forConversation(this.id),
                 ...fields,
             },
-            this.id,
-        );
+        };
+    }
+
+    /** The surfaces this tab has not got at their revision, as its person sees them, and the ones that went since. */
+    #surfaceChanges(
+        client: ViewReader,
+        sent: Map<string, string>,
+    ): { changed?: Record<string, ReturnType<typeof viewOf>>; gone?: string[] } {
+        const nameOf = (id: string) => this.#app.config.userById(id)?.name ?? "";
+        let changed: Record<string, ReturnType<typeof viewOf>> | undefined;
+        let gone: string[] | undefined;
+
+        for (const surface of Object.values(this.surfaces)) {
+            const shown = viewOf(surface, client.user, nameOf);
+            const mark = `${shown.rev}:${JSON.stringify(shown.can)}:${shown.by}`;
+
+            if (sent.get(`surface/${surface.id}`) !== mark) {
+                sent.set(`surface/${surface.id}`, mark);
+                (changed ??= {})[surface.id] = shown;
+            }
+        }
+
+        for (const key of sent.keys()) {
+            if (key.startsWith("surface/") && !Object.hasOwn(this.surfaces, key.slice(8))) {
+                sent.delete(key);
+                (gone ??= []).push(key.slice(8));
+            }
+        }
+
+        return {
+            ...(changed === undefined ? {} : { changed }),
+            ...(gone === undefined ? {} : { gone }),
+        };
     }
 
     /**
@@ -1078,7 +1272,7 @@ export class Room {
      * projection is this code's: a restart with the same code sends them the same) and an order that still starts with
      * them (no compaction since) count. The rest goes as for any first view: the newest rows' entries the tab lacks, and what is new.
      */
-    #kept(client: Client, order: readonly number[]): number {
+    #kept(client: ViewReader, order: readonly number[]): number {
         const have = client.have;
 
         client.have = undefined;
@@ -1087,10 +1281,7 @@ export class Room {
             have === undefined ||
             (client.protocol ?? 1) < 6 ||
             have.build !== this.#app.build ||
-            have.count <= 0 ||
-            have.count > order.length ||
-            have.from > have.count ||
-            fingerprint(order.slice(0, have.count).join(",")) !== have.key
+            !fitsOrder(have, order)
         ) {
             return 0;
         }
@@ -1102,19 +1293,57 @@ export class Room {
         return have.count;
     }
 
-    /** The active context's entries as tabs get them, oldest first; the ones tabs do not show are left out. */
-    #projectedEntries(records: readonly EntryRecord[]): ClientEntry[] {
-        const out: ClientEntry[] = [];
+    /** The active context's visible order and row kinds, without projecting bodies. */
+    #transcript(records: readonly EntryRecord[]): TranscriptIndex {
+        if (this.#index?.source === records) {
+            return this.#index;
+        }
+
+        const presentations = this.#app.webs.presentations();
+        const authored = { presentations, authored: true };
+        const unauthored = { presentations, authored: false };
+        const entries: IndexedEntry[] = [];
+        const order: number[] = [];
 
         for (const record of records) {
-            const projected = this.#entry(record);
+            const rawId = record.id as unknown as number;
+            let cached = this.#projected.get(rawId);
 
-            if (projected !== null) {
-                out.push(projected);
+            if (cached === undefined) {
+                // Remember what the old eager projection would have used, without keeping a copy of the authors doc.
+                cached = this.authors[rawId] === undefined ? unauthored : authored;
+                this.#projected.set(rawId, cached);
+            }
+
+            // Preserve any stored overrides: these two projections spread the data over their id and kind.
+            if (
+                deferred(cached) &&
+                (record.kind === COMMAND_ENTRY || record.kind === SHELL_ENTRY) &&
+                typeof record.data === "object" &&
+                record.data !== null &&
+                (Object.hasOwn(record.data, "id") || Object.hasOwn(record.data, "kind"))
+            ) {
+                cached = this.#entry(record);
+            }
+
+            if (cached === null) {
+                continue;
+            }
+
+            if (deferred(cached)) {
+                const kind = projectedKind(record, cached.presentations);
+
+                if (kind !== undefined) {
+                    entries.push({ id: rawId, kind, record });
+                    order.push(rawId);
+                }
+            } else {
+                entries.push({ id: cached.id, kind: cached.kind, record });
+                order.push(cached.id);
             }
         }
 
-        return out;
+        return (this.#index = { source: records, entries, order });
     }
 
     /**
@@ -1132,22 +1361,29 @@ export class Room {
             return [];
         }
 
-        const projected = this.#projectedEntries(view.entries);
-        const end = projected.findIndex((entry) => entry.id === before);
+        const { order, entries } = this.#transcript(view.entries);
+        const end = order.indexOf(before);
 
         if (end === -1) {
             return [];
         }
 
-        const earlier = projected.slice(0, end);
+        const earlier = entries.slice(0, end);
+        let start = 0;
 
         if (from !== undefined) {
-            const start = earlier.findIndex((entry) => entry.id === from);
+            const at = order.indexOf(from);
 
-            return start === -1 ? [] : earlier.slice(turnStart(earlier, start));
+            if (at === -1 || at >= end) {
+                return [];
+            }
+
+            start = turnStart(earlier, at);
+        } else if (rows !== undefined) {
+            start = firstEntries(earlier, rows);
         }
 
-        return rows === undefined ? earlier : earlier.slice(firstEntries(earlier, rows));
+        return earlier.slice(start).map(({ record }) => this.#entry(record)!);
     }
 
     /**
@@ -1163,10 +1399,24 @@ export class Room {
         const view = this.#view;
         // An input stored as a module's own kind is not a person's message: it stays out, as it did before modules
         // could present one. A `pi.user` message a module's prefix matched stays in, and says so (`presentation`).
-        const all = (view === undefined ? [] : this.#projectedEntries(view.entries)).filter(
-            (entry) =>
-                entry.kind === "user" &&
-                (entry.presentation === undefined || entry.presentation.prefixed === true),
+        const all = (view === undefined ? [] : this.#transcript(view.entries).entries).filter(
+            ({ kind, record }) => {
+                if (kind !== "user") {
+                    return false;
+                }
+
+                if (record.kind === "pi.user") {
+                    return true;
+                }
+
+                const projected = this.#entry(record);
+
+                return (
+                    projected?.kind === "user" &&
+                    (projected.presentation === undefined ||
+                        projected.presentation.prefixed === true)
+                );
+            },
         );
         const end =
             before === undefined ? all.length : all.findIndex((entry) => entry.id === before);
@@ -1178,13 +1428,13 @@ export class Room {
         const start = Math.max(0, end - limit);
 
         return {
-            messages: all
-                .slice(start, end)
-                .map((entry) =>
-                    entry.kind === "user" && entry.text.length > USER_MESSAGE_TEXT
-                        ? { ...entry, text: entry.text.slice(0, USER_MESSAGE_TEXT) }
-                        : entry,
-                ),
+            messages: all.slice(start, end).map(({ record }) => {
+                const entry = this.#entry(record)!;
+
+                return entry.kind === "user" && entry.text.length > USER_MESSAGE_TEXT
+                    ? { ...entry, text: entry.text.slice(0, USER_MESSAGE_TEXT) }
+                    : entry;
+            }),
             before: start === 0 ? null : all[start]!.id,
         };
     }
@@ -1213,7 +1463,7 @@ export class Room {
      * The live run for this client. One whose code takes protocol 3 gets the message as what changed since its last
      * update; older code, the whole message each time.
      */
-    #liveFor(client: Client, state: LiveState | undefined): ClientLiveUpdate {
+    #liveFor(client: ViewReader, state: LiveState | undefined): ClientLiveUpdate {
         const live = this.#projectLive(state);
         const generation = live.generation;
         const sent = client.liveBlocks;
@@ -1272,8 +1522,8 @@ export class Room {
             const draft =
                 draftsFor !== undefined &&
                 submitter.by === draftsFor.id &&
-                draftsFor.role !== "viewer"
-                    ? (queued.draft ??= this.#app.commands.queuedDraft(this.id, item.content))
+                this.#app.policy.prompts(draftsFor)
+                    ? (queued.draft ??= this.#app.commands.queuedDraft(item.content, item.entry))
                     : undefined;
             const presented = queuePresentation(
                 item.entry?.kind,
@@ -1341,7 +1591,7 @@ export class Room {
      * May this tab's person still see this session (`access.ts` `maySee`). Their access can end between two events,
      * before `accessChanged` takes the tab out: nothing of the session goes to them meanwhile.
      */
-    #may(client: Client): boolean {
+    #may(client: Pick<Client, "user">): boolean {
         return this.#app.canSee(client.user, this.id);
     }
 
@@ -1470,7 +1720,7 @@ export class Room {
                 people.set(client.user.id, {
                     id: client.user.id,
                     name: client.user.name,
-                    role: client.user.role,
+                    ...this.#app.policy.said(client.user),
                     tabs: 1,
                 });
             }
@@ -1563,6 +1813,7 @@ export class Room {
         void this.#watch?.stop();
         this.#watch = undefined;
         this.#view = undefined;
+        this.#index = undefined;
         this.#projected.clear();
         this.#queued.clear();
     }

@@ -33,6 +33,7 @@ import { piSessionsAvailable } from "./pi-sessions.js";
 import { AHEAD_CHILDREN } from "../folder-cache.js";
 import { computerStarts, folderListings, HIDDEN_KEY } from "../folder-listings.js";
 import { FolderRows } from "../folder-rows.js";
+import { isOwner } from "../roles.js";
 /** Whether new sessions always open in the server's default workspace: kept per browser. */
 const ALWAYS_DEFAULT_KEY = "pocket.folderAlwaysDefault";
 /** Touch screens go into a folder on a tap; a mouse selects on a click and goes in on a double click. */
@@ -98,7 +99,7 @@ function LineInput({ value, placeholder, label, onSubmit, onCancel, class: class
 
 /**
  * Where a new session runs, pinned under the places: this server, or a linked computer (`computers.js`). Each person
- * sees the computers they may use. Manage runners… is in the bottom row, beside the options.
+ * sees the computers they may use. Manage computers… is in the bottom row, beside the options.
  */
 function RunsOn({ runner, runners, onPick }) {
     // Only computers this person may start sessions on: the owner also lists runners someone else linked, to unlink.
@@ -148,7 +149,7 @@ export function CwdSheet({
     // pick, whose computer the copy sheet chose.
     const [picked, setPicked] = useState(given);
     const runner = changing ? (view.conversation?.runner ?? null) : picked;
-    const owner = store.state.me?.role === "owner";
+    const owner = isOwner(store.state.me);
     const favorites = runner
         ? (store.state.runnerFavorites[runner] ?? [])
         : store.state.folderFavorites;
@@ -487,8 +488,7 @@ export function CwdSheet({
         }
     };
 
-    const toggleAlwaysDefault = (event) => {
-        event.stopPropagation();
+    const toggleAlwaysDefault = () => {
         const next = !alwaysDefault;
 
         localStorage.setItem(ALWAYS_DEFAULT_KEY, next ? "1" : "0");
@@ -610,31 +610,38 @@ export function CwdSheet({
         })),
     ];
 
-    const place = (path, name, icon, key = null, pin = false) => html`<button
-        key=${path}
-        type="button"
-        class=${`fp-place ${path === folder ? "on" : ""}`}
-        title=${shortPath(path, home)}
-        aria-current=${path === folder ? "location" : undefined}
-        onClick=${() => load(path)}
-    >
-        <${Icon} name=${icon} size=${15} />
-        <span>${name}</span>
-        ${
-            pin &&
-            html`<span
-                role="button"
-                tabindex="-1"
+    const place = (path, name, icon, key = null, pin = false) => {
+        const button = html`<button
+            key=${pin ? undefined : path}
+            type="button"
+            class=${`fp-place ${path === folder ? "on" : ""}`}
+            title=${shortPath(path, home)}
+            aria-current=${path === folder ? "location" : undefined}
+            onClick=${() => load(path)}
+        >
+            <${Icon} name=${icon} size=${15} />
+            <span>${name}</span>
+            ${key && html`<span class="fp-key">${key}</span>`}
+        </button>`;
+
+        if (!pin) {
+            return button;
+        }
+
+        return html`<div key=${path} class="fp-place-row">
+            ${button}
+            <button
+                type="button"
                 class=${`fp-pin ${alwaysDefault ? "on" : ""}`}
+                aria-pressed=${alwaysDefault ? "true" : "false"}
                 title=${alwaysDefault ? "Always open new sessions here" : "Open new sessions here by default"}
                 aria-label=${alwaysDefault ? "Always open new sessions here" : "Open new sessions here by default"}
                 onClick=${toggleAlwaysDefault}
             >
                 <${Icon} name="pin" size=${13} />
-            </span>`
-        }
-        ${key && html`<span class="fp-key">${key}</span>`}
-    </button>`;
+            </button>
+        </div>`;
+    };
 
     // A pick goes back to the copy sheet, which keeps its choices.
     const cancel = picking ? goBack : closeSheet;
@@ -871,7 +878,7 @@ export function CwdSheet({
                         class="link small fp-link"
                         onClick=${() => openSheet({ type: "access", view: "computer" })}
                     >
-                        Manage runners…
+                        Manage computers…
                     </button>`
                 }
                 ${

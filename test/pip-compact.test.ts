@@ -316,7 +316,7 @@ test("a summary written twice for one compaction, as after a restart, is asked f
     const once = await tokensUsed(id);
     const again = await app.pipCompaction.summarize(compaction, api, context);
 
-    assert.deepEqual(first, { summary: NOTES });
+    assert.deepEqual(first, { kind: "summary", summary: NOTES });
     assert.deepEqual(again, first);
     assert.equal(summaries.length, asked + 1, "asked for once");
     assert.ok(once > before);
@@ -412,7 +412,7 @@ test("only server managers set when PiP compacts, to one of its choices; PiP tur
 
     await assert.rejects(
         app.setPipCompactAt(guest, 40_000),
-        /Only someone who manages the server can do that./,
+        /Only someone who manages Pi Pocket can do that./,
     );
     await assert.rejects(app.setPipCompactAt(me, 12_345), /pipCompactAt must be one of/);
     await app.setPipCompactAt(me, 40_000);

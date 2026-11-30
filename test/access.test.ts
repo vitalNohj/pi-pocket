@@ -54,9 +54,10 @@ function computer(id: string, patch: Partial<Computer> = {}): Computer {
         given: (person) => (person === guest.id ? ["/given"] : []),
         sees: () => [],
         seesUntil: () => ({}),
+        seesFrom: () => ({}),
         givenBy: () => ({}),
         holders: () => [],
-        shareNew: false,
+        sharesNew: () => [],
         ...patch,
     };
 }
@@ -98,10 +99,12 @@ function world(
 }
 
 describe("extension web access", () => {
-    it("opens only the built-in cleanup module's owner parts to people who manage runners", () => {
-        const { policy, people } = world();
+    it("opens only the built-in cleanup module's owner parts to a computer manager", () => {
+        const { policy } = world([
+            computer(THIS_SERVER),
+            computer("runner", { chosen: [stranger.id], ...held("manages", [stranger.id]) }),
+        ]);
 
-        people.set(stranger.id, { ...stranger, rights: ["managesRunners"] });
         assert.equal(policy.mayUseExtension(owner, "owner"), true);
         assert.equal(policy.mayUseExtension(stranger, "owner", "session-cleanup"), true);
         assert.equal(policy.mayUseExtension(stranger, "owner", "updates"), false);
@@ -566,11 +569,13 @@ describe("may this person see every session in a folder", () => {
 });
 
 describe("what a level of a folder shows", () => {
-    // The guest and the viewer have /given on this server; who sees its sessions, and up to when, is the test's.
-    // Session 70 was made at 100 by the stranger in /given, 71 at 300 in /given, 72 at 100 beside it in /given-too.
+    // The guest and the viewer have /given on this server; who sees its sessions, and up to or from when, is the
+    // test's. Session 70 was made at 100 by the stranger in /given, 71 at 300 in /given, 72 at 100 beside it in
+    // /given-too.
     const levels = (
         sees: (person: string) => readonly string[],
         until: (person: string) => Readonly<Record<string, number>> = () => ({}),
+        from: (person: string) => Readonly<Record<string, number>> = () => ({}),
     ) =>
         world(
             [
@@ -579,6 +584,7 @@ describe("what a level of a folder shows", () => {
                         person === guest.id || person === viewer.id ? ["/given"] : [],
                     sees,
                     seesUntil: until,
+                    seesFrom: from,
                 }),
             ],
             [
@@ -614,8 +620,9 @@ describe("what a level of a folder shows", () => {
         );
     const everyone = () => ["/given"];
     const soFar = () => ({ "/given": 200 });
+    const fromNow = () => ({ "/given": 200 });
 
-    it("at Sessions so far, shows a session made before the change, and not one another person made after it", () => {
+    it("at Current sessions, shows a session made before the change, and not one another person made after it", () => {
         const { policy } = levels(everyone, soFar);
 
         for (const person of [guest, viewer]) {
@@ -638,7 +645,38 @@ describe("what a level of a folder shows", () => {
         }
     });
 
-    it("from All sessions to Sessions so far, hides nothing made by then, and what starts later", () => {
+    it("at New sessions, refuses a session made before the change, and shows one made at it and one after it", () => {
+        const { policy } = levels(everyone, undefined, fromNow);
+
+        for (const person of [guest, viewer]) {
+            assert.equal(policy.maySee(person, "70"), false, person.id);
+            assert.equal(policy.maySee(person, "71"), true, person.id);
+        }
+
+        assert.equal(policy.seesFolder(guest, THIS_SERVER, "/given", 199), false);
+        assert.equal(policy.seesFolder(guest, THIS_SERVER, "/given", 200), true);
+        assert.equal(policy.seesFolder(guest, THIS_SERVER, "/given", 201), true);
+        // A session made at any time after it is seen: whether they see every session in it is `seesEvery`'s.
+        assert.equal(policy.seesFolder(viewer, THIS_SERVER, "/given", Infinity), true);
+    });
+
+    it("asks whether someone sees every session in a folder: All sessions only, not Current, New, or Start", () => {
+        const all = levels(everyone).policy;
+
+        assert.equal(all.seesEvery(guest, THIS_SERVER, "/given"), true);
+        assert.equal(all.seesEvery(guest, THIS_SERVER, "/given/app"), true, "a folder inside it");
+        assert.equal(all.seesEvery(guest, THIS_SERVER, "/given-too"), false, "a folder beside it");
+        assert.equal(levels(everyone, soFar).policy.seesEvery(guest, THIS_SERVER, "/given"), false);
+        assert.equal(
+            levels(everyone, undefined, fromNow).policy.seesEvery(guest, THIS_SERVER, "/given"),
+            false,
+        );
+        assert.equal(levels(() => []).policy.seesEvery(guest, THIS_SERVER, "/given"), false);
+        // Who is in charge sees every session by that, not by a folder.
+        assert.equal(all.seesEvery(owner, THIS_SERVER, "/given"), false);
+    });
+
+    it("from All sessions to Current sessions, hides nothing made by then, and what starts later", () => {
         // The change was made at 300: 70 and 71 exist then, a session made at 301 does not.
         const { policy } = levels(everyone, () => ({ "/given": 300 }));
 
@@ -654,9 +692,13 @@ describe("what a level of a folder shows", () => {
         assert.equal(levels(() => []).policy.maySee(guest, "70"), false);
     });
 
-    it("lets a viewer at either level read and never prompt, start, or work in the folder", () => {
-        for (const until of [() => ({}), soFar]) {
-            const { policy } = levels(everyone, until);
+    it("lets a viewer at any level that shows sessions read and never prompt, start, or work in the folder", () => {
+        for (const [until, from] of [
+            [() => ({}), () => ({})],
+            [soFar, () => ({})],
+            [() => ({}), () => ({ "/given": 50 })],
+        ] as const) {
+            const { policy } = levels(everyone, until, from);
 
             assert.equal(policy.maySee(viewer, "70"), true);
             assert.equal(policy.maySteer(viewer, "70"), false);
@@ -694,7 +736,7 @@ describe("who may set a folder's level", () => {
     it("lets who is in charge set any level, and a viewer's but Start sessions", () => {
         const { policy } = setting();
 
-        for (const level of ["start", "past", "all", "none"] as const) {
+        for (const level of ["start", "past", "new", "all", "none"] as const) {
             assert.equal(
                 policy.maySetLevel(owner, THIS_SERVER, plain, "/x", "none", level),
                 true,
@@ -703,8 +745,50 @@ describe("who may set a folder's level", () => {
         }
 
         assert.equal(policy.maySetLevel(owner, THIS_SERVER, viewer, "/x", "none", "past"), true);
+        assert.equal(policy.maySetLevel(owner, THIS_SERVER, viewer, "/x", "none", "new"), true);
         assert.equal(policy.maySetLevel(owner, THIS_SERVER, viewer, "/x", "none", "all"), true);
         assert.equal(policy.maySetLevel(owner, THIS_SERVER, viewer, "/x", "none", "start"), false);
+        assert.equal(policy.maySetLevel(owner, THIS_SERVER, viewer, "/x", "new", "start"), false);
+    });
+
+    it("lets a giver at All sessions let another see the sessions, and one at New sessions or Current not", () => {
+        // The guest has /proj from the lead at Start sessions; the lead's own level of /proj is the test's.
+        const all = setting().policy;
+
+        for (const level of ["past", "new", "all"] as const) {
+            assert.equal(all.maySetLevel(lead, THIS_SERVER, guest, "/proj", "start", level), true);
+            assert.equal(all.maySetLevel(lead, THIS_SERVER, viewer, "/proj", "none", level), true);
+        }
+
+        assert.equal(all.maySetSees(lead, THIS_SERVER, guest.id, "/proj", true), true);
+
+        /** The giver's own time on /proj; nobody else has one. */
+        const time = (person: string): Record<string, number> =>
+            person === lead.id ? { "/proj": 100 } : {};
+
+        for (const patch of [{ seesFrom: time }, { seesUntil: time }]) {
+            const { policy } = setting(patch);
+
+            for (const level of ["past", "new", "all"] as const) {
+                assert.equal(
+                    policy.maySetLevel(lead, THIS_SERVER, guest, "/proj", "start", level),
+                    false,
+                    level,
+                );
+                assert.equal(
+                    policy.maySetLevel(lead, THIS_SERVER, viewer, "/proj", "none", level),
+                    false,
+                    level,
+                );
+            }
+
+            assert.equal(policy.maySetSees(lead, THIS_SERVER, guest.id, "/proj", true), false);
+            // They still give it to start in, and take it back.
+            assert.equal(
+                policy.maySetLevel(lead, THIS_SERVER, guest, "/proj", "start", "none"),
+                true,
+            );
+        }
     });
 
     it("refuses someone in charge, invited to one session, or not chosen as the one given it", () => {
@@ -1171,15 +1255,52 @@ describe("who may share a session", () => {
         assert.deepEqual(left.usedBy, { y: 2 });
     });
 
-    it("shares new sessions with no one unless the computer shares them with its people", () => {
-        assert.deepEqual(world().policy.initialShares(THIS_SERVER, guest.id), []);
-        assert.deepEqual(
-            world([computer(THIS_SERVER, { shareNew: true })]).policy.initialShares(
-                THIS_SERVER,
-                guest.id,
-            ),
-            [viewer.id],
-        );
+    it("lets someone who starts sessions share their new ones with another chosen person", () => {
+        const { policy } = world();
+
+        assert.equal(policy.mayShareNew(guest, THIS_SERVER, viewer), true);
+        assert.equal(policy.mayShareNew(owner, THIS_SERVER, guest), true);
+    });
+
+    it("refuses new-session sharing from a viewer or someone who cannot start there", () => {
+        const { policy } = world();
+
+        assert.equal(policy.mayShareNew(viewer, THIS_SERVER, guest), false, "viewer");
+        assert.equal(policy.mayShareNew(stranger, THIS_SERVER, viewer), false, "not chosen");
+        assert.equal(policy.mayShareNew({ id: "removed" }, THIS_SERVER, viewer), false, "removed");
+    });
+
+    it("refuses new-session sharing with a person who is not chosen or is in charge", () => {
+        const { policy } = world();
+
+        assert.equal(policy.mayShareNew(guest, THIS_SERVER, stranger), false, "not chosen");
+        assert.equal(policy.mayShareNew(guest, THIS_SERVER, owner), false, "in charge");
+        assert.equal(policy.mayShareNew(guest, THIS_SERVER, guest), false, "the giver");
+    });
+
+    it("refuses new-session sharing with someone held to a session, even if still chosen", () => {
+        const { policy } = world([computer(THIS_SERVER, { chosen: [guest.id, invited.id] })]);
+
+        assert.equal(policy.mayShareNew(guest, THIS_SERVER, invited), false);
+    });
+
+    it("uses only the starter's shares for new sessions and drops stale entries", () => {
+        const removed = "removed";
+        const lists = new Map([
+            [guest.id, [viewer.id, stranger.id, removed]],
+            [owner.id, [guest.id]],
+            [removed, [viewer.id]],
+        ]);
+        const { policy } = world([
+            computer(THIS_SERVER, {
+                chosen: [guest.id, viewer.id, removed],
+                sharesNew: (giver) => lists.get(giver) ?? [],
+            }),
+        ]);
+
+        assert.deepEqual(policy.initialShares(THIS_SERVER, guest.id), [viewer.id]);
+        assert.deepEqual(policy.initialShares(THIS_SERVER, owner.id), [guest.id]);
+        assert.deepEqual(policy.initialShares(THIS_SERVER, removed), []);
     });
 
     it("lets a task's maker and who is in charge of its session manage it, and refuses the owner on someone else's runner", () => {
@@ -1574,5 +1695,116 @@ describe("a person leaving a computer", () => {
         );
 
         assert.equal(policy.maySee(guest, "60"), true);
+    });
+});
+
+// What a person is by their role: the questions every caller outside the policy asks, in place of a compare of the role
+// (`roles.ts`, `test/role-boundary.test.ts`). For each: someone it says yes to, and someone it refuses.
+describe("what a person is by their role", () => {
+    const paused: Person = { id: "paused", role: "viewer", paused: {} };
+    const gone: Person = { id: "gone", role: "owner" };
+
+    const asked = () =>
+        world(undefined, undefined, [owner, guest, viewer, stranger, linker, invited, paused]);
+
+    it("the owner is the owner; a user and a viewer are not", () => {
+        const { policy } = asked();
+
+        assert.equal(policy.isOwner(owner), true);
+        assert.equal(policy.isOwner(guest), false);
+        assert.equal(policy.isOwner(viewer), false);
+    });
+
+    it("a user is a user; the owner and a viewer are not", () => {
+        const { policy } = asked();
+
+        assert.equal(policy.isUser(guest), true);
+        assert.equal(policy.isUser(invited), true);
+        assert.equal(policy.isUser(owner), false);
+        assert.equal(policy.isUser(viewer), false);
+        assert.equal(policy.isUser(paused), false);
+    });
+
+    it("the owner and a user prompt; a viewer does not", () => {
+        const { policy } = asked();
+
+        assert.equal(policy.prompts(owner), true);
+        assert.equal(policy.prompts(guest), true);
+        assert.equal(policy.prompts(viewer), false);
+        assert.equal(policy.prompts(paused), false);
+    });
+
+    it("who prompts sees everyone in People, syncs pins, and sets a photo; a viewer does none", () => {
+        const { policy } = asked();
+
+        for (const person of [owner, guest]) {
+            assert.equal(policy.seesEveryone(person), true);
+            assert.equal(policy.syncsPins(person), true);
+            assert.equal(policy.setsPhoto(person), true);
+        }
+
+        assert.equal(policy.seesEveryone(viewer), false);
+        assert.equal(policy.syncsPins(viewer), false);
+        assert.equal(policy.setsPhoto(viewer), false);
+    });
+
+    it("only a viewer asks for access", () => {
+        const { policy } = asked();
+
+        assert.equal(policy.asksForAccess(viewer), true);
+        assert.equal(policy.asksForAccess(paused), true);
+        assert.equal(policy.asksForAccess(guest), false);
+        assert.equal(policy.asksForAccess(owner), false);
+    });
+
+    it("a viewer whose authenticator was removed is paused; another viewer and a user are not", () => {
+        const { policy } = asked();
+
+        assert.equal(policy.isPaused(paused), true);
+        assert.equal(policy.isPaused(viewer), false);
+        assert.equal(policy.isPaused(guest), false);
+        assert.equal(policy.isPaused(owner), false);
+    });
+
+    it("only the owner reaches this machine itself, and has a PiP: not a user who manages Pi Pocket", () => {
+        const manager: Person = { id: "manager", role: "guest", rights: ["managesServer"] };
+        const { policy } = world(undefined, undefined, [owner, guest, viewer, manager]);
+
+        assert.equal(policy.reachesMachine(owner), true);
+        assert.equal(policy.mayHavePip(owner), true);
+
+        for (const person of [guest, viewer, manager]) {
+            assert.equal(policy.reachesMachine(person), false);
+            assert.equal(policy.mayHavePip(person), false);
+        }
+    });
+
+    it("answers from the current record: a stale copy of a user made a viewer no longer prompts", () => {
+        const { policy, people } = asked();
+        const stale = { ...guest };
+
+        assert.equal(policy.prompts(stale), true);
+        people.set(guest.id, { ...guest, role: "viewer" });
+
+        assert.equal(stale.role, "guest");
+        assert.equal(policy.prompts(stale), false);
+        assert.equal(policy.isUser(stale), false);
+        assert.equal(policy.syncsPins(stale), false);
+        assert.equal(policy.asksForAccess(stale), true);
+    });
+
+    it("says no to every question for someone who is no longer here, whatever their copy says", () => {
+        const { policy } = asked();
+
+        assert.equal(policy.isOwner(gone), false);
+        assert.equal(policy.isUser(gone), false);
+        assert.equal(policy.prompts(gone), false);
+        assert.equal(policy.seesEveryone(gone), false);
+        assert.equal(policy.asksForAccess(gone), false);
+        assert.equal(policy.isPaused(gone), false);
+        assert.equal(policy.syncsPins(gone), false);
+        assert.equal(policy.setsPhoto(gone), false);
+        assert.equal(policy.reachesMachine(gone), false);
+        assert.equal(policy.mayHavePip(gone), false);
     });
 });

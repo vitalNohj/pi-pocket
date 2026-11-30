@@ -348,31 +348,46 @@ test("with approvals that need someone else, a user allows their own call only o
         assert.equal(await app.answerApproval(second.request.id, true, alex), true);
         await second.answered;
 
-        // A call nobody is known to have asked for stays with who is in charge, right or no right.
+        // Unknown requesters must fail closed, even when the owner or a manager answers.
         const quiet = await newSession(app);
         const third = ask(quiet, "rm -rf cache");
 
         assert.equal(app.approvals.forConversation(quiet)[0]?.requestedBy, undefined);
-        await assert.rejects(app.answerApproval(third.request.id, true, alex), {
-            status: 403,
-            message:
-                "Nobody is known to have asked for this call, so only the owner, or someone who manages runners, can allow it.",
-        });
-        assert.equal(await app.answerApproval(third.request.id, true, owner(app)), true);
-        await third.answered;
 
-        // So does who manages runners: in charge of this server as the owner is, they allow it too.
+        for (const approver of [alex, owner(app)]) {
+            await assert.rejects(app.answerApproval(third.request.id, true, approver), {
+                status: 403,
+                message: "Nobody is known to have asked for this call. It can only be declined.",
+            });
+        }
+
+        assert.equal(await app.answerApproval(third.request.id, false, owner(app)), true);
+        assert.equal((await third.answered).allow, false);
+
         const mona = await person("Mona", "guest");
         const unasked = ask(quiet, "rm -rf logs");
 
         await assert.rejects(app.answerApproval(unasked.request.id, true, mona), { status: 403 });
-        app.setRight(owner(app), { person: mona.id, right: "managesRunners", on: true });
-        assert.equal(
-            await app.answerApproval(unasked.request.id, true, app.config.userById(mona.id)!),
-            true,
-        );
-        assert.deepEqual(await unasked.answered, { allow: true, by: "Mona" });
-        app.setRight(owner(app), { person: mona.id, right: "managesRunners", on: false });
+        await app.choosePerson(THIS_SERVER, mona.id, true);
+        app.setRight(owner(app), {
+            person: mona.id,
+            right: "manages",
+            on: true,
+            computer: THIS_SERVER,
+        });
+        const manager = app.config.userById(mona.id)!;
+
+        await assert.rejects(app.answerApproval(unasked.request.id, true, manager), {
+            status: 403,
+        });
+        assert.equal(await app.answerApproval(unasked.request.id, false, manager), true);
+        assert.deepEqual(await unasked.answered, { allow: false, by: "Mona" });
+        app.setRight(owner(app), {
+            person: mona.id,
+            right: "manages",
+            on: false,
+            computer: THIS_SERVER,
+        });
         await app.settle();
 
         // Taken back: as before.
@@ -415,9 +430,9 @@ test("no longer chosen for a computer, a person keeps no right there, also when 
     assert.equal(app.policy.allowsOwn(alex, THIS_SERVER), false);
 
     // Made a viewer, Bea holds it in name only: a viewer prompts nowhere.
-    app.config.updateUser(bea.id, { role: "viewer" });
+    app.config.giveRole(bea.id, "viewer");
     assert.equal(app.policy.overridesTurns(bea, THIS_SERVER), false);
-    app.config.updateUser(bea.id, { role: "guest" });
+    app.config.giveRole(bea.id, "guest");
     assert.equal(app.policy.overridesTurns(bea, THIS_SERVER), true);
 
     await app.removeUser(owner(app), bea.id);

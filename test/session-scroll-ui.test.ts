@@ -23,6 +23,7 @@ let browser: Chromium;
 let base: string;
 let id: ConversationId;
 let opening: Promise<void> | undefined;
+let confirming: Promise<void> | undefined;
 
 before(async () => {
     if (executable === undefined) {
@@ -46,6 +47,10 @@ before(async () => {
     server = createServer(async (request, response) => {
         if (/^\/api\/(events|poll)\?/.test(request.url ?? "")) {
             await opening;
+        }
+
+        if (request.url === "/api/me") {
+            await confirming;
         }
 
         await handler(request, response);
@@ -211,6 +216,29 @@ async function expectPlace(page: BrowserPage, row: number): Promise<void> {
 
 /** Wait for the exit save so a new tab has a real fallback on the device. */
 async function leaveAt(page: BrowserPage, row: number): Promise<void> {
+    // Open IndexedDB before the exit save. Its short open deadline can expire on a busy test runner.
+    await until(
+        () =>
+            inPage<boolean>(
+                page,
+                `
+                const { list } = await import('/session-cache.js');
+
+                try {
+                    await list();
+
+                    return 'true';
+                } catch (error) {
+                    if (error.message === 'The session cache did not open') {
+                        return 'false';
+                    }
+
+                    throw error;
+                }
+            `,
+            ),
+        "the session cache to open",
+    );
     const keep = await scroll(page, row, true);
 
     await until(
@@ -271,7 +299,28 @@ test("reload takes the place last scrolled to, not the last exit place", real, a
         await scroll(page, 7);
 
         await withoutServerView(async () => {
-            await page.reload();
+            const { promise, resolve } = Promise.withResolvers<void>();
+
+            confirming = promise;
+
+            try {
+                await page.reload();
+                await ready(page, false);
+                await expectPlace(page, 7);
+            } finally {
+                confirming = undefined;
+                resolve();
+            }
+
+            // The authenticated layout adds reply actions and the composer. Where the reader is must not move.
+            await until(
+                () =>
+                    inPage<boolean>(
+                        page,
+                        `return JSON.stringify((await import('/store.js')).store.state.me != null)`,
+                    ),
+                "the account to be confirmed",
+            );
             await ready(page, false);
             await expectPlace(page, 7);
         });

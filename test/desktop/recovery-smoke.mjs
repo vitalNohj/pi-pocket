@@ -15,6 +15,7 @@ const state = await mkdtemp(join(tmpdir(), "pocket-recovery-"));
 const data = join(state, "data");
 const settingsTitle = "Desktop Settings — Pi Pocket";
 const pageTitle = "Pi Pocket";
+const extraTitle = windows ? "Pi Pocket — Recovery extra" : pageTitle;
 const base = "/recovery";
 const env = {
     ...process.env,
@@ -30,8 +31,14 @@ const previousLog = (await read(logFile)).length;
 const log = async () => (await read(logFile)).slice(previousLog);
 const requests = [];
 let outage = false;
+let startOutageOnNavigation = false;
 let persistentBoot = true;
 let pid;
+const startedAt = performance.now();
+
+function trace(step) {
+    console.log(`Recovery fixture +${Math.round(performance.now() - startedAt)}ms: ${step}`);
+}
 
 const fixture = createServer((req, res) => {
     const path = new URL(req.url, "http://test.invalid").pathname;
@@ -44,8 +51,20 @@ const fixture = createServer((req, res) => {
     requests.push({ path, cookie, browser });
     res.setHeader("Cache-Control", "no-store");
 
+    if (startOutageOnNavigation && browser && path === `${base}/s/8`) {
+        startOutageOnNavigation = false;
+        outage = true;
+        trace("the extra navigation reached the fixture; return the outage response");
+    }
+
     if (path.endsWith("/api/pocket/info")) {
-        res.writeHead(outage && path.startsWith(base) ? 503 : 200, {
+        const unavailable = outage && path.startsWith(base);
+
+        if (unavailable) {
+            trace("the health probe received 503");
+        }
+
+        res.writeHead(unavailable ? 503 : 200, {
             "Content-Type": "application/json",
         }).end('{"name":"pi-pocket","bridge":1}');
 
@@ -227,6 +246,8 @@ try {
         "Initial request stall and persistent boot screen used one reload and one recreation. Native Settings and Reload worked after exhaustion.",
     );
 
+    const beforeExit = (await log()).length;
+
     await gui("press", pageTitle, "Open extra fixture view");
     await until("the extra view requested its session", () => visits(`${base}/s/7`).length >= 1);
     await until("the extra view received the real renderer exit callback", async () =>
@@ -239,16 +260,37 @@ try {
         "the extra view reloaded its own session with the same sign-in",
         () => visits(`${base}/s/7`).length === 2 && visits(`${base}/s/7`)[1].cookie,
     );
-    await gui("expect-text", pageTitle, "Open next fixture session");
-    const mainVisits = visits(base).length;
 
-    outage = true;
-    await gui("press", pageTitle, "Open next fixture session");
+    if (windows) {
+        // A WebView2 renderer can serve both views. A response alone does not mean the native
+        // recovery banner is gone; hiding it moves the link during the input driver's click.
+        await until("the affected windows are ready after the renderer exit", async () => {
+            const recovery = (await log()).slice(beforeExit);
+            const ready = (role) =>
+                recovery.lastIndexOf(`Recovery fixture (${role}): ready.`) >
+                recovery.lastIndexOf(`Page recovery (${role}): renderer exited.`);
+
+            return (
+                ready("extra") &&
+                (!recovery.includes("Page recovery (main): renderer exited.") || ready("main"))
+            );
+        });
+    }
+
+    await gui("expect-text", extraTitle, "Open next fixture session");
+    const mainVisits = visits(base).length;
+    const beforeOutage = (await read(diagnosticsFile)).length;
+
+    // Let the navigation start before the health poll can put a notice over the view.
+    startOutageOnNavigation = true;
+    trace("armed the outage; send input to the recovered extra view link");
+    await gui(windows ? "press-ready" : "press", extraTitle, "Open next fixture session");
     await until("the extra view hit the outage", () => visits(`${base}/s/8`).length === 1);
     await until("the same server entered reconnecting", async () =>
-        (await read(join(state, "diagnostics.log"))).includes("home.health:"),
+        (await read(diagnosticsFile)).slice(beforeOutage).includes("home.health:"),
     );
     outage = false;
+    trace("the app recorded reconnecting; restore the server response");
     await until(
         "same-server recovery retried the failed extra view",
         () => visits(`${base}/s/8`).length === 2,
@@ -258,24 +300,24 @@ try {
         mainVisits,
         "same-server recovery did not reload the healthy main view",
     );
-    await gui("expect-text", pageTitle, "Open stalled fixture session");
-    await gui("reload", pageTitle);
+    await gui("expect-text", extraTitle, "Open stalled fixture session");
+    await gui("reload", extraTitle);
     await until(
         "the Reload shortcut applied only to the active extra view",
         () => visits(`${base}/s/8`).length === 3,
     );
     assert.equal(visits(base).length, mainVisits);
-    await shot(pageTitle, "recovery-extra-session");
+    await shot(extraTitle, "recovery-extra-session");
     console.log(
         "The extra renderer exited and recovered. A network recovery and the Reload shortcut used the active session, not the healthy main view.",
     );
 
-    await gui("press", pageTitle, "Open stalled fixture session");
+    await gui(windows ? "press-ready" : "press", extraTitle, "Open stalled fixture session");
     await until(
         "the old extra view started a stalled navigation",
         () => visits(`${base}/s/9`).length === 1,
     );
-    await gui("settings", pageTitle);
+    await gui("settings", extraTitle);
     await gui("expect-text", settingsTitle, "Another server");
     await connect("/replacement");
     await until("the replacement server opened", () => visits("/replacement").length === 1);
@@ -322,7 +364,9 @@ try {
     console.log(
         (await log())
             .split(/\r?\n/)
-            .filter((line) => line.includes("Page recovery ("))
+            .filter(
+                (line) => line.includes("Page recovery (") || line.includes("Recovery fixture ("),
+            )
             .join("\n"),
     );
 }

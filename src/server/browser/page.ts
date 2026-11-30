@@ -1323,6 +1323,7 @@ export class BrowserPage {
         } = {},
     ): Promise<{
         data: string;
+        mimeType: "image/jpeg";
         width: number;
         height: number;
         scale: number;
@@ -1420,6 +1421,7 @@ export class BrowserPage {
 
         return {
             data: String(shot.data),
+            mimeType: "image/jpeg",
             width: whole || element !== undefined ? box.width : this.#viewport.width,
             height: whole || element !== undefined ? height : this.#viewport.height,
             scale: previewScale,
