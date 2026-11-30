@@ -342,13 +342,16 @@ static class WindowInput
 
     static AutomationElement MatchingText(AutomationElement root, string text, bool anywhere = false)
     {
+        // Prefer text on screen; return text scrolled out of view so WaitForNamed can scroll to it.
+        AutomationElement hidden = null;
         foreach (AutomationElement item in root.FindAll(TreeScope.Descendants, Condition.TrueCondition))
         {
-            if (item.Current.IsOffscreen) { continue; }
             string name = item.Current.Name;
-            if (anywhere ? name.IndexOf(text, StringComparison.OrdinalIgnoreCase) >= 0 : name.StartsWith(text, StringComparison.Ordinal)) { return item; }
+            if (!(anywhere ? name.IndexOf(text, StringComparison.OrdinalIgnoreCase) >= 0 : name.StartsWith(text, StringComparison.Ordinal))) { continue; }
+            if (!item.Current.IsOffscreen) { return item; }
+            if (hidden == null) { hidden = item; }
         }
-        return null;
+        return hidden;
     }
 
     static AutomationElement WaitForNamed(Func<AutomationElement> find, string name, bool allowOffscreen = false)

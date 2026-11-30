@@ -171,6 +171,11 @@
 
         error.hidden = !message;
         error.textContent = message;
+
+        // The banner is at the top of the page: bring it into view from a control further down.
+        if (message) {
+            error.scrollIntoView?.({ block: "nearest" });
+        }
     }
 
     function saved() {
