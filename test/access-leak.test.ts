@@ -1,11 +1,11 @@
-// Live updates never carry a session to a person who may not see it, not even for a moment. Six people, each with two
-// tabs, and 210 seeded steps that start, change, share, and open sessions and change who may see them. Each event a tab
+// Live updates never carry a session to a person who may not see it, not even for a moment. Seven people, each with two
+// tabs, and 250 seeded steps that start, change, share, and open sessions and change who may see them. Each event a tab
 // is sent keeps what the access policy (`access.ts` `maySee`) said of its person at the moment of the send; after each
 // step, every event is checked against that answer. Each session has a marker word in its title, in each message said
 // in it, and in the name of its own folder, so a leak by text or by path is found, not only one by id. Push
 // notifications are recorded too: as an embedder tab hears them, and as Web Push would send them.
 //
-// 60 of the steps overlap: an access change that takes a session from a person whose tab is in it starts, and is not
+// 100 of the steps overlap: an access change that takes a session from a person whose tab is in it starts, and is not
 // awaited, while another person makes traffic there. While the change is saved and before `accessChanged` takes the tab
 // out, only the room's own filters (`room.ts` `#allowed`, `#sendPeek`) keep the session from that tab.
 import {
@@ -36,14 +36,16 @@ import type { Client, Room } from "../src/server/room.ts";
 const DEFAULT_SEED = 20261128;
 /** Steps of one action each, and overlapping steps, in one seeded order. */
 const SINGLE_STEPS = 150;
-const OVERLAPS = 60;
+const OVERLAPS = 100;
 const STEPS = SINGLE_STEPS + OVERLAPS;
 /** The changes that take a session from a person in an overlapping step, and the traffic made meanwhile. */
-const CHANGES = ["unshare", "level", "unchoose"] as const;
+const CHANGES = ["unshare", "level", "unchoose", "revoke-share", "revoke-invite"] as const;
 const TRAFFIC = ["say", "rename", "chat", "note", "typing", "peek"] as const;
 /**
- * In a `level` step with traffic that commits, the hand-over is held while the traffic goes out: for this long at most
- * until the traffic settles, then this long at most until a send is counted.
+ * In a `level` or `revoke-invite` step with traffic that commits, the hand-over is held while the traffic goes out: for this long at most
+ * until the traffic settles, then this long at most until a send is counted. In a held peek step (the same changes,
+ * with a peek), the tile's room is held instead: for this long at most until the policy refuses the person and the
+ * hand-over is entered, then this long at most until a send is counted.
  */
 const TRAFFIC_WAIT_MS = 5000;
 const COUNT_WAIT_MS = 1000;
@@ -168,6 +170,8 @@ let ulla: Person;
 let ugo: Person;
 let vera: Person;
 let ina: Person;
+/** Limited to sessions, as Ina is: the person a `revoke-invite` step takes a session from. */
+let ivo: Person;
 let sten: Person;
 
 const fresh = (person: Person): User => app.config.userById(person.id)!;
@@ -470,16 +474,37 @@ async function enter(recorder: Recorder, session: Session): Promise<void> {
 const tabOf = (person: Person, which: "list tab" | "session tab") =>
     recorders.find((each) => each.person === person && each.label.endsWith(which))!;
 const overlapTurns = new Map<string, number>();
+/** How many overlapping steps picked each change, before a fallback to `unchoose`. */
+const changeTurns = new Map<Change, number>();
+/** The owner invites Ivo to one more session, as the People sheet does (`setAccess`). */
+const invite = (session: Session): Step => ({
+    text: `the owner invites Ivo to ${session.marker}`,
+    run: () =>
+        app.accessChanges.setAccess(fresh(boss), ivo.id, {
+            sessions: [...(fresh(ivo).sessions ?? []), session.id],
+        }),
+});
 
 /**
  * An overlapping step: by the seed, an access change that takes a session from a person whose session tab is in it,
  * with what makes it so done first (chosen, shared, or given its folder); and traffic there by another person who
  * keeps it, or a peek request by the person who loses it. The change starts and is not awaited; the traffic goes out
  * in the same tick, after 1 to 5 awaited `Promise.resolve()`, and after `setImmediate`.
+ *
+ * A held peek step (`level` or `revoke-invite`, with a peek) has no race: the peek request goes out before the change,
+ * while the person may see the session, and its room (`app.room`, which `#peek` awaits) is held at a gate. The change
+ * starts with its hand-over held; once the policy refuses the person and the hand-over is entered, the gate opens, and
+ * the tile is pushed to a tab its person may no longer see: the room's filter (`room.ts` `#sendPeek`) must refuse it.
  */
 function planOverlap(index: number): Step {
     const losers = [ulla, ugo, vera];
-    const picked: Change = rng.pick(CHANGES);
+    // Of the changes, one planned fewest times so far.
+    const fewestChanges = Math.min(...CHANGES.map((each) => changeTurns.get(each) ?? 0));
+    const picked: Change = rng.pick(
+        CHANGES.filter((each) => (changeTurns.get(each) ?? 0) === fewestChanges),
+    );
+
+    changeTurns.set(picked, fewestChanges + 1);
 
     type Target = { person: Person; session: Session; folder?: string; preps: Step[] };
     const choose = (person: Person): Step[] =>
@@ -548,7 +573,21 @@ function planOverlap(index: number): Step {
             };
         }
 
-        if (change === "unshare") {
+        // Ivo, invited to sessions: to one now, or to any session first.
+        if (change === "revoke-invite") {
+            const invited = (session: Session) => (fresh(ivo).sessions ?? []).includes(session.id);
+
+            return {
+                now: sessions
+                    .filter(invited)
+                    .map((session) => ({ person: ivo, session, preps: [] })),
+                made: sessions
+                    .filter((session) => !invited(session))
+                    .map((session) => ({ person: ivo, session, preps: [invite(session)] })),
+            };
+        }
+
+        if (change === "unshare" || change === "revoke-share") {
             const only = ({ person, session }: { person: Person; session: Session }) =>
                 !startedBy(person, session) && covering(person, session).length === 0;
 
@@ -623,7 +662,9 @@ function planOverlap(index: number): Step {
             ? `the owner sets ${person.name}'s level of ${basename(folder!)} to none`
             : change === "unshare"
               ? `the owner ends the share of ${marker} with ${person.name}`
-              : `the owner un-chooses ${person.name} for this server`;
+              : change === "revoke-share" || change === "revoke-invite"
+                ? `the owner takes ${marker} from ${person.name}`
+                : `the owner un-chooses ${person.name} for this server`;
     const trafficText = {
         say: `${actor?.name} says something in ${marker}`,
         rename: `${actor?.name} renames ${marker}`,
@@ -632,10 +673,20 @@ function planOverlap(index: number): Step {
         typing: `${actor?.name} starts and stops typing in the chat of ${marker}`,
         peek: `${peeker.label} asks for the peek tile of ${marker}`,
     }[traffic];
-    /** A level change with traffic that commits: its hand-over is held until a send is counted (`TRAFFIC_WAIT_MS`). */
+    /**
+     * A level change, or an invite taken, with traffic that commits: its hand-over is held until a send is counted
+     * (`TRAFFIC_WAIT_MS`). Each saves the change before `handOver`, and calls `accessChanged` after it. A share taken is
+     * saved in the hand-over's own commit (`access-changes.ts` `handOver`), so it is not held. With a peek, the step is a
+     * held peek step (`heldPeek`, see above).
+     */
     const held =
-        change === "level" &&
-        (traffic === "say" || traffic === "rename" || traffic === "chat" || traffic === "note");
+        (change === "level" || change === "revoke-invite") &&
+        (traffic === "say" ||
+            traffic === "rename" ||
+            traffic === "chat" ||
+            traffic === "note" ||
+            traffic === "peek");
+    const heldPeek = held && traffic === "peek";
     const startChange = (): Promise<unknown> =>
         change === "level"
             ? app.accessChanges.setFolderLevel(fresh(boss), THIS_SERVER, person.id, folder!, "none")
@@ -647,15 +698,21 @@ function planOverlap(index: number): Step {
                         (each) => each !== person.id,
                     ),
                 )
-              : app.accessChanges.choosePerson(THIS_SERVER, person.id, false, fresh(boss));
+              : change === "revoke-share" || change === "revoke-invite"
+                ? app.accessChanges.revokeSession(fresh(boss), idOf(session), person.id)
+                : app.accessChanges.choosePerson(THIS_SERVER, person.id, false, fresh(boss));
 
     return {
         text:
             `overlap (${change}, ${traffic}): ` +
             (preps.length > 0 ? `first ${preps.map((each) => each.text).join(", ")}; ` : "") +
             `${[loserTab, actorTab].flatMap((each) => (each === undefined ? [] : [each.label])).join(" and ")} ` +
-            `open ${marker}; then ${changeText}, not awaited${held ? ", its hand-over held" : ""}, while ` +
-            `${trafficText}: in the same tick, after ${ticks} Promise.resolve(), and after setImmediate` +
+            `open ${marker}; then ` +
+            (heldPeek
+                ? `${trafficText}, its room held; then ${changeText}, not awaited, its hand-over held; ` +
+                  `the room goes on once ${person.name} is refused and the hand-over entered`
+                : `${changeText}, not awaited${held ? ", its hand-over held" : ""}, while ` +
+                  `${trafficText}: in the same tick, after ${ticks} Promise.resolve(), and after setImmediate`) +
             (held ? "; the hand-over goes on once a send is counted" : ""),
         run: async () => {
             for (const prep of preps) {
@@ -770,27 +827,95 @@ function planOverlap(index: number): Step {
                       },
                   )
                 : undefined;
+
+            // A held peek step: the room the peek request's `#peek` awaits is held at this gate. Only the call made while
+            // `tagged` is true is held: `#peek` calls `app.room` in the same tick as `setPeeks`.
+            let letRoomGo = (): void => {};
+
+            const roomGate = new Promise<void>((resolve) => {
+                letRoomGo = resolve;
+            });
+            let tagged = false;
+            let roomsHeld = 0;
+            const roomOf = app.room;
+            const roomMock = heldPeek
+                ? mock.method(
+                      app,
+                      "room",
+                      async function (this: App, ...args: Parameters<App["room"]>) {
+                          const hold = tagged;
+                          const result = await roomOf.apply(this, args);
+
+                          if (hold) {
+                              roomsHeld++;
+                              await roomGate;
+                          }
+
+                          return result;
+                      },
+                  )
+                : undefined;
             const sendsBefore = pair.sends;
             const notes: string[] = [];
 
             try {
+                if (heldPeek) {
+                    // Asked while the person may still see the session: accepted, and its room is held.
+                    app.setPeeks(fresh(person), peeker.client!.connection, [], ++seq);
+                    tagged = true;
+
+                    try {
+                        app.setPeeks(
+                            fresh(person),
+                            peeker.client!.connection,
+                            [idOf(session)],
+                            ++seq,
+                        );
+                    } finally {
+                        tagged = false;
+                    }
+                }
+
                 const changing = startChange();
 
                 // Its refusal is read below: it must not count as unhandled meanwhile.
                 changing.catch(() => {});
-                const sent = [sendTraffic(1)];
+                const sent: Promise<unknown>[] = [];
 
-                for (let tick = 0; tick < ticks; tick++) {
-                    await Promise.resolve();
+                // A held peek step sends nothing more: a later request would take back the one held.
+                if (!heldPeek) {
+                    sent.push(sendTraffic(1));
+
+                    for (let tick = 0; tick < ticks; tick++) {
+                        await Promise.resolve();
+                    }
+
+                    sent.push(sendTraffic(2));
+                    await new Promise((resolve) => setImmediate(resolve));
+                    sent.push(sendTraffic(3));
                 }
-
-                sent.push(sendTraffic(2));
-                await new Promise((resolve) => setImmediate(resolve));
-                sent.push(sendTraffic(3));
 
                 let traffics: PromiseSettledResult<unknown>[] = [];
 
-                if (held) {
+                if (heldPeek) {
+                    // The room goes on once the policy refuses the person and the held hand-over is entered.
+                    const until = Date.now() + TRAFFIC_WAIT_MS;
+                    const refused = () => !sees(person, session) && handOvers > 0;
+
+                    while (!refused() && Date.now() < until) {
+                        await sleep(5);
+                    }
+
+                    if (!refused()) {
+                        notes.push(
+                            `not refused with the hand-over entered in ${TRAFFIC_WAIT_MS / 1000} s`,
+                        );
+                    }
+
+                    letRoomGo();
+                }
+
+                if (held && !heldPeek) {
                     const limit = new AbortController();
                     const settled = await Promise.race([
                         Promise.allSettled(sent),
@@ -805,7 +930,9 @@ function planOverlap(index: number): Step {
                     if (settled === undefined) {
                         notes.push(`traffic not settled in ${TRAFFIC_WAIT_MS / 1000} s`);
                     }
+                }
 
+                if (held) {
                     const until = Date.now() + COUNT_WAIT_MS;
 
                     while (pair.sends === sendsBefore && Date.now() < until) {
@@ -829,6 +956,10 @@ function planOverlap(index: number): Step {
                         : [],
                 );
 
+                if (heldPeek) {
+                    notes.push(`room held ${roomsHeld} time${roomsHeld === 1 ? "" : "s"}`);
+                }
+
                 if (held) {
                     notes.push(
                         `hand-over held ${handOvers} time${handOvers === 1 ? "" : "s"}, ` +
@@ -843,7 +974,9 @@ function planOverlap(index: number): Step {
                     notes.map((each) => `; ${each}`).join("")
                 );
             } finally {
+                letRoomGo();
                 open();
+                roomMock?.mock.restore();
                 handOverMock?.mock.restore();
                 watch = undefined;
                 peekMock.mock.restore();
@@ -858,6 +991,8 @@ const WEIGHTS = {
     rename: 6,
     share: 9,
     unshare: 7,
+    revoke: 5,
+    invite: 4,
     level: 8,
     choose: 6,
     switch: 18,
@@ -953,6 +1088,44 @@ function plan(index: number): Step {
                         now.filter((each) => each !== gone),
                     ),
             };
+        }
+
+        case "revoke": {
+            // By the seed: Ivo and a session he is invited to, or a session and a person it is shared with. When nothing
+            // fits, the owner tries anyway, and the refusal is the step's result.
+            const invited = sessions.filter((each) =>
+                (fresh(ivo).sessions ?? []).includes(each.id),
+            );
+            const shared = sessions.filter(
+                (each) => (app.sessionMeta(idOf(each))?.sharedWith ?? []).length > 0,
+            );
+            const byInvite = invited.length > 0 && (shared.length === 0 || rng.chance(0.5));
+            const session = byInvite
+                ? rng.pick(invited)
+                : rng.pick(shared.length > 0 ? shared : sessions);
+            const now = (app.sessionMeta(idOf(session))?.sharedWith ?? []).filter(
+                (each) => each !== ina.id,
+            );
+            // Never Ina: her one session stays hers, so she gets each kind of update.
+            const gone = byInvite
+                ? ivo.id
+                : now.length > 0
+                  ? rng.pick(now)
+                  : rng.pick(people.filter((each) => each !== ina)).id;
+            const name = people.find((each) => each.id === gone)?.name ?? gone;
+
+            return {
+                text: `the owner takes ${session.marker} from ${name}`,
+                run: () => app.accessChanges.revokeSession(fresh(boss), idOf(session), gone),
+            };
+        }
+
+        case "invite": {
+            // One more session: one he is not invited to yet, if any.
+            const more = sessions.filter((each) => !(fresh(ivo).sessions ?? []).includes(each.id));
+            const session = rng.pick(more.length > 0 ? more : sessions);
+
+            return invite(session);
         }
 
         case "level": {
@@ -1153,6 +1326,7 @@ before(async () => {
     await app.commands.shareSession(idOf(first), fresh(boss), [ulla.id, vera.id]);
     await say(boss, first, `message ${first.marker} before the steps`);
     ina = add("ina", "Ina", "guest", [first.id]);
+    ivo = add("ivo", "Ivo", "guest", [first.id]);
 
     // Web Push is recorded, not sent: each person has a device, and `notify` keeps what it was given.
     const store = app.pushStore;
@@ -1289,6 +1463,24 @@ describe("live updates under many changes of access", () => {
             );
         }
 
+        // Each change met each kind of traffic in an overlapping step.
+        for (const change of CHANGES) {
+            for (const traffic of TRAFFIC) {
+                assert.ok(
+                    (pairs.get(`${change}/${traffic}`)?.steps ?? 0) > 0,
+                    `seed ${seed}: no overlapping step of ${change} with ${traffic}`,
+                );
+            }
+        }
+
+        // Each held peek pair pushed a tile to a tab its person may no longer see, so the room's filter had one to refuse.
+        for (const pair of ["level/peek", "revoke-invite/peek"]) {
+            assert.ok(
+                (pairs.get(pair)?.sends ?? 0) > 0,
+                `seed ${seed}: the held peek steps of ${pair} counted no send`,
+            );
+        }
+
         // Not an empty test: who may see sessions got each kind of update, and push was heard.
         for (const person of [boss, ulla, ugo, vera, ina]) {
             for (const event of MUST_RECEIVE) {
@@ -1301,7 +1493,14 @@ describe("live updates under many changes of access", () => {
 
         assert.ok((stats.get("embedder-notify")?.naming ?? 0) > 0, "an embedder heard a push");
         assert.ok((stats.get("web-push")?.naming ?? 0) > 0, "a Web Push was sent");
-        assert.ok((stats.get("hello")?.count ?? 0) >= 12, "every tab got its hello");
+
+        for (const recorder of recorders.filter((each) => each.client !== undefined)) {
+            assert.ok(
+                recorder.events.some((each) => each.event === "hello"),
+                `${recorder.label} got its hello`,
+            );
+        }
+
         assert.equal(
             [...(naming.get(sten.id) ?? new Map<string, number>()).values()].reduce(
                 (sum, each) => sum + each,
