@@ -23,7 +23,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { after, before, describe, it } from "node:test";
+import { after, before, describe, it, mock } from "node:test";
 import { AgentDoc, type ConversationId } from "@earendil-works/pi-durable";
 import { newIdentity } from "../src/server/runner-link/secure-link.ts";
 import { THIS_SERVER } from "../src/server/access.ts";
@@ -405,6 +405,62 @@ describe("live updates", () => {
             assert.equal(tab.client.conversationId, undefined);
         } finally {
             app.detach(tab.client);
+        }
+    });
+
+    it("send no view to a tab still in a session its person just lost, when another tab opens it", async () => {
+        // Invited to this session alone. Taking it saves the change, then hands over (`revokeSession`), and only then
+        // takes the tab out (`accessChanged`). The hand-over is held here, so the tab is still in the room meanwhile.
+        const fresh = await newSession(app);
+        const taken = person("Taken", "guest", [String(fresh)]);
+        const tab = fakeTab(fresh, taken);
+        const ownerTab = fakeTab(fresh, owner(app));
+        const gate = Promise.withResolvers<void>();
+        const handOver = app.accessChanges.handOver;
+        const held = mock.method(
+            app.accessChanges,
+            "handOver",
+            async function (
+                this: App["accessChanges"],
+                ...args: Parameters<App["accessChanges"]["handOver"]>
+            ) {
+                await gate.promise;
+
+                return handOver.apply(this, args);
+            },
+        );
+        let revoking: Promise<void> | undefined;
+
+        try {
+            await app.attach(tab.client);
+            assert.ok(tab.events.some((each) => each.event === "view"));
+            const room = (await app.openRoom(fresh))!;
+
+            revoking = app.accessChanges.revokeSession(owner(app), fresh, taken.id);
+            assert.equal(app.canSee(now(taken), fresh), false, "the session is taken");
+            assert.ok(room.clients.has(tab.client), "the tab is not out yet");
+            const before = tab.events.length;
+
+            // A tab that opens the session sends each other tab in its room an update (`app.ts` `#enter`).
+            await app.attach(ownerTab.client);
+            assert.ok(ownerTab.events.some((each) => each.event === "view"));
+            assert.deepEqual(
+                tab.events.slice(before).filter((each) => each.event === "view"),
+                [],
+                "no view of a session its person lost",
+            );
+
+            gate.resolve();
+            await revoking;
+            assert.equal(tab.last("missing")?.conversationId, Number(fresh));
+            assert.equal(tab.client.conversationId, undefined);
+        } finally {
+            gate.resolve();
+            await revoking?.catch(() => {});
+            held.mock.restore();
+            app.detach(tab.client);
+            app.detach(ownerTab.client);
+            await app.accessChanges.removeUser(owner(app), taken.id);
         }
     });
     it("drops a lost session's queued long-poll events and the old session list, but keeps app-wide events", async () => {
