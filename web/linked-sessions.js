@@ -1,6 +1,6 @@
 // Links between linked sessions, above the transcript. Only the server's list for this person may name one.
 import { useState } from "preact/hooks";
-import { navigate, store } from "./store.js";
+import { navigate, sessionReadEvents, store } from "./store.js";
 import { html, Icon } from "./ui.js";
 
 /** Links shown before the rest fold into "+N more": a coordinator's transcript stays near the top on a phone. */
@@ -28,6 +28,7 @@ export function LinkedSessions() {
     const link = (session, label) => html`<button
         class="breadcrumb"
         key=${session.id}
+        ...${sessionReadEvents(session.id)}
         onClick=${() => navigate(session.id)}
     >
         <${Icon} name="fork" size=${14} />

@@ -10,7 +10,7 @@ import { folderColor } from "./avatar.js";
 import { useBack } from "./back.js";
 import { useOnScreen } from "./peeks.js";
 import { fromServer } from "./seen.js";
-import { api, attempt, canSteer, navigate, notify, store } from "./store.js";
+import { api, attempt, canSteer, navigate, notify, sessionReadEvents, store } from "./store.js";
 import {
     dismiss,
     elapsed,
@@ -310,7 +310,13 @@ function Detail({ agent, title }) {
         </div>
         <div class="board-facts">
             <span>Session</span>
-            <button class="board-link" onClick=${() => openSession(agent.id)}>${title}</button>
+            <button
+                class="board-link"
+                ...${sessionReadEvents(agent.id)}
+                onClick=${() => openSession(agent.id)}
+            >
+                ${title}
+            </button>
             ${
                 agent.runsOn &&
                 html`<span>Model</span>
@@ -336,7 +342,11 @@ function Detail({ agent, title }) {
         </div>
         ${agent.reporting && html`<span class="agent-chip">report on its way to Pi</span>`}
         <div class="board-actions">
-            <button class="button primary" onClick=${() => open(agent)}>
+            <button
+                class="button primary"
+                ...${sessionReadEvents(agent.conversationId, { root: agent.id })}
+                onClick=${() => open(agent)}
+            >
                 ${state === "waiting" ? "Review the approval" : "Open"}
             </button>
             ${
@@ -393,7 +403,11 @@ function DetailBar({ agent, title, onClose }) {
         </div>
         <div class=${`board-bar-line ${state}`}>${lineOf(agent)}</div>
         <div class="board-bar-actions">
-            <button class="button primary" onClick=${() => open(agent)}>
+            <button
+                class="button primary"
+                ...${sessionReadEvents(agent.conversationId, { root: agent.id })}
+                onClick=${() => open(agent)}
+            >
                 ${state === "waiting" ? "Review the approval" : "Open"}
             </button>
             ${

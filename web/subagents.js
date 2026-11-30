@@ -7,7 +7,16 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { nowDoing } from "./agent-now.js";
 import { useOnScreen } from "./peeks.js";
 import { fromServer } from "./seen.js";
-import { api, attempt, canSteer, managesServer, navigate, openSheet, store } from "./store.js";
+import {
+    api,
+    attempt,
+    canSteer,
+    managesServer,
+    navigate,
+    openSheet,
+    sessionReadEvents,
+    store,
+} from "./store.js";
 import { html, Icon, shortModelName, Spinner, timeAgo } from "./ui.js";
 
 /**
@@ -138,7 +147,7 @@ export function SubagentModel({ agent, thinking = true }) {
     return text && html`<span class="agent-model">${text}</span>`;
 }
 
-function AgentRow({ agent }) {
+function AgentRow({ agent, session }) {
     const stop = () => attempt(() => api(`c/${agent.conversationId}/abort`, {}));
     const status = stateOf(agent);
     // A failure someone dealt with says so, as the board does.
@@ -148,7 +157,11 @@ function AgentRow({ agent }) {
         : agent.answeredAt && `${status} ${timeAgo(fromServer(agent.answeredAt))}${dealt}`;
 
     return html`<div class=${`agent-row ${status}`} data-peek=${agent.conversationId}>
-        <button class="agent-open" onClick=${() => openSubagent(agent.conversationId)}>
+        <button
+            class="agent-open"
+            ...${sessionReadEvents(agent.conversationId, { root: session })}
+            onClick=${() => openSubagent(agent.conversationId)}
+        >
             <span class="agent-mark" aria-hidden="true">
                 ${agent.busy ? html`<${Spinner} />` : MARKS[status]}
             </span>
@@ -209,7 +222,7 @@ function Held({ why }) {
 }
 
 /** The bar, while it shows: its hooks watch its rows for peeks, and tick the elapsed times. */
-function Bar({ agents, active, open, held }) {
+function Bar({ agents, active, open, held, session }) {
     const box = useRef(null);
     const [, rerender] = useState(0);
     const count = (status) => agents.filter((agent) => stateOf(agent) === status).length;
@@ -290,7 +303,10 @@ function Bar({ agents, active, open, held }) {
         ${
             open &&
             html`<div class="agents-list">
-                ${shown.map((agent) => html`<${AgentRow} key=${agent.name} agent=${agent} />`)}
+                ${shown.map(
+                    (agent) =>
+                        html`<${AgentRow} key=${agent.name} agent=${agent} session=${session} />`,
+                )}
             </div>`
         }
     </div>`;
@@ -313,6 +329,7 @@ export function SubagentsBar() {
 
     return html`<${Bar}
         agents=${agents}
+        session=${view.conversation?.id}
         held=${view.subagentsHeld}
         active=${agents.some((agent) => agent.busy || agent.reporting)}
         open=${subagentsOpen === conversationId}

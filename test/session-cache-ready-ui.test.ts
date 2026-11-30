@@ -1,4 +1,4 @@
-// A tab keeps requested first views after leaving, and reads its visible pins without joining their rooms.
+// A tab keeps requested views after leaving, and reads pins and pointed-to sessions without joining their rooms.
 import {
     cleanUp,
     context,
@@ -14,6 +14,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { after, test } from "node:test";
+import { setTimeout as pause } from "node:timers/promises";
 import { type ConversationId, UserEntry } from "@earendil-works/pi-durable";
 import type { App } from "./helpers.ts";
 import { Browsers } from "../src/server/browser.ts";
@@ -42,10 +43,16 @@ async function browser(app: App) {
     });
     const appSource = readFileSync(join(import.meta.dirname, "../web/app.js"), "utf8");
     const requests: URL[] = [];
+    const aborted: string[] = [];
     const server = createServer(async (request, response) => {
         const url = new URL(request.url ?? "/", "http://test.local");
 
         requests.push(url);
+        response.once("close", () => {
+            if (!response.writableFinished) {
+                aborted.push(url.pathname);
+            }
+        });
 
         if (url.pathname === "/app.js") {
             // Headless Chromium keeps its last page visible. Exercise the actual visibility listener on demand.
@@ -80,13 +87,25 @@ async function browser(app: App) {
             () =>
                 inPage<boolean>(`
         const { state } = (await import('/store.js')).store;
-        return JSON.stringify(state.me != null && state.sessionsLoaded && state.streamId != null);
+        return JSON.stringify(state.me != null && state.sessionsLoaded && state.connection === 'open' && state.streamId != null);
     `),
             "signed in with a session list",
         );
     const open = (id: ConversationId | null) =>
         inPage(`
         (await import('/store.js')).navigate(${String(id)});
+        return 'null';
+    `);
+    const point = (id: ConversationId, pointerType: string, ...events: string[]) =>
+        inPage(`
+        const button = document.querySelector('[data-id="${id}"] [data-part="session-button"]');
+        for (const type of ${JSON.stringify(events)}) {
+            if (type === 'click') button.click();
+            else button.dispatchEvent(new PointerEvent(type, {
+                pointerId: 1, pointerType: ${JSON.stringify(pointerType)}, isPrimary: true,
+                button: 0, buttons: type === 'pointerdown' ? 1 : 0, bubbles: true,
+            }));
+        }
         return 'null';
     `);
     const saved = (id: ConversationId) =>
@@ -117,7 +136,7 @@ async function browser(app: App) {
         await app.close();
     };
 
-    return { base, page, inPage, ready, requests, open, saved, shown, shot, close };
+    return { base, page, inPage, ready, requests, aborted, open, point, saved, shown, shot, close };
 }
 
 async function append(app: App, id: ConversationId, texts: string[]) {
@@ -129,6 +148,233 @@ async function append(app: App, id: ConversationId, texts: string[]) {
         }
     }, context);
 }
+
+test(
+    "a sweep does not read, and leaving a hovered row aborts its unfinished read",
+    real,
+    async () => {
+        const app = await openApp(scriptedModel());
+        const tab = await browser(app);
+        const id = await newSession(app);
+        const path = `/api/c/${id}/first-view`;
+        const first = latch();
+        const firstView = app.firstView.bind(app);
+
+        app.firstView = async (...args) => {
+            await first.wait;
+
+            return firstView(...args);
+        };
+
+        try {
+            await append(app, id, ["The hovered session's first row"]);
+            await tab.page.navigate(
+                `${tab.base}/login?token=${encodeURIComponent(app.config.ownerToken)}`,
+            );
+            await tab.ready();
+            await tab.point(id, "mouse", "pointerenter", "pointerleave");
+            await pause(120);
+            assert.equal(tab.requests.filter((url) => url.pathname === path).length, 0);
+
+            await tab.point(id, "mouse", "pointerenter");
+            await until(
+                () => tab.requests.some((url) => url.pathname === path),
+                "hover read at the server",
+            );
+            await tab.point(id, "mouse", "pointerleave");
+            await until(() => tab.aborted.includes(path), "hover read canceled before headers");
+            assert.equal(app.openRoom(id), undefined);
+            assert.equal(await tab.saved(id), false);
+            assert.equal(await tab.shown("The hovered session's first row"), false);
+        } finally {
+            first.release();
+            await tab.close();
+        }
+    },
+);
+
+test(
+    "a tap takes the first view already on its way and switches the room with have",
+    real,
+    async () => {
+        const app = await openApp(scriptedModel());
+        const tab = await browser(app);
+        const current = await newSession(app);
+        const target = await newSession(app);
+        const words = "The session I will tap";
+        const first = latch();
+        const roomOpen = latch();
+        const firstView = app.firstView.bind(app);
+        const room = app.room.bind(app);
+        const switchTo = app.switchTo.bind(app);
+        const switches: Client["have"][] = [];
+        const path = `/api/c/${target}/first-view`;
+
+        app.firstView = async (...args) => {
+            await first.wait;
+
+            return firstView(...args);
+        };
+
+        app.room = async (id) => {
+            if (id === target) {
+                await roomOpen.wait;
+            }
+
+            return room(id);
+        };
+
+        app.switchTo = (...args) => {
+            if (args[2] === target) {
+                switches.push(args[3]);
+            }
+
+            return switchTo(...args);
+        };
+
+        try {
+            await append(app, current, ["The session I am still reading"]);
+            await append(app, target, [words]);
+            await tab.page.navigate(
+                `${tab.base}/login?token=${encodeURIComponent(app.config.ownerToken)}`,
+            );
+            await tab.ready();
+            await tab.open(current);
+            await until(() => tab.shown("The session I am still reading"), "current transcript");
+            await tab.inPage(`
+            const { store, setUnread } = await import('/store.js');
+            setUnread(${target}, true);
+            globalThis.placeBeforePress = store.state.transcriptPlace;
+            return 'null';
+        `);
+            await tab.point(target, "touch", "pointerdown");
+            await until(
+                () => tab.requests.some((url) => url.pathname === path),
+                "touch-down read at the server",
+            );
+            assert.equal(app.openRoom(target), undefined, "the read does not join the room");
+            assert.equal(await tab.shown(words), false);
+            assert.equal(
+                await tab.inPage<boolean>(`
+                const { store, isUnread } = await import('/store.js');
+                return JSON.stringify(location.pathname === '/s/${current}' &&
+                    store.state.conversationId === ${current} && isUnread(${target}) &&
+                    store.state.transcriptPlace === placeBeforePress);
+            `),
+                true,
+                "the press does not navigate, mark read, or change the reading place",
+            );
+
+            // Touch can leave the row before Chrome delivers its click.
+            await tab.point(target, "touch", "pointerup", "pointerleave", "click");
+            assert.equal(switches.length, 0, "the click has not asked for a second transcript");
+            first.release();
+            await until(
+                () => tab.shown(words),
+                "the taken first view is drawn while its room is held",
+            );
+            await until(() => switches.length === 1, "live room switch");
+            assert.ok(
+                switches[0]?.count,
+                "the room goes on from the preview, not from an empty transcript",
+            );
+            assert.equal(tab.requests.filter((url) => url.pathname === path).length, 1);
+            assert.ok(!tab.aborted.includes(path));
+        } finally {
+            first.release();
+            roomOpen.release();
+            await tab.close();
+        }
+    },
+);
+
+test("an open aborts a stalled first-view read before using the normal room", real, async () => {
+    const app = await openApp(scriptedModel());
+    const tab = await browser(app);
+    const id = await newSession(app);
+    const path = `/api/c/${id}/first-view`;
+    const first = latch();
+    const firstView = app.firstView.bind(app);
+
+    app.firstView = async (...args) => {
+        await first.wait;
+
+        return firstView(...args);
+    };
+
+    try {
+        const words = "The ordinary switch still opens this session";
+
+        await append(app, id, [words]);
+        await tab.page.navigate(
+            `${tab.base}/login?token=${encodeURIComponent(app.config.ownerToken)}`,
+        );
+        await tab.ready();
+        await tab.point(id, "touch", "pointerdown");
+        await until(() => tab.requests.some((url) => url.pathname === path), "first view stalled");
+        await tab.point(id, "touch", "pointerup", "click");
+        await until(() => tab.aborted.includes(path), "stalled read aborted");
+        await until(() => tab.shown(words), "the normal room opens the session");
+        assert.equal(tab.requests.filter((url) => url.pathname === path).length, 1);
+    } finally {
+        first.release();
+        await tab.close();
+    }
+});
+
+test("pointer reads skip hidden tabs, limited links, and linked computers", real, async () => {
+    const app = await openApp(scriptedModel());
+    const tab = await browser(app);
+    const id = await newSession(app);
+    const path = `/api/c/${id}/first-view`;
+
+    try {
+        await tab.page.navigate(
+            `${tab.base}/login?token=${encodeURIComponent(app.config.ownerToken)}`,
+        );
+        await tab.ready();
+        await tab.inPage(`cacheTest.hidden = true; return 'null';`);
+        await tab.point(id, "mouse", "pointerdown");
+        await pause(120);
+        assert.ok(!tab.requests.some((url) => url.pathname === path), "hidden");
+
+        await tab.inPage(`
+            cacheTest.hidden = false;
+            globalThis.previewConnection = { saveData: true, effectiveType: '4g' };
+            Object.defineProperty(navigator, 'connection', { value: previewConnection });
+            return 'null';
+        `);
+        await tab.point(id, "mouse", "pointerdown");
+        await pause(120);
+        assert.ok(!tab.requests.some((url) => url.pathname === path), "save-data");
+
+        await tab.inPage(
+            `Object.assign(previewConnection, { saveData: false, effectiveType: '3g' }); return 'null';`,
+        );
+        await tab.point(id, "mouse", "pointerdown");
+        await pause(120);
+        assert.ok(!tab.requests.some((url) => url.pathname === path), "slow link");
+
+        await tab.inPage(
+            `Object.assign(previewConnection, { effectiveType: '4g', type: 'cellular' }); return 'null';`,
+        );
+        await tab.point(id, "mouse", "pointerdown");
+        await pause(120);
+        assert.ok(!tab.requests.some((url) => url.pathname === path), "cellular link");
+
+        await tab.inPage(`
+            delete previewConnection.type;
+            const { store } = await import('/store.js');
+            store.set({ sessions: store.state.sessions.map(session => ({ ...session, runner: 'remote' })) });
+            return 'null';
+        `);
+        await tab.point(id, "mouse", "pointerdown");
+        await pause(120);
+        assert.ok(!tab.requests.some((url) => url.pathname === path), "runner session");
+    } finally {
+        await tab.close();
+    }
+});
 
 for (const transport of ["stream", "poll"]) {
     test(
