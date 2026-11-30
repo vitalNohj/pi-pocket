@@ -29,6 +29,7 @@ namespace PiPocket
         const string PreviewNotice = "Sign in here, or use your browser.";
         internal const string CertificateNotice = "This computer does not trust this page's certificate.";
         bool certificateRefused;
+        string pendingAddress;
         long nextPreviewCheck;
         bool previewChecking;
         internal bool IsPreview { get; private set; }
@@ -124,7 +125,7 @@ namespace PiPocket
             {
                 // Keep strict TLS. A canceled request can end as OperationCanceled, so remember why.
                 args.Action = CoreWebView2ServerCertificateErrorAction.Cancel;
-                certificateRefused = true;
+                if (args.RequestUri == pendingAddress) { certificateRefused = true; }
             };
             core.NavigationStarting += Navigate;
             core.ContentLoading += delegate (object sender, CoreWebView2ContentLoadingEventArgs args)
@@ -298,6 +299,7 @@ namespace PiPocket
                 return;
             }
 
+            pendingAddress = args.Uri; // The document request, including each redirect.
             if (navigation != args.NavigationId)
             {
                 certificateRefused = false;
@@ -450,6 +452,8 @@ namespace PiPocket
             catch (COMException) { answer = null; }
             if (!IsCurrent || token != epoch) { return; }
             checkPending = false;
+            // A failure shown while the check ran (a refused popup) stays until the next navigation.
+            if (blocked) { return; }
 #if DESKTOP_RECOVERY_SMOKE
             if (answer == "\"exit\"")
             {
@@ -486,10 +490,9 @@ namespace PiPocket
             previewChecking = true;
             nextPreviewCheck = clock.ElapsedMilliseconds + 5000;
             int? identity = null;
+            // Any failure only means no promotion. An async void method must not throw to the UI thread.
             try { identity = await host.PreviewIdentity(Browser, entryAddress, () => IsPreviewDocument(token)); }
-            catch (InvalidOperationException) { }
-            catch (COMException) { }
-            catch (ArgumentException) { }
+            catch (Exception) { identity = null; }
 
             if (token != epoch || !IsCurrent) { return; }
             previewChecking = false;

@@ -739,7 +739,8 @@ extension AppDelegate {
         view.evaluateJavaScript(script, in: nil, in: .defaultClient) { [weak self, weak view] result in
             guard let self = self, let view = view, let current = self.recovery(for: view), current.epoch == token else { return }
             current.checking = false
-            guard case .success(let value) = result, let answer = value as? String else { return }
+            // A failure shown while the check ran (a refused popup) stays until the next navigation.
+            guard !current.blocked, case .success(let value) = result, let answer = value as? String else { return }
             #if DESKTOP_STATUS_SMOKE
             if answer == "exit" {
                 // Test build only. Exercise the real WKNavigationDelegate callback.
