@@ -149,8 +149,8 @@ function Check-SeeThroughPixels($left, $top, $width, $height) {
             if ([NativeWindowFixture]::FrameTop($main) -ge 20) { throw 'The window has a separate title bar' }
             # In the clear test mode DWM paints the frame color under the caption band, so only the opaque check
             # samples the top rows; a material shows there in normal use.
-            $page = $(if ($mode -eq 'light') { 'older-page-' } else { '' })
-            Pixel-Check "pixels-$page`see-through-$mode" $main on 0
+            $older = $(if ($mode -eq 'light') { 'older-page-' } else { '' })
+            Pixel-Check "pixels-$older`see-through-$mode" $main on 0
 
             # Desktop Settings follows See-through and the Seamless title bar too. Sample its sidebar.
             $handle = Open-Settings $app $main
@@ -161,7 +161,7 @@ function Check-SeeThroughPixels($left, $top, $width, $height) {
             Wait-For 'save See-through off' { Saved 'appearance' 'transparent' $false }
             Pixel-Check "pixels-settings-opaque-$mode" $handle off 0 '0.02,0.18,0.6,0.85'
             Close-Settings $app $handle
-            Pixel-Check "pixels-$page`opaque-$mode" $main off 30
+            Pixel-Check "pixels-$older`opaque-$mode" $main off 30
 
             if ($mode -eq 'dark') {
                 # See-through does not need the Seamless title bar.

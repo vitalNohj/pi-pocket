@@ -180,9 +180,9 @@ for mode in light dark; do
     bounded 10 node "$here/window-evidence.mjs" theme "$index" "$mode"
     # Light uses a page from before the window handshake, as an older or live server sends: it never calls
     # ready(), and the window must still be seamless and see-through.
-    page=""
+    older=""
     if [ "$mode" = light ]; then
-        page="older-page-"
+        older="older-page-"
         bounded 10 node "$here/window-evidence.mjs" older-page "$controls" on
     fi
     if [ -f "$LOG" ]; then mv "$LOG" "$RUNNER_TEMP/clear-before-$mode.log"; fi
@@ -192,7 +192,7 @@ for mode in light dark; do
     saved window titleBar seamless
     saved appearance transparent true
     sleep 2
-    pixel_check "pixels-clear-${page}see-through-$mode" on 28
+    pixel_check "pixels-clear-${older}see-through-$mode" on 28
     settings_open
     pixel_check "pixels-clear-settings-see-through-$mode" on 0 0.02,0.18,0.6,0.85
     settings_section Appearance
@@ -201,10 +201,10 @@ for mode in light dark; do
     pixel_check "pixels-clear-settings-opaque-$mode" off 0 0.02,0.18,0.6,0.85
     drive escape
     wait_for 'return to Pi Pocket' 15 has_windows 1
-    pixel_check "pixels-clear-${page}opaque-$mode" off 28
+    pixel_check "pixels-clear-${older}opaque-$mode" off 28
     settings_see_through true
     quit_fixture_app
-    if [ -n "$page" ]; then bounded 10 node "$here/window-evidence.mjs" older-page "$controls" off; fi
+    if [ -n "$older" ]; then bounded 10 node "$here/window-evidence.mjs" older-page "$controls" off; fi
 done
 unset PI_POCKET_WINDOW_BACKDROP
 
