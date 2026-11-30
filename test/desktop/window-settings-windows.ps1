@@ -156,8 +156,8 @@ function Check-SeeThroughPixels($left, $top, $width, $height) {
             $handle = Open-Settings $app $main
             if ([NativeWindowFixture]::FrameTop($handle) -ge 20) { throw 'Desktop Settings has a separate title bar' }
             Pixel-Check "pixels-settings-see-through-$mode" $handle on 0 '0.02,0.24,0.18,0.85'
-            [NativeWindowFixture]::Click($handle, 75, 327) # Appearance
-            [NativeWindowFixture]::Click($handle, 266, 253)
+            Settings-Press $handle 'Appearance'
+            Settings-Toggle $handle 'See-through background'
             Wait-For 'save See-through off' { Saved 'appearance' 'transparent' $false }
             Pixel-Check "pixels-settings-opaque-$mode" $handle off 0 '0.02,0.24,0.18,0.85'
             Close-Settings $app $handle
@@ -166,14 +166,14 @@ function Check-SeeThroughPixels($left, $top, $width, $height) {
             if ($mode -eq 'dark') {
                 # See-through does not need the Seamless title bar.
                 $handle = Open-Settings $app $main
-                [NativeWindowFixture]::Click($handle, 75, 290) # Window
-                Settings-Select $handle 369 '{END}'
+                Settings-Press $handle 'Window'
+                Settings-Select $handle 'Title bar' '{END}'
                 Wait-For 'switch to a System title bar' { (Saved 'window' 'titleBar' 'system') -and [NativeWindowFixture]::FrameTop($main) -gt 20 }
                 # Settings changes its own frame too: open it again, as a person would see it.
                 Close-Settings $app $handle
                 $handle = Open-Settings $app $main
-                [NativeWindowFixture]::Click($handle, 75, 327)
-                [NativeWindowFixture]::Click($handle, 266, 253)
+                Settings-Press $handle 'Appearance'
+                Settings-Toggle $handle 'See-through background'
                 Wait-For 'save See-through on' { Saved 'appearance' 'transparent' $true }
                 Close-Settings $app $handle
                 Pixel-Check 'pixels-see-through-system-title-bar' $main on 0

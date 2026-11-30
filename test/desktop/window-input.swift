@@ -600,20 +600,21 @@ if ["wait-full-screen", "shot-full-screen", "close-after-full-screen"].contains(
         // after Accessibility reports the right focused view. Send the physical key code
         // to the verified foreground process, not directly to the Close action.
         // A key posted to the process while the Space animation still runs can be dropped before AppKit sees it
-        // (the app logged no key at all). Post it again only while the app still shows as many windows as before,
-        // so a second key never closes the window behind it. Count windows: during the Space change Accessibility
-        // can briefly find no content in a window that is still open.
+        // (the app logged no key at all). Post it again only while the verified window is still open, so a second
+        // key never closes the window behind it. Accessibility can list only some windows during the Space change,
+        // so follow the focused window's own element: it is open while it still has a role and keeps the focus.
         let app = AXUIElementCreateApplication(pid)
-        // Every window of the app: each view's window has its own title.
-        func shown() -> Int { (attribute(app, kAXWindowsAttribute) as? [AXUIElement] ?? []).count }
-        let before = shown()
-        guard before > 0 else { fail("Accessibility lists no Pi Pocket window before Cmd+W.") }
+        func open() -> Bool {
+            guard attribute(focused, kAXRoleAttribute) as? String != nil,
+                let now = elementAttribute(app, kAXFocusedWindowAttribute) else { return false }
+            return CFEqual(now, focused)
+        }
         for attempt in 1...3 {
-            print("Post Cmd+W to Pi Pocket at uptime \(ProcessInfo.processInfo.systemUptime) (attempt \(attempt), \(before) windows).")
+            print("Post Cmd+W to Pi Pocket at uptime \(ProcessInfo.processInfo.systemUptime) (attempt \(attempt)).")
             key(13, flags: .maskCommand, recipient: pid)
             let deadline = ProcessInfo.processInfo.systemUptime + 2.5
-            while shown() >= before && ProcessInfo.processInfo.systemUptime < deadline { Thread.sleep(forTimeInterval: 0.1) }
-            if shown() < before { break }
+            while open() && ProcessInfo.processInfo.systemUptime < deadline { Thread.sleep(forTimeInterval: 0.1) }
+            if !open() { break }
         }
     }
     exit(0)
