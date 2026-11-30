@@ -242,6 +242,7 @@ function Live({ surface, conversationId }) {
             const flushed = read;
             const set = {};
             const held = flushed.map((draft) => {
+                draft.taken();
                 set[draft.path] = draft.text;
                 pv = Math.min(pv, draft.pv);
 
@@ -717,11 +718,18 @@ function DraftText({
                     return { unfit: true };
                 }
 
-                clearTimeout(timer.current);
-                timer.current = 0;
-                sent.current = text;
-
-                return { path, text, pv: seen.current ?? seenPv(), failed: () => failed(text) };
+                // Only read here: a press that another field stops must find this draft again.
+                return {
+                    path,
+                    text,
+                    pv: seen.current ?? seenPv(),
+                    taken: () => {
+                        clearTimeout(timer.current);
+                        timer.current = 0;
+                        sent.current = text;
+                    },
+                    failed: () => failed(text),
+                };
             }),
         [path],
     );
