@@ -5,6 +5,7 @@
 // changes of the next revisions (`rev`) redraw the card and do not make an edit stale (only `pv` does). Text is always plain text, and an https image is a link, never a load.
 
 import { Component } from "preact";
+import { RE2JS } from "re2js";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { api, store } from "./store.js";
 import { bytes, evaluate, evaluateComputed, readPath, textOf } from "./surfaces-expr.js";
@@ -788,9 +789,11 @@ function DraftText({
 }
 
 /**
- * The browser's check of a TextField's `pattern`, as the server once ran it: an unanchored test with the `u` flag, and
- * an empty value always fits. The server no longer runs a pattern from Pi (it could take minutes on crafted input), so
- * this check is the form's only one: it keeps a draft that does not fit from being sent.
+ * The browser's check of a TextField's `pattern`: an unanchored test, and an empty value always fits. The server never
+ * runs a pattern from Pi, so this check is the form's only one: it keeps a draft that does not fit from being sent. It
+ * runs on RE2's engine, in time linear in the text: with the browser's own, a pattern such as `^(a|aa)+$` could hold
+ * the page for minutes on a line the person typed. The server refuses a pattern that RE2 cannot read
+ * (`surfaces/validate.ts`); one that comes anyway checks nothing.
  */
 function fitsPattern(pattern) {
     if (typeof pattern !== "string" || pattern === "") {
@@ -800,7 +803,7 @@ function fitsPattern(pattern) {
     let re = null;
 
     try {
-        re = new RegExp(pattern, "u");
+        re = RE2JS.compile(pattern);
     } catch {
         return () => true;
     }

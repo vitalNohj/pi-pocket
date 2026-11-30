@@ -133,6 +133,22 @@ const codeCard = {
     ],
 };
 
+// A pattern that takes the browser's own engine minutes on a line of a's and a "!" (no quantifier nests in another).
+const slowCard = {
+    ...codeCard,
+    title: "Slow",
+    components: [
+        {
+            type: "Column",
+            children: [
+                { type: "Text", text: { "@path": "/marker" } },
+                { type: "TextField", label: "Code", bind: "/note", pattern: "^(a|aa)+$" },
+                noteCard.components[0]!.children[2]!,
+            ],
+        },
+    ],
+};
+
 // A field with no pattern beside one with a pattern: a press reads both drafts.
 const pairCard = {
     ...noteCard,
@@ -262,6 +278,7 @@ const route: Parameters<typeof scriptedModel>[0] = (request) => {
         ["show the note", noteCard],
         ["show the code", codeCard],
         ["show the pair", pairCard],
+        ["show the slow", slowCard],
         ["show the controls", controlsCard],
         ["show the layout", layoutCard],
     ] as const) {
@@ -613,6 +630,24 @@ test(
         assert.deepEqual((await surfaceOf(id)).final?.values, { note: "typed now" });
         assert.equal((await surfaceOf(id)).data.note, "typed now");
         assert.equal((await surfaceOf(id)).data.code, "1234");
+    },
+);
+
+test(
+    "a pattern that would hold the browser's own engine for minutes is checked at once",
+    real,
+    async () => {
+        const { id, page } = await shown("show the slow", "Slow");
+        const typed = `${"a".repeat(42)}!`;
+        // Typing, the blur's check, and the press's check, all in one script: it returns only when they are done.
+        const took = (await run(
+            page,
+            `const started = performance.now(); const input = document.querySelector(".surf input[type=text]"); input.focus(); input.value = "${typed}"; input.dispatchEvent(new Event("input", { bubbles: true })); input.blur(); ${SEND}.click(); return performance.now() - started;`,
+        )) as number;
+
+        assert.ok(took < 1000, `the checks took ${took} ms`);
+        await waitFor(page, ".surf-why", /does not fit the form/, "the field's note");
+        assert.equal((await surfaceOf(id)).status, "open", "nothing was pressed");
     },
 );
 
