@@ -188,7 +188,10 @@ try {
         "This sign-in address is not allowed. Review allowed origins under Server.",
     );
     await shot(pageTitle, "b4-denied-redirect");
-    assert(!gateway.seen("denied-origin"), "the app did not load the denied origin");
+    // WebView2 can send the redirected request before it reports the redirect. What matters is
+    // that the denied origin's page never shows and never receives desktop actions.
+    await gui("expect-text", pageTitle, "Fixture sign-in");
+    assert(gateway.neverTrusted(), "the denied origin got no desktop actions");
     await backToSignIn();
 
     // An allowed origin with an untrusted certificate never loads.

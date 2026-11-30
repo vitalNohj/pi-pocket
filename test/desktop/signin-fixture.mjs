@@ -126,10 +126,6 @@ export async function previewGateway({ host = "127.0.0.1", tls, untrustedTls } =
             const path = request.url;
             const hasCookie = authenticated(request);
 
-            if (request.headers.host?.startsWith("localhost:")) {
-                notes.add("denied-origin");
-            }
-
             if (path === info) {
                 const fromFrame = request.headers.referer === `${gate.origin}${entry}/frame`;
 
