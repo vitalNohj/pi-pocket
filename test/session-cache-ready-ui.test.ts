@@ -415,6 +415,7 @@ test(
         `);
 
             await visible();
+            // Every pin read is blocked until the foreground draw, so no allowed pin-read barrier exists here.
             await new Promise((resolve) => setTimeout(resolve, 180));
             assert.equal(asked.length, 0, "pins do not go first, even with the list ready");
             await tab.inPage(`
@@ -424,6 +425,7 @@ test(
         `);
             screen.release();
             await until(() => tab.shown("Foreground before pinned sessions"), "foreground rows");
+            // Making the tab visible permits pin reads, so no allowed pin-read barrier exists while it is hidden.
             await new Promise((resolve) => setTimeout(resolve, 180));
             assert.equal(asked.length, 0, "hidden tabs do not start pin reads");
             await visible();

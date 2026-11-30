@@ -258,8 +258,35 @@ test("two browsers of one person: pins sync only where the switch is on", real, 
     await pinsAre(b, [first, second, third], "B keeps what it showed");
     await toggle(a, first);
     await pinsAre(a, [second, third], "A unpinned one");
-    await new Promise((resolve) => setTimeout(resolve, 500));
-    await pinsAre(b, [first, second, third], "B did not follow A");
+    await until(
+        () =>
+            inPage<boolean>(
+                b,
+                `return JSON.stringify(JSON.stringify((await import("/store.js")).store.state.pinnedSynced) === ${JSON.stringify(JSON.stringify([second, third]))})`,
+            ),
+        "B received A's synced pin update",
+    );
+    // A later notice follows the pin update on B's event stream.
+    const barrier = "Pins update barrier";
+
+    app.notice("info", barrier);
+    await until(
+        () =>
+            inPage<boolean>(
+                b,
+                `return JSON.stringify((await import("/store.js")).store.state.notices.some((notice) => notice.message === ${JSON.stringify(barrier)}))`,
+            ),
+        "B received the later notice",
+    );
+    assert.deepEqual(
+        await inPage<number[]>(
+            b,
+            `return JSON.stringify((await import("/store.js")).store.state.pinned)`,
+        ),
+        [first, second, third],
+        "B did not follow A in state",
+    );
+    assert.deepEqual(await shownPins(b), [first, second, third], "B did not follow A on screen");
 
     // A reload of A shows its pins at once from this browser, and they stay once the server answers.
     await load(a);
