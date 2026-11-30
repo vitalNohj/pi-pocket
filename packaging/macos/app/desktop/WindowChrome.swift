@@ -1,12 +1,95 @@
 import Cocoa
 import WebKit
 
+let windowCloseTraceEnabled = ProcessInfo.processInfo.environment["PI_POCKET_TRACE_MAC_CLOSE"] == "1"
+
+func isWindowCloseShortcut(_ event: NSEvent) -> Bool {
+    let modifiers = event.modifierFlags.intersection([.command, .shift, .control, .option, .function])
+    return event.type == .keyDown && modifiers == .command && event.charactersIgnoringModifiers?.lowercased() == "w"
+}
+
+func traceWindowClose(_ stage: String, target: NSWindow? = nil) {
+    guard windowCloseTraceEnabled else { return }
+    func describe(_ window: NSWindow?) -> String {
+        guard let window = window else { return "none" }
+        let mask = String(window.styleMask.rawValue, radix: 16)
+        return "number=\(window.windowNumber),styleMask=0x\(mask),visible=\(window.isVisible),sheet=\(window.attachedSheet != nil)"
+    }
+    let process = ProcessInfo.processInfo
+    let state = "key={\(describe(NSApp.keyWindow))} target={\(describe(target))} modal=\(NSApp.modalWindow != nil)"
+    log("[Mac Close] \(process.processIdentifier) \(process.systemUptime) \(stage) \(state)")
+}
+
 final class PocketNativeWindow: NSWindow {
     private var leftDown: NSEvent?
+    private var fullScreenExitMonitor: Any?
+    private var closeAfterFullScreenExit = false
     var showTitlebarOptions: (() -> Void)?
     var chrome: WindowChrome? { contentView as? WindowChrome }
 
+    deinit {
+        if let monitor = fullScreenExitMonitor { NSEvent.removeMonitor(monitor) }
+    }
+
+    private var canCloseFromShortcut: Bool {
+        styleMask.contains(.closable) && attachedSheet == nil && NSApp.modalWindow == nil
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard isWindowCloseShortcut(event) else { return super.performKeyEquivalent(with: event) }
+        // Close the native window even if AppKit does not route this key to File > Close.
+        if isKeyWindow && canCloseFromShortcut {
+            traceWindowClose("performKeyEquivalent: performClose", target: self)
+            performClose(nil)
+            return true
+        }
+        let handled = super.performKeyEquivalent(with: event)
+        traceWindowClose("performKeyEquivalent: not the active closable window, super=\(handled)", target: self)
+        return handled
+    }
+
+    func watchCloseDuringFullScreenExit() {
+        guard fullScreenExitMonitor == nil else { return }
+        // The Intel installer trace showed that AppKit can receive Cmd+W before the
+        // Space transition finishes without invoking any key equivalent.
+        // During the Space animation the window's own isKeyWindow flag can be false
+        // while the event and NSApp.keyWindow both name this window.
+        fullScreenExitMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard isWindowCloseShortcut(event), let self = self else { return event }
+            let ownsEvent = event.window.map { $0 === self } ?? (NSApp.keyWindow === self)
+            guard ownsEvent, self.canCloseFromShortcut else {
+                let detail = "ownsEvent=\(ownsEvent), isKey=\(self.isKeyWindow), closable=\(self.canCloseFromShortcut)"
+                traceWindowClose("exit monitor: passed on (\(detail))", target: self)
+                return event
+            }
+            traceWindowClose("exit monitor: queued Close (isKey=\(self.isKeyWindow))", target: self)
+            self.closeAfterFullScreenExit = true
+            return nil
+        }
+    }
+
+    func finishFullScreenExit() {
+        let requested = closeAfterFullScreenExit
+        stopWatchingCloseDuringFullScreenExit()
+        guard requested else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, self.isVisible, self.canCloseFromShortcut else {
+                traceWindowClose("deferred Close: skipped", target: self)
+                return
+            }
+            traceWindowClose("deferred Close: performClose", target: self)
+            self.performClose(nil)
+        }
+    }
+
+    func stopWatchingCloseDuringFullScreenExit() {
+        if let monitor = fullScreenExitMonitor { NSEvent.removeMonitor(monitor) }
+        fullScreenExitMonitor = nil
+        closeAfterFullScreenExit = false
+    }
+
     override func sendEvent(_ event: NSEvent) {
+        if windowCloseTraceEnabled && isWindowCloseShortcut(event) { traceWindowClose("window sendEvent", target: self) }
         if event.type == .leftMouseDown { leftDown = event }
         if event.type == .leftMouseUp { leftDown = nil }
         if event.type == .rightMouseDown, isKeyWindow, chrome?.overlay == false,

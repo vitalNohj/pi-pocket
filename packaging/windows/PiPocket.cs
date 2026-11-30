@@ -636,6 +636,7 @@ namespace PiPocket
         {
             StopUiHeartbeat();
             if (windowHotkey != null) { windowHotkey.Dispose(); windowHotkey = null; }
+            if (historyButtons != null) { historyButtons.Dispose(); historyButtons = null; }
             StopDictation();
             ShellController ownedController = controller;
             if (ownedController != null) { ownedController.Dispose(); }
@@ -752,7 +753,7 @@ namespace PiPocket
                 made.FormClosed += delegate
                 {
                     int generation = pageGeneration;
-                    OnUi(delegate { if (generation == pageGeneration && window == null && popups.Count == 0 && settings == null) { Quit(); } });
+                    OnUi(delegate { if (generation == pageGeneration && window == null && popups.Count == 0 && (settings == null || !settings.Visible)) { Quit(); } });
                 };
             }
             made.Activated += delegate
@@ -765,6 +766,7 @@ namespace PiPocket
             {
                 if (window == made) { window = null; }
                 if (lastPageWindow == made) { lastPageWindow = null; }
+                if (settingsPage == made) { ClearSettingsHistory(); }
                 popups.Remove(made);
                 ReportPage(RecoveryTarget);
             };
@@ -777,6 +779,7 @@ namespace PiPocket
             bool shown = previous.Visible;
             bool focused = previous.IsForeground;
             bool selected = RecoveryTarget == previous;
+            if (settingsPage == previous) { ClearSettingsHistory(); }
             PocketWindow made = MakePageWindow(entry, boundsFile, previous.Profile, attempt);
             made.CopyWindowState(previous);
             popups.Remove(previous);
@@ -803,22 +806,16 @@ namespace PiPocket
             await LoadPage(made, pageAddress);
         }
 
-        internal async void NewWindowRequested(object sender, CoreWebView2NewWindowRequestedEventArgs args)
+        internal async void NewWindowRequested(PocketWindow opener, CoreWebView2NewWindowRequestedEventArgs args)
         {
             args.Handled = true;
+            if (quitting || !opener.IsCurrent) { return; }
 
-            if (quitting)
+            // Ctrl/Shift-click also requests a popup. A session link keeps the app's sign-in
+            // even when other server pop-outs are set to open in the browser.
+            if (!PocketWindow.IsServerAddress(args.Uri, url) || (WindowPrefs.externalPages && !opener.IsSessionLink(args.Uri)))
             {
-                return;
-            }
-
-            if (!PocketWindow.IsServerAddress(args.Uri, url) || WindowPrefs.externalPages)
-            {
-                if (args.IsUserInitiated)
-                {
-                    OpenInDefaultBrowser(args.Uri);
-                }
-
+                if (args.IsUserInitiated) { OpenInDefaultBrowser(args.Uri); }
                 return;
             }
 
@@ -827,7 +824,7 @@ namespace PiPocket
 
             try
             {
-                popup = MakePageWindow(pageAddress, null, SessionWebProfile);
+                popup = MakePageWindow(pageAddress, null, opener.Profile);
                 popup.PrepareRecoveryAddress(args.Uri);
                 popup.ShowWindow();
                 await popup.Initialize();
@@ -835,7 +832,8 @@ namespace PiPocket
                 if (!quitting && popup.IsCurrent)
                 {
                     // It must share the same environment and profile, and not have navigated yet.
-                    args.NewWindow = popup.Browser;
+                    if (opener.IsCurrent) { args.NewWindow = popup.Browser; }
+                    else { popup.Dispose(); }
                 }
             }
             catch (Exception)
@@ -854,6 +852,7 @@ namespace PiPocket
 
         void CloseWindows(bool keepUnboundNewSession = false)
         {
+            ClearSettingsHistory();
             Bridge.ResetConnection(keepUnboundNewSession);
             if (window != null)
             {

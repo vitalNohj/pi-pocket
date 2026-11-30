@@ -270,6 +270,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     lazy var dictation = DictationHost(self)
     var snapshot: [String: Any] = [:]
     var settings: ShellSettings?
+    weak var settingsPage: WKWebView?
+    var settingsReturnItem: WKBackForwardListItem?
     var page: ShellPage?
     var recoveries: [ObjectIdentifier: PageRecovery] = [:]
     weak var lastPageWindow: NSWindow?
@@ -338,6 +340,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
 
         NSApp.setActivationPolicy(openWhenReady ? .regular : .accessory)
         NSApp.mainMenu = mainMenu()
+        if windowCloseTraceEnabled {
+            // Trace delivery to the app without changing the event.
+            _ = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+                if event.keyCode == 13 {
+                    let flags = String(event.modifierFlags.rawValue, radix: 16)
+                    traceWindowClose("local W key: flags=0x\(flags), closeShortcut=\(isWindowCloseShortcut(event))", target: event.window)
+                }
+                return event
+            }
+        }
         makeStatusItem()
         #if DESKTOP_STATUS_SMOKE
         StatusMenuFixture.start(for: self)
@@ -507,10 +519,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         openWindow()
     }
 
-    // The view of the window in front: the main one, or a page's own window.
-    var frontView: WKWebView? {
-        (NSApp.keyWindow as? PocketNativeWindow)?.chrome?.webView ?? primaryEventView
-    }
+    // The active page window, or the last-used page for actions from the status menu.
+    var frontView: WKWebView? { recoveryTarget }
 
     var primaryEventView: WKWebView? {
         webView ?? NSApp.orderedWindows.lazy.compactMap { ($0 as? PocketNativeWindow)?.chrome?.webView }.first
@@ -580,7 +590,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        if closeToTray, sender == window {
+        let hide = closeToTray && sender == window
+        traceWindowClose("windowShouldClose allowed=\(!hide)", target: sender)
+        if hide {
             sender.orderOut(nil)
             visibilityChanged(visible: false)
             if settings == nil, popups.isEmpty { NSApp.setActivationPolicy(.accessory) }
@@ -591,6 +603,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
 
     func windowWillClose(_ notification: Notification) {
         guard let closing = notification.object as? PocketNativeWindow else { return }
+        traceWindowClose("windowWillClose", target: closing)
+        closing.stopWatchingCloseDuringFullScreenExit()
         releasePage(closing.chrome?.webView)
         if lastPageWindow === closing { lastPageWindow = nil }
         if closing === window {
@@ -598,7 +612,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             closing.saveFrame(usingName: "Pi Pocket")
             webView = nil
             window = nil
-            if popups.isEmpty && settings == nil { NSApp.terminate(nil) }
+            if popups.isEmpty && settings?.window.isVisible != true { NSApp.terminate(nil) }
         }
         reportSelectedPage()
     }
@@ -640,6 +654,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         return sameOrigin(url) || (page?.allowed.contains(origin) == true && (page?.address.scheme != "https" || url?.scheme == "https"))
     }
 
+    private func isSessionLink(_ url: URL, on page: ShellPage) -> Bool {
+        guard page.bridge, sameOrigin(url), let path = URLComponents(url: url, resolvingAgainstBaseURL: true)?.percentEncodedPath else { return false }
+        let base = BridgeProtocol.basePath(page.address)
+        return path.hasPrefix(base + "/s/") && BridgeProtocol.target(String(path.dropFirst(base.count)))
+    }
+
+    private func openExternalLink(_ url: URL) {
+        if pageOrigin(url) != nil || url.scheme == "mailto" { NSWorkspace.shared.open(url) }
+    }
+
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
         decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         guard let recovery = recovery(for: webView) else { decisionHandler(.cancel); return }
@@ -648,6 +672,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             // Capture the first request while WebKit still knows the initiating document.
             chrome.firstDownload = downloadLink(action, recovery: recovery)
         }
+        // WebKit does not always request a new view for a modified click. Handle the
+        // main-frame case here and leave ordinary links and download actions alone.
+        if let url = url, let page = page, action.navigationType == .linkActivated,
+            action.sourceFrame.isMainFrame, action.targetFrame?.isMainFrame == true, !action.shouldPerformDownload,
+            !action.modifierFlags.intersection([.command, .shift]).isEmpty,
+            inApp(url, from: webView.url), isSessionLink(url, on: page) {
+            decisionHandler(.cancel)
+            popup(pageConfig(page), page: page).load(action.request)
+            return
+        }
         // A file the active Pi Pocket page made can use the Save dialog without navigating to its blob URL.
         if action.shouldPerformDownload, page?.bridge == true, sameOrigin(webView.url),
             isMainServerFrame(action.sourceFrame), let scheme = url?.scheme, scheme == "blob" || scheme == "data" {
@@ -655,9 +689,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             return
         }
         if action.targetFrame?.isMainFrame != false && !inApp(url, from: webView.url) {
-            if action.navigationType == .linkActivated, let url = url, ["http", "https", "mailto"].contains(url.scheme ?? "") {
-                NSWorkspace.shared.open(url)
-            } else { blockedPage(webView, recovery) }
+            if action.navigationType == .linkActivated, let url = url { openExternalLink(url) }
+            else { blockedPage(webView, recovery) }
             decisionHandler(.cancel)
             return
         }
@@ -702,6 +735,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         guard let recovery = recovery(for: webView), navigation === recovery.navigation else { return }
         (webView.window as? PocketNativeWindow)?.chrome?.reset()
         recovery.committedOrigin = pageOrigin(webView.url)
+        pageHistoryChanged(webView)
         if webView === self.webView { pageCommitted = sameOrigin(webView.url) }
         if recoveryTarget === webView { reportSelectedPage() }
     }
@@ -822,17 +856,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         _ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
         for action: WKNavigationAction, windowFeatures: WKWindowFeatures
     ) -> WKWebView? {
-        guard recovery(for: webView) != nil, let page = page else { return nil }
-        if let url = action.request.url {
-            if inApp(url, from: webView.url) && !(windowPrefs.externalPages && sameOrigin(url)) {
-                let view = popup(configuration, page: page)
-                if let recovery = recovery(for: view) { recovery.address = safeRecoveryAddress(url, recovery) ?? page.address }
-                return view
-            } else if ["http", "https", "mailto"].contains(url.scheme ?? "") {
-                NSWorkspace.shared.open(url)
-            }
+        guard recovery(for: webView) != nil, let page = page, let url = action.request.url else { return nil }
+        if inApp(url, from: webView.url), !sameOrigin(url) || !windowPrefs.externalPages || isSessionLink(url, on: page) {
+            let view = popup(configuration, page: page)
+            if let recovery = recovery(for: view) { recovery.address = safeRecoveryAddress(url, recovery) ?? page.address }
+            return view
         }
-
+        openExternalLink(url)
         return nil
     }
 
@@ -848,7 +878,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             DispatchQueue.main.async {
                 if let observer = self?.popups.removeValue(forKey: made) {
                     NotificationCenter.default.removeObserver(observer)
-                    if let self = self, !self.quitting, self.window == nil, self.settings == nil, self.popups.isEmpty {
+                    if let self = self, !self.quitting, self.window == nil, self.settings?.window.isVisible != true, self.popups.isEmpty {
                         NSApp.terminate(nil)
                     }
                 }

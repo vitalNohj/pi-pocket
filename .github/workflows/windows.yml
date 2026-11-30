@@ -594,6 +594,21 @@ jobs:
                   if-no-files-found: ignore
                   retention-days: 7
 
+            # This opens the default browser. Run it after the checks that depend on desktop focus.
+            - name: Test link routing and window history in the installed app
+              timeout-minutes: 6
+              run: |
+                  node test/desktop/window-routing.mjs (Join-Path $env:APP 'Pi Pocket.exe') `
+                      (Join-Path $env:RUNNER_TEMP 'window-input.exe') (Join-Path $env:RUNNER_TEMP 'window-routing')
+
+            - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+              if: always()
+              with:
+                  name: windows-desktop-routing
+                  path: ${{ runner.temp }}/window-routing/
+                  if-no-files-found: ignore
+                  retention-days: 14
+
             - name: Start the app without a window, as the sign-in shortcut does
               run: |
                   $priorApps = @(Get-Process -Name "Pi Pocket" -ErrorAction SilentlyContinue).Count

@@ -161,7 +161,10 @@ async function stop() {
 
 async function gui(command, title, ...args) {
     try {
-        return await exec(driver, [String(app), command, title, ...args], options);
+        // The Mac context driver waits for the popup and then recognizes its commands.
+        const timeout = !windows && command === "context" ? 50_000 : options.timeout;
+
+        return await exec(driver, [String(app), command, title, ...args], { ...options, timeout });
     } catch (error) {
         console.error(`${command} ${title}: ${error.stderr || error.message}`);
 
@@ -178,7 +181,16 @@ async function context(target, command, name, clipboard, excludedCommand) {
     const clip = clipboard ? [clipboard] : [];
 
     if (!windows) {
-        await gui("context", page, target, command.replace(/…$/, ""), proof, ...clip);
+        const { stderr } = await gui(
+            "context",
+            page,
+            target,
+            command.replace(/…$/, ""),
+            proof,
+            ...clip,
+        );
+
+        process.stderr.write(stderr);
 
         return;
     }

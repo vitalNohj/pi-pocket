@@ -729,11 +729,22 @@ try {
 
         await until("the fixture attached the native dictation capability", () => seen("ready"));
         await gui("click", "Pi Pocket", 172, 199);
-        await until(
-            "speech from the installed native capture path reached the draft",
-            () => seen("pass") || seen("error") || seen("mismatch"),
-            110_000,
-        );
+
+        try {
+            await until(
+                "speech from the installed native capture path reached the draft",
+                () => seen("pass") || seen("error") || seen("mismatch") || seen("start-threw"),
+                110_000,
+            );
+        } finally {
+            const stages = remote.requests
+                .map(({ path }) => path.match(/\/speech-([a-z-]+)$/)?.[1])
+                .filter(Boolean);
+
+            console.log(`Dictation fixture stages: ${stages.join(", ") || "none"}.`);
+            await shot("Pi Pocket", "dictation-native-capture").catch(() => {});
+        }
+
         assert(
             seen("pass"),
             "The native capture pipe must transcribe the fixture without sending words to its server.",

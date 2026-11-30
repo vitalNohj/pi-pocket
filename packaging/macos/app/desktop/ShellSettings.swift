@@ -29,7 +29,7 @@ private final class SettingsAssets: NSObject, WKURLSchemeHandler {
 
 final class ShellSettings: NSObject, NSWindowDelegate, WKNavigationDelegate, WKScriptMessageHandler {
     let window: NSWindow
-    let view: WKWebView
+    let view: DesktopHistoryWebView
     private let call: (String, Any?, @escaping ShellController.Reply) -> Void
     private let onClose: () -> Void
     private var committed = false
@@ -43,7 +43,7 @@ final class ShellSettings: NSObject, NSWindowDelegate, WKNavigationDelegate, WKS
 
         config.websiteDataStore = .nonPersistent()
         config.setURLSchemeHandler(SettingsAssets(folder: assets), forURLScheme: "pocket-settings")
-        view = WKWebView(frame: .zero, configuration: config)
+        view = DesktopHistoryWebView(frame: .zero, configuration: config)
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 930, height: 710),
             styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         super.init()
@@ -60,8 +60,10 @@ final class ShellSettings: NSObject, NSWindowDelegate, WKNavigationDelegate, WKS
     }
 
     func open(_ next: String?) {
-        if let next = next { section = next }
-        if loaded { send(["v": 1, "type": "section", "section": section]) }
+        if let next = next {
+            section = next
+            if loaded { send(["v": 1, "type": "section", "section": section]) }
+        }
         window.makeKeyAndOrderFront(nil)
     }
 

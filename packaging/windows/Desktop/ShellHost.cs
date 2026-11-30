@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
@@ -12,6 +13,9 @@ namespace PiPocket
         readonly string shellFolder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Pi Pocket");
         ShellController controller;
         ShellSettings settings;
+        PocketWindow settingsPage;
+        Task<int[]> settingsReturnHistory;
+        WindowHistoryButtons historyButtons;
         object snapshot;
         string stateFolder;
         string pageAddress;
@@ -64,6 +68,7 @@ namespace PiPocket
                     LocalNotice("Desktop Settings could not connect to the controller. Try reinstalling Pi Pocket.");
                 }));
             StartDictationKey();
+            historyButtons = new WindowHistoryButtons(HistoryWindow, NavigateHistory);
             Task<object> subscribed = controller.Call("subscribe");
             StartUiHeartbeat();
             if (openWhenReady && fresh) { OpenSettings("home"); }
@@ -155,6 +160,11 @@ namespace PiPocket
             if (quitting) { return; }
             if (action == "app.quit") { Quit(); return; }
             if (action == "window.open") { OpenWindow(); return; }
+            if (action == "window.back" || action == "window.forward")
+            {
+                NavigateHistory(Form.ActiveForm, action == "window.forward");
+                return;
+            }
             if (controller == null) { return; }
             var value = new Dictionary<string, object> { { "id", action } };
             if (data != null) { value.Add("data", data); }
@@ -187,7 +197,7 @@ namespace PiPocket
 
         async Task<object> HandleOperation(string action, object data)
         {
-            PocketWindow front = ActivePocketWindow;
+            PocketWindow front = RecoveryTarget;
             switch (action)
             {
                 case "dictation.toggle": return await DictationOperation("toggle", data);
@@ -205,8 +215,8 @@ namespace PiPocket
                 case "window.reload": Report("diagnostics.action", action); ReloadActivePage(); break;
                 case "window.newSession": Report("diagnostics.action", action); Bridge.NewSession(); break;
                 case "window.newWindow": Report("diagnostics.action", action); await NewSessionWindow(); break;
-                case "window.back": if (front != null && front.Browser != null && front.Browser.CanGoBack) { front.Browser.GoBack(); } break;
-                case "window.forward": if (front != null && front.Browser != null && front.Browser.CanGoForward) { front.Browser.GoForward(); } break;
+                case "window.back": NavigateHistory(Form.ActiveForm, false); break;
+                case "window.forward": NavigateHistory(Form.ActiveForm, true); break;
                 case "window.pinned": Bridge.OpenPin("/s/" + ShellWire.Text(data, "id"), ShellWire.Text(data, "feed")); break;
                 case "window.zoomIn": if (front != null) { front.Zoom(0.1); } break;
                 case "window.zoomOut": if (front != null) { front.Zoom(-0.1); } break;
@@ -258,17 +268,28 @@ namespace PiPocket
             if (quitting || controller == null) { return; }
             Report("diagnostics.action", "settings.open");
             Report("settings.opened", true);
+            PocketWindow source = Form.ActiveForm as PocketWindow;
+            if (source != null && source.IsCurrent)
+            {
+                settingsPage = source;
+                settingsReturnHistory = null;
+            }
             if (settings != null)
             {
-                settings.SelectSection(section);
+                if (section != null) { settings.SelectSection(section); }
                 settings.Show();
                 settings.Activate();
                 return;
             }
-            ShellSettings made = new ShellSettings(baseIcon, (command, data) => controller.Call(command, data));
+            ShellSettings made = new ShellSettings(this, baseIcon, (command, data) => controller.Call(command, data));
             settings = made;
             made.Activated += delegate { RefreshWindowPlatform(); };
-            made.Disposed += delegate { if (settings == made) { settings = null; } };
+            made.Disposed += delegate
+            {
+                if (settings != made) { return; }
+                settings = null;
+                ClearSettingsHistory();
+            };
             made.Activated += delegate { Bridge.Notices.RefreshPermission(); };
             made.SelectSection(section);
             made.Show();
@@ -287,8 +308,93 @@ namespace PiPocket
 
         void BackToPage()
         {
+            if (settings != null && settingsPage != null && settingsPage.IsCurrent)
+            {
+                // Keep the bundled view, including the section the user picked in it. The server
+                // never sees a Settings URL in its history, nor does it reload when we return.
+                settingsReturnHistory = settingsPage.HistoryEntries();
+                settings.Hide();
+                settingsPage.ShowWindow();
+                return;
+            }
             if (settings != null) { settings.Close(); }
             if (ready) { OpenWindow(); }
+        }
+
+        void ClearSettingsHistory()
+        {
+            settingsPage = null;
+            settingsReturnHistory = null;
+            if (settings != null && !settings.Visible) { settings.Close(); }
+        }
+
+        Task<int[]> PendingSettingsStep(PocketWindow page)
+        {
+            return page == settingsPage && settings != null && !settings.Visible ? settingsReturnHistory : null;
+        }
+
+        internal async void PageHistoryChanged(PocketWindow page)
+        {
+            Task<int[]> anchor = PendingSettingsStep(page);
+            if (anchor == null) { return; }
+            Task<int[]> observed = page.HistoryEntries();
+            int[] saved = await anchor;
+            int[] current = await observed;
+            // The IDs include the current entry and the reachable forward branch only.
+            if (anchor == PendingSettingsStep(page) && current.Length > 0 &&
+                (saved.Length == 0 || Array.IndexOf(current, saved[0]) < 0)) { ClearSettingsHistory(); }
+        }
+
+        internal async void NavigateHistory(Form source, bool forward)
+        {
+            if (quitting || source == null || !source.Visible) { return; }
+            if (source == settings)
+            {
+                if (!forward && settingsPage != null && settingsPage.IsCurrent) { BackToPage(); }
+                return;
+            }
+            PocketWindow page = source as PocketWindow;
+            if (page == null || !page.IsCurrent || page.Browser == null) { return; }
+            Task<int[]> anchor = forward ? PendingSettingsStep(page) : null;
+            if (anchor != null)
+            {
+                int[] saved = await anchor;
+                int[] current = await page.HistoryEntries();
+                if (!page.IsCurrent || Form.ActiveForm != page) { return; }
+                if (anchor == PendingSettingsStep(page) && saved.Length > 0 && current.Length > 0 && saved[0] == current[0])
+                {
+                    settings.Show();
+                    settings.Activate();
+                    Report("settings.opened", true);
+                    return;
+                }
+            }
+            if (forward && page.Browser.CanGoForward) { page.Browser.GoForward(); }
+            else if (!forward && page.Browser.CanGoBack) { page.Browser.GoBack(); }
+        }
+
+        internal static int HistoryArrow(Keys key)
+        {
+            return key == (Keys.Alt | Keys.Left) ? -1 : key == (Keys.Alt | Keys.Right) ? 1 : 0;
+        }
+
+        Form HistoryWindow()
+        {
+            Form active = Form.ActiveForm;
+            PocketWindow page = active as PocketWindow;
+            return !quitting && active != null && active.Visible && (active == settings || page != null && page.IsCurrent)
+                ? active : null;
+        }
+
+        internal bool HandleHistoryMessage(Form owner, ref Message message)
+        {
+            // Some input devices send WM_APPCOMMAND directly instead of mouse events.
+            if (message.Msg != 0x0319 || owner != HistoryWindow()) { return false; }
+            int command = (int)((message.LParam.ToInt64() >> 16) & 0x0fff);
+            if (command != 1 && command != 2) { return false; } // BROWSER_BACKWARD / BROWSER_FORWARD
+            owner.BeginInvoke((MethodInvoker)delegate { NavigateHistory(owner, command == 2); });
+            message.Result = new IntPtr(1);
+            return true;
         }
 
         internal void MainClosed()
@@ -298,5 +404,73 @@ namespace PiPocket
                 if (popups.Count == 0) { Quit(); }
             });
         }
+    }
+
+    // WebView2's child belongs to the browser process; it can consume X buttons before the form
+    // sees them. Match only X button pairs that begin and end over the same foreground app view.
+    sealed class WindowHistoryButtons : IDisposable
+    {
+        const int Down = 0x020B, Up = 0x020C;
+        readonly Func<Form> front;
+        readonly Action<Form, bool> navigate;
+        readonly Form[] pressed = new Form[2];
+        readonly Hook callback;
+        readonly IntPtr hook;
+
+        public WindowHistoryButtons(Func<Form> front, Action<Form, bool> navigate)
+        {
+            this.front = front;
+            this.navigate = navigate;
+            callback = OnMouse;
+            hook = SetWindowsHookEx(14, callback, GetModuleHandle(null), 0); // WH_MOUSE_LL
+        }
+
+        IntPtr OnMouse(int code, IntPtr message, IntPtr data)
+        {
+            int kind = message.ToInt32();
+            if (code == 0 && (kind == Down || kind == Up))
+            {
+                int button = (Marshal.ReadInt32(data, 8) >> 16) - 1; // High word of MSLLHOOKSTRUCT.mouseData.
+                if (button == 0 || button == 1)
+                {
+                    Form owner = front();
+                    var cursor = new Point { X = Marshal.ReadInt32(data), Y = Marshal.ReadInt32(data, 4) };
+                    if (owner != null && (owner.Handle != GetForegroundWindow() ||
+                        owner.Handle != GetAncestor(WindowFromPoint(cursor), 2))) { owner = null; } // GA_ROOT
+                    if (kind == Down)
+                    {
+                        pressed[button] = owner;
+                        if (owner != null) { return new IntPtr(1); }
+                    }
+                    else
+                    {
+                        Form start = pressed[button];
+                        pressed[button] = null;
+                        if (owner != null && owner == start)
+                        {
+                            owner.BeginInvoke((MethodInvoker)delegate { if (owner == front()) { navigate(owner, button == 1); } });
+                            return new IntPtr(1);
+                        }
+                    }
+                }
+            }
+            return CallNextHookEx(hook, code, message, data);
+        }
+
+        public void Dispose()
+        {
+            if (hook != IntPtr.Zero) { UnhookWindowsHookEx(hook); }
+            Array.Clear(pressed, 0, pressed.Length);
+        }
+
+        [StructLayout(LayoutKind.Sequential)] struct Point { public int X, Y; }
+        delegate IntPtr Hook(int code, IntPtr message, IntPtr data);
+        [DllImport("user32.dll")] static extern IntPtr SetWindowsHookEx(int id, Hook handler, IntPtr module, uint thread);
+        [DllImport("user32.dll")] static extern bool UnhookWindowsHookEx(IntPtr hook);
+        [DllImport("user32.dll")] static extern IntPtr CallNextHookEx(IntPtr hook, int code, IntPtr message, IntPtr data);
+        [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point point);
+        [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr window, uint flags);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern IntPtr GetModuleHandle(string name);
     }
 }

@@ -14,14 +14,16 @@ namespace PiPocket
         const string Host = "desktop-settings.invalid";
         const string Address = "https://" + Host + "/index.html";
         readonly WebView2 view = new WebView2 { Dock = DockStyle.Fill };
+        readonly TrayApp host;
         readonly Func<string, object, Task<object>> call;
         bool committed;
         bool loaded;
         string section = "home";
         public CoreWebView2 Browser { get { return view.CoreWebView2; } }
 
-        public ShellSettings(Icon icon, Func<string, object, Task<object>> call)
+        public ShellSettings(TrayApp host, Icon icon, Func<string, object, Task<object>> call)
         {
+            this.host = host;
             this.call = call;
             Text = "Desktop Settings — Pi Pocket";
             Icon = icon;
@@ -29,6 +31,26 @@ namespace PiPocket
             MinimumSize = new Size(490, 500);
             StartPosition = FormStartPosition.CenterScreen;
             Controls.Add(view);
+            view.KeyDown += delegate (object sender, KeyEventArgs args)
+            {
+                int step = TrayApp.HistoryArrow(args.KeyData);
+                if (step == 0) { return; }
+                args.SuppressKeyPress = true;
+                BeginInvoke((MethodInvoker)delegate { host.NavigateHistory(this, step > 0); });
+            };
+        }
+
+        protected override bool ProcessCmdKey(ref Message message, Keys key)
+        {
+            int step = TrayApp.HistoryArrow(key);
+            if (step == 0) { return base.ProcessCmdKey(ref message, key); }
+            host.NavigateHistory(this, step > 0);
+            return true;
+        }
+
+        protected override void WndProc(ref Message message)
+        {
+            if (host == null || !host.HandleHistoryMessage(this, ref message)) { base.WndProc(ref message); }
         }
 
         public async Task Initialize(TrayApp host, string assets)

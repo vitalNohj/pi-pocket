@@ -1,5 +1,6 @@
 // The Windows web view and version 1 app bridge (docs/embedders.md). The tray owns the window, not the other way round.
 using System;
+using System.Collections;
 using System.Diagnostics;
 using System.Drawing;
 using System.Globalization;
@@ -78,6 +79,13 @@ namespace PiPocket
             retryPage = new ToolStripButton("Reload", null, delegate { ReloadPage(); }) { Available = false };
             shellStrip.Items.Insert(1, retryPage);
             recoveryTimer.Tick += delegate { WatchPage(); };
+            view.KeyDown += delegate (object sender, KeyEventArgs args)
+            {
+                int step = TrayApp.HistoryArrow(args.KeyData);
+                if (step == 0) { return; }
+                args.SuppressKeyPress = true;
+                BeginInvoke((MethodInvoker)delegate { host.NavigateHistory(this, step > 0); });
+            };
             VisibleChanged += delegate { LayoutChrome(); PublishVisibility(); };
             Resize += delegate { LayoutChrome(); PublishVisibility(); };
             DpiChanged += delegate { LayoutChrome(); };
@@ -148,10 +156,10 @@ namespace PiPocket
                 // Recover outside the callback, after the engine reports the exit to its other views.
                 if (RecoveryState != "failed") { PresentRecovery("hung", "The page is not responding. Reload it or open Desktop Settings."); }
             };
+            core.HistoryChanged += delegate { if (IsCurrent) { host.PageHistoryChanged(this); } };
             core.NewWindowRequested += delegate (object sender, CoreWebView2NewWindowRequestedEventArgs args)
             {
-                if (IsCurrent) { host.NewWindowRequested(sender, args); }
-                else { args.Handled = true; }
+                host.NewWindowRequested(this, args);
             };
             core.WindowCloseRequested += delegate { if (IsCurrent) { BeginInvoke((MethodInvoker)Close); } };
 
@@ -173,6 +181,48 @@ namespace PiPocket
             return Uri.TryCreate(address, UriKind.Absolute, out uri) &&
                 (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps) && uri.UserInfo.Length == 0 &&
                 string.Equals(uri.GetLeftPart(UriPartial.Authority), origin, StringComparison.OrdinalIgnoreCase);
+        }
+
+        internal bool IsSessionLink(string address)
+        {
+            if (!bridgeEnabled || !IsServerAddress(address, origin)) { return false; }
+            string path = new Uri(address).AbsolutePath;
+            return path.StartsWith(basePath + "/s/", StringComparison.Ordinal) && BridgeProtocol.IsTarget(path.Substring(basePath.Length));
+        }
+
+        internal async Task<int[]> HistoryEntries()
+        {
+            // WebView2's history event exposes no entry ID. Take the browser's read-only
+            // snapshot, and keep only IDs so duplicate URLs do not share a Settings step.
+            if (!IsCurrent || Browser == null) { return new int[0]; }
+            try
+            {
+                Task<string> read = Browser.CallDevToolsProtocolMethodAsync("Page.getNavigationHistory", "{}");
+                if (await Task.WhenAny(read, Task.Delay(2000)) != read) { return new int[0]; }
+                string snapshot = await read;
+                if (string.IsNullOrEmpty(snapshot)) { return new int[0]; }
+                // DevTools has already returned the string. The URLs and titles can exceed
+                // our controller packet limit even though we only retain the entry IDs.
+                var historyJson = new JavaScriptSerializer { MaxJsonLength = snapshot.Length, RecursionLimit = 12 };
+                object state = historyJson.DeserializeObject(snapshot);
+                IList entries = ShellWire.Get(state, "entries") as IList;
+                object index = ShellWire.Get(state, "currentIndex");
+                if (entries == null || !(index is int)) { return new int[0]; }
+                int current = (int)index;
+                if (current < 0 || current >= entries.Count) { return new int[0]; }
+                var ids = new int[entries.Count - current];
+                for (int i = 0; i < ids.Length; i++)
+                {
+                    object id = ShellWire.Get(entries[current + i], "id");
+                    if (!(id is int)) { return new int[0]; }
+                    ids[i] = (int)id;
+                }
+                return ids;
+            }
+            catch (ArgumentException) { }
+            catch (InvalidOperationException) { }
+            catch (COMException) { }
+            return new int[0];
         }
 
         ulong navigation;
@@ -613,6 +663,7 @@ namespace PiPocket
         protected override void WndProc(ref Message message)
         {
             if (message.Msg == DictationFixtureMenuMessage && ShowDictationFixtureMenu()) { return; }
+            if (host != null && host.HandleHistoryMessage(this, ref message)) { return; }
             // Alt alone reveals the native menu. Alt+Space goes to the OS system menu.
             if (message.Msg == 0x0112 && (message.WParam.ToInt64() & 0xfff0) == 0xf100 && message.LParam == IntPtr.Zero && !fullScreen)
             {

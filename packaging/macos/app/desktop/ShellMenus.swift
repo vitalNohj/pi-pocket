@@ -40,7 +40,7 @@ extension AppDelegate: NSMenuDelegate, NSMenuItemValidation {
         _ = menu("File", [
             menuAction("New Session", "window.newSession", "n"),
             menuAction("New Window", "window.newWindow", "n", [.command, .shift]), .separator(),
-            item("Close", #selector(NSWindow.performClose(_:)), "w"),
+            menuAction("Close", "window.close", "w"),
         ])
         _ = menu("Edit", [
             item("Undo", Selector(("undo:")), "z"),
@@ -191,8 +191,12 @@ extension AppDelegate: NSMenuDelegate, NSMenuItemValidation {
         case "home.local.restart": return page?.local == true && (activeHome["local"] as? [String: Any])?["verified"] as? Bool == true
         case "window.newSession": return page?.bridge == true
         case "window.newWindow", "window.reload", "window.zoomIn", "window.zoomOut", "window.actualSize": return page != nil
-        case "window.back": return frontView?.canGoBack == true
-        case "window.forward": return frontView?.canGoForward == true
+        case "window.close":
+            let enabled = NSApp.keyWindow?.styleMask.contains(.closable) == true
+            traceWindowClose("validate Close enabled=\(enabled)")
+            return enabled
+        case "window.back": return canNavigateHistory(forward: false)
+        case "window.forward": return canNavigateHistory(forward: true)
         case "window.devTools": return devTools && frontView != nil
         default: return true
         }

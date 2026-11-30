@@ -81,6 +81,8 @@ const speechPage = `
         if (connection) {
             ping('/speech-ready');
             document.getElementById('dictate').onclick = () => {
+                // Stage signals for the installer log: the click arrived, then start() returned or threw.
+                ping(navigator.userActivation?.isActive ? '/speech-clicked-active' : '/speech-clicked-inactive');
                 const speech = new connection.Recognition();
                 const composer = document.getElementById('composer');
                 composer.focus();
@@ -93,7 +95,12 @@ const speechPage = `
                     const normalized = composer.value.toLowerCase().replace(/[^a-z ]/g, '');
                     ping(/ask what you can do for your country/.test(normalized) ? '/speech-pass' : '/speech-mismatch');
                 };
-                speech.start();
+                try {
+                    speech.start();
+                    ping('/speech-started');
+                } catch {
+                    ping('/speech-start-threw');
+                }
             };
         }
     </script>`;
@@ -153,7 +160,12 @@ function pageScript(prefix) {
     `;
 }
 
-export async function fixture({ prefix = "/pocket", mode = "pocket", dictation = false } = {}) {
+export async function fixture({
+    prefix = "/pocket",
+    mode = "pocket",
+    dictation = false,
+    route,
+} = {}) {
     let current = mode;
     let step = { number: 0 };
     const requests = [];
@@ -164,6 +176,10 @@ export async function fixture({ prefix = "/pocket", mode = "pocket", dictation =
         });
         const send = (code, type, body) =>
             response.writeHead(code, { "Content-Type": type }).end(body);
+
+        if (current === "pocket" && route?.(request, response)) {
+            return;
+        }
 
         if (current === "down") {
             send(503, "text/html", "<h1>Temporarily unavailable</h1>");
@@ -176,7 +192,9 @@ export async function fixture({ prefix = "/pocket", mode = "pocket", dictation =
         } else if (
             dictation &&
             request.method === "POST" &&
-            /^\/speech-(ready|pass|error|mismatch)$/.test(request.url.slice(prefix.length)) &&
+            /^\/speech-(ready|pass|error|mismatch|clicked-active|clicked-inactive|started|start-threw)$/.test(
+                request.url.slice(prefix.length),
+            ) &&
             request.url.startsWith(prefix + "/")
         ) {
             send(204, "text/plain", "");

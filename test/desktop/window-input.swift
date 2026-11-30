@@ -77,7 +77,7 @@ func fail(_ text: String) -> Never {
     exit(1)
 }
 
-func window() -> (Int, CGRect)? {
+func visibleWindows() -> [(Int, CGRect)] {
     let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
     let windows: [(Int, CGRect)] = list.compactMap { item in
         guard item[kCGWindowOwnerPID as String] as? Int32 == pid,
@@ -88,8 +88,10 @@ func window() -> (Int, CGRect)? {
         if let name = item[kCGWindowName as String] as? String, !name.isEmpty, name != title { return nil }
         return (number, rect)
     }
-    return windows.first
+    return windows
 }
+
+func window() -> (Int, CGRect)? { visibleWindows().first }
 
 func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
     var value: CFTypeRef?
@@ -239,7 +241,28 @@ func waitForFocusedField(_ expected: String) {
     fail("The focused Server address field did not contain the fixture address.")
 }
 
-func key(_ code: CGKeyCode, flags: CGEventFlags = [], text: String? = nil) {
+func waitForWindowState(fullScreen expected: Bool, content: String) -> (String, AXUIElement) {
+    guard AXIsProcessTrusted() else { fail("The app's input driver needs Accessibility permission.") }
+    let app = AXUIElementCreateApplication(pid)
+    let deadline = ProcessInfo.processInfo.systemUptime + 7
+    var state = "No window state available."
+    repeat {
+        // Read AppKit's window state from the installed process through Accessibility.
+        let frontmost = NSWorkspace.shared.frontmostApplication
+        let focused = elementAttribute(app, kAXFocusedWindowAttribute)
+        let fullScreen = focused.flatMap { attribute($0, "AXFullScreen") as? Bool }
+        let isKeyWindow = focused.map { hasName($0, title) && named([$0], content) != nil } ?? false
+        let flag = fullScreen.map { $0 ? "true" : "false" } ?? "unavailable"
+        state = "AXFullScreen=\(flag), isKeyWindow=\(isKeyWindow), frontmostApp=\(frontmost?.bundleIdentifier ?? "none") (pid \(frontmost?.processIdentifier ?? -1))"
+        if let focused = focused, fullScreen == expected, isKeyWindow, frontmost?.processIdentifier == pid {
+            return (state, focused)
+        }
+        Thread.sleep(forTimeInterval: 0.1)
+    } while ProcessInfo.processInfo.systemUptime < deadline
+    fail("Did not see the active '\(content)' window with Full Screen=\(expected). Last state: \(state)")
+}
+
+func key(_ code: CGKeyCode, flags: CGEventFlags = [], text: String? = nil, recipient: pid_t? = nil) {
     for pressed in [true, false] {
         guard let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: pressed) else { fail("Cannot create key event.") }
         // The installer runs other UI fixtures in this same desktop session.
@@ -248,7 +271,8 @@ func key(_ code: CGKeyCode, flags: CGEventFlags = [], text: String? = nil) {
             let units = Array(text.utf16)
             units.withUnsafeBufferPointer { event.keyboardSetUnicodeString(stringLength: units.count, unicodeString: $0.baseAddress!) }
         }
-        event.post(tap: .cghidEventTap)
+        if let recipient = recipient { event.postToPid(recipient) }
+        else { event.post(tap: .cghidEventTap) }
     }
 }
 
@@ -338,12 +362,12 @@ func capture(_ path: String, window: Int? = nil) throws {
     try capture((window.map { ["-o", "-l", String($0)] } ?? ["-m"]) + [path])
 }
 
-func pointAt(_ point: CGPoint, click: Bool, right: Bool = false) {
+func pointAt(_ point: CGPoint, click: Bool, right: Bool = false, flags: CGEventFlags = []) {
     let buttons: [CGEventType] = right ? [.rightMouseDown, .rightMouseUp] : [.leftMouseDown, .leftMouseUp]
     for type: CGEventType in click ? [.mouseMoved] + buttons : [.mouseMoved] {
         guard let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: right ? .right : .left)
         else { fail("Cannot create mouse event.") }
-        event.flags = []
+        event.flags = flags
         if type != .mouseMoved { event.setIntegerValueField(.mouseEventClickState, value: 1) }
         event.post(tap: .cghidEventTap)
         Thread.sleep(forTimeInterval: 0.04)
@@ -360,7 +384,35 @@ func usePageContext(target: String, command: String, proof: String, paste: Strin
         guard NSPasteboard.general.setString(paste, forType: .string) else { fail("Cannot seed the test clipboard.") }
     }
     let point = CGPoint(x: rect.midX, y: rect.midY)
+    let menuLayer = CGWindowLevelForKey(.popUpMenuWindow)
+    func menuWindows() -> Set<Int> {
+        let windows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] ?? []
+        return Set(windows.compactMap { window in
+            guard window[kCGWindowOwnerPID as String] as? Int32 == pid,
+                window[kCGWindowLayer as String] as? Int32 == menuLayer
+            else { return nil }
+            return window[kCGWindowNumber as String] as? Int
+        })
+    }
+
+    // WebKit may wait for spelling suggestions before it shows the native menu.
+    // Wait for a new popup owned by this app before spending any OCR attempts.
+    let before = menuWindows()
+    let start = ProcessInfo.processInfo.systemUptime
     pointAt(point, click: true, right: true)
+    var shown = menuWindows()
+    while shown.isSubset(of: before), ProcessInfo.processInfo.systemUptime - start < 10 {
+        Thread.sleep(forTimeInterval: 0.15)
+        shown = menuWindows()
+    }
+    guard !shown.isSubset(of: before) else {
+        try capture(proof)
+        key(53)
+        fail("The page context menu window for '\(target)' did not appear within 10 seconds.")
+    }
+    let elapsed = String(format: "%.2f", ProcessInfo.processInfo.systemUptime - start)
+    FileHandle.standardError.write(Data("The page context menu for '\(target)' appeared after \(elapsed) s.\n".utf8))
+
     let screen = CGDisplayBounds(CGMainDisplayID())
     // The verified fixture page never renders the native command labels in its content.
     for _ in 0..<7 {
@@ -477,6 +529,43 @@ if operation == "wait-closed" {
     }
     fail("The installed app did not close '\(title)'.")
 }
+if operation == "count" {
+    print(visibleWindows().count)
+    exit(0)
+}
+if operation == "front-text" {
+    guard AXIsProcessTrusted() else { fail("The app's input driver needs Accessibility permission.") }
+    let app = AXUIElementCreateApplication(pid)
+    _ = waitForElement("'\(args[4])' in the front window", timeout: 15) {
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+            let front = elementAttribute(app, kAXFocusedWindowAttribute), hasName(front, title) else { return nil }
+        return named([front], args[4])
+    }
+    exit(0)
+}
+if ["wait-full-screen", "shot-full-screen", "close-after-full-screen"].contains(operation) {
+    let fullScreen = operation != "close-after-full-screen"
+    if !fullScreen { requirePostEvent() }
+    let (state, focused) = waitForWindowState(fullScreen: fullScreen, content: args[4])
+    if operation == "shot-full-screen" {
+        // Quartz can list a window from the other Space during the switch. Capture
+        // the screen region of the verified key window, not an ID from that list.
+        guard let rect = bounds(focused)?.integral, !rect.isEmpty else { fail("The full-screen view has no screen bounds.") }
+        let region = "\(Int(rect.minX)),\(Int(rect.minY)),\(Int(rect.width)),\(Int(rect.height))"
+        try capture(["-R", region, args[5]])
+        exit(0)
+    }
+    print("\(fullScreen ? "Full Screen entered" : "Before Cmd+W"): \(state)")
+    if !fullScreen {
+        // During a Space change, the hosted desktop can drop a globally posted key even
+        // after Accessibility reports the right focused view. Send the physical key code
+        // to the verified foreground process, not directly to the Close action.
+        print("Post Cmd+W to Pi Pocket at uptime \(ProcessInfo.processInfo.systemUptime).")
+        key(13, flags: .maskCommand, recipient: pid)
+        Thread.sleep(forTimeInterval: 0.25)
+    }
+    exit(0)
+}
 
 let (number, rect) = waitForWindow()
 switch operation {
@@ -581,6 +670,29 @@ case "press", "press-button", "expect-text", "expect-prefix", "focus-field", "cl
     } else {
         let item = waitForNamed([app], args[4], prefix: operation == "expect-prefix")
         if operation == "press" { press(item) }
+    }
+case "front-press", "modified":
+    prepareInput()
+    guard AXIsProcessTrusted() else { fail("The app's input driver needs Accessibility permission.") }
+    let app = AXUIElementCreateApplication(pid)
+    guard let front = elementAttribute(app, kAXFocusedWindowAttribute), hasName(front, title)
+    else { fail("The requested window is not focused.") }
+    if operation == "front-press" {
+        // AppKit may resize the page when its native loading strip disappears. Press the
+        // focused accessibility control instead of clicking its earlier screen position.
+        press(waitForNamed([front], args[4]))
+    } else {
+        guard let link = bounds(waitForNamed([front], args[4], role: "AXLink")) else { fail("The link has no screen bounds.") }
+        pointAt(CGPoint(x: link.midX, y: link.midY), click: true, flags: args[5] == "shift" ? .maskShift : .maskCommand)
+    }
+case "new-window", "back", "forward", "zoom-out", "full-screen":
+    prepareInput()
+    switch operation {
+    case "new-window": key(45, flags: [.maskCommand, .maskShift])
+    case "back": key(33, flags: .maskCommand) // Cmd+[
+    case "forward": key(30, flags: .maskCommand) // Cmd+]
+    case "zoom-out": key(27, flags: .maskCommand)
+    default: key(3, flags: [.maskCommand, .maskControl])
     }
 case "new":
     prepareInput()
