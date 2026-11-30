@@ -16,7 +16,7 @@ import {
     until,
 } from "./helpers.ts";
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import type { FauxResponseStep } from "@earendil-works/pi-ai";
@@ -325,11 +325,13 @@ test("Undo restores available uploads and reports a missing file", async () => {
     const missing = join(uploads, "id-missing.txt");
 
     writeFileSync(path, "some notes");
+    writeFileSync(missing, "x");
     await say(app, id, "read these notes", [
         { path, name: "notes (copy).txt", mime: "text/plain", size: 10 },
         { path: missing, name: "missing.txt", mime: "text/plain", size: 1 },
     ]);
-    const [message] = await ofKind(id, "pi.user");
+    unlinkSync(missing);
+    const [message] = await ofKind(id, "pocket.upload-input");
     const back = await app.commands.undo(id, owner(app), { entryId: Number(message!.id) });
     const restored = join(app.workspace.uploadDirectory(back.id), "id-notes (copy).txt");
 
@@ -348,7 +350,7 @@ test("Undo of a message sent again restores the uploads of the session it came f
 
     writeFileSync(path, "the plan");
     await say(app, id, "read the plan", [{ path, name: "plan.txt", mime: "text/plain", size: 8 }]);
-    const [message] = await ofKind(id, "pi.user");
+    const [message] = await ofKind(id, "pocket.upload-input");
     const { id: retry } = await app.commands.resend(id, owner(app), {
         entryId: Number(message!.id),
     });
@@ -357,7 +359,7 @@ test("Undo of a message sent again restores the uploads of the session it came f
         async () => (await ofKind(retry, "pi.assistant")).length === 1,
         "the retry to be answered",
     );
-    const [resent] = await ofKind(retry, "pi.user");
+    const [resent] = await ofKind(retry, "pocket.upload-input");
     const back = await app.commands.undo(retry, owner(app), { entryId: Number(resent!.id) });
     const restored = join(app.workspace.uploadDirectory(back.id), "id-plan.txt");
 
@@ -404,8 +406,10 @@ test("a message sent again reaches its fork even when the server stops before se
             ? conversation.call(app, cid)
             : new Proxy(await conversation.call(app, cid), {
                   get: (found, key) => {
-                      if (key === "submit") {
-                          return () => new Promise(() => {});
+                      if (key === "admit") {
+                          return () => {
+                              throw new Error("fixture: request stopped before submission");
+                          };
                       }
 
                       const value: unknown = Reflect.get(found, key, found);
@@ -416,10 +420,13 @@ test("a message sent again reaches its fork even when the server stops before se
     let fork: ConversationId | undefined;
 
     try {
-        void app.commands.resend(id, owner(app), {
-            entryId: Number(message!.id),
-            text: "hello again",
-        });
+        await assert.rejects(
+            app.commands.resend(id, owner(app), {
+                entryId: Number(message!.id),
+                text: "hello again",
+            }),
+            /fixture: request stopped before submission/,
+        );
         await until(async () => {
             const items = (await app.harness.snapshot(SessionsDoc, context))?.items ?? {};
 
@@ -448,12 +455,11 @@ test("a message sent again reaches its fork even when the server stops before se
 test("an edited message keeps the files attached to the original", async () => {
     const id = await newSession(app);
     const path = join(app.workspace.uploadDirectory(id), "notes.txt");
+    const file = { path, name: "notes.txt", mime: "text/plain", size: 10 };
 
     writeFileSync(path, "some notes");
-    await say(app, id, "read my notes", [
-        { path, name: "notes.txt", mime: "text/plain", size: 10 },
-    ]);
-    const [message] = await ofKind(id, "pi.user");
+    await say(app, id, "read my notes", [file]);
+    const [message] = await ofKind(id, "pocket.upload-input");
     const { id: fork } = await app.commands.resend(id, owner(app), {
         entryId: Number(message!.id),
         text: "summarize my notes",
@@ -463,7 +469,7 @@ test("an edited message keeps the files attached to the original", async () => {
         async () => (await ofKind(fork, "pi.assistant")).length === 1,
         "the edit to be answered",
     );
-    const [edited] = await ofKind(fork, "pi.user");
+    const [edited] = await ofKind(fork, "pocket.upload-input");
     const text = JSON.stringify(edited!.model);
 
     assert.match(text, /summarize my notes/);

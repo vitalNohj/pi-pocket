@@ -7,6 +7,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { FauxResponseStep } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxProvider, fauxText } from "@earendil-works/pi-ai/providers/faux";
 import { type ConversationId, UsageDoc } from "@earendil-works/pi-durable";
+import type { PocketApp } from "../src/server/app.ts";
 import type { Attachment } from "../src/server/commands.ts";
 import { THIS_SERVER } from "../src/server/access.ts";
 import type { User } from "../src/server/config.ts";
@@ -41,7 +42,6 @@ mkdirSync(work);
  */
 export const home = mkdtempSync(join(tmpdir(), "pi-pocket-test-home-"));
 
-const { PocketApp } = await import("../src/server/app.ts");
 const { SessionsDoc } = await import("../src/server/docs.ts");
 
 export type App = Awaited<ReturnType<typeof PocketApp.open>>;
@@ -103,6 +103,8 @@ export async function openApp(
     limits?: Partial<LimitTuning>,
     checkTools?: OpenOptions["checkTools"],
 ): Promise<App> {
+    const { PocketApp } = await import("../src/server/app.ts");
+
     const app = await PocketApp.open({
         ...(checkTools === undefined ? {} : { checkTools }),
         dataDir,
@@ -364,6 +366,14 @@ export async function say(
     text: string,
     attachments?: Attachment[],
 ): Promise<void> {
+    if (attachments !== undefined) {
+        const { issueUpload } = await import("../src/server/upload-references.ts");
+
+        for (const file of attachments) {
+            await issueUpload(app, id, file);
+        }
+    }
+
     const { submissionId } = await app.commands.submit(id, owner(app), {
         text,
         requestId: crypto.randomUUID(),

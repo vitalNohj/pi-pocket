@@ -19,6 +19,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
+import { awaitWithContext, withAbortSignal } from "@earendil-works/chord/context";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import { Runner, type RunnerOptions } from "../packages/runner/src/runner.ts";
@@ -150,6 +151,7 @@ test("keeps the command environment on the computer", async () => {
     try {
         const item = await app.background.start(id, {
             command: "printf '%s\\n' \"$BACKGROUND_TEST\"; sleep 30",
+            requestedBy: owner(app).id,
             notify: false,
         });
 
@@ -204,6 +206,7 @@ test("a completed task sends its output and nonzero exit code to Pi", async () =
     const id = await session();
     const item = await app.background.start(id, {
         command: "printf 'done on computer\\n'; exit 7",
+        requestedBy: owner(app).id,
     });
 
     await until(async () => (await one(id)).toldAt !== undefined, "completion message", 15_000);
@@ -212,12 +215,19 @@ test("a completed task sends its output and nonzero exit code to Pi", async () =
     assert.match(await userTexts(id), /exited with code 7/);
     assert.match(await userTexts(id), /done on computer/);
     assert.equal((await app.background.list(id))[0]?.id, item.id);
+
+    // Finish this follow-up before a later test closes the app, without waiting for other sessions.
+    const conversation = await app.harness.conversation(id, context);
+
+    assert.ok(conversation);
+    await conversation.waitForIdle({ ...context, abortSignal: AbortSignal.timeout(15_000) });
 });
 
 test("Running now's Stop forces a long task that ignores the polite signal", async () => {
     const id = await session();
     const item = await app.background.start(id, {
         command: "trap '' TERM; printf ready; sleep 300",
+        requestedBy: owner(app).id,
         notify: false,
     });
     const stopped = await fetch(
@@ -239,12 +249,11 @@ test("Running now's Stop forces a long task that ignores the polite signal", asy
 });
 
 test("a server reopen resumes the watch without stopping or starting the task again", async () => {
-    // Finish the previous task's Pi turn before closing its loaded model environment.
-    await app.harness.waitForIdle(context);
     const id = await session();
     const item = await app.background.start(id, {
         command:
             "printf 'before server reopen\\n'; sleep 4; printf 'after server reopen\\n'; exit 4",
+        requestedBy: owner(app).id,
     });
 
     await app.close();
@@ -281,6 +290,7 @@ test("a start cut off before recording is adopted by marker without another laun
         await assert.rejects(
             app.background.start(id, {
                 command: "printf 'just once\\n'; sleep 30",
+                requestedBy: owner(app).id,
                 key: "same",
                 notify: false,
             }),
@@ -291,7 +301,11 @@ test("a start cut off before recording is adopted by marker without another laun
     }
 
     await until(async () => (await one(id)).status === "running", "marker adoption", 10_000);
-    const replay = await app.background.start(id, { command: "printf duplicate", key: "same" });
+    const replay = await app.background.start(id, {
+        command: "printf duplicate",
+        key: "same",
+        requestedBy: owner(app).id,
+    });
 
     assert.equal(replay.id, (await one(id)).id);
     assert.equal((await items(id)).length, 1);
@@ -302,7 +316,11 @@ test("a start cut off before recording is adopted by marker without another laun
 test("task files are limited to their session's permission folder", async () => {
     const id = await session();
     const other = await session();
-    const item = await app.background.start(id, { command: "printf private", notify: false });
+    const item = await app.background.start(id, {
+        command: "printf private",
+        notify: false,
+        requestedBy: owner(app).id,
+    });
     const ownScope = app.runnerScope(id);
     const own = new RemoteBackground(app.runners.env(computer, there, ownScope), ownScope.id);
 
@@ -338,6 +356,7 @@ test("log segments are trimmed on the computer and reads have the same bounds", 
         // A single bounded write, far below the runaway limits.
         const item = await app.background.start(id, {
             command: "printf '%050000d' 1",
+            requestedBy: owner(app).id,
             notify: false,
         });
 
@@ -358,4 +377,59 @@ test("log segments are trimmed on the computer and reads have the same bounds", 
     } finally {
         Object.assign(app.background.sizes, saved);
     }
+});
+
+test("the server can close when a runner stops answering a background stop check", async (t) => {
+    const id = await session();
+    const ready = `stop-check-ready-${id}`;
+    const item = await app.background.start(id, {
+        command: `trap '' TERM; : > ${ready}; sleep 30`,
+        requestedBy: owner(app).id,
+        notify: false,
+    });
+
+    // The shell leaves this file only after it starts ignoring TERM. Log delivery is not part of this check.
+    await until(() => existsSync(join(there, ready)), "the task installed its TERM trap");
+    const permission = app.runnerScope(id).id;
+    const link = app.runners.link(computer);
+    const taskSignal = link.taskSignal.bind(link);
+    const taskList = link.taskList.bind(link);
+    const release = Promise.withResolvers<void>();
+    let killed = false;
+    let checking = false;
+
+    t.mock.method(link, "taskSignal", async (...args: Parameters<typeof taskSignal>) => {
+        await taskSignal(...args);
+
+        if (args[0].id === permission && args[1] === item.id && args[2] === "KILL") {
+            killed = true;
+        }
+    });
+    t.mock.method(link, "taskList", async (...args: Parameters<typeof taskList>) => {
+        // Simulate a link that goes silent after the runner processes the force stop.
+        if (killed && args[0].id === permission) {
+            checking = true;
+            await release.promise;
+        }
+
+        return taskList(...args);
+    });
+
+    let closing: Promise<void> | undefined;
+
+    try {
+        await app.harness.abortTask(item.taskId, context);
+        await until(() => checking, "the runner's process check after the stop signal");
+        closing = app.close();
+        await awaitWithContext(closing, withAbortSignal(AbortSignal.timeout(10_000), context));
+    } finally {
+        release.resolve();
+        await closing;
+    }
+
+    app = await openApp(model);
+    await until(() => app.runners.list()[0]?.online === true, "runner after server reopen");
+    await until(async () => (await one(id)).status === "stopped", "stop recorded after reopening");
+    assert.equal((await one(id)).pid, item.pid);
+    assert.equal((await items(id)).length, 1);
 });

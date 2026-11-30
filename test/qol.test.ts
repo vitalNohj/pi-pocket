@@ -421,25 +421,23 @@ test("a held `!` command: cancelled while it waits, it did not run; its person g
             );
             await until(() => heldFor(first, one.taskId) === undefined, "its question to go");
 
-            // Allowed after its person left: it does not run.
+            // After the requester leaves, the owner can deny the call, but it cannot run or write an entry.
             const two = await first.shell.start(id, leaver, {
                 command: `echo risky two >> ${marker}`,
             });
 
             await until(() => heldFor(first, two.taskId) !== undefined, "the second to wait");
             first.config.removeUser(leaver.id);
+            await assert.rejects(first.answerApproval(`${two.taskId}:shell`, true, owner(first)), {
+                status: 403,
+                message: /requester|requested this call/,
+            });
             assert.equal(
-                await first.answerApproval(`${two.taskId}:shell`, true, owner(first)),
+                await first.answerApproval(`${two.taskId}:shell`, false, owner(first)),
                 true,
             );
-            await until(async () => (await shells(first)).length === 2, "the second's entry");
-            const left = (await shells(first))[1];
-
-            assert.equal(left?.kind === "shell" && left.status, "failed");
-            assert.match(
-                (left?.kind === "shell" && left.output) || "",
-                /allowed this command, but Leaver can no longer run commands here: they are no longer on this server\. It did not run\.$/,
-            );
+            await first.harness.waitForTask(two.taskId as never, context);
+            assert.equal((await shells(first)).length, 1, "no entry for the removed person");
 
             const three = await first.shell.start(id, guest, {
                 command: `echo risky three >> ${marker}`,
@@ -460,7 +458,7 @@ test("a held `!` command: cancelled while it waits, it did not run; its person g
         await until(() => heldFor(second, last) !== undefined, "the question again");
         assert.equal(existsSync(marker), false, "still not run");
         assert.equal(await second.answerApproval(`${last}:shell`, true, owner(second)), true);
-        await until(async () => (await shells(second)).length === 3, "the third's entry");
+        await until(async () => (await shells(second)).length === 2, "the third's entry");
         assert.equal(readFileSync(marker, "utf8"), "risky three\n", "run once");
     } finally {
         await second.close();

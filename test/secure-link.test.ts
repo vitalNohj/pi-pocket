@@ -227,9 +227,11 @@ describe("each connection", () => {
                     tools: { git: true, gh: false, github: false },
                 }),
             );
-            await until(() => setup.runners.list()[0]?.online === true, "the runner online");
-            // After the handshake, nothing readable: the welcome is sealed.
-            assert.ok(seen.length >= 2);
+            // The server marks the runner online before its welcome reaches the socket tap.
+            await until(
+                () => setup.runners.list()[0]?.online === true && seen.length >= 2,
+                "the runner online and the welcome frame on the wire",
+            );
             assert.ok(seen.slice(1).every((each) => !each.includes("welcome")));
         } finally {
             link.close();

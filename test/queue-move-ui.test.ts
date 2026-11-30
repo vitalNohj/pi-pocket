@@ -23,6 +23,7 @@ import { findBrowser } from "../src/server/browser/discovery.ts";
 import type { BrowserPage } from "../src/server/browser/page.ts";
 import { createHandler } from "../src/server/http.ts";
 import { json } from "../src/server/http/io.ts";
+import { issueUpload } from "../src/server/upload-references.ts";
 
 const chromium = findBrowser();
 const real = { skip: chromium === undefined ? "no Chromium-based browser on this machine" : false };
@@ -886,9 +887,15 @@ test("an Edit reply after a session switch goes only to the original draft", rea
     assert.equal(await boxText(), "Other draft");
     assert.equal(await textOf(card), "");
 
+    const restored = `${queuedText}\nOriginal draft`;
+
     await page.navigate(`${base}/s/${id}`);
     await until(
-        async () => (await boxText()) === `${queuedText}\nOriginal draft`,
+        async () =>
+            (await page.evaluate(`
+                const field = document.querySelector(${JSON.stringify(box)});
+                !!field?.getClientRects().length && field.value === ${JSON.stringify(restored)};
+            `)) === "true",
         "the original session's confirmed edit after reload",
     );
     assert.equal(await textOf(card), "");
@@ -915,7 +922,7 @@ test("a reload shows the server queue with no pending card action", real, async 
 });
 
 test(
-    "Edit restores the full expanded template and attachment, and keeps text typed before the reply",
+    "Edit waits for a verified attachment, then restores it and the full expanded template",
     real,
     async (t) => {
         const expanded = "Find issue 42. " + "Long queued text. ".repeat(40).trimEnd();
@@ -928,12 +935,15 @@ test(
             mkdirSync(prompts, { recursive: true });
             mkdirSync(uploads, { recursive: true });
             writeFileSync(join(prompts, "fix.md"), expanded.replace("42", "$1"));
+            const file = { path, name, mime: "text/plain", size: 4 };
+
             writeFileSync(path, "note");
+            await issueUpload(app, id, file);
             await app.commands.submit(id, owner(app), {
                 text: "/fix 42",
                 requestId: "edit-template",
                 mode: "steer",
-                attachments: [{ path, name, mime: "text/plain", size: 4 }],
+                attachments: [file],
             });
         });
         const releaseViews = delayViews(t, id);
@@ -941,13 +951,9 @@ test(
 
         assert.match(await textOf(`${card} .queued-text`), /…$/);
         await act(actions[2]);
-        await checkPending(actions[2], expanded);
-        assert.equal(await textOf(".composer .chip-name"), "notes (2).txt");
-        await page.press("Control+End");
-        await page.type(undefined, " Please check it.", { append: true });
-        const typed = await boxText();
-
-        assert.equal(typed, expanded + " Please check it.");
+        assert.match(await textOf(mode), /^Taking back/);
+        assert.match(await textOf(`${card} .queued-text`), /Find issue 42/);
+        assert.equal(await textOf(".composer .chip-name"), "", "wait for verified bytes");
         reply.release();
         await posted(id, "edit-queued", 200);
         await until(
@@ -957,7 +963,7 @@ test(
                 )) === "true",
             "the box to unlock",
         );
-        assert.equal(await boxText(), typed);
+        assert.equal(await boxText(), expanded);
         assert.equal(await textOf(".composer .chip-name"), "notes (2).txt");
         releaseViews();
         releaseBash();

@@ -141,7 +141,7 @@ const messages = () =>
 /** The count on the rail's Access button: its text, or null for none. */
 const railCount = () =>
     inPage<string | null>(
-        `return JSON.stringify(document.querySelector('.rail-button[aria-label="Access"] .rail-count')?.textContent.trim() ?? null)`,
+        `return JSON.stringify(document.querySelector('[data-nav="account"] .rail-count')?.textContent.trim() ?? null)`,
     );
 
 /** The count on `name`'s row in People: its text, or null for none. */
@@ -350,7 +350,7 @@ test(
                 ),
             "the notice naming Gina",
         );
-        await until(async () => (await railCount()) === "1", "1 on the rail's People button");
+        await until(async () => (await railCount()) === "1", "1 on the rail's Account button");
 
         await inPage(`
         const { openSheet } = await import("/store.js");
