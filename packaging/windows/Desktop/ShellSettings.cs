@@ -140,8 +140,10 @@ namespace PiPocket
             bool wanted = prefs.seeThrough && WindowFrame.Unavailable() == null;
             translucent = frame.Apply(wanted ? WindowFrame.Material(prefs.material) : WindowFrame.None, caption);
             // The page paints its own ground when it is not see-through; until it loads, match the theme.
-            view.DefaultBackgroundColor = translucent ? Color.Transparent : dark ? Color.FromArgb(0x1a, 0x1e, 0x28) : Color.FromArgb(0xf4, 0xf6, 0xf9);
-            BackColor = frame.Seamless ? Color.Black : view.DefaultBackgroundColor;
+            Color ground = dark ? Color.FromArgb(0x1a, 0x1e, 0x28) : Color.FromArgb(0xf4, 0xf6, 0xf9);
+            view.DefaultBackgroundColor = translucent ? Color.Transparent : ground;
+            // A Form cannot take a transparent BackColor; OnPaintBackground clears it when see-through.
+            BackColor = frame.Seamless ? Color.Black : ground;
             LayoutFrame();
         }
 

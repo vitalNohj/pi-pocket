@@ -1,7 +1,7 @@
 // Prepare and drive only the disposable installer smoke.
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { homedir } from "node:os";
@@ -588,6 +588,26 @@ if (command === "theme" && ["dark", "light"].includes(mode)) {
         welcome.observe(document.documentElement, { childList: true, subtree: true });`,
         ),
     );
+} else if (command === "older-page") {
+    // A server from before the window handshake (such as a release, or the live server a person connects to)
+    // lays its page out under the window's buttons but never calls ready(). "on" removes the call from the
+    // installed page; "off" restores it.
+    const original = `${file}.evidence-original`;
+
+    if (mode === "on") {
+        const source = readFileSync(file, "utf8");
+        const call = "window.__piPocketWindow?.ready(";
+
+        if (!source.includes(call)) {
+            throw new Error("The installed window-controls.js has no ready() call");
+        }
+
+        writeFileSync(original, source);
+        writeFileSync(file, source.replace(call, "void ("));
+    } else {
+        writeFileSync(file, readFileSync(original, "utf8"));
+        unlinkSync(original);
+    }
 } else if (command === "wallpaper") {
     // Color shapes with distinct edges make a native blur visible both inside and outside the window.
     const width = 1600;

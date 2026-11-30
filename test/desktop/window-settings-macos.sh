@@ -173,9 +173,17 @@ done
 # The page and Desktop Settings without a material: the magenta desktop must show through both with See-through
 # on, in light and dark, and nowhere with it off. Settings is seamless here, so its clicks have no title bar offset.
 export PI_POCKET_WINDOW_BACKDROP=clear
+controls="$(dirname "$MANIFEST")/web/window-controls.js"
 for mode in light dark; do
     chrome="clear-$mode"
     bounded 10 node "$here/window-evidence.mjs" theme "$index" "$mode"
+    # Light uses a page from before the window handshake, as an older or live server sends: it never calls
+    # ready(), and the window must still be seamless and see-through.
+    page=""
+    if [ "$mode" = light ]; then
+        page="older-page-"
+        bounded 10 node "$here/window-evidence.mjs" older-page "$controls" on
+    fi
     if [ -f "$LOG" ]; then mv "$LOG" "$RUNNER_TEMP/clear-before-$mode.log"; fi
     "$app" &
     pid=$!
@@ -183,7 +191,7 @@ for mode in light dark; do
     saved window titleBar seamless
     saved appearance transparent true
     sleep 2
-    pixel_check "pixels-clear-see-through-$mode" on 28
+    pixel_check "pixels-clear-${page}see-through-$mode" on 28
     settings_open
     pixel_check "pixels-clear-settings-see-through-$mode" on 0 0.02,0.18,0.6,0.85
     settings_section Appearance
@@ -192,9 +200,10 @@ for mode in light dark; do
     pixel_check "pixels-clear-settings-opaque-$mode" off 0 0.02,0.18,0.6,0.85
     drive escape
     wait_for 'return to Pi Pocket' 15 has_windows 1
-    pixel_check "pixels-clear-opaque-$mode" off 28
+    pixel_check "pixels-clear-${page}opaque-$mode" off 28
     settings_see_through true
     quit_fixture_app
+    if [ -n "$page" ]; then bounded 10 node "$here/window-evidence.mjs" older-page "$controls" off; fi
 done
 unset PI_POCKET_WINDOW_BACKDROP
 

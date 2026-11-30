@@ -127,9 +127,14 @@ function Check-SeeThroughPixels($left, $top, $width, $height) {
     if ($LASTEXITCODE -ne 0 -or -not [NativeWindowFixture]::SystemParametersInfo(20, 0, $magenta, 3)) { throw 'Could not set the magenta wallpaper' }
     $env:PI_POCKET_WINDOW_BACKDROP = 'clear'
     try {
+        $controls = Join-Path (Split-Path $env:MANIFEST) 'web\window-controls.js'
         foreach ($mode in @('light', 'dark')) {
             node "$PSScriptRoot/window-evidence.mjs" theme $index $mode
             if ($LASTEXITCODE -ne 0) { throw 'Could not select the pixel-check theme' }
+            # Light uses a page from before the window handshake, as an older or live server sends: it never
+            # calls ready(), and the window must still be seamless and see-through.
+            node "$PSScriptRoot/window-evidence.mjs" older-page $controls $(if ($mode -eq 'light') { 'on' } else { 'off' })
+            if ($LASTEXITCODE -ne 0 -and $mode -eq 'light') { throw 'Could not install the older page' }
             @{ schemaVersion = 1; windowPreferencesVersion = 2; preferences = @{
                 home = @{ mode = 'local' }; window = @{ titleBar = 'seamless' }
                 appearance = @{ transparent = $true; opacity = 40; material = 'acrylic' }
@@ -144,7 +149,8 @@ function Check-SeeThroughPixels($left, $top, $width, $height) {
             if ([NativeWindowFixture]::FrameTop($main) -ge 20) { throw 'The window has a separate title bar' }
             # In the clear test mode DWM paints the frame color under the caption band, so only the opaque check
             # samples the top rows; a material shows there in normal use.
-            Pixel-Check "pixels-see-through-$mode" $main on 0
+            $page = $(if ($mode -eq 'light') { 'older-page-' } else { '' })
+            Pixel-Check "pixels-$page`see-through-$mode" $main on 0
 
             # Desktop Settings follows See-through and the Seamless title bar too. Sample its sidebar.
             $handle = Open-Settings $app $main
@@ -155,7 +161,7 @@ function Check-SeeThroughPixels($left, $top, $width, $height) {
             Wait-For 'save See-through off' { Saved 'appearance' 'transparent' $false }
             Pixel-Check "pixels-settings-opaque-$mode" $handle off 0 '0.02,0.18,0.6,0.85'
             Close-Settings $app $handle
-            Pixel-Check "pixels-opaque-$mode" $main off 30
+            Pixel-Check "pixels-$page`opaque-$mode" $main off 30
 
             if ($mode -eq 'dark') {
                 # See-through does not need the Seamless title bar.
@@ -163,6 +169,9 @@ function Check-SeeThroughPixels($left, $top, $width, $height) {
                 [NativeWindowFixture]::Click($handle, 75, 290) # Window
                 Settings-Select $handle 369 '{END}'
                 Wait-For 'switch to a System title bar' { (Saved 'window' 'titleBar' 'system') -and [NativeWindowFixture]::FrameTop($main) -gt 20 }
+                # Settings changes its own frame too: open it again, as a person would see it.
+                Close-Settings $app $handle
+                $handle = Open-Settings $app $main
                 [NativeWindowFixture]::Click($handle, 75, 327)
                 [NativeWindowFixture]::Click($handle, 266, 253)
                 Wait-For 'save See-through on' { Saved 'appearance' 'transparent' $true }
