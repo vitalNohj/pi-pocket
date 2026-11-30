@@ -201,68 +201,102 @@ async function grid(): Promise<void> {
     `);
 }
 
+/** Wait for the exact control and click it in the same browser evaluation. */
+async function clickWhenReady(target: string, what: string): Promise<void> {
+    await until(
+        () =>
+            inPage<boolean>(`
+                const button = ${target};
+
+                button?.click();
+
+                return JSON.stringify(Boolean(button));
+            `),
+        what,
+    );
+}
+
+async function launch(label: "Access" | "Notifications"): Promise<void> {
+    await page.evaluate(`
+        const { store } = await import("/store.js");
+
+        store.set({ launcher: true });
+
+        return null;
+    `);
+    await until(
+        () =>
+            inPage<boolean>(`
+                const input = document.querySelector(".launcher input");
+
+                if (!input) {
+                    return JSON.stringify(false);
+                }
+
+                input.value = ${JSON.stringify(label)};
+                input.dispatchEvent(new Event("input", { bubbles: true }));
+
+                return JSON.stringify(true);
+            `),
+        "the launcher input",
+    );
+    // The marked match distinguishes the filtered result from a row already present before typing.
+    await clickWhenReady(
+        `[...document.querySelectorAll(".launcher-item .launcher-title")].find(
+            (each) => each.textContent.trim() === ${JSON.stringify(label)} && each.querySelector("mark"),
+        )?.closest(".launcher-item")`,
+        `the filtered ${label} result`,
+    );
+}
+
 test("the sheet opens from each opener at the right view", real, async () => {
-    const openers: [string, string, string][] = [
-        // [what is pressed, how, the view it opens]
+    const from = async (open: string, button: string, what: string) => {
+        await page.evaluate(`${open}\nreturn null;`);
+        await clickWhenReady(button, what);
+    };
+
+    type Opener = [name: string, press: () => Promise<void>, view: string];
+    const openers: Opener[] = [
         // Upstream 0.31's places rail has no Access button and no account button: its Account place lists People
         // and Your name.
-        ...["People", "Your name"].map((row): [string, string, string] => [
+        ...["People", "Your name"].map((row): Opener => [
             `the rail's Account → ${row}`,
-            `(async () => {
-                document.querySelector('[data-part="rail-button"][data-nav="account"]').click();
-                for (let i = 0; i < 50 && ![...document.querySelectorAll(".menu-row")].some((each) => each.textContent.startsWith(${JSON.stringify(row)})); i++) {
-                    await new Promise((resolve) => setTimeout(resolve, 50));
-                }
-                [...document.querySelectorAll(".menu-row")].find((each) => each.textContent.startsWith(${JSON.stringify(row)})).click();
-            })()`,
+            () =>
+                from(
+                    `document.querySelector('[data-part="rail-button"][data-nav="account"]').click();`,
+                    `[...document.querySelectorAll(".menu-row")].find((each) => each.textContent.startsWith(${JSON.stringify(row)}))`,
+                    `the Account row for ${row}`,
+                ),
             "People",
         ]),
         [
             "Menu → Access",
-            `(async () => {
-                const { openSheet } = await import("/store.js");
-                // Access is in the menu's App settings (since upstream 0.31).
-                openSheet({ type: "menu", section: "settings" });
-                for (let i = 0; i < 50 && ![...document.querySelectorAll(".list-item")].some((each) => each.textContent.startsWith("Access")); i++) {
-                    await new Promise((resolve) => setTimeout(resolve, 50));
-                }
-                [...document.querySelectorAll(".list-item")].find((each) => each.textContent.startsWith("Access")).click();
-            })()`,
+            () =>
+                from(
+                    `const { openSheet } = await import("/store.js");
+                    openSheet({ type: "menu", section: "settings" });`,
+                    `[...document.querySelectorAll(".list-item")].find((each) => each.textContent.startsWith("Access"))`,
+                    "the Access item in App settings",
+                ),
             "People",
         ],
-        [
-            "the launcher's Access",
-            `(async () => {
-                const { store } = await import("/store.js");
-                store.set({ launcher: true });
-                for (let i = 0; i < 50 && !document.querySelector(".launcher input"); i++) {
-                    await new Promise((resolve) => setTimeout(resolve, 50));
-                }
-                const input = document.querySelector(".launcher input");
-                input.value = "Access";
-                input.dispatchEvent(new Event("input", { bubbles: true }));
-                await new Promise((resolve) => setTimeout(resolve, 200));
-                [...document.querySelectorAll(".launcher-item")].find((each) => each.textContent.includes("Access")).click();
-            })()`,
-            "People",
-        ],
+        ["the launcher's Access", () => launch("Access"), "People"],
         [
             "the folder picker's Manage computers…",
-            `(async () => {
-                const { openSheet } = await import("/store.js");
-                openSheet({ type: "cwd", mode: "new" });
-                for (let i = 0; i < 80 && ![...document.querySelectorAll(".fp-link")].some((each) => each.textContent.trim() === "Manage computers…"); i++) {
-                    await new Promise((resolve) => setTimeout(resolve, 50));
-                }
-                [...document.querySelectorAll(".fp-link")].find((each) => each.textContent.trim() === "Manage computers…").click();
-            })()`,
+            () =>
+                from(
+                    `const { openSheet } = await import("/store.js");
+                    openSheet({ type: "cwd", mode: "new" });`,
+                    `[...document.querySelectorAll(".fp-link")].find((each) => each.textContent.trim() === "Manage computers…")`,
+                    "the folder picker's Manage computers link",
+                ),
             "Computer",
         ],
     ];
 
     for (const [name, press, view] of openers) {
         await load();
-        await page.evaluate(`await ${press}; return null;`);
+        await press();
         await until(async () => (await shown()).view === view, `${name} to open ${view}`);
         assert.equal((await shown()).type, "access", name);
     }
@@ -316,7 +350,7 @@ test("a viewer has People and Settings, and no Computer", real, async () => {
             true,
             "the viewer is told of the Laptop",
         );
-        // The refresh after the list of computers is in runs at once, and again a second after a change.
+        // Keep the wait: the viewer's immediate and delayed refreshes have no permitted read to mark completion.
         await new Promise((done) => setTimeout(done, 1500));
         assert.deepEqual(
             await inPage<string[]>(`return JSON.stringify(window.sharingReads)`),
@@ -430,19 +464,7 @@ test(
         );
 
         await load();
-        await page.evaluate(`
-        const { store } = await import("/store.js");
-        store.set({ launcher: true });
-        for (let i = 0; i < 50 && !document.querySelector(".launcher input"); i++) {
-            await new Promise((resolve) => setTimeout(resolve, 50));
-        }
-        const input = document.querySelector(".launcher input");
-        input.value = "Notifications";
-        input.dispatchEvent(new Event("input", { bubbles: true }));
-        await new Promise((resolve) => setTimeout(resolve, 200));
-        [...document.querySelectorAll(".launcher-item")].find((each) => each.textContent.includes("Notifications")).click();
-        return null;
-    `);
+        await launch("Notifications");
         await until(async () => (await shown()).view === "Settings", "Access at Settings");
         await until(
             async () => (await settingsShown()).page === "Notifications",
@@ -638,25 +660,39 @@ test("the menu on the last row opens upward and stays inside the sheet", real, a
     await openAt("computer", THIS_SERVER);
     await grid();
 
+    await page.evaluate(`
+        // The last row of folders, at the grid's bottom edge, and its first Access menu that can be changed.
+        const last = [...document.querySelectorAll(".ag-row.ag-group")].at(-1);
+
+        last.scrollIntoView({ block: "end" });
+        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        last.querySelector(".ag-cell .at-level:not([disabled])").click();
+
+        return null;
+    `);
+    const menuSelector = '.at-level[aria-expanded="true"] + .at-level-menu';
+
+    await until(
+        () =>
+            inPage<boolean>(`
+                const menu = document.querySelector(${JSON.stringify(menuSelector)});
+
+                return JSON.stringify(menu !== null && getComputedStyle(menu).visibility === "visible");
+            `),
+        "the positioned Access menu",
+    );
     const placed = await inPage<{
         up: boolean;
         inside: boolean;
         sheet: [number, number];
         menu: [number, number];
     }>(`
-        // The last row of folders, at the grid's bottom edge, and its first Access menu that can be changed.
-        const rows = [...document.querySelectorAll(".ag-row.ag-group")];
+        const pop = document.querySelector(${JSON.stringify(menuSelector)});
 
-        rows.at(-1).scrollIntoView({ block: "end" });
-        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        await Promise.all(pop.getAnimations().map((each) => each.finished.catch(() => undefined)));
 
-        const last = rows.at(-1).querySelector(".ag-cell .at-level:not([disabled])");
-
-        last.click();
-        await new Promise((resolve) => setTimeout(resolve, 150));
-
-        const menu = document.querySelector(".at-level-menu").getBoundingClientRect();
-        const button = last.getBoundingClientRect();
+        const menu = pop.getBoundingClientRect();
+        const button = pop.previousElementSibling.getBoundingClientRect();
         const sheet = document.querySelector(".sheet").getBoundingClientRect();
 
         return JSON.stringify({
@@ -1933,6 +1969,7 @@ test(
                     ),
                 "the line",
             );
+            // Keep the wait: no allowed folder read on this runner can follow the offline expansion.
             await new Promise((resolve) => setTimeout(resolve, 300));
             assert.deepEqual(
                 (await inPage<string[]>(`return JSON.stringify(window.fsReads)`)).filter((each) =>
@@ -1951,7 +1988,7 @@ test(
 /** Open the folder rows of the grid that lead to `path`, and its own. */
 async function openGridTo(path: string): Promise<void> {
     for (let round = 0; round < 12; round++) {
-        const opened = await inPage<boolean>(`
+        const opened = await inPage<string | null>(`
             const path = ${JSON.stringify(path)};
             const row = [...document.querySelectorAll(".ag-group .ag-toggle")].find(
                 (each) => each.getAttribute("aria-expanded") !== "true" && (each.title === path || path.startsWith(each.title + "/")),
@@ -1959,14 +1996,21 @@ async function openGridTo(path: string): Promise<void> {
 
             row?.click();
 
-            return JSON.stringify(row !== undefined);
+            return JSON.stringify(row?.title ?? null);
         `);
 
-        if (!opened) {
+        if (opened === null) {
             return;
         }
 
-        await new Promise((resolve) => setTimeout(resolve, 100));
+        await until(
+            () =>
+                inPage<boolean>(`
+                    return JSON.stringify([...document.querySelectorAll('.ag-group .ag-toggle[aria-expanded="true"]')]
+                        .some((each) => each.title === ${JSON.stringify(opened)}));
+                `),
+            `the expanded row for ${opened}`,
+        );
     }
 }
 
