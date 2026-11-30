@@ -54,7 +54,10 @@ final class PocketNativeWindow: NSWindow {
 
     // Returns whether this window took the key: it closes once the exit has finished.
     func closeDuringFullScreenExit(_ event: NSEvent) -> Bool {
-        guard exitingFullScreen, isWindowCloseShortcut(event) else { return false }
+        guard exitingFullScreen, isWindowCloseShortcut(event) else {
+            traceWindowClose("exit monitor: not exiting Full Screen", target: self)
+            return false
+        }
         let ownsEvent = event.window.map { $0 === self } ?? (NSApp.keyWindow === self)
         guard ownsEvent, canCloseFromShortcut else {
             let detail = "ownsEvent=\(ownsEvent), isKey=\(isKeyWindow), closable=\(canCloseFromShortcut)"

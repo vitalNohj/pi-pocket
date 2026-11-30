@@ -600,18 +600,20 @@ if ["wait-full-screen", "shot-full-screen", "close-after-full-screen"].contains(
         // after Accessibility reports the right focused view. Send the physical key code
         // to the verified foreground process, not directly to the Close action.
         // A key posted to the process while the Space animation still runs can be dropped before AppKit sees it
-        // (the app logged no key at all). Post it again only while this view's window is still open, so a second
-        // key never closes the window behind it.
+        // (the app logged no key at all). Post it again only while the app still shows as many windows as before,
+        // so a second key never closes the window behind it. Count windows: during the Space change Accessibility
+        // can briefly find no content in a window that is still open.
         let app = AXUIElementCreateApplication(pid)
-        func open() -> Bool {
-            (attribute(app, kAXWindowsAttribute) as? [AXUIElement] ?? []).contains { named([$0], args[4]) != nil }
+        func shown() -> Int {
+            (attribute(app, kAXWindowsAttribute) as? [AXUIElement] ?? []).filter { hasName($0, title) }.count
         }
+        let before = shown()
         for attempt in 1...3 {
-            print("Post Cmd+W to Pi Pocket at uptime \(ProcessInfo.processInfo.systemUptime) (attempt \(attempt)).")
+            print("Post Cmd+W to Pi Pocket at uptime \(ProcessInfo.processInfo.systemUptime) (attempt \(attempt), \(before) windows).")
             key(13, flags: .maskCommand, recipient: pid)
             let deadline = ProcessInfo.processInfo.systemUptime + 2.5
-            while open() && ProcessInfo.processInfo.systemUptime < deadline { Thread.sleep(forTimeInterval: 0.1) }
-            if !open() { break }
+            while shown() >= before && ProcessInfo.processInfo.systemUptime < deadline { Thread.sleep(forTimeInterval: 0.1) }
+            if shown() < before { break }
         }
     }
     exit(0)

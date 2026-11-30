@@ -433,6 +433,8 @@ static class WindowInput
             if (!item.TryGetClickablePoint(out point)) { break; }
         }
         if (!SetCursorPos((int)point.X, (int)point.Y)) { throw new InvalidOperationException("Cannot move the pointer to the control."); }
+        Point at = new Point { X = (int)point.X, Y = (int)point.Y };
+        Console.Error.WriteLine("Click '" + LogValue(item.Current.Name) + "' at " + at.X + "," + at.Y + " over " + DescribeWindow(WindowAt(at)) + ".");
         mouse_event(2, 0, 0, 0, UIntPtr.Zero);
         mouse_event(4, 0, 0, 0, UIntPtr.Zero);
     }

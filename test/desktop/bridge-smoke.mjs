@@ -155,7 +155,14 @@ export async function testBridge({
     await waitForSettings(3);
     await gui(windows ? "press" : "click-button", settings, "Notifications");
     await shot(settings, "notifications-settings");
-    const toggle = (label) => gui("toggle-check", settings, label);
+    const toggle = async (label) => {
+        const { stderr } = await gui("toggle-check", settings, label);
+
+        // Where the switch was pressed, for a save that does not follow.
+        if (stderr?.trim()) {
+            console.log(stderr.trim());
+        }
+    };
     const check = (key, value) =>
         until(
             `Notifications saved ${key} = ${value}`,
@@ -196,6 +203,8 @@ export async function testBridge({
 
     await check("commandLimit", 20);
     await expectDecision("read: notes", "suppressed");
+    // Advanced opened below and the page scrolled; record where the switch is before pressing it again.
+    await shot(settings, "notifications-before-enable");
     await toggle("Show notifications");
     await check("enabled", true);
     await shot(settings, "notifications-settings");
