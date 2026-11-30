@@ -1085,6 +1085,10 @@ button.summary[aria-expanded="true"]::after {
     gap: 2px;
 }
 
+.row.stack > .row-text {
+    flex: none;
+}
+
 .row.stack > .buttons {
     justify-content: flex-start;
 }
@@ -1213,7 +1217,7 @@ label.row {
 }
 
 input[type="range"] {
-    width: 180px;
+    width: 160px;
     accent-color: var(--accent);
 }
 

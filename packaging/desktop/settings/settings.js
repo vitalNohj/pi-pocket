@@ -2191,7 +2191,11 @@
             }
 
             transparent.small.textContent = text ?? "Show the desktop behind Pi Pocket, with blur.";
-            transparent.small.classList.toggle("warn", Boolean(text));
+            // Only a system that cannot show see-through is a warning; the rest explain scope.
+            transparent.small.classList.toggle(
+                "warn",
+                state.window.effect === "unsupported" || state.window.effect === "web-view",
+            );
             opacityRow.row.classList.toggle("off", !on);
             material.row.classList.toggle("off", !on);
         };
