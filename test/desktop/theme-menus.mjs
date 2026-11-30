@@ -253,6 +253,32 @@ async function expectDarkSettings(name) {
     );
 }
 
+const sections = [
+    "Home",
+    "Runner",
+    "Updates",
+    "Dictation",
+    "Window",
+    "Appearance",
+    "Notifications",
+    "Server",
+];
+
+// Every Desktop Settings section in the remembered light or dark palette, for the visual review.
+async function gallery(mode) {
+    await gui("settings", page);
+    await gui("find", settings);
+
+    for (const section of sections) {
+        await gui(windows ? "press" : "click-button", settings, section);
+        await sleep(400);
+        await shot(settings, `settings-${mode}-${section.toLowerCase()}`);
+    }
+
+    await gui("press", settings, "Home");
+    await gui("press", settings, "← Back to Pi Pocket");
+}
+
 try {
     await mkdir(evidence, { recursive: true });
     await new Promise((ready) => server.listen(0, "127.0.0.1", ready));
@@ -272,9 +298,11 @@ try {
     await start();
     await expectPalette("Light");
     await shot(page, "theme-light");
+    await gallery("light");
     await gui("press", page, "Dark");
     await expectPalette("Dark");
     await shot(page, "theme-dark");
+    await gallery("dark");
     await context("Theme fixture composer", "Paste", "composer-context", paste);
     await wait("paste from the native composer menu", () => pasted);
 
