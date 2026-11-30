@@ -1378,11 +1378,21 @@ button.danger-fill:hover:not(:disabled) {
 }
 
 /* Speech models: each a row with its tags and its download, use and remove. */
+/* A column of whole rows: a capped grid would shrink its rows to fit and overlap them. */
 .models {
-    display: grid;
+    display: flex;
+    flex-direction: column;
     max-height: 420px;
     overflow-y: auto;
     overscroll-behavior: contain;
+}
+
+.models > * {
+    flex: none;
+}
+
+.models > .row:first-child {
+    border-top: 0;
 }
 
 .row.model > .row-text {
