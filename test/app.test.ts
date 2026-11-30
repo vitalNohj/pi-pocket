@@ -25,6 +25,7 @@ import {
     readdirSync,
     readFileSync,
     realpathSync,
+    statSync,
     unlinkSync,
     writeFileSync,
 } from "node:fs";
@@ -1002,7 +1003,7 @@ test("the queue is sent only when it changes, with full drafts only for the send
         const from = views().length;
 
         // The answer streams on, updating the view every 90 ms.
-        await new Promise((resolve) => setTimeout(resolve, 1000));
+        await until(() => views().length >= from + 5, "five more streaming views");
         assert.ok(streaming(), "it still streams");
         const later = views().slice(from);
 
@@ -1254,9 +1255,25 @@ test("a tab of protocol 6 that kept a session gets only what came after, and the
         of.events.filter((each) => each.event === "view").map((each) => each.data as View);
 
     const settled = async (of: ReturnType<typeof fakeTab>, count: number) => {
-        await until(() => views(of).length >= count, "the views");
-        // The light first view's whole entries come right after it: let them.
-        await new Promise((resolve) => setTimeout(resolve, 50));
+        await until(() => {
+            const received = views(of);
+
+            if (received.length < count) {
+                return false;
+            }
+
+            const light = received
+                .slice(0, count)
+                .flatMap((view) =>
+                    view.entries.filter((entry) => entry.partial).map((entry) => entry.id),
+                );
+
+            return light.every((id) =>
+                received.some((view) =>
+                    view.entries.some((entry) => entry.id === id && !entry.partial),
+                ),
+            );
+        }, "the views and their whole entries");
     };
 
     // A tab opens the session as any does, and keeps what it got.
@@ -1279,6 +1296,18 @@ test("a tab of protocol 6 that kept a session gets only what came after, and the
     again.client.have = kept(order.length);
     await app.attach(again.client);
     await settled(again, 1);
+    // A later message and its answer are a barrier on the same view path.
+    await say(id, "message 4");
+    await until(() => {
+        const entries = views(again)
+            .slice(1)
+            .flatMap((view) => view.entries);
+
+        return (
+            entries.some((entry) => entry.text === "message 4") &&
+            entries.some((entry) => entry.kind === "assistant")
+        );
+    }, "the next message and answer on the reconnecting tab");
     app.detach(again.client);
     const [none, ...rest] = views(again);
 
@@ -1291,10 +1320,7 @@ test("a tab of protocol 6 that kept a session gets only what came after, and the
         },
         { full: true, entries: 0, order: [], orderFrom: order.length },
     );
-    assert.ok(rest.every((each) => each.entries.length === 0 && each.order === undefined));
-
     // Two messages later: only their entries, and their part of the order.
-    await say(id, "message 4");
     const later = fakeTab(id, owner(), 6);
 
     later.client.have = kept(order.length);
@@ -1310,6 +1336,16 @@ test("a tab of protocol 6 that kept a session gets only what came after, and the
     assert.deepEqual(
         view.entries.map((entry) => entry.text ?? entry.kind),
         ["message 4", "assistant"],
+    );
+    const allowed = new Set(view.entries.map((entry) => entry.id));
+
+    assert.ok(
+        rest.every(
+            (each) =>
+                each.entries.every((entry) => allowed.has(entry.id)) &&
+                (each.order === undefined || each.order.every((entry) => allowed.has(entry))),
+        ),
+        "no extra entries or order beyond the barrier message and answer",
     );
 
     // An update of a tab that has the order brings only the end of it, too.
@@ -1355,6 +1391,19 @@ test("a tab of protocol 6 that kept a session gets only what came after, and the
     part.client.have = kept(order.length, 4);
     await app.attach(part.client);
     await settled(part, 1);
+    const afterFirst = views(part).length;
+
+    await say(id, "part barrier");
+    await until(() => {
+        const entries = views(part)
+            .slice(afterFirst)
+            .flatMap((view) => view.entries);
+
+        return (
+            entries.some((entry) => entry.text === "part barrier") &&
+            entries.some((entry) => entry.kind === "assistant")
+        );
+    }, "the next message and answer on the partially caught-up tab");
     app.detach(part.client);
     const opened = views(part)[0]!;
     const sent = new Set(views(part).flatMap((each) => each.entries.map((entry) => entry.id)));
@@ -1441,8 +1490,27 @@ test("a tab switches session on the connection it has: the new one comes, and no
     // To the second: `switched` first, then its view, chat, notes, and browser, as a new connection gets them; no hello,
     // list, or PiP state again.
     assert.equal(app.switchTo(owner(), tab.client.connection, second, undefined, 1), true);
-    await until(() => views(tab, second).length > 0, "the second session");
-    await new Promise((resolve) => setTimeout(resolve, 600));
+    await until(
+        () => ["view", "chat", "notes", "browser"].every((event) => names(before).includes(event)),
+        "the second session's view, chat, notes, and browser",
+    );
+    // The switch also asks for a list pass, 400 ms later (`#scheduleSessions`), which sends the list and the PiP state
+    // when they changed. A session made now comes with that pass or with the next one: both are behind it then.
+    const marker = await newSession();
+
+    await until(
+        () =>
+            tab.events
+                .slice(before)
+                .some(
+                    (each) =>
+                        each.event === "sessions" &&
+                        (each.data as unknown as { id: number }[]).some(
+                            (session) => session.id === Number(marker),
+                        ),
+                ),
+        "the list pass after the switch",
+    );
     const after = names(before);
 
     assert.equal(after[0], "switched");
@@ -1500,8 +1568,8 @@ test("a tab switches session on the connection it has: the new one comes, and no
     const late = tab.events.length;
 
     app.switchTo(owner(), tab.client.connection, undefined, undefined, 3);
+    // No wait: `switchTo` drops the older one inside the call, and a tab that keeps no views gets nothing for it.
     app.switchTo(owner(), tab.client.connection, first, undefined, 2);
-    await new Promise((resolve) => setTimeout(resolve, 300));
     assert.equal(tab.client.conversationId, undefined, "the list, as the newer one asked");
     assert.deepEqual(
         tab.events
@@ -1629,9 +1697,18 @@ test("a session no longer shared while its room opens sends nothing of it, on a 
         let hit = unshareAsItOpens(first, guest.user.id, [String(second), String(third)]);
 
         await app.attach(fresh.client);
-        await new Promise((resolve) => setTimeout(resolve, 300));
         (app as { room: typeof room }).room = room;
         assert.ok(hit(), "its room opened");
+        assert.equal(app.switchTo(guest.user, fresh.client.connection, second, undefined, 1), true);
+        await until(
+            () =>
+                fresh.events.some(
+                    (each) =>
+                        each.event === "view" &&
+                        (each.data as View).conversation.id === Number(second),
+                ),
+            "the allowed session after the refused connection",
+        );
         nothingOf(fresh, first, "a new connection");
         app.detach(fresh.client);
 
@@ -1643,11 +1720,24 @@ test("a session no longer shared while its room opens sends nothing of it, on a 
         hit = unshareAsItOpens(third, guest.user.id, [String(second)]);
         assert.equal(app.switchTo(guest.user, tab.client.connection, third, undefined, 1), true);
         await until(() => tab.last("missing") !== undefined, "missing");
-        await new Promise((resolve) => setTimeout(resolve, 300));
         (app as { room: typeof room }).room = room;
         assert.ok(hit(), "its room opened");
-        nothingOf(tab, third, "a switch");
         assert.equal(tab.client.conversationId, undefined, "the tab shows nothing");
+        const afterMissing = tab.events.length;
+
+        assert.equal(app.switchTo(guest.user, tab.client.connection, second, undefined, 2), true);
+        await until(
+            () =>
+                tab.events
+                    .slice(afterMissing)
+                    .some(
+                        (each) =>
+                            each.event === "view" &&
+                            (each.data as View).conversation.id === Number(second),
+                    ),
+            "the allowed session after the refused switch",
+        );
+        nothingOf(tab, third, "a switch");
         app.detach(tab.client);
     } finally {
         (app as { room: typeof room }).room = room;
@@ -1660,17 +1750,30 @@ test("a tab does not get the session list again when it did not change", async (
     const tab = fakeTab(id, owner());
     const again = fakeTab(id, owner());
     const lists = () => tab.events.filter((each) => each.event === "sessions").length;
-    const pause = () => new Promise((resolve) => setTimeout(resolve, 600));
+    const otherLists = () => again.events.filter((each) => each.event === "sessions").length;
 
     await app.attach(tab.client);
 
     try {
-        await pause();
+        await app.commands.updateSession(id, owner(), { title: "List baseline marker" });
+        await until(
+            () =>
+                tab.events.some(
+                    (each) =>
+                        each.event === "sessions" &&
+                        JSON.stringify(each.data).includes("List baseline marker"),
+                ),
+            "the first tab's updated session list",
+        );
         const before = lists();
 
         // The same person in the same session again: the list says the same, though it is worked out again.
         await app.attach(again.client);
-        await pause();
+        const otherBefore = otherLists();
+
+        // Force only the second tab's copy to be sent. It follows the first tab in the same scheduled list pass.
+        again.client.sessionsSent = undefined;
+        await until(() => otherLists() > otherBefore, "the second tab's recomputed session list");
         assert.equal(lists(), before);
     } finally {
         app.detach(tab.client);
@@ -3390,27 +3493,40 @@ test("the web edge: page policy, local redirects, asked account switches, no cro
 
         assert.equal(big.status, 200);
         const before = readdirSync(join(uploads, String(id))).length;
+        const staged = () =>
+            readdirSync(join(root, "data")).filter((name) => name.startsWith(".upload-"));
 
-        await new Promise<void>((resolve) => {
-            const cut = rawRequest({
-                port,
-                method: "POST",
-                path: `/api/c/${id}/upload?name=cut.bin`,
-                headers: {
-                    authorization: `Bearer ${ownerToken}`,
-                    "x-pocket": "1",
-                    "content-length": "1000000",
-                },
-            });
-
-            cut.on("error", () => resolve());
-            cut.write(Buffer.alloc(1000));
-            setTimeout(() => cut.destroy(), 200);
+        assert.deepEqual(staged(), []);
+        const cut = rawRequest({
+            port,
+            method: "POST",
+            path: `/api/c/${id}/upload?name=cut.bin`,
+            headers: {
+                authorization: `Bearer ${ownerToken}`,
+                "x-pocket": "1",
+                "content-length": "1000000",
+            },
         });
-        await until(
-            () => readdirSync(join(uploads, String(id))).length === before,
-            "the cut-off upload to be removed",
-        );
+        const cutError = new Promise<void>((resolve) => cut.on("error", () => resolve()));
+
+        try {
+            cut.write(Buffer.alloc(1000));
+            await until(() => {
+                const names = staged();
+
+                return (
+                    names.length === 1 &&
+                    statSync(join(root, "data", names[0]!), { throwIfNoEntry: false })?.size ===
+                        1000
+                );
+            }, "the partial upload's 1000 bytes to reach its staging file");
+        } finally {
+            cut.destroy();
+        }
+
+        await cutError;
+        await until(() => staged().length === 0, "the cut-off upload's staging file to be removed");
+        assert.equal(readdirSync(join(uploads, String(id))).length, before);
         const declared = await new Promise<number>((resolve) => {
             const huge = rawRequest({
                 port,
@@ -3479,6 +3595,7 @@ test("access holds: a refused tab hears nothing, narrowed access evicts, removal
     const sneaky = fakeTab(other, sam);
     const samTab = fakeTab(id, sam);
     const veeTab = fakeTab(id, vee);
+    const observer = fakeTab(id, owner());
     let closed = 0;
 
     (veeTab.client as { close?: () => void }).close = () => closed++;
@@ -3489,7 +3606,7 @@ test("access holds: a refused tab hears nothing, narrowed access evicts, removal
         assert.equal(sneaky.client.conversationId, undefined);
         await app.commands.updateSession(other, owner(), { title: "Secret plans" });
         app.notice("warning", "server-wide detail");
-        await new Promise((resolve) => setTimeout(resolve, 50));
+        // No wait: `notice` chooses its tabs and sends inside the call.
         assert.ok(
             !sneaky.events.some((each) => each.event === "notice"),
             "no notices from the other session or the server",
@@ -3502,10 +3619,20 @@ test("access holds: a refused tab hears nothing, narrowed access evicts, removal
 
         // Narrowing Sam's access takes his tab out of the session at once.
         await app.attach(samTab.client);
+        await app.attach(observer.client);
         app.accessChanges.setAccess(owner(), sam.id, { sessions: [String(other)] });
         assert.match(String(samTab.last("missing")?.message), /no longer shared/);
         await app.collab.postChat(id, owner(), { text: "after the change", requestId: "acc-1" });
-        await new Promise((resolve) => setTimeout(resolve, 50));
+        await until(
+            () =>
+                observer.events.some(
+                    (each) =>
+                        each.event === "chat" &&
+                        JSON.stringify(each.data).includes("after the change"),
+                ),
+            "the original room's chat delivery",
+        );
+        // The room sends a chat message to all its tabs in one pass: the owner's tab has it, so Sam's turn is over.
         assert.ok(
             !samTab.events.some(
                 (each) =>
@@ -3542,7 +3669,7 @@ test("access holds: a refused tab hears nothing, narrowed access evicts, removal
         assert.equal(closed, 1);
         assert.ok(veeTab.events.some((each) => each.event === "closing"));
     } finally {
-        for (const tab of [sneaky, samTab, veeTab]) {
+        for (const tab of [sneaky, samTab, veeTab, observer]) {
             app.detach(tab.client);
         }
 

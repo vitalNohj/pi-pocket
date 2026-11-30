@@ -355,21 +355,54 @@ test("8: revocation, demotion, limits and pauses owe only their computers a hand
 
 test("8b: Manage this computer taken back by its route hands their work over before the answer", async () => {
     const user = await manager("Manager revoked by the route");
+    const witness = person("Another chosen user");
+
+    await app.accessChanges.choosePerson(THIS_SERVER, witness.id, true);
     const { id } = await app.commands.createSession(user, { cwd: folder });
-    // A hand-over made slow: an answer that does not wait for it comes back first.
+    // Hold both the automatic settle and the route's settle until a later rights request passes through the same route.
     const settle = app.accessChanges.settle.bind(app.accessChanges);
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+        release = resolve;
+    });
+    let entered = 0;
     let settled = 0;
+    let allowLater = false;
+    let answered = false;
 
     app.accessChanges.settle = async () => {
+        const wait = !allowLater;
+
         await settle();
-        await new Promise((resolve) => setTimeout(resolve, 300));
-        settled += 1;
+
+        if (wait) {
+            entered += 1;
+            await held;
+            settled += 1;
+        }
     };
 
+    const first = call(owner(app), rights(THIS_SERVER), 200, manage(user, false)).then(() => {
+        answered = true;
+    });
+
+    void first.catch(() => {});
+
     try {
-        await call(owner(app), rights(THIS_SERVER), 200, manage(user, false));
+        await until(() => entered >= 2, "the automatic and route hand-over waits");
+        allowLater = true;
+        await call(owner(app), rights(THIS_SERVER), 200, {
+            person: witness.id,
+            right: "wheel",
+            on: true,
+        });
+        assert.equal(answered, false, "the answer still waits while the hand-over is held");
+        release();
+        await first;
         assert.ok(settled > 0, "the answer waited for the hand-over");
     } finally {
+        release();
+        await first.catch(() => {});
         app.accessChanges.settle = settle;
     }
 
