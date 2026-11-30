@@ -11,6 +11,8 @@ const turns = [];
 let saved = {};
 let panelSpec, sheetSpec;
 let eventListener;
+const listeners = new Map();
+let board = null;
 let opener;
 
 function Switch({ on, disabled, label, onChange }) {
@@ -69,9 +71,12 @@ const pocket = {
         </div>`, $("demo-sheet"));
         $("demo-sheet").querySelector("[role=dialog]").focus();
     },
-    // Only "delta" (the talker's words) is used by this check; other events (task-ready, thinker) never come.
+    // "delta" carries the talker's words. Other events (thinker, tasks) come only from voiceHarness.emit().
     on(type, listener) {
-        if (type !== "delta") return () => {};
+        if (type !== "delta") {
+            listeners.set(type, listener);
+            return () => listeners.delete(type);
+        }
         eventListener = listener;
         return () => { eventListener = null; };
     },
@@ -87,6 +92,7 @@ const pocket = {
             return { text, server: { firstDelta: 10, headers: 5 } };
         }
         if (path === "task-ready") return { ids: [] };
+        if (path.startsWith("tasks?")) return board ?? {};
         if (path === "notes") return { text: "" };
         if (path === "call") return { active: Boolean(body?.active) };
         return {};
@@ -115,4 +121,10 @@ $("menu-toggle").onclick = () => toggleMenu($("demo-menu").hidden);
 window.addEventListener("keydown", (event) => {
     if (event.key === "Escape" && !event.defaultPrevented && $("demo-sheet").firstElementChild) close();
 });
-window.voiceHarness = { reports, turns, get saved() { return saved; } };
+window.voiceHarness = {
+    reports, turns, get saved() { return saved; },
+    /** A server event, as Pocket sends it ("thinker", "tasks"). */
+    emit: (type, data) => listeners.get(type)?.(data),
+    /** What GET tasks answers. */
+    set board(next) { board = next; },
+};

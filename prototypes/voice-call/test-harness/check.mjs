@@ -16,10 +16,11 @@ let browser;
 async function fit(page) {
     const errors = await page.evaluate(() => {
         const issues = [];
-        for (const box of document.querySelectorAll(".vcp-call, .vcp-settings, .vcp-sheet-body, .vcp-tabs, #chat")) {
+        // The section index scrolls sideways on a phone on purpose; nothing else may.
+        for (const box of document.querySelectorAll(".vcp-call, .vcp-settings, .vcp-sheet-body, .vcp-picker-list, #chat")) {
             if (box.clientWidth && box.scrollWidth > box.clientWidth + 1) issues.push(`${box.className}: horizontal overflow`);
         }
-        for (const target of document.querySelectorAll(".vcp-call :is(button, summary), .vcp-settings :is(button, select, input)")) {
+        for (const target of document.querySelectorAll(".vcp-call :is(button, summary), .vcp-settings :is(button, select, input, a)")) {
             const { width, height } = target.getBoundingClientRect();
             if (width && height && (width < 44 || height < 44)) {
                 issues.push(`${target.getAttribute("aria-label") || target.textContent.trim()}: ${width}×${height}`);
@@ -47,6 +48,28 @@ async function viewChecks(page, size) {
     assert.equal(await page.locator("#diagnostics").evaluate((elem) => elem.open), false);
     await fit(page);
     await shot("panel");
+    // The four views are a real tablist: arrow keys move, each tab shows its own panel, and the choice stays for the tab.
+    const views = page.getByRole("tablist", { name: "Call views" });
+    const talkTab = views.getByRole("tab", { name: "Talk" });
+    assert.equal(await talkTab.getAttribute("aria-selected"), "true");
+    await talkTab.focus();
+    await talkTab.press("ArrowRight");
+    assert.equal(await views.getByRole("tab", { name: "Transcript" }).getAttribute("aria-selected"), "true");
+    assert.equal(await page.getByRole("tabpanel", { name: "Transcript" }).isVisible(), true);
+    assert.equal(await page.locator("#phase").isVisible(), false);
+    for (const name of ["Work", "Timings"]) {
+        await views.getByRole("tab", { name }).click();
+        await page.getByRole("tabpanel", { name }).waitFor();
+        await fit(page);
+    }
+    await page.keyboard.press("ArrowRight");
+    assert.equal(await talkTab.getAttribute("aria-selected"), "true");
+    await views.getByRole("tab", { name: "Work" }).click();
+    await page.reload();
+    await phase.waitFor({ state: "attached" });
+    assert.equal(await views.getByRole("tab", { name: "Work" }).getAttribute("aria-selected"), "true");
+    await talkTab.click();
+    await phase.waitFor();
 
     await page.getByRole("button", { name: "Voice call settings", exact: true }).click();
     await dialog.waitFor();
@@ -57,32 +80,106 @@ async function viewChecks(page, size) {
     assert.equal(await where("This browser").isChecked(), true);
     await where("Monolith").waitFor();
     for (const name of ["Auto", "Pi Pocket server", "Macbook", "Monolith", "Cloud"]) assert.equal(await where(name).isDisabled(), true);
+    // One page with an index of its sections. The first one is marked at the start.
+    const index = dialog.getByRole("navigation", { name: "Sections" });
+    const link = (name) => index.getByRole("link", { name, exact: true });
+    for (const name of ["Listening", "Voice", "Talker", "Task handling", "Where speech runs", "Hosts", "Models", "API keys", "Timings"]) {
+        await link(name).waitFor();
+        await dialog.getByRole("region", { name, exact: true }).waitFor();
+    }
+    assert.equal(await link("Listening").getAttribute("aria-current"), "location");
     await fit(page);
     await shot("settings");
 
-    await dialog.getByRole("button", { name: /^Advanced/ }).click();
-    await dialog.getByRole("heading", { name: "Advanced" }).waitFor();
+    // Each part's advanced settings fold open in place, under "More for <part>".
+    for (const name of ["More for listening", "More for the voice", "More for the talker"]) {
+        const more = dialog.getByRole("button", { name: new RegExp(`^${name}`) });
+        assert.equal(await more.getAttribute("aria-expanded"), "false");
+        await more.click();
+        assert.equal(await more.getAttribute("aria-expanded"), "true");
+    }
+    for (const name of ["Speech threshold", "Speech starts after", "Done when sure above", "Silence timer"]) {
+        await dialog.getByRole("slider", { name, exact: true }).waitFor();
+    }
+    for (const name of ["Speech to text device", "Voice device", "First phrase cut", "Longest answer", "Turns of history it reads"]) {
+        await dialog.getByRole("combobox", { name, exact: true }).waitFor();
+    }
+    // A note shows behind its "i" button; Escape closes it and keeps the sheet open.
+    const about = dialog.getByRole("button", { name: "About Thinking", exact: true });
+    await about.click();
+    assert.equal(await about.getAttribute("aria-expanded"), "true");
+    await dialog.getByText("The fast model that speaks for the session.", { exact: false }).waitFor();
+    await page.keyboard.press("Escape");
+    assert.equal(await about.getAttribute("aria-expanded"), "false");
+    await dialog.getByRole("heading", { name: "Voice calls" }).waitFor();
     await fit(page);
     await shot("advanced");
-    // Hosts and API keys wait for the speech host: nothing in them works yet.
+
+    // Setup: Hosts and API keys wait for the speech host: nothing in them works yet. A tap in the index goes there.
+    const inView = (name) => dialog.getByRole("region", { name, exact: true }).evaluate((section) => {
+        const box = section.closest(".vcp-sheet-body").getBoundingClientRect();
+        const top = section.getBoundingClientRect().top;
+        return top >= box.top - 1 && top < box.bottom;
+    });
     for (const name of ["Hosts", "API keys"]) {
-        await dialog.getByRole("tab", { name, exact: true }).click();
-        const tab = dialog.getByRole("tabpanel", { name, exact: true });
-        await tab.getByText("Coming with the speech host.").waitFor();
-        assert.equal(await tab.locator("button:enabled, input:enabled, select:enabled").count(), 0);
+        await link(name).click();
+        assert.equal(await link(name).getAttribute("aria-current"), "location");
+        assert.equal(await inView(name), true);
+        const part = dialog.getByRole("region", { name, exact: true });
+        await part.getByText("Coming with the speech host.").waitFor();
+        assert.equal(await part.locator("button:enabled, input:enabled, select:enabled").count(), 0);
         await fit(page);
     }
     // Models lists this browser's cached models, each with Remove (none in the test browser).
-    await dialog.getByRole("tab", { name: "Models", exact: true }).click();
-    const modelsTab = dialog.getByRole("tabpanel", { name: "Models", exact: true });
-    await modelsTab.getByText("Models download when you first use them.", { exact: false }).waitFor();
-    await fit(page);
-    const timings = dialog.getByRole("tab", { name: "Timings" });
-    await timings.click();
-    await timings.press("ArrowRight");
-    assert.equal(await dialog.getByRole("tab", { name: "Parts" }).getAttribute("aria-selected"), "true");
+    await link("Models").click();
+    await dialog.getByRole("region", { name: "Models", exact: true })
+        .getByText("Models download when you first use them.", { exact: false }).waitFor();
+    await link("Timings").click();
+    assert.equal(await link("Timings").getAttribute("aria-current"), "location");
+    // Scrolling marks the section in view.
+    await dialog.locator(".vcp-sheet-body").evaluate((body) => { body.scrollTop = 0; });
+    await page.waitForFunction(() => document.querySelector('.vcp-index [aria-current]')?.textContent === "Listening");
+    await link("Talker").click();
+    assert.equal(await inView("Talker"), true);
+
+    // The model pickers: search, a row per model, keyboard use. Escape closes, and the focus goes back to the button.
+    const sttButton = dialog.getByRole("button", { name: /^Speech to text Moonshine base/ });
+    assert.match(await sttButton.textContent(), /\d+ models/);
+    await sttButton.click();
+    const picker = page.getByRole("dialog", { name: "Speech to text", exact: true });
+    const search = picker.getByRole("searchbox", { name: "Search models" });
+    assert.equal(await search.evaluate((el) => el === document.activeElement), true);
+    assert.ok(await picker.getByRole("button", { pressed: true }).count() === 1);
+    await search.fill("moonshine tiny");
+    await picker.getByRole("button", { name: "Moonshine tiny", exact: true }).waitFor();
+    assert.equal(await picker.getByRole("button", { name: "Whisper tiny.en", exact: true }).count(), 0);
+    await picker.getByText(/^\d+ of \d+ models$/).waitFor();
     await page.keyboard.press("Escape");
-    await dialog.getByRole("heading", { name: "Voice calls" }).waitFor();
+    await picker.waitFor({ state: "detached" });
+    assert.equal(await sttButton.evaluate((el) => el === document.activeElement), true);
+
+    const ttsButton = dialog.getByRole("button", { name: /^Engine Kokoro 82M/ });
+    assert.match(await ttsButton.textContent(), /first audio 516 ms on Monolith's GPU.*22 engines/);
+    await ttsButton.click();
+    const voices = page.getByRole("dialog", { name: "Voice engine", exact: true });
+    // Each engine has a sample; each has its first audio on Monolith's GPU, or nothing where it was not measured.
+    assert.equal(await voices.getByRole("button", { name: /^Play a sample of / }).count(), 22);
+    const rowOf = (name) => voices.getByRole("row").filter({ has: page.getByRole("button", { name, exact: true }) });
+    assert.equal(await rowOf("Kokoro 82M").locator(".vcp-m-first").textContent(), "516 ms");
+    assert.equal(await rowOf("SpeechT5").locator(".vcp-m-first").textContent(), "");
+    assert.match(await rowOf("Orpheus 3B 0.1").textContent(), /GPU only/);
+    assert.match(await rowOf("Piper").textContent(), /CPU only/);
+    await fit(page);
+    await shot("picker");
+    if (size !== "390x844") {
+        // The row's sample plays what "Play sample" plays for that engine (here: the preview loads Kokoro's worker).
+        await voices.getByRole("button", { name: "Play a sample of Kokoro", exact: true }).click();
+        await voices.getByRole("button", { name: "Stop the sample of Kokoro", exact: true }).waitFor();
+        assert.deepEqual(await page.evaluate(() => [voiceMediaStub.workers.tts.load.type, voiceMediaStub.workers.tts.load.voice]), ["load", "af_heart"]);
+        await voices.getByRole("button", { name: "Stop the sample of Kokoro", exact: true }).click();
+    }
+    await voices.getByRole("button", { name: "Done", exact: true }).click();
+    assert.equal(await ttsButton.evaluate((el) => el === document.activeElement), true);
     await dialog.getByRole("button", { name: "Close", exact: true }).click();
 
     await page.locator("#engines").click();
@@ -100,9 +197,9 @@ async function callChecks(page) {
     const waitPhase = async (label) => await phase.getByText(label, { exact: true }).waitFor();
     const open = () => page.locator("#engines").click();
     const close = () => dialog.getByRole("button", { name: "Close", exact: true }).click();
-    const tab = (name) => dialog.getByRole("tab", { name, exact: true }).click();
+    const more = (name) => dialog.getByRole("button", { name: new RegExp(`^${name}`) }).click();
     const toggle = (name) => dialog.getByRole("switch", { name, exact: true }).click();
-    const pick = (name, value) => dialog.getByLabel(name, { exact: true }).selectOption(value);
+    const pick = (name, value) => dialog.getByRole("combobox", { name, exact: true }).selectOption(value);
     const slide = (name, value) => dialog.getByRole("slider", { name, exact: true }).evaluate((elem, n) => {
         elem.value = n;
         elem.dispatchEvent(new Event("input", { bubbles: true }));
@@ -121,17 +218,24 @@ async function callChecks(page) {
     await pick("Talker model", "grok-4-7-build-fast");
     await pick("Check in when it is quiet", "0");
     await dialog.getByRole("radio", { name: "Answer fast" }).check();
-    await dialog.getByRole("button", { name: /^Advanced/ }).click();
+    await more("More for listening");
+    await more("More for the voice");
+    await more("More for the talker");
     await slide("Speech starts after", 256);
     await slide("Speech stops after", 224);
     await slide("Done when sure above", 0.75);
-    await pick("Speech to text", "moonshine-tiny");
+    await dialog.getByRole("button", { name: /^Speech to text Moonshine base/ }).click();
+    const sttPicker = page.getByRole("dialog", { name: "Speech to text", exact: true });
+    await sttPicker.getByRole("searchbox").fill("tiny");
+    await sttPicker.getByRole("button", { name: "Moonshine tiny", exact: true }).click();
+    assert.equal(await sttPicker.getByRole("button", { name: "Moonshine tiny", exact: true }).getAttribute("aria-pressed"), "true");
+    await sttPicker.getByRole("button", { name: "Done", exact: true }).click();
+    await dialog.getByRole("button", { name: /^Speech to text Moonshine tiny/ }).waitFor();
     await pick("Speech to text device", "wasm");
     await pick("First phrase cut", "sentence");
     await pick("Longest answer", "600");
     await pick("Turns of history it reads", "40");
     await toggle("Start early");
-    await tab("Timings");
     await toggle("Show timings in the call");
     await toggle("Save turn timings");
     await close();
@@ -185,16 +289,56 @@ async function callChecks(page) {
         voiceMediaStub.workers.vad.emit({ type: "turn-end", inputEpoch: 2, reason: "fallback", audio: new Float32Array(16000), at, speechEndAt: at - 200 });
     });
     await waitPhase("Speaking");
+    // Talk shows the reply as a live caption, and the user's words above it; Transcript keeps the whole talk.
+    await page.locator("#captions").getByText("Can we test the call?").waitFor();
+    await page.waitForFunction(() => document.querySelector("#capPi").textContent.includes("I am here. What should we work on?"));
+    const viewTab = (name) => page.getByRole("tablist", { name: "Call views" }).getByRole("tab", { name });
+    await viewTab("Transcript").click();
     await page.locator("#chat .assistant").getByText("I am here. What should we work on?").waitFor();
     assert.deepEqual(await read(() => voiceHarness.turns.map(({ model, max_tokens }) => [model, max_tokens])), [["grok-4-7-build-fast", 600]]);
+    await viewTab("Timings").click();
     await page.locator("#summary").getByText(/This turn:/).waitFor();
+    assert.equal(await page.locator("#fall li").count(), 7);
+    await viewTab("Talk").click();
     assert.equal(await read(() => voiceHarness.reports.length), 0);
+    // The session's board comes as a "tasks" event: the Work tab's lanes, its badge, and a banner in Talk.
+    // The agent's lines go to Work's log, not to the transcript.
+    await media(() => {
+        voiceHarness.emit("thinker", { session: "demo", kind: "tool", text: "read src/greet.js" });
+        const side = (id, state, extra = {}) => ({ id, state, title: `Task ${id}`, workItem: `w${id}`, items: [{ id: `w${id}`, goal: `Task ${id}`, asks: [] }],
+            approval: null, answer: null, merge: null, stop: null, queued: 0, ...extra });
+        voiceHarness.emit("tasks", { session: "demo", cap: 3, active: 1, starting: [], queued: [{ id: "t1", text: "Later work" }], sides: [
+            side(3, "needs-approval", { approval: { tool: "bash", text: "npm test" } }),
+            side(5, "conflict", { answer: "renamed", merge: { state: "conflict", text: "conflict with main in lib.js", files: ["lib.js"] } }),
+            side(2, "ready", { answer: "done", merge: { state: "verified", text: "verified", files: [] } }),
+        ] });
+    });
+    await page.locator("#needsBanner").getByText("Side task 3 needs approval").waitFor();
+    assert.equal(await page.locator("#workCount").textContent(), "2 need you");
+    assert.equal(await page.locator("#chat .agent").count(), 0);
+    await page.locator("#needsBanner").click();
+    assert.equal(await viewTab("Work").getAttribute("aria-selected"), "true");
+    const work = page.getByRole("tabpanel", { name: "Work" });
+    await work.getByText("1 of 3 side tasks working · 1 waiting").waitFor();
+    assert.deepEqual(await work.locator(".vcp-lane h3").allTextContents(), ["Needs you 2", "Working 1", "Ready to merge 1"]);
+    assert.equal(await work.getByRole("button", { name: /^Open/ }).count(), 3);
+    await work.getByRole("log").getByText("ran read src/greet.js").waitFor();
+    await fit(page);
+    await viewTab("Talk").click();
     const cancels = await read(() => voiceMediaStub.workers.tts.sent.filter((msg) => msg.type === "cancel").length);
     await media(() => voiceMediaStub.workers.vad.emit({ type: "speech-start", inputEpoch: 2 }));
     assert.equal(await read(() => voiceMediaStub.workers.tts.sent.filter((msg) => msg.type === "cancel").length), cancels);
     await end();
     await waitPhase("Ready to call");
     assert.deepEqual(await read(() => [voiceMediaStub.stopped, voiceMediaStub.closed, voiceMediaStub.terminated]), [1, 1, 3]);
+    // After a conversation, Talk shows a short "Last call" card with a link to the transcript.
+    // The board is not live after the call: no banner and no badge.
+    assert.deepEqual([await page.locator("#needsBanner").isHidden(), await page.locator("#workCount").isHidden()], [true, true]);
+    const last = page.getByRole("region", { name: "Last call" });
+    await last.getByText("Pi: I am here. What should we work on?").waitFor();
+    await last.getByRole("button", { name: "Transcript" }).click();
+    assert.equal(await viewTab("Transcript").getAttribute("aria-selected"), "true");
+    await viewTab("Talk").click();
     assert.match(await page.locator("#engineText").textContent(), /gpt-6-luna/);
 
     // End while permission is pending, then accept permission. The late track must still stop.
@@ -208,9 +352,8 @@ async function callChecks(page) {
 
     await open();
     assert.equal(await dialog.getByRole("button", { name: "Play sample" }).isDisabled(), false);
-    await dialog.getByRole("button", { name: /^Advanced/ }).click();
     await dialog.getByRole("button", { name: "Reset to defaults", exact: true }).click();
-    await dialog.getByRole("button", { name: "Back to Voice calls" }).click();
+    await dialog.getByRole("button", { name: /^Speech to text Moonshine base/ }).waitFor();
     assert.equal(await dialog.getByRole("radio", { name: "Balanced" }).isChecked(), true);
     await close();
     await page.waitForFunction(() => voiceHarness.saved.fallbackMs === 3000);
@@ -242,11 +385,13 @@ try {
         const errors = [];
         page.on("pageerror", (error) => errors.push(error.message));
         await page.addInitScript(stubMedia);
+        // The settings preview resumes its audio context before it loads an engine.
+        await page.addInitScript(() => { AudioContext.prototype.resume ??= async () => {}; });
         await viewChecks(page, size);
         if (width === 390) await callChecks(page);
         assert.deepEqual(errors, []);
         await page.close();
-        console.log(`${size}: panel, settings, and Advanced checks passed`);
+        console.log(`${size}: panel, settings, and picker checks passed`);
     }
 } finally {
     await browser?.close();

@@ -188,6 +188,29 @@ try {
         await end(main);
     }
 
+    // 8b. The task board (GET tasks): a waiting task, then a side task that works, then its answer and merge check.
+    {
+        const main = await newSession(app);
+        await start(main, { cap: 1, mergeCheck: false });
+        const empty = await api(`tasks?session=${main}`);
+        ok(empty.sides.length === 0 && empty.queued.length === 0 && empty.cap === 1, "board: empty at the start, with the cap");
+        await busy(main);
+        await doTask(main, { task: "Write the changelog [600]", part_of_current_work: false });
+        const before = await api(`tasks?session=${main}`);
+        ok(before.starting.length === 1 && /changelog/.test(before.starting[0].text), "board: a side task being made shows as starting");
+        await dispatch();
+        await until(async () => (await api(`tasks?session=${main}`)).sides.some((s) => s.state === "working"), "working", 5000);
+        const during = await api(`tasks?session=${main}`);
+        ok(during.sides.length === 1 && during.sides[0].title && during.active === 1, "board: the side task works, with its title, using the 1 slot");
+        await until(async () => (await api(`tasks?session=${main}`)).sides.some((s) => s.state === "answered"), "answered", 5000);
+        const after = await api(`tasks?session=${main}`);
+        ok(after.sides[0].answer === "Done." && after.active === 0, "board: its answer shows, and the slot is free again");
+        await end(main);
+        await start(main, { cap: 1 });
+        ok((await api(`tasks?session=${main}`)).sides.length === 0, "board: empty again after the call ends");
+        await end(main);
+    }
+
     // 9. The talker's tools follow the settings: do_task's arguments change with routing, together, and split.
     {
         const { TALKER_TOOLS } = await import(join(ext, "voice-call-proto.ts"));

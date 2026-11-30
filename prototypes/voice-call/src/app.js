@@ -4,6 +4,7 @@
 // Inside Pi Pocket: `mount(root, io)` draws the page into `root`. `io.talk` streams the talker through the
 // extension's route; `io.base` is the folder that serves the workers.
 import { PAGE_HTML } from "./page-html.js";
+import { createTabs, engineSentence, fallHtml, needsText, renderBoard, showLastCall, splitHeard } from "./call-panel.js";
 import { DEFAULTS, SAMPLE_TEXT, STT, TTS, createPrefs, engineChip, resolveTalker, voiceFor } from "./prefs.js";
 import { createDictationStt, dictationAvailable } from "./dictation-stt.js";
 import { createSystemSpeaker } from "./system-tts.js";
@@ -176,6 +177,12 @@ export function mount(root, io) {
     const loads = new Map();
     const playedTimers = new Set();
     const replyRequests = new Set();
+    let tabs = null;
+    let callStartedAt = 0;
+    // The Talk tab's captions: the user's last words and Pi's last reply (each a transcript line).
+    let capYouEl = null;
+    let capPiEl = null;
+    let capKey = "";
 
     // ---------- UI ----------
 
@@ -222,6 +229,30 @@ export function mount(root, io) {
         const phase = muted ? "muted" : state.phase;
         orb?.set({ phase, level });
         io.onLevel?.(phase, level);
+        showCaptions();
+    }
+
+    /** Talk tab in a call: Pi's last reply large, the words already played bright and the rest dim; the user's words above. */
+    function showCaptions() {
+        if (state.phase === "off" || $("pane-talk").hidden) return;
+        const you = capYouEl?.isConnected ? capYouEl.textContent : "";
+        const reply = capPiEl?.isConnected ? capPiEl.textContent : "";
+        const heard = reply && reply !== "…" ? heardText().replace(/…/g, "").split(/\s+/).filter(Boolean).length : 0;
+        const [said, rest] = splitHeard(reply, heard);
+        const key = `${you}\u0000${said.length}\u0000${reply}`;
+        if (key === capKey) return;
+        capKey = key;
+        $("capYou").hidden = !you;
+        $("capYouText").textContent = you;
+        $("capPi").hidden = !reply;
+        $("capSaid").textContent = said;
+        $("capRest").textContent = rest;
+    }
+
+    function resetCaptions() {
+        capYouEl = capPiEl = null;
+        capKey = "";
+        $("capYou").hidden = $("capPi").hidden = true;
     }
 
     function setPhase(phase) {
@@ -231,8 +262,9 @@ export function mount(root, io) {
 
     function showEngines() {
         const next = prefs.get();
+        // Before a call: the engines in plain words. In a call: the short chip line of what runs.
         const text = state.phase === "off"
-            ? engineChip(next.settings, next.models)
+            ? engineSentence(next.settings, next.models)
             : engineChip({ ...settings, talkerModel: talker }, [], devices);
         $("engineText").textContent = text;
     }
@@ -241,6 +273,17 @@ export function mount(root, io) {
         const div = document.createElement("div");
         div.className = `msg ${role}`;
         div.textContent = text;
+        // The session agent's lines go to the Work tab's log, newest last; the transcript keeps only the talk.
+        if (role.startsWith("agent")) {
+            const work = $("workLog");
+            const atEnd = work.scrollHeight - work.scrollTop - work.clientHeight < 8;
+            work.append(div);
+            while (work.children.length > 300) work.firstChild.remove();
+            if (atEnd) work.scrollTop = work.scrollHeight;
+            return div;
+        }
+        if (role === "user") capYouEl = div;
+        else if (role.startsWith("assistant")) capPiEl = div;
         const chat = $("chat");
         chat.hidden = false;
         chat.append(div);
@@ -292,9 +335,22 @@ export function mount(root, io) {
             ${row("First audio made", rel(t.firstAudio), t.ttsMs ? `Kokoro took ${t.ttsMs} ms` : "")}
             ${row("<b>You heard it</b>", rel(t.played))}
         `;
+        // The same steps as bars: each from the step before to its own time.
+        $("fall").innerHTML = fallHtml([
+            ["VAD saw the stop", rel(t.vadStop)],
+            ["Turn ended", rel(t.turnEnd), t.turnReason ?? ""],
+            ["Transcript ready", rel(t.text), t.sttMs ? `STT took ${t.sttMs} ms${t.specUsed ? ", speculative" : ""}` : ""],
+            ["Talker's first word", rel(t.firstToken), t.ttft ? `model ${Math.round(t.ttft)} ms` : ""],
+            ["First phrase sent to voice", rel(t.firstPhrase)],
+            ["First audio made", rel(t.firstAudio), t.ttsMs ? `${TTS[settings.ttsEngine]?.short ?? "Voice"} took ${t.ttsMs} ms` : ""],
+            ["You heard it", rel(t.played)],
+        ]);
         if (t.played) {
             const total = Math.round(t.played - base);
             $("summary").textContent = `This turn: ${total} ms.`;
+            $("bigMs").hidden = false;
+            $("bigMs").textContent = `${(total / 1000).toFixed(2)} s`;
+            $("bigNote").textContent = "from your last word to Pi's voice.";
             try {
                 const history = JSON.parse(localStorage.getItem("x.voice-call-proto.runs") ?? "[]");
                 history.unshift({ total, at: Date.now(), stt: STT[settings.sttModel].model, smart: settings.smartTurn });
@@ -303,6 +359,7 @@ export function mount(root, io) {
                 const totals = recent.map((h) => h.total).sort((a, b) => a - b);
                 const p50 = totals[Math.floor(totals.length / 2)];
                 $("summary").textContent += ` Median of the last ${totals.length}: ${p50} ms.`;
+                $("bigNote").textContent += ` Median of the last ${totals.length}: ${(p50 / 1000).toFixed(2)} s.`;
             } catch {}
         }
     }
@@ -1183,7 +1240,15 @@ export function mount(root, io) {
         $("callError").hidden = true;
         $("chat").replaceChildren();
         $("chat").hidden = true;
+        $("workLog").replaceChildren();
+        renderBoard(root, null);
+        $("lastCall").hidden = true;
+        resetCaptions();
+        callStartedAt = Date.now();
         $("timings").innerHTML = EMPTY_TIMINGS;
+        $("fall").replaceChildren();
+        $("bigMs").hidden = true;
+        $("bigNote").textContent = "Timings show after your first turn.";
         $("summary").textContent = "";
         setPhase("loading");
         if (heldFocus) $("end").focus({ preventScroll: true });
@@ -1407,8 +1472,12 @@ export function mount(root, io) {
         loadLabel = PHASE_LABELS.loading;
         $("prob").textContent = "0.00";
         if (prefs.get().sample === playSample) prefs.setSample(null);
+        resetCaptions();
+        showLastCall(root, callStartedAt);
         showPhase();
         showEngines();
+        showTasks(null);
+        if ($("lanes").children.length) $("boardHead").textContent = "When the call ended. Open a side task to see where it is now.";
         if (heldFocus && !unmounted) $("start").focus({ preventScroll: true });
     }
 
@@ -1426,7 +1495,36 @@ export function mount(root, io) {
     $("clear").onclick = () => {
         try { localStorage.removeItem("x.voice-call-proto.runs"); } catch {}
         $("summary").textContent = "";
+        if (!$("bigMs").hidden) $("bigNote").textContent = "from your last word to Pi's voice.";
     };
+    // Talk, Transcript, Work, Timings. A tab that shows scrolls its list to the end.
+    tabs = createTabs(root, (name) => {
+        const list = name === "transcript" ? $("chat") : name === "work" ? $("workLog") : null;
+        if (list) list.scrollTop = list.scrollHeight;
+        if (name === "talk") {
+            capKey = "";
+            showCaptions();
+        }
+    });
+    root.addEventListener("click", (event) => {
+        const go = event.target.closest("[data-go]");
+        if (go) tabs.select(go.dataset.go, { focus: true });
+        const open = event.target.closest("[data-open]");
+        if (open) io.openSession?.(Number(open.dataset.open));
+    });
+    $("needsBanner").onclick = () => tabs.select("work", { focus: true });
+
+    /** The server's task board of the call's session (GET tasks, and each "tasks" event). */
+    function showTasks(board) {
+        const valid = board && Array.isArray(board.sides) ? board : null;
+        // Outside a call the board is not live: no banner and no badge; the Work tab keeps the last board's cards.
+        const needs = state.phase !== "off" ? renderBoard(root, valid) : [];
+        const count = $("workCount");
+        count.hidden = !needs.length;
+        count.innerHTML = needs.length ? `${needs.length}<span class="vcp-sr"> need you</span>` : "";
+        $("needsBanner").hidden = !needs.length;
+        $("needsText").innerHTML = needsText(needs);
+    }
 
     let showByDefault;
     const syncPrefs = ({ settings: next }) => {
@@ -1461,10 +1559,11 @@ export function mount(root, io) {
         state: callState,
         /** An update from the session's agent (the extension's `thinker` event). */
         agent: onAgent,
-        /** The panel shows again: scroll the transcript to its end. */
+        /** The call's task board, from the server: the Work tab, its badge, and the Talk tab's banner. */
+        tasks: showTasks,
+        /** The panel shows again: scroll the transcript and the work log to their ends. */
         shown() {
-            const chat = $("chat");
-            chat.scrollTop = chat.scrollHeight;
+            for (const list of [$("chat"), $("workLog")]) list.scrollTop = list.scrollHeight;
         },
     };
 }

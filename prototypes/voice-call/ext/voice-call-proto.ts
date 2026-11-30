@@ -622,7 +622,81 @@ export default function createVoiceCallProto(host: Host, web: Web) {
         for (const userId of people.keys()) {
             web.send("thinker", { session, at: Date.now(), ...update }, { to: userId });
         }
+        boardChanged(session);
     }
+
+    // ---------- the task board: a live list of the call's side tasks, for the page's Work tab and the capsule ----------
+
+    /** Side task id -> what the board shows besides the pool: a pending approval, the last answer, a stop. */
+    const sideApproval = new Map<number, { tool: string; text: string }>();
+    const sideAnswer = new Map<number, { text: string; at: number }>();
+    const sideStop = new Map<number, { outcome: string; text: string; at: number }>();
+    /** Side tasks whose merge check runs now. */
+    const checking = new Set<number>();
+    const boardTimers = new Map<number, ReturnType<typeof setTimeout>>();
+
+    type BoardState = "queued" | "working" | "needs-approval" | "checking" | "ready" | "conflict" | "tests-failed"
+        | "not-merged" | "answered" | "stopped" | "idle";
+
+    /** The board of a main session: each side task with its state, the tasks still waiting, and the pool's use. */
+    function boardOf(main: number) {
+        const sides = sideTasks(main).map(([id, f]) => {
+            const item = currentOf(f.items);
+            const gate = gates.get(id);
+            const approval = sideApproval.get(id);
+            const stop = sideStop.get(id);
+            const answer = sideAnswer.get(id);
+            const merge = gate?.check.state;
+            let state: BoardState = "idle";
+            if (approval) state = "needs-approval";
+            else if (isRunning(id)) state = "working";
+            else if (checking.has(id)) state = "checking";
+            else if (merge === "verified") state = "ready";
+            else if (merge === "conflict" || merge === "tests-failed") state = merge;
+            else if (merge === "uncommitted" || merge === "no-changes" || merge === "unknown") state = "not-merged";
+            else if (stop && (!answer || stop.at > answer.at)) state = "stopped";
+            else if (answer) state = "answered";
+            else if (reservations.has(id)) state = "working";
+            return {
+                id,
+                state,
+                title: item?.goal ?? f.task,
+                workItem: item?.id ?? null,
+                items: f.items.map((each) => ({ id: each.id, goal: each.goal, asks: each.asks ?? [] })),
+                approval: approval ?? null,
+                answer: answer ? clip(answer.text, 400) : null,
+                merge: gate ? { state: gate.check.state, text: mergeSentence(gate.check), files: gate.check.files.slice(0, 10) } : null,
+                stop: stop ?? null,
+                queued: (waiting.get(main) ?? []).filter((task) => task.target === id).length,
+            };
+        });
+        // A task that waits for a side task not made yet, or for the first free one.
+        const queued = (waiting.get(main) ?? [])
+            .filter((task) => typeof task.target !== "number")
+            .map((task) => ({ id: task.id, text: clip(task.text, 160), workItem: task.item?.id ?? null, at: task.askedAt }));
+        const starting = [...reservations]
+            .filter(([key, task]) => typeof key === "string" && task.main === main)
+            .map(([, task]) => ({ id: task.id, text: clip(task.text, 160), workItem: task.item?.id ?? null, at: task.askedAt }));
+        const { active } = pool(main);
+        return { session: main, at: Date.now(), cap: cfg(main).cap, active, sides, starting, queued };
+    }
+
+    /** Sends the board to everyone in the call, at most every 150 ms (one change often comes with several). */
+    function boardChanged(main: number | undefined) {
+        if (main === undefined) return;
+        const owner = forks.get(main)?.session ?? main;
+        if (!calls.has(owner) || boardTimers.has(owner)) return;
+        boardTimers.set(owner, setTimeout(() => {
+            boardTimers.delete(owner);
+            const people = calls.get(owner);
+            if (!people) return;
+            const board = boardOf(owner);
+            for (const userId of people.keys()) web.send("tasks", board, { to: userId });
+        }, 150));
+    }
+    web.onDispose(() => {
+        for (const timer of boardTimers.values()) clearTimeout(timer);
+    });
 
     web.route("POST", "call", async (request) => {
         const session = Number(request.body.session);
@@ -665,6 +739,7 @@ export default function createVoiceCallProto(host: Host, web: Web) {
         people.set(userId, stopApprovals);
         // A run that began before the call: the page reads the session list's `busy` and sends it.
         recentOf(session).busySince = runsSince.get(session) ?? (request.body.busy === true ? Date.now() : null);
+        boardChanged(session);
 
         return { active: true };
     });
@@ -684,7 +759,9 @@ export default function createVoiceCallProto(host: Host, web: Web) {
             for (const task of tasks.values()) {
                 if (task.target === session && task.claimed) startTask(task, at);
             }
+            sideStop.delete(session);
             tell(session, { kind: "started" });
+            boardChanged(session);
         }),
     );
     web.onDispose(
@@ -704,7 +781,9 @@ export default function createVoiceCallProto(host: Host, web: Web) {
             const retiringMain = retiringForks.get(session);
             retiringForks.delete(session);
             if (fork) fork.given = countGiven(session);
+            if (fork?.kind === "task" && outcome !== "done") sideStop.set(session, { outcome, text: clip(failure ?? "", 200), at });
             pump(fork?.session ?? retiringMain ?? session, session);
+            boardChanged(fork?.session ?? retiringMain ?? session);
         }),
     );
 
@@ -1328,17 +1407,31 @@ export default function createVoiceCallProto(host: Host, web: Web) {
     /** Fork id -> how to stop its approval watch (milestones only). */
     const forkWatch = new Map<number, () => void>();
 
-    /** Milestones: a side task's start, its waits for approval, and a stop that is not done, to its call. */
+    /**
+     * A side task's waits for approval: always on the board; with milestones also said in the call. Milestones also say
+     * its start and a stop that is not done.
+     */
     function watchFork(fork: number) {
         const f = forks.get(fork);
-        if (!f || f.kind !== "task" || cfg(f.session).updates !== "milestones" || forkWatch.has(fork)) return;
+        if (!f || f.kind !== "task" || forkWatch.has(fork)) return;
         try {
             const source = fork as unknown as Parameters<typeof host.pendingApprovals.list>[0];
-            const off = host.pendingApprovals.on(source, "created", (approval) => {
+            const offCreated = host.pendingApprovals.on(source, "created", (approval) => {
                 const now = forks.get(fork);
-                if (now) tell(now.session, { kind: "side", urgent: true, text: `side task ${fork} waits for approval: ${approval.tool} ${clip(approval.summary, 120)}. Approve it on screen.` });
+                if (!now) return;
+                sideApproval.set(fork, { tool: approval.tool, text: clip(approval.summary, 160) });
+                if (cfg(now.session).updates === "milestones") {
+                    tell(now.session, { kind: "side", urgent: true, text: `side task ${fork} waits for approval: ${approval.tool} ${clip(approval.summary, 120)}. Approve it on screen.` });
+                } else boardChanged(now.session);
             });
-            forkWatch.set(fork, off);
+            const offResolved = host.pendingApprovals.on(source, "resolved", () => {
+                sideApproval.delete(fork);
+                boardChanged(forks.get(fork)?.session);
+            });
+            forkWatch.set(fork, () => {
+                offCreated();
+                offResolved();
+            });
         } catch {
             forkWatch.set(fork, () => {});
         }
@@ -1346,6 +1439,10 @@ export default function createVoiceCallProto(host: Host, web: Web) {
     function unwatchFork(fork: number) {
         forkWatch.get(fork)?.();
         forkWatch.delete(fork);
+        sideApproval.delete(fork);
+        sideAnswer.delete(fork);
+        sideStop.delete(fork);
+        checking.delete(fork);
     }
     web.onDispose(() => {
         for (const fork of [...forkWatch.keys()]) unwatchFork(fork);
@@ -1385,6 +1482,8 @@ export default function createVoiceCallProto(host: Host, web: Web) {
         mainItems.delete(main);
         itemCount.delete(main);
         gateQueue.delete(main);
+        clearTimeout(boardTimers.get(main));
+        boardTimers.delete(main);
     }
 
     web.route("POST", "tool", async (request) => {
@@ -1587,6 +1686,7 @@ export default function createVoiceCallProto(host: Host, web: Web) {
             if (!queue.length) waiting.delete(task.main);
         }
         logTask(task, "ended", at, outcome);
+        boardChanged(task.main);
     }
 
     const countGiven = (key: WorkerKey) => [...tasks.values()].filter((task) => task.target === key).length;
@@ -1615,6 +1715,7 @@ export default function createVoiceCallProto(host: Host, web: Web) {
         }
         // The tab sends with the original person's sign-in. Do not send as the worker's last requester.
         web.send("task-ready", { id: task.id }, { to: task.by });
+        boardChanged(task.main);
     }
 
     function pump(main: number, freed?: number) {
@@ -1649,6 +1750,7 @@ export default function createVoiceCallProto(host: Host, web: Web) {
         if (!queue) waiting.set(task.main, (queue = []));
         queue.push(task);
         pump(task.main);
+        boardChanged(task.main);
     }
 
     function admitTask(main: number, by: string, text: string, plan: TaskDecision) {
@@ -1751,6 +1853,7 @@ export default function createVoiceCallProto(host: Host, web: Web) {
         }
         forks.get(fork)!.given = countGiven(fork);
         attachItem(task);
+        boardChanged(task.main);
         const since = runsSince.get(fork);
         const ended = freshEnds.get(fork);
         freshEnds.delete(fork);
@@ -1776,6 +1879,7 @@ export default function createVoiceCallProto(host: Host, web: Web) {
             if (task.target === id && (!keepSlot || task.startedAt === null)) finishTask(task, "cancelled");
         }
         if (main !== undefined && refill) pump(main);
+        boardChanged(main);
     }
 
     function retireSession(session: number, removed: boolean) {
@@ -1875,6 +1979,13 @@ export default function createVoiceCallProto(host: Host, web: Web) {
         }
     }, { conversation: "id" });
 
+    // The board now, for a page that opens during a call (later changes come as "tasks" events).
+    web.route("GET", "tasks", async (request) => {
+        const session = Number(request.query.get("session"));
+        if (!request.sessions().some((each) => each.id === session)) throw web.error(404, "No such session");
+        return boardOf(session);
+    });
+
     web.route("GET", "forks", async (request) => {
         const session = Number(request.query.get("session"));
         return [...forks.entries()].filter(([, f]) => f.session === session).map(([id, f]) => ({ id, ...f, task: currentOf(f.items)?.goal ?? "" }));
@@ -1934,13 +2045,20 @@ export default function createVoiceCallProto(host: Host, web: Web) {
             archive: fork.kind !== "task",
         };
         if (fork.kind !== "task") return tell(fork.session, update);
+        sideAnswer.set(Number(conversationId), { text, at: Date.now() });
+        sideStop.delete(Number(conversationId));
+        gates.delete(Number(conversationId));
         void splitPartDone(Number(conversationId), currentOf(fork.items), text);
         // Merge check off: the side task's own word is the answer, as before.
         if (!cfg(fork.session).mergeCheck) return tell(fork.session, update);
+        checking.add(Number(conversationId));
         // A task's answer goes to the call at once, with the merge check pending; the check's result follows when it is
         // done (a real test suite can take minutes). The talker may call the work ready only when the check says verified.
         tell(fork.session, { ...update, merge: { state: "checking", text: "checking the merge with main and running the tests" } });
-        void gateFork(fork.session, Number(conversationId)).then(
+        void gateFork(fork.session, Number(conversationId)).finally(() => {
+            checking.delete(Number(conversationId));
+            boardChanged(fork.session);
+        }).then(
             ({ check, ms }) => tell(fork.session, {
                 kind: "merge",
                 tool: update.tool,

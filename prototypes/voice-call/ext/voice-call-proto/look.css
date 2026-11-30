@@ -74,30 +74,89 @@
     min-height: 0;
     height: 100%;
 }
-.vcp-call .vcp-tools {
-    position: absolute;
-    z-index: 2;
-    inset-block-start: 4px;
-    inset-inline-end: 4px;
+/* The panel width the views respond to (tabs wrap, cards go two-up). */
+.vcp-host { container: vcp-call / inline-size; }
+/* The tool row: the four tabs, then Minimize and Settings. On a narrow panel the tabs take their own row. */
+.vcp-call .vcp-top {
+    flex: none;
     display: flex;
+    align-items: center;
     gap: 2px;
+    padding: 4px;
+    border-bottom: var(--vcp-border);
 }
-/* 44 px: the smallest touch target the app uses. */
+.vcp-call .vcp-tablist { flex: 1; min-width: 0; display: flex; gap: 2px; }
+.vcp-call .vcp-tab {
+    min-width: 44px;
+    min-height: 44px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding-inline: 10px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--muted);
+    white-space: nowrap;
+    transition: background-color .15s ease;
+}
+.vcp-call .vcp-tab svg { width: 16px; height: 16px; }
+.vcp-call .vcp-tab:hover { background: var(--vcp-raised); color: var(--text); }
+.vcp-call .vcp-tab[aria-selected="true"] { background: var(--vcp-control); color: var(--text); font-weight: 500; }
+.vcp-call .vcp-tab:focus-visible { outline-offset: -2px; }
+.vcp-call .vcp-count {
+    min-width: 20px;
+    padding: 0 6px;
+    border-radius: 10px;
+    background: var(--warn);
+    color: var(--bg);
+    font-size: 12px;
+    line-height: 18px;
+    font-weight: 600;
+    text-align: center;
+}
+.vcp-call .vcp-tools { display: flex; gap: 2px; margin-inline-start: auto; }
 .vcp-call .vcp-tools .vcp-icon { width: 44px; height: 44px; }
 .vcp-call .vcp-tools [aria-pressed="true"] { color: var(--accent); }
-/* Widen only means something beside the conversation. */
+.vcp-call .vcp-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+@container vcp-call (max-width: 500px) {
+    .vcp-call .vcp-top { flex-wrap: wrap; padding-bottom: 0; }
+    .vcp-call .vcp-tools { order: 1; }
+    .vcp-call .vcp-tablist { order: 2; flex: 1 1 100%; }
+    .vcp-call .vcp-tab { flex: 1 1 0; padding-inline: 4px; border-radius: 8px 8px 0 0; }
+    .vcp-call .vcp-tab > svg { display: none; }
+}
+
+/* Each tab fills the rest of the panel; only its own lists scroll. */
+.vcp-call .vcp-pane { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; overflow: auto; overscroll-behavior: contain; }
+.vcp-call .vcp-empty { margin: auto 0; padding: 24px 16px; color: var(--muted); text-align: center; }
+.vcp-call .vcp-link {
+    min-width: 44px;
+    min-height: 44px;
+    padding: 0 4px;
+    border: 0;
+    border-radius: 8px;
+    background: none;
+    color: var(--text);
+    text-decoration: underline;
+    text-decoration-color: var(--vcp-border-strong);
+    text-underline-offset: 3px;
+}
+.vcp-call .vcp-link:hover { color: var(--accent); }
+
+/* Talk, ready to call: the orb, the phase, the engines in plain words, Start call, and the last call. */
 .vcp-call .vcp-hero {
     flex: 1 0 auto;
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     align-content: center;
     justify-items: center;
-    gap: 14px;
-    padding: 48px 16px 24px;
+    gap: 16px;
+    padding: 24px 16px;
     text-align: center;
-    transition: padding .35s ease;
 }
-.vcp-call .vcp-hero-text { display: grid; justify-items: center; gap: 10px; }
+.vcp-call .vcp-hero-text { display: grid; justify-items: center; gap: 8px; min-width: 0; }
 .vcp-call .vcp-orb {
     position: relative;
     width: 200px;
@@ -105,57 +164,20 @@
     transition: width .4s cubic-bezier(.2,.8,.2,1), height .4s cubic-bezier(.2,.8,.2,1);
 }
 .vcp-call .vcp-orb > canvas { display: block; width: 100%; height: 100%; }
-
-/* In a call: the orb goes up to a compact bar at the top, and the transcript takes the rest of the panel. */
-.vcp-call:not([data-phase="off"]) .vcp-hero {
-    flex: 0 0 auto;
-    grid-template-columns: auto minmax(0, 1fr) auto;
-    align-items: center;
-    justify-items: start;
-    gap: 12px;
-    padding: 8px 136px 8px 12px;
-    text-align: start;
-    border-bottom: var(--vcp-border);
-}
-.vcp-call:not([data-phase="off"]) .vcp-orb { width: 72px; height: 72px; }
-.vcp-call:not([data-phase="off"]) .vcp-hero-text { justify-items: start; gap: 4px; min-width: 0; }
-.vcp-call:not([data-phase="off"]) .vcp-phase { font-size: 16px; }
-.vcp-call:not([data-phase="off"]) .vcp-engine-chip { min-height: 28px; padding: 2px 10px; font-size: 11px; max-width: 100%; }
-.vcp-call:not([data-phase="off"]) .vcp-controls { gap: 8px; }
-.vcp-call:not([data-phase="off"]) .vcp-round { width: 44px; height: 44px; }
-.vcp-call:not([data-phase="off"]) #callError { grid-column: 1 / -1; }
-@container vcp-call (max-width: 460px) {
-    .vcp-call:not([data-phase="off"]) .vcp-hero { grid-template-columns: auto minmax(0, 1fr); padding-inline-end: 12px; padding-block-start: 48px; }
-    .vcp-call:not([data-phase="off"]) .vcp-controls { grid-column: 1 / -1; justify-self: center; }
-}
-.vcp-host { container: vcp-call / inline-size; }
-
-.vcp-call .vcp-phase { font-size: 20px; font-weight: 500; }
-.vcp-call .vcp-engine-chip {
-    min-height: 44px;
-    max-width: 100%;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 8px;
-    border: var(--vcp-border);
-    border-radius: 24px;
-    padding: 4px 16px;
-    background: var(--vcp-raised);
-    color: var(--muted);
-    font-size: 12px;
-    overflow-wrap: anywhere;
-}
-.vcp-call .vcp-engine-chip:hover { border-color: var(--vcp-border-strong); color: var(--text); }
+.vcp-call .vcp-phase { font-size: 24px; line-height: 1.3; font-weight: 500; }
+.vcp-call .vcp-engines { margin: 0; max-width: 40ch; color: var(--muted); overflow-wrap: anywhere; }
 .vcp-call .vcp-controls { display: flex; gap: 16px; justify-content: center; }
 .vcp-call .vcp-start {
     min-height: 56px;
-    min-width: 156px;
+    min-width: 180px;
+    gap: 8px;
     border-radius: 28px;
     background: var(--accent);
     color: var(--bg);
+    font-size: 16px;
     font-weight: 600;
 }
+.vcp-call .vcp-start svg { width: 18px; height: 18px; }
 .vcp-call .vcp-round {
     width: 56px;
     height: 56px;
@@ -167,10 +189,93 @@
     color: var(--text);
 }
 .vcp-call :is(.vcp-start, .vcp-round):hover { filter: brightness(1.1); }
+.vcp-call .vcp-round[aria-pressed="true"] { background: var(--warn); color: var(--bg); }
 .vcp-call .vcp-end { background: var(--err); color: var(--bg); }
 .vcp-call .vcp-mic-slash { display: none; }
 .vcp-call [aria-pressed="true"] .vcp-mic-slash { display: inline; }
 .vcp-call #callError { max-width: 100%; margin: 0; overflow-wrap: anywhere; }
+/* With a last call to show, the orb is smaller, so the card fits beside Start call. */
+.vcp-call .vcp-hero:has(#lastCall:not([hidden])) .vcp-orb { width: 120px; height: 120px; }
+.vcp-call .vcp-last {
+    width: 100%;
+    max-width: 384px;
+    display: grid;
+    gap: 6px;
+    padding: 8px 16px 12px;
+    border-radius: 12px;
+    background: var(--vcp-raised);
+    text-align: start;
+}
+.vcp-call .vcp-last header { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--muted); font-size: 12px; }
+.vcp-call .vcp-last header .vcp-link { color: var(--accent); text-decoration: none; padding-inline: 8px; }
+.vcp-call .vcp-last header .vcp-link:hover { background: var(--vcp-control); }
+.vcp-call .vcp-last p { margin: 0; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.vcp-call .vcp-last-you { color: var(--muted); }
+
+/* A side task needs the person: one banner at the top of Talk, to the Work tab. */
+.vcp-call .vcp-needs {
+    flex: none;
+    margin: 8px 12px 0;
+    min-height: 44px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 4px 4px 12px;
+    border: 1px solid var(--warn);
+    border-radius: 8px;
+    background: var(--vcp-raised);
+    color: var(--text);
+    text-align: start;
+}
+.vcp-call .vcp-needs:hover { background: var(--vcp-control); }
+.vcp-call .vcp-needs > svg { color: var(--warn); }
+.vcp-call .vcp-needs > span:first-of-type { flex: 1; min-width: 0; }
+.vcp-call .vcp-needs-go { padding-inline: 8px; color: var(--accent); white-space: nowrap; }
+
+/* Talk, in a call: a small orb, the phase and the engines, Mute and End in a top row; then big live captions. */
+.vcp-call .vcp-captions { display: none; }
+.vcp-call:not([data-phase="off"]) .vcp-hero {
+    flex: 0 0 auto;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    justify-items: start;
+    gap: 12px;
+    padding: 12px;
+    text-align: start;
+    border-bottom: var(--vcp-border);
+}
+.vcp-call:not([data-phase="off"]) .vcp-orb { width: 56px; height: 56px; }
+.vcp-call:not([data-phase="off"]) .vcp-hero-text { justify-items: start; gap: 0; }
+.vcp-call:not([data-phase="off"]) .vcp-phase { font-size: 20px; }
+.vcp-call:not([data-phase="off"]) .vcp-engines { max-width: none; font-size: 12px; line-height: 1.35; }
+.vcp-call:not([data-phase="off"]) .vcp-engines .vcp-link { min-height: 44px; font-size: 12px; }
+.vcp-call:not([data-phase="off"]) .vcp-controls { gap: 8px; }
+.vcp-call:not([data-phase="off"]) .vcp-round { width: 48px; height: 48px; }
+.vcp-call:not([data-phase="off"]) #callError { grid-column: 1 / -1; }
+.vcp-call:not([data-phase="off"]) .vcp-captions {
+    position: relative;
+    flex: 1 1 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    overflow: auto;
+    padding: 48px 16px 24px;
+    -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 56px);
+    mask-image: linear-gradient(to bottom, transparent 0, #000 56px);
+}
+.vcp-call .vcp-captions > :first-child { margin-top: auto; }
+.vcp-call .vcp-cap { margin: 0; flex-shrink: 0; overflow-wrap: anywhere; }
+.vcp-call .vcp-who { display: block; margin-bottom: 2px; color: var(--muted); font-size: 12px; }
+.vcp-call .vcp-cap-you { align-self: flex-end; max-width: 34ch; text-align: end; color: var(--muted); }
+.vcp-call .vcp-cap-pi { max-width: 30ch; font-size: 24px; line-height: 1.35; }
+.vcp-call .vcp-said { color: var(--text); }
+.vcp-call .vcp-tosay { color: var(--muted); }
+@container vcp-call (min-width: 501px) {
+    .vcp-call .vcp-cap-pi { font-size: 26px; }
+}
+
+/* Transcript: what you and Pi said, newest at the bottom; older lines fade out toward the top. */
 .vcp-call .vcp-chat {
     flex: 1 1 0;
     min-height: 0;
@@ -180,32 +285,103 @@
     overflow: auto;
     overscroll-behavior: contain;
     padding: 40px 16px 16px;
-    /* Older words fade out toward the top. */
     -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 72px);
     mask-image: linear-gradient(to bottom, transparent 0, #000 72px);
 }
 .vcp-call .vcp-chat > :first-child { margin-top: auto; }
-/* Lines keep their full height: the chat scrolls, it never squeezes a line (agent lines hide overflow, so they would). */
+/* Lines keep their full height: the chat scrolls, it never squeezes a line. */
 .vcp-call .vcp-chat > * { flex-shrink: 0; }
-/* Before a call with nothing said yet, the orb and Start call fill the panel, centred. Once there is a conversation,
-   they sit at the top at their own size, and the conversation takes all the rest. */
-.vcp-call[data-phase="off"] .vcp-chat { flex: 0 1 auto; }
-.vcp-call[data-phase="off"]:has(.vcp-chat > *) .vcp-hero { flex: 0 0 auto; gap: 10px; padding-block: 48px 12px; }
-.vcp-call[data-phase="off"]:has(.vcp-chat > *) .vcp-orb { width: 120px; height: 120px; }
-.vcp-call[data-phase="off"]:has(.vcp-chat > *) .vcp-chat { flex: 1 1 0; border-top: var(--vcp-border); }
+.vcp-call .vcp-chat:not([hidden]) + .vcp-empty { display: none; }
 .vcp-call .msg { padding: 8px 12px; border-radius: 12px; max-width: 85%; white-space: pre-wrap; overflow-wrap: anywhere; }
 .vcp-call .msg.user { align-self: flex-end; background: color-mix(in srgb, var(--accent) 22%, var(--card)); }
 .vcp-call .msg.assistant { align-self: flex-start; background: var(--bg); border: var(--vcp-border); }
 .vcp-call .msg.nudge { font-style: italic; color: var(--muted); }
-.vcp-call .vcp-diagnostics { flex: none; max-height: 45%; overflow: auto; border-top: var(--vcp-border); font-size: 13px; }
-.vcp-call .vcp-diagnostics > summary { min-height: 44px; padding: 12px 16px; cursor: pointer; color: var(--muted); }
-.vcp-call .vcp-diagnostics > summary:focus-visible { outline-offset: -4px; }
-.vcp-call .vcp-diagnostic-body { padding: 0 16px 16px; overflow-wrap: anywhere; }
+
+/* Work: the task board, in lanes by what each side task needs; then the session's own lines. */
+.vcp-call .vcp-board { display: grid; align-content: start; gap: 16px; padding: 12px 12px 24px; }
+.vcp-call .vcp-board-head { margin: 0; color: var(--muted); font-size: 12px; }
+.vcp-call .vcp-lanes { display: grid; gap: 16px; }
+.vcp-call .vcp-lane { display: grid; gap: 8px; min-width: 0; }
+.vcp-call .vcp-lane h3, .vcp-call .vcp-worklog-box h3 {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 0;
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: .06em;
+    text-transform: uppercase;
+    color: var(--muted);
+}
+.vcp-call .vcp-n { min-width: 20px; padding: 0 6px; border-radius: 10px; background: var(--vcp-control); color: var(--text); text-align: center; letter-spacing: 0; }
+.vcp-call .vcp-cards { display: grid; gap: 8px; grid-template-columns: minmax(0, 1fr); }
+@container vcp-call (min-width: 640px) { .vcp-call .vcp-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.vcp-call .vcp-lane-empty { margin: 0; padding: 12px; border: 1px dashed var(--line); border-radius: 8px; color: var(--muted); font-size: 12px; }
+.vcp-call .tone-ok { --tone: var(--ok); }
+.vcp-call .tone-warn { --tone: var(--warn); }
+.vcp-call .tone-err { --tone: var(--err); }
+.vcp-call .tone-accent { --tone: var(--accent); }
+.vcp-call .tone-muted { --tone: var(--muted); }
+.vcp-call .vcp-card { display: grid; gap: 8px; min-width: 0; padding: 12px; border: var(--vcp-border); border-radius: 12px; background: var(--vcp-raised); }
+.vcp-call .vcp-card.you { border-color: var(--tone); }
+.vcp-call .vcp-card-top { display: flex; align-items: flex-start; gap: 8px; }
+.vcp-call .vcp-card-id {
+    flex: none;
+    width: 32px;
+    height: 32px;
+    display: grid;
+    place-items: center;
+    border-radius: 8px;
+    background: var(--bg);
+    font-weight: 600;
+}
+.vcp-call .vcp-card h4 { flex: 1; min-width: 0; margin: 0; font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
+.vcp-call .vcp-card h4 small { display: block; color: var(--muted); font-size: 12px; font-weight: 400; }
+.vcp-call .vcp-state { flex: none; display: inline-flex; align-items: center; gap: 4px; color: var(--tone); font-weight: 500; white-space: nowrap; }
+.vcp-call .vcp-state svg { width: 16px; height: 16px; }
+.vcp-call .vcp-spin { animation: vcp-spin 1.2s linear infinite; transform-origin: 50% 50%; }
+@keyframes vcp-spin { to { transform: rotate(360deg); } }
+.vcp-call .vcp-steps { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; margin: 0; padding: 0; list-style: none; }
+.vcp-call .vcp-steps li { display: grid; gap: 4px; min-width: 0; color: var(--muted); font-size: 12px; line-height: 1.3; }
+.vcp-call .vcp-steps li::before { content: ""; height: 4px; border-radius: 2px; background: var(--vcp-control); }
+.vcp-call .vcp-steps li.done::before { background: var(--muted); }
+.vcp-call .vcp-steps li.now { color: var(--tone); font-weight: 500; }
+.vcp-call .vcp-steps li.now::before { background: var(--tone); }
+.vcp-call .vcp-steps li span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vcp-call .vcp-why { margin: 0; overflow-wrap: anywhere; }
+.vcp-call .vcp-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; color: var(--muted); font-size: 12px; }
+.vcp-call .vcp-mono { padding: 0 4px; border-radius: 4px; background: var(--vcp-control); color: var(--text); font: 12px/1.4 ui-monospace, monospace; overflow-wrap: anywhere; }
+.vcp-call .vcp-open { gap: 8px; }
+.vcp-call .vcp-open svg { width: 16px; height: 16px; }
+.vcp-call .vcp-worklog-box { display: grid; gap: 8px; padding-top: 12px; border-top: var(--vcp-border); }
+.vcp-call .vcp-worklog { display: flex; flex-direction: column; gap: 2px; max-height: min(40dvh, 320px); overflow: auto; }
+.vcp-call .vcp-worklog:empty { display: none; }
+.vcp-call .vcp-worklog:not(:empty) + .vcp-empty { display: none; }
+.vcp-call .vcp-worklog-box .vcp-empty { margin: 0; padding: 0; text-align: start; font-size: 12px; }
+
+/* Timings: the steps of the last turn as bars, then the table, the history, and the log. */
+.vcp-call .vcp-tm { display: grid; align-content: start; gap: 16px; padding: 16px; }
+.vcp-call .vcp-big { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
+.vcp-call .vcp-big strong { font-size: 36px; line-height: 1.2; font-weight: 500; font-variant-numeric: tabular-nums; }
+.vcp-call .vcp-big span { color: var(--muted); }
+.vcp-call .vcp-fall { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.vcp-call .vcp-fall:empty { display: none; }
+.vcp-call .vcp-fall li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; font-size: 12px; line-height: 1.35; }
+.vcp-call .vcp-note { color: var(--muted); }
+.vcp-call .vcp-ms { font-variant-numeric: tabular-nums; }
+.vcp-call .vcp-bar { position: relative; grid-column: 1 / -1; height: 8px; overflow: hidden; border-radius: 4px; background: var(--vcp-control); }
+.vcp-call .vcp-bar i { position: absolute; inset-block: 0; left: var(--from); width: var(--w); min-width: 4px; border-radius: 4px; background: var(--accent); }
+.vcp-call .vcp-diagnostics { font-size: 13px; }
+.vcp-call .vcp-diagnostics > summary { min-height: 44px; display: flex; align-items: center; gap: 6px; cursor: pointer; color: var(--muted); }
+.vcp-call .vcp-diagnostics > summary:hover { color: var(--text); }
+.vcp-call .vcp-diagnostics > summary:focus-visible { outline-offset: -2px; }
+.vcp-call .vcp-diagnostic-body { display: grid; gap: 8px; overflow-wrap: anywhere; }
+.vcp-call .vcp-diag-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
 .vcp-call table { width: 100%; border-collapse: collapse; }
 .vcp-call :is(td, th) { text-align: left; padding: 4px 8px; border-bottom: var(--vcp-border); }
 .vcp-call .num { text-align: right; font-variant-numeric: tabular-nums; }
-.vcp-call #summary:not(:empty) { margin-top: 8px; font-weight: 600; }
-.vcp-call .vcp-log { font: 12px/1.4 ui-monospace, monospace; max-height: min(30dvh, 240px); overflow: auto; }
+.vcp-call #summary:not(:empty) { font-weight: 600; }
+.vcp-call .vcp-log { font: 12px/1.4 ui-monospace, monospace; max-height: min(30dvh, 240px); overflow: auto; padding: 8px; border-radius: 8px; background: var(--bg); }
 .vcp-call .vcp-prompt summary { cursor: pointer; color: var(--muted); font-size: 13px; min-height: 44px; display: flex; align-items: center; }
 .vcp-call .vcp-prompt pre { font: 12px/1.4 ui-monospace, monospace; white-space: pre-wrap; word-break: break-word; margin: 6px 0 0; }
 .vcp-call .vcp-prompt-body { max-height: min(40dvh, 360px); overflow: auto; color: var(--muted); }
@@ -213,6 +389,10 @@
 .vcp-call .line.err { color: var(--err); }
 .vcp-call .line.warn { color: var(--warn); }
 .vcp-call .line.ok { color: var(--ok); }
+@media (prefers-reduced-motion: reduce) {
+    .vcp-call .vcp-spin { animation: none; }
+    .vcp-call :is(.vcp-tab, .vcp-orb) { transition: none; }
+}
 
 /* Keep the existing call shortcut visible where Pocket otherwise moves it to Places. */
 .topbar .ext-top-button[data-module="voice-call-proto"] { display: inline-grid; }
@@ -232,12 +412,14 @@
 .sheet:has(> .sheet-body > .vcp-settings) > .sheet-head { display: none; }
 .sheet:has(> .sheet-body > .vcp-settings) > .sheet-body { padding: 0; overflow: hidden; }
 .sheet-body > .vcp-settings {
+    position: relative;
     flex: 1 1 auto;
     min-height: 0;
     display: flex;
     flex-direction: column;
     container: vcp-sheet / inline-size;
 }
+.vcp-settings .vcp-settings-main { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
 @media (max-width: 699px) {
     .overlay:has(> .sheet > .sheet-body > .vcp-settings) { padding-block: 0; }
     .sheet:has(> .sheet-body > .vcp-settings) {
@@ -258,8 +440,44 @@
     border-bottom: var(--vcp-border);
 }
 .vcp-settings .vcp-sheet-head h2 { margin: 0; flex: 1; font-size: 16px; font-weight: 600; }
+/* One page with an index: tabs that scroll sideways over the page on a narrow sheet, a sidebar from 640 px. */
+.vcp-settings .vcp-layout { flex: 1 1 auto; min-height: 0; display: grid; grid-template-rows: auto minmax(0, 1fr); }
+.vcp-settings .vcp-index {
+    display: flex;
+    gap: 4px;
+    min-width: 0;
+    overflow-x: auto;
+    padding: 8px 16px;
+    border-bottom: var(--vcp-border);
+    scrollbar-width: none;
+}
+.vcp-settings .vcp-index a {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    flex: none;
+    min-height: 44px;
+    padding: 0 12px;
+    border-radius: 8px;
+    color: var(--muted);
+    text-decoration: none;
+    white-space: nowrap;
+}
+.vcp-settings .vcp-index a:hover { color: var(--text); background: var(--vcp-raised); }
+.vcp-settings .vcp-index a[aria-current] { color: var(--text); background: var(--vcp-control); }
+.vcp-settings .vcp-index a:focus-visible { outline-offset: -2px; }
+.vcp-settings .vcp-index svg { width: 16px; height: 16px; }
+.vcp-settings .vcp-index-sep { flex: none; width: 1px; margin-block: 8px; background: var(--line); }
+.vcp-settings .vcp-index-label { display: none; }
+@container vcp-sheet (min-width: 640px) {
+    .vcp-settings .vcp-layout { grid-template-rows: none; grid-template-columns: 200px minmax(0, 1fr); }
+    .vcp-settings .vcp-index { flex-direction: column; overflow: auto; padding: 16px 8px; border-bottom: 0; border-inline-end: var(--vcp-border); }
+    .vcp-settings .vcp-index-sep { width: auto; height: 1px; margin: 8px; }
+    .vcp-settings .vcp-index-label { display: block; padding: 8px 12px 2px; font-size: 12px; color: var(--muted); }
+}
 .vcp-settings .vcp-sheet-body {
-    flex: 1 1 auto;
+    position: relative;
+    min-width: 0;
     min-height: 0;
     overflow: auto;
     overscroll-behavior: contain;
@@ -267,21 +485,24 @@
     grid-template-columns: minmax(0, 1fr);
     grid-auto-rows: max-content;
     align-content: start;
-    gap: 8px;
+    gap: 16px;
     padding: 16px 16px 24px;
 }
 .vcp-settings .vcp-sheet-body p { margin: 0; }
-/* Sections: one column on a narrow sheet, two on a wide one. Anything that is not a section spans both. */
-.vcp-settings .vcp-sheet-body { column-gap: 16px; row-gap: 16px; align-items: start; }
-.vcp-settings .vcp-sheet-body > :not(.vcp-section) { grid-column: 1 / -1; }
+.vcp-settings .vcp-intro { max-width: 70ch; }
+.vcp-settings .vcp-part { display: grid; gap: 8px; min-width: 0; margin-top: 16px; }
+.vcp-settings .vcp-part-head { display: flex; align-items: center; gap: 8px; padding-inline: 4px; }
+.vcp-settings .vcp-part-head svg { color: var(--muted); }
+.vcp-settings .vcp-part-head :is(h3, h4) { flex: 1; min-width: 0; margin: 0; font-size: 20px; line-height: 1.3; font-weight: 600; }
+.vcp-settings .vcp-part-head h4 { font-size: 16px; }
+.vcp-settings .vcp-part-head :is(h3, h4):focus { outline: none; }
+.vcp-settings .vcp-runs { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--muted); }
+/* Setup: Hosts, Models, API keys, and Timings, each a section of its own. */
+.vcp-settings .vcp-setup { gap: 16px; }
+.vcp-settings .vcp-setup-part { margin-top: 0; padding: 12px; border: var(--vcp-border); border-radius: 8px; }
+.vcp-settings .vcp-setup-body { display: grid; gap: 12px; min-width: 0; }
 .vcp-settings .vcp-section { display: grid; gap: 8px; min-width: 0; }
 .vcp-settings .vcp-section > .vcp-label { margin: 0; }
-@container vcp-sheet (min-width: 640px) {
-    .vcp-settings .vcp-sheet-body { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    /* In a half-width column, put a row's control under its text when space is short. */
-    .vcp-settings .vcp-section .vcp-row { flex-wrap: wrap; }
-    .vcp-settings .vcp-section .vcp-row > .vcp-row-text { flex: 1 1 180px; }
-}
 .vcp-settings .vcp-label {
     display: flex;
     align-items: center;
@@ -300,15 +521,64 @@
     padding: 8px 16px;
     min-height: 60px;
 }
-.vcp-settings .vcp-card > :is(.vcp-row, .vcp-stack) + :is(.vcp-row, .vcp-stack) { border-top: var(--vcp-border); }
+.vcp-settings .vcp-card > :not(:first-child), .vcp-settings .vcp-more-body > :not(:first-child) { border-top: var(--vcp-border); }
 .vcp-settings .vcp-row-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .vcp-settings .vcp-title { font-size: 16px; }
 .vcp-settings .vcp-sub { font-size: 13px; color: var(--muted); }
 .vcp-settings .vcp-stack { display: grid; gap: 8px; padding: 8px 16px 16px; }
-.vcp-settings .vcp-advanced-row { margin-top: 16px; }
-.vcp-settings button.vcp-row { width: 100%; border: 0; background: transparent; color: var(--text); text-align: left; }
-.vcp-settings button.vcp-row:hover { background: var(--vcp-raised); }
-.vcp-settings button.vcp-row:focus-visible { outline-offset: -4px; }
+/* "More for <part>": the part's advanced settings, folded in place. */
+.vcp-settings .vcp-more {
+    width: 100%;
+    min-height: 52px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 16px;
+    border: 0;
+    background: transparent;
+    color: var(--accent);
+    text-align: start;
+}
+.vcp-settings .vcp-more:hover { background: var(--vcp-raised); }
+.vcp-settings .vcp-more:focus-visible { outline-offset: -3px; }
+.vcp-settings .vcp-more svg { transition: transform .15s; }
+.vcp-settings .vcp-more[aria-expanded="true"] svg { transform: rotate(180deg); }
+@media (prefers-reduced-motion: reduce) { .vcp-settings .vcp-more svg { transition: none; } }
+.vcp-settings .vcp-more-label { white-space: nowrap; }
+.vcp-settings .vcp-more-sub { margin-inline-start: auto; font-size: 12px; color: var(--muted); text-align: end; }
+.vcp-settings .vcp-more-body { display: grid; background: color-mix(in srgb, var(--card) 85%, var(--bg)); }
+.vcp-settings .vcp-more-title { font-size: 16px; }
+/* A note behind "i" (a toggletip). Closed, its live region stays in the page but takes no space. */
+.vcp-settings .vcp-field-label { font-size: 12px; color: var(--muted); }
+.vcp-settings .vcp-tip-row { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.vcp-settings .vcp-tip-row > :first-child { flex: 1; min-width: 0; }
+.vcp-settings .vcp-tip {
+    width: 44px;
+    height: 44px;
+    margin-block: -10px;
+    display: inline-grid;
+    place-items: center;
+    flex: none;
+    border: 0;
+    border-radius: 50%;
+    background: transparent;
+    color: var(--muted);
+}
+.vcp-settings .vcp-tip:hover { color: var(--text); background: var(--vcp-control); }
+.vcp-settings .vcp-tip[aria-expanded="true"] { color: var(--accent); }
+.vcp-settings .vcp-tip svg { width: 18px; height: 18px; }
+.vcp-settings .vcp-row > .vcp-tip { margin-inline-end: -12px; }
+.vcp-settings .vcp-tip-note:empty, .vcp-settings .vcp-visually-hidden {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+}
+.vcp-settings :is(.vcp-field, .vcp-stack, .vcp-row-text) { position: relative; }
 .vcp-settings .vcp-badge {
     display: inline-flex;
     padding-inline: 8px;
@@ -414,28 +684,119 @@
 .vcp-settings .vcp-range { display: flex; align-items: center; gap: 8px; }
 .vcp-settings .vcp-range input { min-width: 0; flex: 1; min-height: 44px; margin: 0; accent-color: var(--accent); }
 .vcp-settings .vcp-range output { min-width: 56px; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.vcp-settings .vcp-tabs {
+/* The model picker button: the chosen model's name and facts, and how many there are. */
+.vcp-settings .vcp-pickbtn {
+    width: 100%;
+    min-height: 56px;
     display: flex;
-    flex: none;
-    gap: 4px;
-    overflow-x: auto;
-    padding: 8px 16px 0;
-    border-bottom: var(--vcp-border);
-    scrollbar-width: none;
+    align-items: center;
+    gap: 12px;
+    padding: 8px 8px 8px 12px;
+    border: 1px solid var(--vcp-border-strong);
+    border-radius: 8px;
+    background: var(--vcp-raised);
+    color: var(--text);
+    text-align: start;
 }
-.vcp-settings .vcp-tabs button {
-    min-width: 44px;
-    min-height: 44px;
-    padding-inline: 8px;
-    border: 0;
-    border-bottom: 2px solid transparent;
-    background: transparent;
+.vcp-settings .vcp-pickbtn:hover { border-color: var(--muted); }
+.vcp-settings .vcp-pickbtn-text { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.vcp-settings .vcp-pickbtn-name { font-size: 16px; overflow-wrap: anywhere; }
+.vcp-settings .vcp-pickbtn-meta { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.vcp-settings .vcp-pickbtn-count { font-size: 12px; color: var(--muted); white-space: nowrap; }
+.vcp-settings .vcp-pickbtn > svg { color: var(--muted); }
+
+/* The picker: a bottom sheet on a narrow sheet, a panel over the sheet with a table on a wide one. */
+.vcp-settings .vcp-picker-layer { position: absolute; inset: 0; z-index: 5; }
+.vcp-settings .vcp-scrim { position: absolute; inset: 0; background: color-mix(in srgb, var(--bg) 70%, transparent); }
+.vcp-settings .vcp-picker {
+    position: absolute;
+    inset-inline: 0;
+    inset-block-end: 0;
+    height: 92%;
+    display: flex;
+    flex-direction: column;
+    background: var(--card);
+    border-top: 1px solid var(--vcp-border-strong);
+    border-radius: 16px 16px 0 0;
+    container: vcp-picker / inline-size;
+}
+.vcp-settings .vcp-grab { width: 40px; height: 4px; margin: 8px auto 0; flex: none; border-radius: 2px; background: var(--vcp-border-strong); }
+.vcp-settings .vcp-picker-head { display: flex; align-items: center; gap: 8px; padding: 4px 16px 8px; }
+.vcp-settings .vcp-picker-head h3 { flex: 1; margin: 0; font-size: 16px; font-weight: 600; }
+.vcp-settings .button.vcp-primary { background: var(--accent); border-color: var(--accent); color: var(--bg); font-weight: 500; }
+.vcp-settings .vcp-picker-tools { display: grid; gap: 4px; padding: 0 16px 8px; border-bottom: var(--vcp-border); }
+.vcp-settings .vcp-search {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 48px;
+    padding-inline: 12px;
+    border: 1px solid var(--vcp-border-strong);
+    border-radius: 8px;
+    background: var(--vcp-raised);
     color: var(--muted);
-    white-space: nowrap;
 }
-.vcp-settings .vcp-tabs button:is(:hover, [aria-selected="true"]) { color: var(--text); }
-.vcp-settings .vcp-tabs button[aria-selected="true"] { border-bottom-color: var(--accent); }
-.vcp-settings .vcp-tabs button:focus-visible { outline-offset: -4px; }
+.vcp-settings .vcp-search:focus-within { outline: 2px solid var(--accent); outline-offset: 1px; }
+.vcp-settings .vcp-search input { flex: 1; min-width: 0; min-height: 44px; border: 0; background: transparent; color: var(--text); outline: none; }
+.vcp-settings .vcp-search input::placeholder { color: var(--muted); }
+.vcp-settings .vcp-picker-list { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 0 8px 16px; }
+.vcp-settings .vcp-picker-foot { display: grid; gap: 4px; padding: 8px 16px max(8px, env(safe-area-inset-bottom)); border-top: var(--vcp-border); }
+.vcp-settings .vcp-picker-foot .vcp-hint:empty { display: none; }
+.vcp-settings .vcp-empty { display: grid; gap: 8px; justify-items: center; padding: 48px 16px; text-align: center; }
+.vcp-settings .vcp-models { width: 100%; border-collapse: collapse; }
+.vcp-settings .vcp-models :is(th, td) { padding: 4px 8px; text-align: start; vertical-align: middle; font-weight: 400; }
+.vcp-settings .vcp-models thead th { position: sticky; top: 0; z-index: 2; padding-block: 8px; background: var(--card); border-bottom: var(--vcp-border); font-size: 12px; color: var(--muted); }
+.vcp-settings .vcp-models .vcp-m-group th { padding: 16px 4px 4px; font-size: 12px; font-weight: 500; color: var(--muted); }
+.vcp-settings .vcp-models .vcp-m-group span { font-weight: 400; }
+.vcp-settings .vcp-models tbody tr:not(.vcp-m-group) + tr { border-top: var(--vcp-border); }
+.vcp-settings .vcp-models tr.vcp-chosen { background: var(--vcp-raised); box-shadow: inset 0 0 0 1px var(--accent); }
+.vcp-settings .vcp-models td { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.vcp-settings .vcp-m-name { display: grid; gap: 2px; padding-block: 6px; }
+.vcp-settings .vcp-m-pick {
+    min-height: 44px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 0 4px 0 0;
+    border: 0;
+    background: transparent;
+    color: var(--text);
+    font-size: 16px;
+    text-align: start;
+}
+.vcp-settings .vcp-m-pick:hover .vcp-m-title { text-decoration: underline; text-underline-offset: 3px; }
+.vcp-settings .vcp-m-pick::after { content: ""; position: absolute; inset: 0; }
+.vcp-settings .vcp-models tr { position: relative; }
+.vcp-settings .vcp-m-mark { width: 24px; height: 24px; display: grid; place-items: center; flex: none; color: var(--accent); }
+.vcp-settings .vcp-m-title { overflow-wrap: anywhere; }
+.vcp-settings .vcp-m-meta { padding-inline-start: 32px; }
+.vcp-settings .vcp-m-first { white-space: nowrap; text-align: end; font-variant-numeric: tabular-nums; color: var(--text); }
+.vcp-settings .vcp-models th.vcp-m-first { text-align: end; }
+.vcp-settings .vcp-m-play { width: 52px; padding-inline: 0 4px; }
+.vcp-settings .vcp-m-play .vcp-icon { position: relative; z-index: 1; color: var(--accent); }
+.vcp-settings .vcp-m-play .vcp-icon.vcp-on { background: var(--accent); color: var(--bg); }
+/* Narrow: one line per model (name and facts; for voices, first audio and a sample). */
+@container vcp-picker (max-width: 559px) {
+    .vcp-settings .vcp-models thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+    .vcp-settings .vcp-models :is(.vcp-m-size, .vcp-m-lang, .vcp-m-runs) { display: none; }
+}
+@container vcp-picker (min-width: 560px) {
+    .vcp-settings .vcp-m-narrow { display: none; }
+    .vcp-settings .vcp-m-size { width: 22%; }
+    .vcp-settings .vcp-m-lang { width: 18%; }
+    .vcp-settings .vcp-m-runs { width: 12%; }
+    .vcp-settings .vcp-models-stt .vcp-m-size { width: 28%; }
+    .vcp-settings .vcp-models-stt .vcp-m-lang { width: 22%; }
+}
+@container vcp-sheet (min-width: 640px) {
+    .vcp-settings .vcp-picker { inset: 16px; height: auto; border: 1px solid var(--vcp-border-strong); border-radius: 12px; }
+    .vcp-settings .vcp-grab { display: none; }
+    .vcp-settings .vcp-picker-head { padding-top: 12px; }
+}
+/* No zoom on a phone: iOS zooms in on a field with text under 16 px. */
+@media (max-width: 699px) {
+    .vcp-settings :is(select, input[type="search"], input[type="text"]) { font-size: 16px; }
+}
 .vcp-settings .vcp-note {
     display: flex;
     align-items: flex-start;
@@ -519,88 +880,181 @@
     .vcp-resizing { user-select: none; transition: none !important; }
 }
 
-/* The floating bubble: the call while its panel does not show. Drag it; it settles on the nearer side edge. */
+/* The floating capsule (bubble design option 3): the call while its panel does not show. It sits centred over the chat
+   column, docked under the top bar or above the message box; drag it up or down to change the dock. index.js places it. */
 .vcp-bubble {
+    --vcp-bubble-tap: 44px;
+    --vcp-bubble-control: color-mix(in srgb, var(--card) 45%, var(--line));
+    --vcp-bubble-strong: color-mix(in srgb, var(--muted) 55%, var(--line));
     position: fixed;
     z-index: 60;
+    box-sizing: border-box;
     display: flex;
-    align-items: center;
-    gap: 6px;
-    padding: 6px;
-    border-radius: 40px;
-    background: color-mix(in srgb, var(--card) 88%, transparent);
+    flex-direction: column;
     border: 1px solid var(--line);
-    box-shadow: 0 10px 30px rgb(0 0 0 / .35), 0 0 0 1px rgb(255 255 255 / .03);
+    border-radius: 28px;
+    background: color-mix(in srgb, var(--card) 86%, transparent);
+    box-shadow: var(--shadow, 0 10px 30px rgb(0 0 0 / .35));
     backdrop-filter: blur(14px) saturate(1.3);
     -webkit-backdrop-filter: blur(14px) saturate(1.3);
     color: var(--text);
-    touch-action: none;
+    font-size: 14px;
+    line-height: 1.4;
     user-select: none;
+    transition: border-color .15s ease-out, box-shadow .2s ease-out;
 }
-.vcp-bubble[hidden] { display: none; }
-.vcp-bubble[data-side="left"] { flex-direction: row-reverse; }
-.vcp-bubble.entering { animation: vcp-bubble-in .42s cubic-bezier(.2,.9,.25,1.2); }
+.vcp-bubble *, .vcp-bubble *::before, .vcp-bubble *::after { box-sizing: border-box; }
+.vcp-bubble[hidden], .vcp-bubble [hidden] { display: none !important; }
+/* At the bottom dock the card opens upward, above the capsule's row. */
+.vcp-bubble[data-edge="bottom"] { flex-direction: column-reverse; }
+.vcp-bubble[data-phase="speaking"], .vcp-bubble[data-phase="user"] { border-color: var(--accent-line, var(--accent)); }
+.vcp-bubble[data-phase="muted"] { border-color: var(--warn); }
+.vcp-bubble.entering { animation: vcp-bubble-in .3s cubic-bezier(.2,.9,.25,1.1); }
 .vcp-bubble.leaving { animation: vcp-bubble-out .2s ease-in forwards; }
-.vcp-bubble.dragging { cursor: grabbing; box-shadow: 0 18px 44px rgb(0 0 0 / .45); transform: scale(1.04); }
-@keyframes vcp-bubble-in { from { opacity: 0; transform: scale(.4); } to { opacity: 1; transform: none; } }
-@keyframes vcp-bubble-out { to { opacity: 0; transform: scale(.6); } }
-/* The orb and the call's session, status and time: one button that drags the pill, or goes back to the call. */
-.vcp-bubble-orb {
+.vcp-bubble[data-edge="bottom"].entering { animation-name: vcp-bubble-in-up; }
+.vcp-bubble.dragging { z-index: 62; box-shadow: 0 18px 44px rgb(0 0 0 / .45); }
+@keyframes vcp-bubble-in { from { opacity: 0; transform: translateY(-12px) scale(.96); } to { opacity: 1; transform: none; } }
+@keyframes vcp-bubble-in-up { from { opacity: 0; transform: translateY(12px) scale(.96); } to { opacity: 1; transform: none; } }
+@keyframes vcp-bubble-out { to { opacity: 0; transform: scale(.94); } }
+.vcp-bubble :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.vcp-bubble button { font: inherit; cursor: pointer; }
+.vcp-bubble svg { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+
+/* The row: the orb with the session and its phase (one button: tap to go back, drag to move), More, Mute, End. */
+.vcp-bubble-row { display: flex; align-items: center; gap: 4px; padding: 5px; }
+.vcp-bubble-main {
     display: flex;
     align-items: center;
     gap: 10px;
+    flex: 1;
     min-width: 0;
-    padding: 0 6px 0 0;
+    min-height: var(--vcp-bubble-tap);
+    padding: 0 4px 0 0;
     border: 0;
-    border-radius: 34px;
+    border-radius: 999px;
     background: transparent;
     color: inherit;
-    font: inherit;
     text-align: left;
     cursor: grab;
+    touch-action: none;
 }
-.vcp-bubble[data-side="left"] .vcp-bubble-orb { flex-direction: row-reverse; padding: 0 0 0 6px; text-align: right; }
-.vcp-bubble-text { display: grid; gap: 1px; min-width: 0; max-width: 180px; }
+.vcp-bubble.dragging .vcp-bubble-main { cursor: grabbing; }
+.vcp-bubble-canvas {
+    position: relative;
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: var(--vcp-bubble-tap);
+    height: var(--vcp-bubble-tap);
+    border-radius: 50%;
+    pointer-events: none;
+}
+.vcp-bubble-canvas > canvas { position: absolute; inset: 0; display: block; width: 100%; height: 100%; }
+.vcp-bubble[data-phase="muted"] .vcp-bubble-canvas > canvas { filter: grayscale(1) brightness(.55); }
+.vcp-bubble-orb-mute { position: relative; z-index: 1; display: none; color: var(--text); }
+.vcp-bubble[data-phase="muted"] .vcp-bubble-orb-mute { display: block; }
+.vcp-bubble-text { display: grid; gap: 1px; min-width: 0; }
 .vcp-bubble-title {
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
     font-size: 13px; font-weight: 600; color: var(--text);
 }
 .vcp-bubble-status {
-    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-    font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums;
+    display: flex; align-items: center; gap: 5px; min-width: 0; overflow: hidden; white-space: nowrap;
+    font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums;
 }
-.vcp-bubble[data-phase="user"] .vcp-bubble-phase { color: var(--warn); }
-.vcp-bubble[data-phase="speaking"] .vcp-bubble-phase { color: var(--accent); }
-.vcp-bubble[data-phase="muted"] .vcp-bubble-phase { color: var(--err); }
-/* A narrow screen: only the orb and the buttons, so the pill does not cover the page. */
-@media (max-width: 520px) {
-    .vcp-bubble-text { display: none; }
-    .vcp-bubble-orb, .vcp-bubble[data-side="left"] .vcp-bubble-orb { gap: 0; padding: 0; }
-}
-.vcp-bubble-orb:focus-visible, .vcp-bubble-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.vcp-bubble-canvas { display: block; flex: none; width: 56px; height: 56px; pointer-events: none; }
-.vcp-bubble-canvas > canvas { display: block; width: 100%; height: 100%; }
-.vcp-bubble-actions { display: flex; gap: 6px; }
+.vcp-bubble-phase { display: inline-flex; align-items: center; gap: 3px; min-width: 0; font-weight: 500; }
+.vcp-bubble-phase svg { width: 13px; height: 13px; }
+.vcp-bubble[data-phase="speaking"] .vcp-bubble-phase, .vcp-bubble[data-phase="user"] .vcp-bubble-phase { color: var(--accent); }
+.vcp-bubble[data-phase="muted"] .vcp-bubble-phase { color: var(--warn); }
 .vcp-bubble-btn {
-    width: 40px;
-    height: 40px;
     display: grid;
     place-items: center;
+    flex: none;
+    width: var(--vcp-bubble-tap);
+    height: var(--vcp-bubble-tap);
     border: 0;
     border-radius: 50%;
-    background: color-mix(in srgb, var(--card) 45%, var(--line));
+    background: var(--vcp-bubble-control);
     color: var(--text);
-    cursor: pointer;
-    transition: transform .15s, filter .15s;
+    transition: filter .15s ease-out, background-color .15s ease-out;
 }
-.vcp-bubble-btn:hover { filter: brightness(1.15); transform: scale(1.06); }
-.vcp-bubble-btn svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.vcp-bubble-btn:hover { filter: brightness(1.15); }
+.vcp-bubble-btn:active { filter: brightness(.85); }
+.vcp-bubble-more { background: transparent; }
+.vcp-bubble-more svg { stroke-width: 3.2; }
+.vcp-bubble-more[aria-expanded="true"] { background: var(--vcp-bubble-control); }
 .vcp-bubble-btn .vcp-mic-slash { display: none; }
-.vcp-bubble-btn[aria-pressed="true"] { background: var(--warn, #e0a458); color: var(--bg); }
+.vcp-bubble-btn[aria-pressed="true"] { background: var(--warn); color: var(--bg); }
 .vcp-bubble-btn[aria-pressed="true"] .vcp-mic-slash { display: inline; }
 .vcp-bubble-end { background: var(--err); color: var(--bg); }
+
+/* The card: a side task's news, or the More actions. It opens out of the capsule (grid rows 0fr to 1fr). */
+.vcp-bubble-card { display: grid; grid-template-rows: 0fr; transition: grid-template-rows .25s cubic-bezier(.2,.9,.25,1); }
+.vcp-bubble-card.open { grid-template-rows: 1fr; }
+.vcp-bubble-card-in { min-height: 0; overflow: hidden; }
+.vcp-bubble-card-body {
+    display: grid;
+    gap: 10px;
+    margin: 0 5px;
+    padding: 12px 8px 10px;
+    border-top: 1px solid var(--line);
+    opacity: 0;
+    transition: opacity .2s ease-out;
+}
+.vcp-bubble[data-edge="bottom"] .vcp-bubble-card-body { border-top: 0; border-bottom: 1px solid var(--line); }
+.vcp-bubble-card.open .vcp-bubble-card-body { opacity: 1; }
+.vcp-bubble-task { display: grid; gap: 8px; min-width: 0; }
+.vcp-bubble-task-head { display: flex; align-items: flex-start; gap: 10px; }
+.vcp-bubble-mark { display: grid; place-items: center; flex: none; width: 24px; height: 24px; border-radius: 50%; background: var(--ok); color: var(--bg); }
+.vcp-bubble-mark[data-tone="warn"] { background: var(--warn); }
+.vcp-bubble-mark[data-tone="wait"] { background: var(--vcp-bubble-control); color: var(--text); }
+.vcp-bubble-mark svg { width: 14px; height: 14px; stroke-width: 2.4; }
+.vcp-bubble-task-words { display: grid; gap: 1px; min-width: 0; }
+.vcp-bubble-task-title { font-size: 13.5px; font-weight: 600; color: var(--text); }
+.vcp-bubble-task-text {
+    display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden;
+    font-size: 13px; color: var(--text); overflow-wrap: anywhere; user-select: text;
+}
+.vcp-bubble-card.pinned .vcp-bubble-task-text { -webkit-line-clamp: 8; }
+.vcp-bubble-merge, .vcp-bubble-files, .vcp-bubble-none { margin: 0; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.vcp-bubble-merge b { font-weight: 500; color: var(--text); }
+.vcp-bubble-merge svg { width: 13px; height: 13px; margin-right: 3px; vertical-align: -2px; stroke-width: 2.4; }
+.vcp-bubble-merge[data-tone="ok"] svg { color: var(--ok); }
+.vcp-bubble-merge[data-tone="warn"] svg { color: var(--warn); }
+.vcp-bubble-files { font-family: var(--mono, monospace); font-size: 11.5px; }
+.vcp-bubble-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.vcp-bubble-pill {
+    min-height: var(--vcp-bubble-tap);
+    padding: 0 16px;
+    border: 1px solid var(--vcp-bubble-strong);
+    border-radius: 999px;
+    background: transparent;
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 500;
+    transition: background-color .15s ease-out;
+}
+.vcp-bubble-pill:hover { background: var(--vcp-bubble-control); }
+.vcp-bubble-pill.primary { border-color: transparent; background: var(--accent-fill, var(--accent)); color: var(--accent-ink, var(--bg)); }
+.vcp-bubble-pill.primary:hover { background: color-mix(in srgb, var(--accent-fill, var(--accent)) 85%, var(--text)); }
+.vcp-bubble-say { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* The two docks, shown while the capsule is dragged. */
+.vcp-bubble-guide {
+    position: fixed;
+    z-index: 59;
+    box-sizing: border-box;
+    border: 2px dashed var(--vcp-bubble-strong, color-mix(in srgb, var(--muted) 55%, var(--line)));
+    border-radius: 28px;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity .15s ease-out;
+}
+.vcp-bubble-guide[hidden] { display: none; }
+.vcp-bubble-guide.show { opacity: 1; }
 @media (prefers-reduced-motion: reduce) {
     .vcp-bubble.entering, .vcp-bubble.leaving { animation: none; }
+    .vcp-bubble, .vcp-bubble *, .vcp-bubble-guide { transition: none !important; }
     .vcp-call .vcp-orb, .vcp-call .vcp-hero { transition: none; }
 }
 

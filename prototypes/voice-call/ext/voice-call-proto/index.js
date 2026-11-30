@@ -25,6 +25,16 @@ const clock = (ms) => {
 };
 const WIDTH_KEY = "x.voice-call-proto.width";
 const BUBBLE_KEY = "x.voice-call-proto.bubble";
+// PROTOTYPE HACK: Pi Pocket gives extensions no place for its chat column, top bar or message box, so the capsule finds
+// them by their theme-surface `data-part` names (docs/extensions/reference/theme-surface.md) and measures them. When one
+// is not found, the capsule centres on the window and docks 12 px from its top or bottom.
+const BUBBLE_ANCHORS = {
+    pane: '[data-part~="pane"]',
+    column: '[data-part~="transcript"]',
+    topbar: '[data-part~="topbar"]',
+    messageBox: '[data-part~="message-box"]',
+    composer: '[data-part~="composer"]',
+};
 
 export default function setup(pocket) {
     const { html, useEffect, useRef } = pocket;
@@ -93,7 +103,8 @@ export default function setup(pocket) {
     let latest = { phase: "off", muted: false, active: false };
 
     // The bubble first: the call tells it its state as soon as it mounts.
-    const bubble = createBubble();
+    // openTask(update): the card's Open button opens the side task's session.
+    const bubble = createBubble({ openTask: (update) => { if (update?.fork) pocket.openConversation(update.fork); } });
     // The session behind the call: the talker's tools reach it, with this person's own sign-in and checks; its agent's
     // work comes back as `thinker` events, which the talker says.
     const core = async (path, body) => {
@@ -185,7 +196,27 @@ export default function setup(pocket) {
             pocket.notify("error", `Voice call: ${error.message}`);
         }
     };
-    const stopThinker = pocket.on("thinker", (update) => call.agent(update));
+    // A side task's answer or merge result opens the capsule's card while the panel is closed (the capsule shows only then).
+    const stopThinker = pocket.on("thinker", (update) => {
+        call.agent(update);
+        if ((update?.kind === "helper" || update?.kind === "merge") && update.fork && update.session === callConversation) bubble.task(update);
+    });
+    // The call's task board (the Work tab): read once when the call starts or the panel shows; then each change
+    // comes as a "tasks" event.
+    const isCallSession = (session) => callConversation !== null && String(session) === String(callConversation);
+    const stopTasks = pocket.on("tasks", (board) => {
+        if (isCallSession(board?.session)) call.tasks(board);
+    });
+    async function readTasks() {
+        const session = callConversation;
+        if (session === null) return;
+        try {
+            const board = await pocket.api(`tasks?session=${encodeURIComponent(session)}`);
+            if (isCallSession(session)) call.tasks(board);
+        } catch {
+            // No board for this session (not in a call on the server yet): the next "tasks" event brings it.
+        }
+    }
 
     const call = mount(callRoot, {
         base,
@@ -206,8 +237,10 @@ export default function setup(pocket) {
         callConversation: () => callConversation,
         onStart: () => {
             callConversation = pocket.conversationId();
-            if (callConversation !== null) setLinked(callConversation, true);
+            if (callConversation !== null) setLinked(callConversation, true).then(readTasks);
         },
+        /** A side task's Open button: its session, through the app's own navigation. */
+        openSession: (id) => pocket.openConversation(id),
         minimize: () => pocket.closePanel(),
         onState: (next) => {
             latest = next;
@@ -244,143 +277,414 @@ export default function setup(pocket) {
         }
     }
 
-    // The pill: the call goes on while the panel is closed or another session is open. It says which session the
-    // call is with, what happens now, and for how long; a tap goes back to that session's call.
-    function createBubble() {
+    // The capsule (design option 3): the call goes on while the panel is closed or another session is open. It sits
+    // centred over the chat column, docked under the top bar or above the message box, and says which session the call
+    // is with, what happens now, and for how long. A tap on the orb or the name goes back to that session's call; a drag
+    // up or down moves it to the other dock. `task(update)` opens it into a card for a side task's news for a while.
+    function createBubble({ openTask = () => {} } = {}) {
+        const GAP = 12;
+        const TASK_MS = 6000;
+        const ICON = {
+            mic: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0014 0M12 18v3"/>',
+            micOff: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0014 0M12 18v3M3 3l18 18"/>',
+            wave: '<path d="M4 10v4M8 7v10M12 4v16M16 7v10M20 10v4"/>',
+            dots: '<path d="M6 12h.01M12 12h.01M18 12h.01"/>',
+            speaker: '<path d="M4 9v6h4l5 4V5L8 9z"/><path d="M16.5 8.5a5 5 0 010 7M19 6a8.5 8.5 0 010 12"/>',
+            check: '<path d="M5 12.5l4.5 4.5L19 7"/>',
+            alert: '<path d="M12 7v6M12 17h.01"/>',
+            clock: '<circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/>',
+        };
+        const svg = (name, cls = "") => `<svg class="${cls}" viewBox="0 0 24 24" aria-hidden="true">${ICON[name]}</svg>`;
+        // An icon with each phase's words, so a phase never shows by color alone.
+        const PHASE_ICON = { loading: "dots", listening: "mic", user: "wave", thinking: "dots", speaking: "speaker", muted: "micOff" };
+        // The merge check's states (ext/merge-gate.ts MergeState, and "checking" while it runs).
+        const MERGE_WORDS = {
+            checking: "running", verified: "verified", "no-changes": "no changes", uncommitted: "uncommitted changes",
+            conflict: "conflict with main", "tests-failed": "tests failed", unknown: "no result",
+        };
+        const MARK = { ok: "check", warn: "alert", wait: "clock" };
+        const esc = (text) => String(text).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+        const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+        const vw = () => document.documentElement.clientWidth || innerWidth;
+        const vh = () => document.documentElement.clientHeight || innerHeight;
+
         const el = document.createElement("div");
         el.className = "vcp-bubble";
         el.hidden = true;
         el.setAttribute("role", "region");
         el.setAttribute("aria-label", "Voice call");
         el.innerHTML = `
-            <button type="button" class="vcp-bubble-orb" aria-label="Back to the call" title="Back to the call">
-                <span class="vcp-bubble-canvas"></span>
-                <span class="vcp-bubble-text">
-                    <span class="vcp-bubble-title">Voice call</span>
-                    <span class="vcp-bubble-status"><span class="vcp-bubble-phase"></span> · <span class="vcp-bubble-time">0:00</span></span>
-                </span>
-            </button>
-            <div class="vcp-bubble-actions">
+            <div class="vcp-bubble-row">
+                <button type="button" class="vcp-bubble-main" aria-label="Back to the call" title="Back to the call · drag up or down to move">
+                    <span class="vcp-bubble-canvas">${svg("micOff", "vcp-bubble-orb-mute")}</span>
+                    <span class="vcp-bubble-text">
+                        <span class="vcp-bubble-title">Voice call</span>
+                        <span class="vcp-bubble-status"><span class="vcp-bubble-phase"></span><span aria-hidden="true">·</span><span class="vcp-bubble-time">0:00</span></span>
+                    </span>
+                </button>
+                <button type="button" class="vcp-bubble-btn vcp-bubble-more" data-act="more" aria-label="More" aria-expanded="false" title="More">${svg("dots")}</button>
                 <button type="button" class="vcp-bubble-btn" data-act="mute" aria-label="Mute" aria-pressed="false" title="Mute">
                     <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0014 0M12 18v3"/><path class="vcp-mic-slash" d="M3 3l18 18"/></svg>
                 </button>
                 <button type="button" class="vcp-bubble-btn vcp-bubble-end" data-act="end" aria-label="End call" title="End call">
                     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 14c5-5 13-5 18 0l-2 3-4-1.5v-3a10 10 0 00-6 0v3L5 17z"/></svg>
                 </button>
-            </div>`;
+            </div>
+            <div class="vcp-bubble-card" inert>
+                <div class="vcp-bubble-card-in"><div class="vcp-bubble-card-body">
+                    <section class="vcp-bubble-task" aria-label="Side task" hidden>
+                        <div class="vcp-bubble-task-head">
+                            <span class="vcp-bubble-mark"></span>
+                            <span class="vcp-bubble-task-words"><b class="vcp-bubble-task-title"></b><span class="vcp-bubble-task-text"></span></span>
+                        </div>
+                        <p class="vcp-bubble-merge" hidden></p>
+                        <p class="vcp-bubble-files" hidden></p>
+                    </section>
+                    <p class="vcp-bubble-none" hidden>No side task news in this call yet.</p>
+                    <div class="vcp-bubble-acts">
+                        <button type="button" class="vcp-bubble-pill primary" data-act="open">Open</button>
+                        <button type="button" class="vcp-bubble-pill" data-act="move">Move to the bottom</button>
+                        <button type="button" class="vcp-bubble-pill" data-act="settings">Settings</button>
+                        <button type="button" class="vcp-bubble-pill" data-act="close">Close</button>
+                    </div>
+                </div></div>
+            </div>
+            <span class="vcp-bubble-say" role="status"></span>`;
         document.body.append(el);
-        const orbBox = el.querySelector(".vcp-bubble-canvas");
-        const titleEl = el.querySelector(".vcp-bubble-title");
-        const phaseEl = el.querySelector(".vcp-bubble-phase");
-        const timeEl = el.querySelector(".vcp-bubble-time");
+        const $b = (selector) => el.querySelector(selector);
+        const act = (name) => el.querySelector(`[data-act="${name}"]`);
+        const main = $b(".vcp-bubble-main");
+        const more = act("more");
+        const cardEl = $b(".vcp-bubble-card");
+        const orbBox = $b(".vcp-bubble-canvas");
+        const titleEl = $b(".vcp-bubble-title");
+        const phaseEl = $b(".vcp-bubble-phase");
+        const timeEl = $b(".vcp-bubble-time");
+        // The two places it can dock, shown while it is dragged.
+        const guides = ["top", "bottom"].map((which) => {
+            const guide = document.createElement("div");
+            guide.className = "vcp-bubble-guide";
+            guide.dataset.edge = which;
+            guide.hidden = true;
+            guide.setAttribute("aria-hidden", "true");
+            document.body.append(guide);
+            return guide;
+        });
         let orb = null;
-        let place = readPlace();
+        let edge = readEdge();
         let startedAt = 0;
         let ticker = 0;
+        let card = null; // what the card shows: { mode: "task" | "more", update }
+        let pinned = false;
+        let closeTimer = 0;
+        let lastTask = null;
+        let drag = null;
+        let glide = null;
+        let watched = [];
+        let frame = 0;
 
-        const tick = () => { timeEl.textContent = clock(Date.now() - startedAt); };
+        const tick = () => {
+            timeEl.textContent = clock(Date.now() - startedAt);
+            // A session switch replaces the chat column: look for it again.
+            schedule();
+        };
         async function showTitle() {
             const id = callConversation;
             if (id === null) return;
             const title = await sessionTitle(id);
             if (id !== callConversation) return;
             titleEl.textContent = title || "Voice call";
-            el.querySelector(".vcp-bubble-orb").setAttribute("aria-label", `Back to the call with ${title || "the session"}`);
-            el.querySelector(".vcp-bubble-orb").title = `Back to the call with ${title || "the session"}`;
-            placeIt(false);
+            main.setAttribute("aria-label", `Back to the call with ${title || "the session"}`);
         }
 
-        function readPlace() {
+        function readEdge() {
             try {
-                const saved = JSON.parse(localStorage.getItem(BUBBLE_KEY));
-                if (saved && (saved.side === "left" || saved.side === "right") && saved.y >= 0 && saved.y <= 1) return saved;
-            } catch {}
-            return { side: "right", y: 0.78 };
+                // An old saved place ({ side, y }, from the bubble on a side edge) reads as the top dock.
+                return JSON.parse(localStorage.getItem(BUBBLE_KEY))?.edge === "bottom" ? "bottom" : "top";
+            } catch {
+                return "top";
+            }
+        }
+        const save = () => {
+            try { localStorage.setItem(BUBBLE_KEY, JSON.stringify({ edge })); } catch {}
+        };
+
+        // ---- where it goes: measured from the app's chat column, top bar and message box (BUBBLE_ANCHORS) ----
+
+        const observer = new ResizeObserver(() => schedule());
+        function schedule() {
+            if (frame) return;
+            frame = requestAnimationFrame(() => {
+                frame = 0;
+                if (!el.hidden && !drag) placeIt();
+            });
+        }
+        /** The column, the top bar and the message box as they show now; null for each one that is not found. */
+        function measure() {
+            const rect = (node) => {
+                const r = node?.getBoundingClientRect();
+                return r && r.width > 0 && r.height > 0 ? r : null;
+            };
+            const column = document.querySelector(BUBBLE_ANCHORS.column);
+            // The top bar and the message box of the same window as the column, when there is one.
+            const scope = column?.closest(BUBBLE_ANCHORS.pane) ?? document;
+            const topbar = scope.querySelector(BUBBLE_ANCHORS.topbar);
+            const box = scope.querySelector(BUBBLE_ANCHORS.messageBox) ?? scope.querySelector(BUBBLE_ANCHORS.composer);
+            const nodes = [column, topbar, box].filter(Boolean);
+            if (nodes.length !== watched.length || nodes.some((node, i) => node !== watched[i])) {
+                observer.disconnect();
+                for (const node of nodes) observer.observe(node);
+                watched = nodes;
+            }
+            return { column: rect(column), topbar: rect(topbar), box: rect(box) };
+        }
+        /** The capsule's width and left side, and its two docks: the top of the top one, the bottom of the bottom one. */
+        function docks() {
+            const { column, topbar, box } = measure();
+            const W = vw();
+            const H = vh();
+            const from = column?.left ?? 0;
+            const room = column?.width ?? W;
+            const width = Math.round(Math.min(400, Math.max(260, room - 2 * GAP), W - 2 * GAP));
+            const left = Math.round(Math.min(W - GAP - width, Math.max(GAP, from + (room - width) / 2)));
+            const top = Math.round(topbar ? topbar.bottom + GAP : GAP);
+            const bottom = Math.round(Math.max(top + 56, box ? box.top - GAP : H - GAP));
+            return { width, left, top, bottom };
+        }
+        function placeIt() {
+            const d = docks();
+            el.dataset.edge = edge;
+            el.style.width = `${d.width}px`;
+            el.style.left = `${d.left}px`;
+            // The bottom dock holds its bottom side, so the card opens upward there.
+            el.style.top = edge === "top" ? `${d.top}px` : "auto";
+            el.style.bottom = edge === "bottom" ? `${vh() - d.bottom}px` : "auto";
+            return d;
+        }
+        /** Glide from where it was (`before`, a rect) to where it is now. */
+        function settle(before) {
+            glide?.cancel();
+            if (reduced.matches) return;
+            const dy = before.top - el.getBoundingClientRect().top;
+            if (Math.abs(dy) < 1) return;
+            glide = el.animate([{ transform: `translateY(${dy}px)` }, { transform: "none" }], {
+                duration: Math.round(Math.min(400, Math.max(200, Math.abs(dy) * 0.5))),
+                easing: "cubic-bezier(.2,.9,.25,1.1)",
+            });
+        }
+        function showGuides(on) {
+            const d = on ? docks() : null;
+            const h = Math.round($b(".vcp-bubble-row").getBoundingClientRect().height + 2);
+            for (const guide of guides) {
+                guide.classList.toggle("show", on);
+                guide.hidden = !on;
+                if (!on) continue;
+                guide.style.width = `${d.width}px`;
+                guide.style.height = `${h}px`;
+                guide.style.left = `${d.left}px`;
+                guide.style.top = `${guide.dataset.edge === "top" ? d.top : d.bottom - h}px`;
+            }
         }
 
-        function placeIt(animate) {
-            const h = el.offsetHeight || 64;
-            const top = Math.round(Math.min(innerHeight - h - 12, Math.max(12, place.y * innerHeight - h / 2)));
-            el.classList.toggle("animate", animate);
-            el.dataset.side = place.side;
-            el.style.top = `${top}px`;
-            el.style.left = place.side === "left" ? "12px" : "auto";
-            el.style.right = place.side === "right" ? "12px" : "auto";
-            el.style.transform = "";
-        }
+        // ---- drag up or down; on release it glides to the nearer dock. A press with no movement is a tap. ----
 
-        // Drag anywhere; on release it glides to the nearer side edge. A press with no movement is a tap.
-        let drag = null;
-        el.querySelector(".vcp-bubble-orb").addEventListener("pointerdown", (event) => {
+        main.addEventListener("pointerdown", (event) => {
             if (event.button !== 0) return;
-            const rect = el.getBoundingClientRect();
-            drag = { x: event.clientX, y: event.clientY, rect, moved: false, id: event.pointerId };
-            event.currentTarget.setPointerCapture(event.pointerId);
+            drag = { x: event.clientX, y: event.clientY, top: el.getBoundingClientRect().top, moved: false, id: event.pointerId };
+            main.setPointerCapture(event.pointerId);
         });
-        el.querySelector(".vcp-bubble-orb").addEventListener("pointermove", (event) => {
+        main.addEventListener("pointermove", (event) => {
             if (!drag || event.pointerId !== drag.id) return;
-            const dx = event.clientX - drag.x;
             const dy = event.clientY - drag.y;
-            if (!drag.moved && Math.hypot(dx, dy) < 6) return;
-            drag.moved = true;
-            el.classList.add("dragging");
-            el.classList.remove("animate");
-            el.style.left = `${drag.rect.left + dx}px`;
-            el.style.right = "auto";
-            el.style.top = `${drag.rect.top + dy}px`;
+            if (!drag.moved) {
+                if (Math.hypot(event.clientX - drag.x, dy) < 6) return;
+                drag.moved = true;
+                glide?.cancel();
+                el.classList.add("dragging");
+                showGuides(true);
+            }
+            el.style.bottom = "auto";
+            el.style.top = `${Math.round(Math.min(vh() - el.offsetHeight, Math.max(0, drag.top + dy)))}px`;
         });
         const release = (event) => {
             if (!drag || event.pointerId !== drag.id) return;
-            const wasDrag = drag.moved;
+            const { moved } = drag;
             drag = null;
-            el.classList.remove("dragging");
-            if (!wasDrag) {
-                backToCall();
+            if (!moved) {
+                if (event.type === "pointerup") backToCall();
                 return;
             }
-            const rect = el.getBoundingClientRect();
-            const centerX = rect.left + rect.width / 2;
-            place = { side: centerX < innerWidth / 2 ? "left" : "right", y: (rect.top + rect.height / 2) / innerHeight };
-            try { localStorage.setItem(BUBBLE_KEY, JSON.stringify(place)); } catch {}
-            // Glide from where it was let go to the edge.
-            const from = rect.left;
-            placeIt(false);
-            const to = el.getBoundingClientRect().left;
-            el.animate([{ transform: `translateX(${from - to}px)` }, { transform: "translateX(0)" }],
-                { duration: 380, easing: "cubic-bezier(.2,.9,.25,1.15)" });
+            el.classList.remove("dragging");
+            showGuides(false);
+            const before = el.getBoundingClientRect();
+            const d = docks();
+            const mid = before.top + before.height / 2;
+            const half = before.height / 2;
+            edge = Math.abs(mid - (d.top + half)) <= Math.abs(mid - (d.bottom - half)) ? "top" : "bottom";
+            save();
+            placeIt();
+            settle(before);
         };
-        el.querySelector(".vcp-bubble-orb").addEventListener("pointerup", release);
-        el.querySelector(".vcp-bubble-orb").addEventListener("pointercancel", release);
-        el.querySelector('[data-act="mute"]').onclick = () => call.toggleMute();
-        el.querySelector('[data-act="end"]').onclick = () => call.end();
-        const onResize = () => { if (!el.hidden) placeIt(false); };
-        addEventListener("resize", onResize);
+        main.addEventListener("pointerup", release);
+        main.addEventListener("pointercancel", release);
+        // The keyboard: Enter or Space. A pointer's tap is handled at its release.
+        main.addEventListener("click", (event) => { if (event.detail === 0) backToCall(); });
 
-        return {
+        // ---- the card: a side task's news, or the "more" actions ----
+
+        /** A side task's news in words: the card's title, its text, and a tone for its mark (ok, warn, or wait). */
+        function describe(update) {
+            const tool = String(update.tool ?? "");
+            const number = /^side task (\d+)/.exec(tool)?.[1];
+            const goal = /"([^"]*)"/.exec(tool)?.[1] ?? "";
+            const name = number ? `Side task ${number}` : tool.startsWith("side task") ? "Side task" : null;
+            const merge = update.merge;
+            const tone = !merge || merge.state === "verified" ? "ok" : merge.state === "checking" ? "wait" : "warn";
+            const title = update.kind === "merge"
+                ? `${name ?? "Side task"}: merge check ${MERGE_WORDS[merge?.state] ?? "done"}`
+                : name ? `${name} finished` : `The answer to your ${tool && tool !== "question" ? `${tool} ` : ""}question`;
+            // A merge update's text is the merge check's sentence, which the merge line shows.
+            const text = update.kind === "merge" ? goal : String(update.text ?? "");
+            return { title, text, tone };
+        }
+        function fillCard() {
+            const update = card.update;
+            const task = $b(".vcp-bubble-task");
+            task.hidden = !update;
+            $b(".vcp-bubble-none").hidden = Boolean(update) || card.mode !== "more";
+            if (update) {
+                const { title, text, tone } = describe(update);
+                const mark = $b(".vcp-bubble-mark");
+                mark.dataset.tone = tone;
+                mark.innerHTML = svg(MARK[tone]);
+                $b(".vcp-bubble-task-title").textContent = title;
+                $b(".vcp-bubble-task-text").textContent = text;
+                $b(".vcp-bubble-task-text").hidden = !text;
+                task.setAttribute("aria-label", title);
+                const merge = update.merge;
+                const mergeEl = $b(".vcp-bubble-merge");
+                mergeEl.hidden = !merge;
+                if (merge) {
+                    const mergeTone = merge.state === "verified" ? "ok" : merge.state === "checking" ? "wait" : "warn";
+                    mergeEl.dataset.tone = mergeTone;
+                    const sentence = merge.text && merge.text !== text ? ` · ${esc(merge.text)}` : "";
+                    mergeEl.innerHTML = `${svg(MARK[mergeTone])}<b>Merge check: ${esc(MERGE_WORDS[merge.state] ?? merge.state)}</b>${sentence}`;
+                }
+                const files = Array.isArray(merge?.files) ? merge.files : [];
+                const filesEl = $b(".vcp-bubble-files");
+                filesEl.hidden = files.length === 0;
+                filesEl.textContent = `${files.length} file${files.length === 1 ? "" : "s"}: ${files.slice(0, 3).join(", ")}${files.length > 3 ? ", …" : ""}`;
+            }
+            act("open").hidden = !update;
+            act("move").hidden = card.mode !== "more";
+            act("move").textContent = edge === "top" ? "Move to the bottom" : "Move to the top";
+            act("settings").hidden = card.mode !== "more";
+        }
+        function openCard(next, pin) {
+            card = next;
+            pinned = pin;
+            fillCard();
+            cardEl.inert = false;
+            cardEl.classList.add("open");
+            cardEl.classList.toggle("pinned", pinned);
+            more.setAttribute("aria-expanded", String(next.mode === "more"));
+            clearTimeout(closeTimer);
+            if (!pinned) closeTimer = setTimeout(closeCard, TASK_MS);
+        }
+        /** A tap on the card (or focus in it) keeps it open until the user closes it. */
+        function pin() {
+            if (!card || pinned) return;
+            pinned = true;
+            clearTimeout(closeTimer);
+            cardEl.classList.add("pinned");
+        }
+        function closeCard() {
+            clearTimeout(closeTimer);
+            if (!card) return;
+            const hadFocus = cardEl.contains(document.activeElement);
+            card = null;
+            pinned = false;
+            cardEl.classList.remove("open", "pinned");
+            cardEl.inert = true;
+            more.setAttribute("aria-expanded", "false");
+            if (hadFocus) more.focus();
+        }
+        cardEl.addEventListener("pointerdown", pin);
+        cardEl.addEventListener("focusin", pin);
+        // A mouse over the card holds it open; it closes a while after the mouse leaves.
+        el.addEventListener("pointerenter", (event) => {
+            if (event.pointerType === "mouse" && card && !pinned) clearTimeout(closeTimer);
+        });
+        el.addEventListener("pointerleave", (event) => {
+            if (event.pointerType !== "mouse" || !card || pinned) return;
+            clearTimeout(closeTimer);
+            closeTimer = setTimeout(closeCard, TASK_MS / 2);
+        });
+        el.addEventListener("keydown", (event) => {
+            if (event.key === "Escape" && card) {
+                event.preventDefault();
+                closeCard();
+            }
+        });
+
+        // More opens the actions, with the latest side task's news; on a task's card it adds the actions to it.
+        more.onclick = () => (card?.mode === "more" ? closeCard() : openCard({ mode: "more", update: card?.update ?? lastTask }, true));
+        act("open").onclick = () => {
+            const update = card?.update;
+            closeCard();
+            if (update) openTask(update);
+        };
+        act("move").onclick = () => {
+            const before = el.getBoundingClientRect();
+            edge = edge === "top" ? "bottom" : "top";
+            save();
+            closeCard();
+            placeIt();
+            settle(before);
+        };
+        act("settings").onclick = () => {
+            closeCard();
+            pocket.openSheet("settings");
+        };
+        act("close").onclick = closeCard;
+        act("mute").onclick = () => call.toggleMute();
+        act("end").onclick = () => call.end();
+        addEventListener("resize", schedule);
+        visualViewport?.addEventListener("resize", schedule);
+
+        const api = {
             update() {
                 const show = latest.active && !panelShown;
                 if (latest.active && !startedAt) startedAt = Date.now();
-                if (!latest.active) startedAt = 0;
-                const muteButton = el.querySelector('[data-act="mute"]');
+                if (!latest.active) {
+                    startedAt = 0;
+                    lastTask = null;
+                }
+                const muteButton = act("mute");
                 muteButton.setAttribute("aria-pressed", String(latest.muted));
                 muteButton.setAttribute("aria-label", latest.muted ? "Unmute" : "Mute");
                 muteButton.title = latest.muted ? "Unmute" : "Mute";
                 const phase = latest.muted ? "muted" : latest.phase;
                 el.dataset.phase = phase;
-                phaseEl.textContent = PHASE_WORDS[phase] ?? "In a call";
+                phaseEl.innerHTML = `${svg(PHASE_ICON[phase] ?? "dots")}${esc(PHASE_WORDS[phase] ?? "In a call")}`;
                 if (show && el.hidden) {
                     el.hidden = false;
                     orb ??= createOrb(orbBox);
                     tick();
                     clearInterval(ticker);
                     ticker = setInterval(tick, 1000);
-                    // The session may have been renamed since: read its title each time the pill shows.
+                    // The session may have been renamed since: read its title each time the capsule shows.
                     void showTitle();
-                    placeIt(false);
+                    placeIt();
                     el.classList.remove("leaving");
                     el.classList.add("entering");
-                    setTimeout(() => el.classList.remove("entering"), 450);
+                    setTimeout(() => el.classList.remove("entering"), 300);
                 } else if (!show && !el.hidden && !el.classList.contains("leaving")) {
+                    closeCard();
+                    drag = null;
+                    el.classList.remove("dragging");
+                    showGuides(false);
+                    glide?.cancel();
                     el.classList.add("leaving");
                     setTimeout(() => {
                         if (el.classList.contains("leaving")) {
@@ -390,19 +694,43 @@ export default function setup(pocket) {
                             orb?.destroy();
                             orb = null;
                         }
-                    }, 220);
+                    }, 200);
                 }
             },
             level(phase, level) {
                 if (!el.hidden) orb?.set({ phase, level });
             },
+            /**
+             * A side task's moment: `{ kind: "helper" | "merge", tool, text, merge: { state, text, files } }`. The capsule
+             * opens into a card for a while; a tap on it keeps it open. A card the user keeps gets the new news.
+             */
+            task(update) {
+                if (!update) return;
+                lastTask = update;
+                $b(".vcp-bubble-say").textContent = describe(update).title;
+                if (el.hidden) return;
+                if (card && pinned) {
+                    card = { ...card, update };
+                    fillCard();
+                    return;
+                }
+                openCard({ mode: "task", update }, false);
+            },
             destroy() {
-                removeEventListener("resize", onResize);
+                removeEventListener("resize", schedule);
+                visualViewport?.removeEventListener("resize", schedule);
+                observer.disconnect();
+                cancelAnimationFrame(frame);
                 clearInterval(ticker);
+                clearTimeout(closeTimer);
                 orb?.destroy();
+                for (const guide of guides) guide.remove();
                 el.remove();
             },
         };
+        // For a test page: `document.querySelector(".vcp-bubble").vcpBubble.task(update)`.
+        el.vcpBubble = api;
+        return api;
     }
 
     // ---------- the panel ----------
@@ -416,6 +744,7 @@ export default function setup(pocket) {
             panelShown = true;
             bubble.update();
             call.shown();
+            void readTasks();
 
             // Wider or narrower: drag the panel's left edge. Kept for the tab's device.
             const panel = host.closest(".ext-panel");
@@ -484,6 +813,7 @@ export default function setup(pocket) {
 
     return () => {
         stopThinker();
+        stopTasks();
         stopTaskReady();
         window.removeEventListener("online", recoverTasks);
         document.removeEventListener("visibilitychange", recoverTasks);

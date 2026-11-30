@@ -1,52 +1,103 @@
 // src/page-html.js
+var tab = (id, label, path, extra = "") => `<button type="button" role="tab" class="vcp-tab" id="tab-${id}" data-tab="${id}" aria-controls="pane-${id}" aria-selected="false" tabindex="-1" title="${label}"><svg viewBox="0 0 24 24" aria-hidden="true">${path}</svg><span>${label}</span>${extra}</button>`;
 var PAGE_HTML = `
-<div class="vcp-tools">
-    <button type="button" class="vcp-icon" id="minimize" aria-label="Minimize to a bubble" title="Minimize to a bubble">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7"/></svg>
-    </button>
-    <button type="button" class="vcp-icon vcp-gear" id="settings" aria-label="Voice call settings" title="Voice call settings">
-    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/>
-        <path d="M19.4 15a1.7 1.7 0 00.3 1.8l.1.1a2 2 0 11-2.8 2.8l-.1-.1a1.7 1.7 0 00-1.8-.3 1.7 1.7 0 00-1 1.5V21a2 2 0 11-4 0v-.1a1.7 1.7 0 00-1.1-1.5 1.7 1.7 0 00-1.8.3l-.1.1a2 2 0 11-2.8-2.8l.1-.1a1.7 1.7 0 00-.3-1.8 1.7 1.7 0 00-1.5-1H3a2 2 0 110-4h.1a1.7 1.7 0 001.5-1.1 1.7 1.7 0 00-.3-1.8l-.1-.1a2 2 0 112.8-2.8l.1.1a1.7 1.7 0 001.8.3H9a1.7 1.7 0 001-1.5V3a2 2 0 114 0v.1a1.7 1.7 0 001.1 1.5 1.7 1.7 0 001.8-.3l.1-.1a2 2 0 112.8 2.8l-.1.1a1.7 1.7 0 00-.3 1.8V9a1.7 1.7 0 001.5 1H21a2 2 0 110 4h-.1a1.7 1.7 0 00-1.5 1z"/>
-    </svg>
-</button>
-</div>
-<div class="vcp-hero">
-    <div class="vcp-orb" id="orb" aria-hidden="true"></div>
-    <div class="vcp-hero-text">
-    <div class="vcp-phase" id="phase" role="status">Ready to call</div>
-    <button type="button" class="vcp-engine-chip" id="engines" title="Change engines">
-        <span class="vcp-dot" aria-hidden="true"></span><span id="engineText"></span>
-    </button>
+<div class="vcp-top">
+    <div class="vcp-tablist" role="tablist" aria-label="Call views">
+        ${tab("talk", "Talk", '<path d="M5 4h4l2 5-2.5 1.5a11 11 0 005 5L15 13l5 2v4a2 2 0 01-2 2A16 16 0 013 6a2 2 0 012-2z"/>')}
+        ${tab("transcript", "Transcript", '<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>')}
+        ${tab(
+  "work",
+  "Work",
+  '<circle cx="6" cy="18" r="2.5"/><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="8" r="2.5"/><path d="M6 8.5v7M18 10.5c0 4-4 5-9.5 6.5"/>',
+  '<span class="vcp-count" id="workCount" hidden></span>'
+)}
+        ${tab("timings", "Timings", '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>')}
     </div>
-    <div class="vcp-controls">
-        <button type="button" class="button primary vcp-start" id="start">Start call</button>
-        <button type="button" class="vcp-round" id="mute" aria-label="Mute" aria-pressed="false" title="Mute" hidden>
-            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/>
-                <path d="M5 11a7 7 0 0014 0M12 18v3"/><path class="vcp-mic-slash" d="M3 3l18 18"/>
+    <div class="vcp-tools">
+        <button type="button" class="vcp-icon" id="minimize" aria-label="Minimize to a bubble" title="Minimize to a bubble">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7"/></svg>
+        </button>
+        <button type="button" class="vcp-icon vcp-gear" id="settings" aria-label="Voice call settings" title="Voice call settings">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/>
+                <path d="M19.4 15a1.7 1.7 0 00.3 1.8l.1.1a2 2 0 11-2.8 2.8l-.1-.1a1.7 1.7 0 00-1.8-.3 1.7 1.7 0 00-1 1.5V21a2 2 0 11-4 0v-.1a1.7 1.7 0 00-1.1-1.5 1.7 1.7 0 00-1.8.3l-.1.1a2 2 0 11-2.8-2.8l.1-.1a1.7 1.7 0 00-.3-1.8 1.7 1.7 0 00-1.5-1H3a2 2 0 110-4h.1a1.7 1.7 0 001.5-1.1 1.7 1.7 0 00-.3-1.8l-.1-.1a2 2 0 112.8-2.8l.1.1a1.7 1.7 0 001.8.3H9a1.7 1.7 0 001-1.5V3a2 2 0 114 0v.1a1.7 1.7 0 001.1 1.5 1.7 1.7 0 001.8-.3l.1-.1a2 2 0 112.8 2.8l-.1.1a1.7 1.7 0 00-.3 1.8V9a1.7 1.7 0 001.5 1H21a2 2 0 110 4h-.1a1.7 1.7 0 00-1.5 1z"/>
             </svg>
         </button>
-        <button type="button" class="vcp-round vcp-end" id="end" aria-label="End call" title="End call" hidden>
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 14c5-5 13-5 18 0l-2 3-4-1.5v-3a10 10 0 00-6 0v3L5 17z"/></svg>
-        </button>
     </div>
-    <p class="error-box" id="callError" role="alert" hidden></p>
 </div>
-<div id="chat" class="vcp-chat" role="region" aria-label="Call transcript" tabindex="0" hidden></div>
-<details class="vcp-diagnostics" id="diagnostics">
-    <summary>Diagnostics</summary>
-    <div class="vcp-diagnostic-body">
-        <table id="timings"><tr><td class="muted">Timings show after your first turn.</td></tr></table>
-        <div id="summary"></div>
-        <button type="button" class="button vcp-quiet" id="clear">Clear history</button>
-        <div class="muted">Speech probability: <span id="prob">0.00</span></div>
-        <details class="vcp-prompt">
-            <summary>What the talker got (last turn)</summary>
-            <pre class="vcp-prompt-head" id="promptHead">Shows after the first reply.</pre>
-            <pre class="vcp-prompt-body" id="prompt"></pre>
-        </details>
-        <div class="vcp-log" id="log" role="region" aria-label="Call log" tabindex="0"></div>
+<section class="vcp-pane vcp-talk" id="pane-talk" role="tabpanel" aria-labelledby="tab-talk">
+    <button type="button" class="vcp-needs" id="needsBanner" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l10 18H2z"/><path d="M12 10v4M12 17v.5"/></svg>
+        <span id="needsText"></span><span class="vcp-needs-go">See work</span>
+    </button>
+    <div class="vcp-hero">
+        <div class="vcp-orb" id="orb" aria-hidden="true"></div>
+        <div class="vcp-hero-text">
+            <div class="vcp-phase" id="phase" role="status">Ready to call</div>
+            <p class="vcp-engines"><span id="engineText"></span>
+                <button type="button" class="vcp-link" id="engines" title="Change engines" aria-label="Change engines">Change</button></p>
+        </div>
+        <div class="vcp-controls">
+            <button type="button" class="button primary vcp-start" id="start">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h4l2 5-2.5 1.5a11 11 0 005 5L15 13l5 2v4a2 2 0 01-2 2A16 16 0 013 6a2 2 0 012-2z"/></svg>Start call</button>
+            <button type="button" class="vcp-round" id="mute" aria-label="Mute" aria-pressed="false" title="Mute" hidden>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/>
+                    <path d="M5 11a7 7 0 0014 0M12 18v3"/><path class="vcp-mic-slash" d="M3 3l18 18"/>
+                </svg>
+            </button>
+            <button type="button" class="vcp-round vcp-end" id="end" aria-label="End call" title="End call" hidden>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 14c5-5 13-5 18 0l-2 3-4-1.5v-3a10 10 0 00-6 0v3L5 17z"/></svg>
+            </button>
+        </div>
+        <p class="error-box" id="callError" role="alert" hidden></p>
+        <section class="vcp-last" id="lastCall" aria-label="Last call" hidden>
+            <header><span id="lastHead"></span><button type="button" class="vcp-link" data-go="transcript">Transcript</button></header>
+            <p class="vcp-last-you" id="lastYou"></p>
+            <p class="vcp-last-pi" id="lastPi"></p>
+        </section>
     </div>
-</details>`;
+    <div class="vcp-captions" id="captions" role="region" aria-label="Live captions" tabindex="0">
+        <p class="vcp-cap vcp-cap-you" id="capYou" hidden><span class="vcp-who">You</span><span id="capYouText"></span></p>
+        <p class="vcp-cap vcp-cap-pi" id="capPi" hidden><span class="vcp-who">Pi</span><span class="vcp-said" id="capSaid"></span><span class="vcp-tosay" id="capRest"></span></p>
+    </div>
+</section>
+<section class="vcp-pane" id="pane-transcript" role="tabpanel" aria-labelledby="tab-transcript" hidden>
+    <div id="chat" class="vcp-chat" role="region" aria-label="Call transcript" tabindex="0" hidden></div>
+    <p class="vcp-empty">What you and Pi say in a call shows here.</p>
+</section>
+<section class="vcp-pane" id="pane-work" role="tabpanel" aria-labelledby="tab-work" hidden>
+    <div class="vcp-board">
+        <p class="vcp-board-head" id="boardHead">Side tasks show here during a call.</p>
+        <div class="vcp-lanes" id="lanes"></div>
+        <section class="vcp-worklog-box" aria-labelledby="workLogTitle">
+            <h3 id="workLogTitle">The session's own work</h3>
+            <div class="vcp-worklog" id="workLog" role="log" aria-labelledby="workLogTitle"></div>
+            <p class="vcp-empty">What the session's agent does during a call shows here.</p>
+        </section>
+    </div>
+</section>
+<section class="vcp-pane" id="pane-timings" role="tabpanel" aria-labelledby="tab-timings" hidden>
+    <div class="vcp-tm">
+        <div class="vcp-big"><strong id="bigMs" hidden></strong><span id="bigNote">Timings show after your first turn.</span></div>
+        <ol class="vcp-fall" id="fall" aria-label="Steps of the last turn"></ol>
+        <details class="vcp-diagnostics" id="diagnostics">
+            <summary>Table, log, and what the talker got</summary>
+            <div class="vcp-diagnostic-body">
+                <table id="timings"><tr><td class="muted">Timings show after your first turn.</td></tr></table>
+                <div id="summary"></div>
+                <div class="vcp-diag-row">
+                    <span class="muted">Speech probability: <span id="prob">0.00</span></span>
+                    <button type="button" class="button vcp-quiet" id="clear">Clear history</button>
+                </div>
+                <details class="vcp-prompt">
+                    <summary>What the talker got (last turn)</summary>
+                    <pre class="vcp-prompt-head" id="promptHead">Shows after the first reply.</pre>
+                    <pre class="vcp-prompt-body" id="prompt"></pre>
+                </details>
+                <div class="vcp-log" id="log" role="region" aria-label="Call log" tabindex="0"></div>
+            </div>
+        </details>
+    </div>
+</section>`;
 
 // src/tts-engines.js
 var namedVoices = (names) => names.map((name) => [name, name]);
@@ -718,30 +769,30 @@ var STT = {
   }
 };
 var TTS = {
-  kokoro: { label: "Kokoro 82M", short: "Kokoro", worker: "tts", size: "~90\u2013330 MB" },
-  phonon: { label: "Phonon 31M \xB7 streams", short: "Phonon", worker: "phonon", size: "~65 MB", streams: true },
+  kokoro: { label: "Kokoro 82M", short: "Kokoro", worker: "tts", size: "~90\u2013330 MB", firstAudioMs: 516 },
+  phonon: { label: "Phonon 31M \xB7 streams", short: "Phonon", worker: "phonon", size: "~65 MB", streams: true, firstAudioMs: 5 },
   piper: { label: "Piper \xB7 light (CPU only)", short: "Piper", worker: "piper", size: "~63\u2013121 MB per voice", cpuOnly: true },
-  supertonic: { label: "Supertonic 2", short: "Supertonic 2", worker: "supertonic", size: "~263 MB" },
-  "kitten-nano": { label: "Kitten TTS Nano", short: "Kitten Nano", worker: "kitten-nano", size: "~60 MB" },
+  supertonic: { label: "Supertonic 2", short: "Supertonic 2", worker: "supertonic", size: "~263 MB", firstAudioMs: 1913 },
+  "kitten-nano": { label: "Kitten TTS Nano", short: "Kitten Nano", worker: "kitten-nano", size: "~60 MB", firstAudioMs: 2744 },
   // CPU only: on an RTX 3080 Ti (WebGPU) these made audio of NaN samples, which plays as silence.
   "kitten-mini": { label: "Kitten TTS Mini (CPU only)", short: "Kitten Mini", worker: "kitten-mini", size: "~82 MB", cpuOnly: true },
   "kitten-micro": { label: "Kitten TTS Micro 0.8 (40M, CPU only)", short: "Kitten Micro", worker: "kitten-micro", size: "~45 MB", cpuOnly: true },
-  "supertonic-1": { label: "Supertonic 1 (66M, English)", short: "Supertonic 1", worker: "supertonic1", size: "~263 MB" },
-  mms: { label: "MMS English (non-commercial)", short: "MMS English", worker: "mms", size: "~39 MB WASM \xB7 ~146 MB WebGPU" },
+  "supertonic-1": { label: "Supertonic 1 (66M, English)", short: "Supertonic 1", worker: "supertonic1", size: "~263 MB", firstAudioMs: 423 },
+  mms: { label: "MMS English (non-commercial)", short: "MMS English", worker: "mms", size: "~39 MB WASM \xB7 ~146 MB WebGPU", firstAudioMs: 1808 },
   // CPU only: on WebGPU its MatMul fails ("Can't use matmul on the given tensors").
   speecht5: { label: "SpeechT5 (CPU only)", short: "SpeechT5", worker: "speecht5", size: "~215 MB", cpuOnly: true },
-  "kokoro-fp32": { label: "Kokoro 82M v1.0 fp32", short: "Kokoro fp32", worker: "kokoro-fp32", size: "326 MB" },
+  "kokoro-fp32": { label: "Kokoro 82M v1.0 fp32", short: "Kokoro fp32", worker: "kokoro-fp32", size: "326 MB", firstAudioMs: 1019 },
   // CPU only: on WebGPU fp16 Kokoro made NaN samples (silence). On a GPU, Kokoro and Kokoro fp32 work.
   "kokoro-fp16": { label: "Kokoro 82M v1.0 fp16 (CPU only)", short: "Kokoro fp16", worker: "kokoro-fp16", size: "163 MB", cpuOnly: true },
-  "supertonic-3": { label: "Supertonic 3 (31 languages)", short: "Supertonic 3", worker: "supertonic3", size: "~207 MB WASM \xB7 ~200 MB WebGPU" },
+  "supertonic-3": { label: "Supertonic 3 (31 languages)", short: "Supertonic 3", worker: "supertonic3", size: "~207 MB WASM \xB7 ~200 MB WebGPU", firstAudioMs: 2752 },
   "pocket-tts": { label: "Kyutai Pocket TTS 100M (CPU only)", short: "Pocket TTS", worker: "pocket-tts", size: "~400 MB", cpuOnly: true },
-  "chatterbox-turbo": { label: "Chatterbox Turbo 350M", short: "Chatterbox Turbo", worker: "chatterbox-turbo", size: "~540 MB WebGPU \xB7 ~850 MB WASM" },
-  chatterbox: { label: "Chatterbox 0.5B", short: "Chatterbox", worker: "chatterbox", size: "~1.5 GB WASM \xB7 ~2.2 GB WebGPU" },
-  outetts: { label: "OuteTTS 0.2 500M (non-commercial)", short: "OuteTTS", worker: "outetts", size: "~1.1 GB WASM \xB7 ~1.3 GB WebGPU" },
-  orpheus: { label: "Orpheus 3B 0.1 (Llama 3.2 licence, WebGPU only)", short: "Orpheus 3B", worker: "orpheus", size: "~2.2 GB", gpuOnly: true },
-  "moss-tts-nano": { label: "MOSS-TTS-Nano 100M \xB7 streams", short: "MOSS-TTS-Nano", worker: "moss-tts", size: "~550 MB WASM \xB7 ~180 MB WebGPU", streams: true },
-  "qwen3-tts-1.7b": { label: "Qwen3-TTS 1.7B CustomVoice q4 (9 voices, WebGPU only)", short: "Qwen3-TTS 1.7B", worker: "qwen3-tts-1b7", size: "~1.45 GB", gpuOnly: true },
-  "qwen3-tts-0.6b": { label: "Qwen3-TTS 0.6B CustomVoice q4 (9 voices, WebGPU only)", short: "Qwen3-TTS 0.6B", worker: "qwen3-tts-0b6", size: "~690 MB", gpuOnly: true },
+  "chatterbox-turbo": { label: "Chatterbox Turbo 350M", short: "Chatterbox Turbo", worker: "chatterbox-turbo", size: "~540 MB WebGPU \xB7 ~850 MB WASM", firstAudioMs: 3577 },
+  chatterbox: { label: "Chatterbox 0.5B", short: "Chatterbox", worker: "chatterbox", size: "~1.5 GB WASM \xB7 ~2.2 GB WebGPU", firstAudioMs: 21952 },
+  outetts: { label: "OuteTTS 0.2 500M (non-commercial)", short: "OuteTTS", worker: "outetts", size: "~1.1 GB WASM \xB7 ~1.3 GB WebGPU", firstAudioMs: 7182 },
+  orpheus: { label: "Orpheus 3B 0.1 (Llama 3.2 licence, WebGPU only)", short: "Orpheus 3B", worker: "orpheus", size: "~2.2 GB", gpuOnly: true, firstAudioMs: 6171 },
+  "moss-tts-nano": { label: "MOSS-TTS-Nano 100M \xB7 streams", short: "MOSS-TTS-Nano", worker: "moss-tts", size: "~550 MB WASM \xB7 ~180 MB WebGPU", streams: true, firstAudioMs: 1151 },
+  "qwen3-tts-1.7b": { label: "Qwen3-TTS 1.7B CustomVoice q4 (9 voices, WebGPU only)", short: "Qwen3-TTS 1.7B", worker: "qwen3-tts-1b7", size: "~1.45 GB", gpuOnly: true, firstAudioMs: 69561 },
+  "qwen3-tts-0.6b": { label: "Qwen3-TTS 0.6B CustomVoice q4 (9 voices, WebGPU only)", short: "Qwen3-TTS 0.6B", worker: "qwen3-tts-0b6", size: "~690 MB", gpuOnly: true, firstAudioMs: 164736 },
   system: {
     label: "System voices (Google voices in Chrome \xB7 the computer's in the desktop app)",
     short: "System voice",
@@ -1056,6 +1107,233 @@ function createPrefs({ get, put, models, onError } = {}) {
   };
 }
 
+// src/call-panel.js
+var TAB_KEY = "x.voice-call-proto.tab";
+var TABS = ["talk", "transcript", "work", "timings"];
+var esc = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+var ICONS = {
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  spin: '<path d="M21 12a9 9 0 1 1-9-9"/>',
+  shield: '<path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/><path d="M12 8v5M12 16v.5"/>',
+  merge: '<circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="12" r="2"/><path d="M6 7v10M6 9c0 3 4 3 10 3"/>',
+  check: '<circle cx="12" cy="12" r="9"/><path d="M8 12l3 3 5-6"/>',
+  alert: '<path d="M12 3l10 18H2z"/><path d="M12 10v4M12 17v.5"/>',
+  x: '<circle cx="12" cy="12" r="9"/><path d="M9 9l6 6M15 9l-6 6"/>',
+  stop: '<circle cx="12" cy="12" r="9"/><rect x="9" y="9" width="6" height="6" rx="1"/>',
+  idle: '<circle cx="12" cy="12" r="9"/><path d="M8 12h8"/>',
+  answer: '<path d="M4 5h16v11H9l-5 4z"/>',
+  open: '<path d="M14 4h6v6M20 4l-9 9"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>'
+};
+var icon = (name) => `<svg viewBox="0 0 24 24" aria-hidden="true"${name === "spin" ? ' class="vcp-spin"' : ""}>${ICONS[name]}</svg>`;
+function engineSentence(settings, models) {
+  const stt = STT[settings.sttModel];
+  const tts = TTS[settings.ttsEngine];
+  const hears = stt?.dictation ? "the browser's dictation" : stt?.short ?? settings.sttModel;
+  const voice = tts?.system ? "a system voice" : `the ${tts?.short ?? settings.ttsEngine} voice`;
+  const local = !stt?.dictation && !tts?.system;
+  return `Pi hears you with ${hears} and answers with ${talkerLabel(resolveTalker(settings.talkerModel, models))} in ${voice}${local ? ", all in this browser" : ""}.`;
+}
+function createTabs(root, onSelect) {
+  const list = root.querySelector('[role="tablist"]');
+  const tab2 = (name) => root.querySelector(`#tab-${name}`);
+  let current = "talk";
+  try {
+    const saved = sessionStorage.getItem(TAB_KEY);
+    if (TABS.includes(saved)) current = saved;
+  } catch {
+  }
+  function select(name, { focus = false } = {}) {
+    current = name;
+    for (const each of TABS) {
+      const on = each === name;
+      tab2(each).setAttribute("aria-selected", String(on));
+      tab2(each).tabIndex = on ? 0 : -1;
+      root.querySelector(`#pane-${each}`).hidden = !on;
+    }
+    try {
+      sessionStorage.setItem(TAB_KEY, name);
+    } catch {
+    }
+    if (focus) tab2(name).focus();
+    onSelect?.(name);
+  }
+  list.addEventListener("click", (event) => {
+    const button = event.target.closest('[role="tab"]');
+    if (button) select(button.dataset.tab);
+  });
+  list.addEventListener("keydown", (event) => {
+    const at = TABS.indexOf(current);
+    const to = { ArrowRight: at + 1, ArrowLeft: at - 1, Home: 0, End: TABS.length - 1 }[event.key];
+    if (to === void 0) return;
+    event.preventDefault();
+    select(TABS[(to + TABS.length) % TABS.length], { focus: true });
+  });
+  select(current);
+  return { select, get current() {
+    return current;
+  } };
+}
+var STATES = {
+  starting: { word: "Starting", tone: "accent", icon: "spin", now: 0 },
+  queued: { word: "Queued", tone: "muted", icon: "clock", now: -1 },
+  working: { word: "Working", tone: "accent", icon: "spin", now: 0 },
+  "needs-approval": { word: "Needs approval", tone: "warn", icon: "shield", now: 0, need: "needs approval", open: "Open to approve" },
+  checking: { word: "Checking", tone: "accent", icon: "merge", now: 2 },
+  ready: { word: "Ready to merge", tone: "ok", icon: "check", now: 3 },
+  conflict: { word: "Conflict", tone: "err", icon: "alert", now: 2, need: "has a conflict with main", open: "Open to fix" },
+  "tests-failed": { word: "Tests fail", tone: "err", icon: "x", now: 2, need: "fails its tests", open: "Open to fix" },
+  "not-merged": { word: "Not merged", tone: "warn", icon: "merge", now: 2, open: "Open to check" },
+  answered: { word: "Answered", tone: "ok", icon: "answer", now: 1 },
+  stopped: { word: "Stopped", tone: "warn", icon: "stop", now: 0, need: "stopped", open: "Open to see why" },
+  idle: { word: "Idle", tone: "muted", icon: "idle", now: 0 }
+};
+var STEPS = ["Started", "Answered", "Merge check", "Ready"];
+var BADGE = /* @__PURE__ */ new Set(["needs-approval", "conflict", "tests-failed", "stopped"]);
+var LANES = [
+  { id: "you", title: "Needs you" },
+  { id: "working", title: "Working" },
+  { id: "ready", title: "Ready to merge" },
+  { id: "done", title: "Done or idle" }
+];
+function laneOf(side) {
+  if (BADGE.has(side.state) || side.state === "not-merged") return "you";
+  if (side.state === "ready" || side.state === "answered" && !side.merge) return "ready";
+  if (side.state === "idle") return "done";
+  return "working";
+}
+function steps(state, answered) {
+  const s = STATES[state] ?? STATES.idle;
+  const now4 = state === "idle" && answered ? 1 : s.now;
+  const reached = STEPS.slice(0, now4 + 1).join(", ") || "none yet";
+  return `<ol class="vcp-steps" aria-label="Steps reached: ${reached}">${STEPS.map((step, i) => `<li class="${i < now4 ? "done" : i === now4 ? "now" : ""}"><span>${step}</span></li>`).join("")}</ol>`;
+}
+var sentence = (text) => /[.!?)]$/.test(text) ? text : `${text}.`;
+function why(side) {
+  const answer = side.answer ? sentence(`Answered: ${side.answer}`) : "";
+  const merge = side.merge?.text ? sentence(`Merge check: ${side.merge.text}`) : "";
+  switch (side.state) {
+    case "needs-approval": {
+      const what = `${side.approval?.tool ?? ""} ${side.approval?.text ?? ""}`.trim();
+      return `Waits for approval${what ? `: <code class="vcp-mono">${esc(what)}</code>` : "."}`;
+    }
+    case "working":
+      return `Working on it.${side.queued ? ` ${side.queued} more ${side.queued === 1 ? "task waits" : "tasks wait"} for it.` : ""}`;
+    case "checking":
+      return `${esc(answer)} Checking the merge with main and running the tests.`.trim();
+    case "stopped":
+      return esc(`Stopped (${side.stop?.outcome ?? "stopped"}${side.stop?.text ? `: ${side.stop.text}` : ""}).`);
+    default:
+      return esc([answer, merge].filter(Boolean).join(" ")) || (side.state === "idle" ? "Nothing to do now." : "");
+  }
+}
+function sideCard(side) {
+  const s = STATES[side.state] ?? STATES.idle;
+  const you = laneOf(side) === "you";
+  const items = side.items ?? [];
+  const item = items.find((each) => each.id === side.workItem) ?? items.at(-1);
+  const files = ["conflict", "tests-failed"].includes(side.state) && side.merge?.files?.length ? `<span>Files</span>${side.merge.files.map((file) => `<code class="vcp-mono">${esc(file)}</code>`).join("")}` : "";
+  const asks = (item?.asks ?? []).map((ask) => `<span>Follow-up: \u201C${esc(ask)}\u201D</span>`).join("");
+  const earlier = items.filter((each) => each !== item).map((each) => `<span>Earlier: <code class="vcp-mono">${esc(each.id)}</code> ${esc(each.goal)}</span>`).join("");
+  const meta = files || asks || earlier ? `<div class="vcp-meta">${files}${asks}${earlier}</div>` : "";
+  const text = why(side);
+  return `<article class="vcp-card tone-${s.tone}${you ? " you" : ""}" aria-label="Side task ${esc(side.id)}: ${esc(s.word)}">
+        <div class="vcp-card-top">
+            <span class="vcp-card-id" aria-hidden="true">${esc(side.id)}</span>
+            <h4>${esc(side.title || "Side task")}<small>Side task ${esc(side.id)}${side.workItem ? ` \xB7 work item <code class="vcp-mono">${esc(side.workItem)}</code>` : ""}</small></h4>
+            <span class="vcp-state">${icon(s.icon)}${esc(s.word)}</span>
+        </div>
+        ${steps(side.state, Boolean(side.answer))}
+        ${text ? `<p class="vcp-why">${text}</p>` : ""}
+        ${meta}
+        <button type="button" class="button vcp-open${you ? " primary" : ""}" data-open="${esc(side.id)}">${icon("open")}${esc(s.open ?? "Open session")}<span class="vcp-sr"> (side task ${esc(side.id)})</span></button>
+    </article>`;
+}
+function waitCard(task, state) {
+  const s = STATES[state];
+  return `<article class="vcp-card tone-${s.tone}" aria-label="${esc(s.word)}: ${esc(task.text)}">
+        <div class="vcp-card-top">
+            <span class="vcp-card-id" aria-hidden="true">\u2026</span>
+            <h4>${esc(task.text)}<small>${state === "starting" ? "A new side task starts" : "Waits for a free side task"}${task.workItem ? ` \xB7 work item <code class="vcp-mono">${esc(task.workItem)}</code>` : ""}</small></h4>
+            <span class="vcp-state">${icon(s.icon)}${esc(s.word)}</span>
+        </div>
+        ${steps(state, false)}
+    </article>`;
+}
+function renderBoard(root, board) {
+  const sides = Array.isArray(board?.sides) ? board.sides : [];
+  const starting = Array.isArray(board?.starting) ? board.starting : [];
+  const queued = Array.isArray(board?.queued) ? board.queued : [];
+  const focused = root.ownerDocument.activeElement?.closest?.("[data-open]")?.dataset.open;
+  const head = root.querySelector("#boardHead");
+  const lanes = root.querySelector("#lanes");
+  if (!board) {
+    head.textContent = "Side tasks show here during a call.";
+    lanes.innerHTML = "";
+    return [];
+  }
+  const cap = Number(board.cap) || 0;
+  head.textContent = `${board.active ?? 0} of ${cap} side tasks working${queued.length ? ` \xB7 ${queued.length} waiting` : ""}`;
+  if (!sides.length && !starting.length && !queued.length) {
+    lanes.innerHTML = '<p class="vcp-lane-empty">No side tasks in this call. When you ask for work while the main session is busy, it shows here as a card.</p>';
+    return [];
+  }
+  const cards = { you: [], working: [], ready: [], done: [] };
+  for (const side of sides) cards[laneOf(side)].push(sideCard(side));
+  for (const task of starting) cards.working.push(waitCard(task, "starting"));
+  for (const task of queued) cards.working.push(waitCard(task, "queued"));
+  lanes.innerHTML = LANES.filter((lane) => cards[lane.id].length).map((lane) => `
+        <section class="vcp-lane" aria-labelledby="lane-${lane.id}">
+            <h3 id="lane-${lane.id}">${lane.title} <span class="vcp-n">${cards[lane.id].length}</span></h3>
+            <div class="vcp-cards">${cards[lane.id].join("")}</div>
+        </section>`).join("");
+  if (focused !== void 0) lanes.querySelector(`[data-open="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
+  return sides.filter((side) => BADGE.has(side.state));
+}
+function needsText(needs) {
+  if (!needs.length) return "";
+  const first = needs[0];
+  const more = needs.length - 1;
+  return `<b>Side task ${esc(first.id)} ${esc(STATES[first.state]?.need ?? "needs you")}</b>${more ? ` and ${more} more need${more === 1 ? "s" : ""} you` : ""}`;
+}
+function splitHeard(text, count) {
+  if (count <= 0) return ["", text];
+  const parts = text.split(/(\s+)/);
+  let words = 0;
+  let i = 0;
+  for (; i < parts.length && words < count; i++) if (parts[i].trim()) words++;
+  return [parts.slice(0, i).join(""), parts.slice(i).join("")];
+}
+function showLastCall(root, startedAt) {
+  const chat = root.querySelector("#chat");
+  const card = root.querySelector("#lastCall");
+  const you = [...chat.querySelectorAll(".msg.user")];
+  const pi = [...chat.querySelectorAll(".msg.assistant:not(.nudge)")].filter((each) => each.textContent !== "\u2026");
+  if (!you.length && !pi.length) {
+    card.hidden = true;
+    return;
+  }
+  const at = startedAt ? new Date(startedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
+  root.querySelector("#lastHead").textContent = ["Last call", at, `${you.length} ${you.length === 1 ? "turn" : "turns"}`].filter(Boolean).join(" \xB7 ");
+  root.querySelector("#lastYou").textContent = you.length ? `You: ${you.at(-1).textContent}` : "";
+  root.querySelector("#lastPi").textContent = pi.length ? `Pi: ${pi.at(-1).textContent}` : "";
+  root.querySelector("#lastYou").hidden = !you.length;
+  root.querySelector("#lastPi").hidden = !pi.length;
+  card.hidden = false;
+}
+function fallHtml(steps2) {
+  const most = Math.max(1, ...steps2.map(([, ms2]) => ms2 ?? 0));
+  let before = 0;
+  return steps2.map(([label, ms2, note]) => {
+    const has = ms2 !== null && ms2 !== void 0;
+    const from = 100 * before / most;
+    const width = has ? 100 * Math.max(0, ms2 - before) / most : 0;
+    if (has) before = Math.max(before, ms2);
+    return `<li><span>${esc(label)}${note ? ` \xB7 <span class="vcp-note">${esc(note)}</span>` : ""}</span>
+            <span class="vcp-ms">${has ? `${Math.round(ms2)} ms` : "\u2014"}</span>
+            <span class="vcp-bar" aria-hidden="true">${has ? `<i style="--from:${from.toFixed(1)}%;--w:${width.toFixed(1)}%"></i>` : ""}</span></li>`;
+  }).join("");
+}
+
 // src/dictation-stt.js
 var now = () => performance.timeOrigin + performance.now();
 var Recognizer = () => globalThis.SpeechRecognition ?? globalThis.webkitSpeechRecognition;
@@ -1256,13 +1534,13 @@ function createSystemSpeaker(onMessage) {
     utterance.onboundary = (event) => {
       if (mine()) onMessage({ type: "system-boundary", id: job.id, gen: job.gen, charIndex: event.charIndex });
     };
-    const end = (event, why) => {
+    const end = (event, why2) => {
       if (current !== utterance) return;
       current = null;
       clearInterval(watchdog);
-      if (why) onMessage({ type: "system-stuck", id: job.id, gen: job.gen, why, ms: Math.round(now2() - t0) });
+      if (why2) onMessage({ type: "system-stuck", id: job.id, gen: job.gen, why: why2, ms: Math.round(now2() - t0) });
       if (job.gen >= generation) {
-        onMessage({ type: "system-end", id: job.id, gen: job.gen, idle: queue.length === 0, error: event?.error ?? why });
+        onMessage({ type: "system-end", id: job.id, gen: job.gen, idle: queue.length === 0, error: event?.error ?? why2 });
       }
       next();
     };
@@ -2172,21 +2450,36 @@ function createSamplePlayer({ base = new URL(".", import.meta.url), idleMs = 6e4
 }
 
 // src/settings.js
-var TABS = [
-  ["parts", "Parts"],
-  ["hosts", "Hosts"],
-  ["models", "Models"],
-  ["keys", "API keys"],
-  ["timings", "Timings"]
+var PARTS = [
+  ["listening", "Listening", "mic"],
+  ["voice", "Voice", "speaker"],
+  ["talker", "Talker", "chat"],
+  ["tasks", "Task handling", "tasks"],
+  ["where", "Where speech runs", "host"]
 ];
+var SETUP = [["hosts", "Hosts", "host"], ["models", "Models", "box"], ["keys", "API keys", "key"], ["timings", "Timings", "clock"]];
 var PAUSES = [[1500, "Answer fast"], [3e3, "Balanced"], [5e3, "Wait for me"]];
-var ICONS = {
+var ICONS2 = {
   back: "M15 6l-6 6 6 6",
   close: "M6 6l12 12M18 6L6 18",
   next: "M9 6l6 6-6 6",
+  down: "M6 9l6 6 6-6",
   play: "M7 5v14l12-7z",
-  info: "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0zM12 11v5m0-8h.01"
+  stop: "M7 7h10v10H7z",
+  check: "M5 12.5l4.5 4.5L19 7.5",
+  info: "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0zM12 11v5m0-8h.01",
+  search: "M10.5 4a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13zM20 20l-4.8-4.8",
+  mic: "M12 4a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V7a3 3 0 0 0-3-3zM6 11a6 6 0 0 0 12 0M12 17v3",
+  speaker: "M5 10v4h3l4 4V6L8 10zM16 9a4 4 0 0 1 0 6M18.5 6.5a7.5 7.5 0 0 1 0 11",
+  chat: "M5 5h14v10H9l-4 4z",
+  tasks: "M5 6h3M5 12h3M5 18h3M11 6h8M11 12h8M11 18h8",
+  host: "M4 5h16v10H4zM9 19h6M12 15v4",
+  box: "M4 8l8-4 8 4v8l-8 4-8-4zM4 8l8 4 8-4M12 12v8",
+  key: "M14 10a4 4 0 1 0-1 2.6L20 20M17 17l2-2",
+  clock: "M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16zM12 8v4l3 2",
+  wrench: "M14.5 6.5a4 4 0 0 0 5 5L13 18a2.1 2.1 0 0 1-3-3l6.5-6.5zM4 20l5-5"
 };
+var firstAudio = (n) => n < 1e3 ? `${n} ms` : n < 1e4 ? `${(n / 1e3).toFixed(1)} s` : `${Math.round(n / 1e3)} s`;
 var ms = (n) => `${n} ms`;
 var decimal = (n) => n.toFixed(2);
 var speed = (n) => `${decimal(n)}\xD7`;
@@ -2194,8 +2487,8 @@ var modelSize = (n) => n >= 1e9 ? `${(n / 1e9).toFixed(2)} GB` : `${(n / 1e6).to
 function createSettingsSheet(pocket, prefs) {
   const { html, useState, useEffect, useLayoutEffect, useRef, Switch } = pocket;
   const preview = createSamplePlayer();
-  const icon = (name) => html`<svg aria-hidden="true" viewBox="0 0 24 24"><path d=${ICONS[name]} /></svg>`;
-  const heading = (label) => html`<h3 class="vcp-label">${label}</h3>`;
+  const icon2 = (name) => html`<svg aria-hidden="true" viewBox="0 0 24 24"><path d=${ICONS2[name]} /></svg>`;
+  const heading = (label) => html`<h5 class="vcp-label">${label}</h5>`;
   const STT_GROUPS = [
     "Built in",
     "Parakeet and Canary",
@@ -2220,6 +2513,39 @@ function createSettingsSheet(pocket, prefs) {
     if (/GB/.test(tts.size) || /WebGPU only/.test(tts.label)) return "Large models, best on a GPU";
     return "Small and fast";
   }
+  const TTS_GROUPS = ["Built in", "Small and fast", "Large models, best on a GPU"];
+  const LANGUAGE = /English|languages|multilingual|Arabic|French|Korean|Japanese|Mandarin|Chinese|Norwegian|German|Persian|Sundanese|Kannada|Russian|Hindi|Polish|Spanish/;
+  function facts(entry) {
+    let name = entry.label;
+    let extras = [];
+    const inside = name.match(/^(.*?)\s*\((.*)\)\s*$/);
+    if (inside) [name, extras] = [inside[1], inside[2].split(/,\s*/)];
+    if (name.includes(" \xB7 ")) {
+      const [first, ...rest] = name.split(" \xB7 ");
+      name = first;
+      extras.push(...rest);
+    }
+    const runs = entry.gpuOnly || /\bGPU only\b/.test(entry.label) ? "GPU only" : entry.cpuOnly || /\bCPU only\b/.test(entry.label) ? "CPU only" : "";
+    const languages = [];
+    const other = [];
+    for (const extra of extras) {
+      if (/^(Web)?GPU only$|^CPU only$/.test(extra)) continue;
+      (LANGUAGE.test(extra) ? languages : other).push(extra);
+    }
+    if (!languages.length) {
+      const named = name.match(ONE_LANGUAGE);
+      if (named) languages.push(named[1]);
+      else if (/\.en\b|English/.test(name)) languages.push("English");
+    }
+    return { name, runs, languages: languages.join(", "), other };
+  }
+  const modelItems = (models, group, groups) => Object.entries(models).map(([id, entry]) => {
+    const item = { id, entry, group: group(id, entry), facts: facts(entry) };
+    item.search = `${entry.label} ${entry.short} ${entry.size} ${item.group} ${item.facts.languages} ${item.facts.runs}`.toLowerCase();
+    return item;
+  }).sort((a, b) => groups.indexOf(a.group) - groups.indexOf(b.group));
+  const STT_ITEMS = modelItems(STT, sttGroup, STT_GROUPS);
+  const TTS_ITEMS = modelItems(TTS, ttsGroup, TTS_GROUPS);
   const section = (label, ...content) => html`<section class="vcp-section">${heading(label)}${content}</section>`;
   const hint = (text) => html`<div class="vcp-hint">${text}</div>`;
   const badge = (label, tone = "") => html`<span class=${`vcp-badge ${tone}`}>${label}</span>`;
@@ -2240,7 +2566,7 @@ function createSettingsSheet(pocket, prefs) {
         <div>${engine}</div>
         <div class="vcp-cell-host vcp-sub"><span class="vcp-dot" aria-hidden="true"></span>${host}</div>
     </div>`;
-  const note = (text) => html`<p class="vcp-note">${icon("info")}${text}</p>`;
+  const note = (text) => html`<p class="vcp-note">${icon2("info")}${text}</p>`;
   const switchFor = (label, on, onChange, disabled = false) => html`
         <span class="vcp-switch-target">
             <${Switch} on=${on} label=${label} onChange=${onChange} disabled=${disabled} />
@@ -2349,12 +2675,15 @@ function createSettingsSheet(pocket, prefs) {
   }
   return function Settings({ close }) {
     const [data, setData] = useState(prefs.get);
-    const [advanced, setAdvanced] = useState(false);
-    const [tab, setTab] = useState("parts");
-    const [sampleView, setSampleView] = useState({ status: "idle", message: "" });
+    const [sampleView, setSampleView] = useState({ key: "", status: "idle", message: "" });
     const [cached, setCached] = useState(null);
     const [storageError, setStorageError] = useState("");
     const [removing, setRemoving] = useState(null);
+    const [more, setMore] = useState(() => /* @__PURE__ */ new Set());
+    const [tips, setTips] = useState(() => /* @__PURE__ */ new Set());
+    const [active, setActive] = useState(PARTS[0][0]);
+    const [picker, setPicker] = useState(null);
+    const [query, setQuery] = useState("");
     const cleanup = useRef(null);
     const [runners, setRunners] = useState(runnerList);
     useEffect(() => loadRunners(setRunners), []);
@@ -2362,21 +2691,35 @@ function createSettingsSheet(pocket, prefs) {
     useEffect(() => {
       systemVoices().then((list) => setSysVoices(list.map((v) => [v.name, `${v.name} \xB7 ${v.lang}${v.localService ? "" : " \xB7 online"}`])));
     }, []);
+    const root = useRef(null);
     const body = useRef(null);
-    const back = useRef(null);
-    const next = useRef(null);
-    const mainScroll = useRef(null);
+    const index = useRef(null);
+    const search = useRef(null);
+    const openers = useRef({});
+    const lastPicker = useRef(null);
+    const jumping = useRef(false);
+    const scrollEnd = useRef(0);
+    const live = useRef({});
+    live.current = { picker, tips };
     const { settings: s, models: talkers, sample, prefsError, modelsError } = data;
     const set = (key, value) => prefs.set({ [key]: value });
     const talker = resolveTalker(s.talkerModel, talkers);
     useEffect(() => {
       const unsubscribe = prefs.subscribe(setData);
       setData(prefs.get());
+      let showing = true;
       cleanup.current = prefs.refresh().then(() => cleanupModelCache(prefs.get().settings)).catch((error) => {
         console.warn("Cannot clean the voice model cache:", error);
       });
+      Promise.resolve(cleanup.current).then(listCachedModels).then((result) => {
+        if (showing) setCached(result);
+      }, (error) => {
+        if (showing) setStorageError(`Cannot read cached models: ${error.message}`);
+      });
       prefs.loadModels();
       return () => {
+        showing = false;
+        clearTimeout(scrollEnd.current);
         unsubscribe();
         preview.stop();
         prefs.flush();
@@ -2386,42 +2729,98 @@ function createSettingsSheet(pocket, prefs) {
       if (sample) preview.dispose();
     }, [sample]);
     useEffect(() => {
-      if (!advanced || tab !== "models") return;
-      let showing = true;
-      setCached(null);
-      setStorageError("");
-      Promise.resolve(cleanup.current).then(listCachedModels).then((result) => {
-        if (showing) setCached(result);
-      }, (error) => {
-        if (showing) setStorageError(`Cannot read cached models: ${error.message}`);
-      });
-      return () => {
-        showing = false;
-      };
-    }, [advanced, tab]);
-    useLayoutEffect(() => {
-      if (advanced) {
-        back.current?.focus({ preventScroll: true });
-      } else if (mainScroll.current !== null) {
-        body.current.scrollTop = mainScroll.current;
-        next.current?.focus({ preventScroll: true });
-      }
-    }, [advanced]);
-    useLayoutEffect(() => {
-      if (advanced) body.current.scrollTop = 0;
-    }, [advanced, tab]);
-    useEffect(() => {
-      if (!advanced) return;
       function escape(event) {
-        const sheet = body.current?.closest('[role="dialog"]');
+        const sheet = root.current?.closest('[role="dialog"]') ?? root.current;
         if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.keyCode === 229 || !sheet?.contains(document.activeElement)) return;
+        if (live.current.picker) setPicker(null);
+        else if (live.current.tips.size) setTips(/* @__PURE__ */ new Set());
+        else return;
         event.stopPropagation();
         event.preventDefault();
-        setAdvanced(false);
       }
       window.addEventListener("keydown", escape, true);
       return () => window.removeEventListener("keydown", escape, true);
-    }, [advanced]);
+    }, []);
+    useLayoutEffect(() => {
+      if (picker) search.current?.focus({ preventScroll: true });
+      else if (lastPicker.current) openers.current[lastPicker.current]?.focus({ preventScroll: true });
+      lastPicker.current = picker;
+    }, [picker]);
+    useEffect(() => {
+      const nav = index.current;
+      const link = nav?.querySelector('[aria-current="location"]');
+      if (!link || nav.scrollWidth <= nav.clientWidth) return;
+      const left = link.offsetLeft - (nav.clientWidth - link.offsetWidth) / 2;
+      nav.scrollTo({ left, behavior: reduceMotion() ? "auto" : "smooth" });
+    }, [active]);
+    const ORDER = [...PARTS, ...SETUP].map(([id]) => id);
+    const reduceMotion = () => globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    function spy() {
+      const box = body.current;
+      if (!box) return;
+      if (jumping.current !== false) {
+        if (Math.abs(box.scrollTop - jumping.current) > 1) return;
+        jumping.current = false;
+        return;
+      }
+      let current = ORDER[0];
+      if (box.scrollTop + box.clientHeight >= box.scrollHeight - 2) current = ORDER.at(-1);
+      else {
+        const line = box.getBoundingClientRect().top + 96;
+        for (const id of ORDER) {
+          const section2 = box.querySelector(`#vcp-p-${id}`);
+          if (section2 && section2.getBoundingClientRect().top <= line) current = id;
+        }
+      }
+      setActive(current);
+    }
+    function jump(event, id) {
+      event.preventDefault();
+      const box = body.current;
+      const section2 = box?.querySelector(`#vcp-p-${id}`);
+      if (!section2) return;
+      const top = Math.max(0, Math.min(section2.offsetTop - 16, box.scrollHeight - box.clientHeight));
+      setActive(id);
+      clearTimeout(scrollEnd.current);
+      if (Math.abs(box.scrollTop - top) > 1) {
+        jumping.current = top;
+        scrollEnd.current = setTimeout(() => {
+          jumping.current = false;
+        }, 1e3);
+      }
+      box.scrollTo({ top, behavior: reduceMotion() ? "auto" : "smooth" });
+      section2.querySelector(":is(h3, h4)")?.focus({ preventScroll: true });
+    }
+    const flip = (setter, id) => setter((list) => {
+      const next = new Set(list);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
+    const tipButton = (id, label) => html`<button type="button" class="vcp-tip" aria-label=${`About ${label}`}
+            aria-expanded=${tips.has(id) ? "true" : "false"} aria-controls=${`vcp-tip-${id}`}
+            onClick=${() => flip(setTips, id)}>${icon2("info")}</button>`;
+    const tipNote = (id, text) => html`<p class="vcp-hint vcp-tip-note" id=${`vcp-tip-${id}`} role="status">
+            ${tips.has(id) ? text : ""}</p>`;
+    const labelTip = (id, label) => html`<div class="vcp-tip-row">
+            <span class="vcp-field-label">${label}</span>${tipButton(id, label)}
+        </div>`;
+    const tipField = (id, label, control, text) => html`<div class="vcp-field">
+            ${labelTip(id, label)}${control}${tipNote(id, text)}
+        </div>`;
+    const tipRow = (id, title, sub, control, text) => html`<div class="vcp-row">
+            <div class="vcp-row-text">
+                <div class="vcp-title">${title}</div>
+                ${sub && html`<div class="vcp-sub">${sub}</div>`}
+                ${tipNote(id, text)}
+            </div>
+            ${tipButton(id, title)}${control}
+        </div>`;
+    const fold = (id, label, sub, content) => html`
+            <button type="button" class="vcp-more" aria-expanded=${more.has(id) ? "true" : "false"}
+                aria-controls=${`vcp-more-${id}`} onClick=${() => flip(setMore, id)}>
+                ${icon2("down")}<span class="vcp-more-label">${label}</span><span class="vcp-more-sub">${sub}</span>
+            </button>
+            <div class="vcp-more-body" id=${`vcp-more-${id}`} hidden=${!more.has(id)}>${more.has(id) && content}</div>`;
     const select = (key, label, choices) => pick(
       label,
       s[key],
@@ -2441,15 +2840,8 @@ function createSettingsSheet(pocket, prefs) {
       system: [["", "The default voice"], ...sysVoices]
     }[s.ttsEngine] ?? TTS_ENGINES[s.ttsEngine].voices;
     const voice = select(VOICE_KEY[s.ttsEngine], "Voice", voiceChoices);
-    const TTS_GROUPS = ["Built in", "Small and fast", "Large models, best on a GPU"];
-    const engine = select(
-      "ttsEngine",
-      "Voice engine",
-      Object.entries(TTS).map(([id, t]) => [id, `${t.label} \xB7 ${t.size}`, ttsGroup(id, t)]).sort((a, b) => TTS_GROUPS.indexOf(a[2]) - TTS_GROUPS.indexOf(b[2]))
-    );
-    const sttChoices = Object.entries(STT).filter(([id, stt]) => !stt.dictation || dictationAvailable() || s.sttModel === id).map(([id, stt]) => [id, `${stt.label} \xB7 ${stt.size}`, sttGroup(id, stt)]).sort((a, b) => STT_GROUPS.indexOf(a[2]) - STT_GROUPS.indexOf(b[2]));
-    const sttPick = select("sttModel", "Speech to text", sttChoices);
-    const onPage = (part) => part === "stt" ? !STT[s.sttModel].dictation : !TTS[s.ttsEngine].system;
+    const sttItems = STT_ITEMS.filter(({ id, entry }) => !entry.dictation || dictationAvailable() || s.sttModel === id);
+    const onPage = (part2) => part2 === "stt" ? !STT[s.sttModel].dictation : !TTS[s.ttsEngine].system;
     const model = pick(
       "Talker model",
       talker,
@@ -2459,16 +2851,19 @@ function createSettingsSheet(pocket, prefs) {
     );
     const pauseNote = s.smartTurn ? `Smart Turn decides if you are done. If it is not sure, Pi waits up to ${s.fallbackMs / 1e3} s.` : `Smart Turn is off. Pi waits for ${ms(s.silenceMs)} of quiet.`;
     const modelError = modelsError && html`<p class="vcp-inline-error" role="status">${modelsError}</p>`;
+    const sampleBusy = (key) => sampleView.key === key && (sampleView.status === "loading" || sampleView.status === "playing");
+    function playSample(key, engine) {
+      if (sample && engine === s.ttsEngine) return sample();
+      void preview.play({ ...s, ttsEngine: engine }, (status, message) => setSampleView({ key, status, message }));
+    }
     function sampleRow() {
-      const { status, message } = sampleView;
-      const busy = !sample && (status === "loading" || status === "playing");
+      const { status, message } = sampleView.key === "main" ? sampleView : { status: "idle", message: "" };
+      const busy = !sample && sampleBusy("main");
       const label = !busy ? "Play sample" : status === "playing" ? "Playing" : `Loading\u2026${message ? ` ${message}` : ""}`;
       return [
         row("Hear a sample", `\u201C${SAMPLE_TEXT}\u201D`, html`
-                    <button type="button" class="button" disabled=${busy} onClick=${() => {
-          if (sample) sample();
-          else void preview.play(s, (status2, message2) => setSampleView({ status: status2, message: message2 }));
-        }}>${!busy && icon("play")}<span aria-live="polite">${label}</span></button>`),
+                    <button type="button" class="button" disabled=${busy} onClick=${() => playSample("main", s.ttsEngine)}>
+                        ${!busy && icon2("play")}<span aria-live="polite">${label}</span></button>`),
         !sample && status === "error" && html`<p class="vcp-inline-error" role="status">${message}</p>`
       ];
     }
@@ -2498,165 +2893,6 @@ function createSettingsSheet(pocket, prefs) {
         ))
       ];
     }
-    function taskHandling() {
-      const T = TASK_SETTINGS;
-      const preset = taskPreset(s);
-      const choice = (key, toValue = (v) => v) => {
-        const { label, choices, notes } = T[key];
-        return stack(
-          field(label, pick(label, String(s[key]), Object.entries(choices), (v) => set(key, toValue(v)))),
-          hint(notes[String(s[key])])
-        );
-      };
-      const flag = (key) => row(T[key].label, T[key].note, toggle(key, T[key].label));
-      const noSide = s.sideCap === 0;
-      return section("Task handling", card(
-        stack(
-          html`<div class="vcp-title">Preset</div>`,
-          segments(
-            "Preset",
-            "vcp-task-preset",
-            Object.entries(TASK_PRESETS).map(([id, p]) => [id, p.label]),
-            preset,
-            (id) => prefs.set({ ...TASK_PRESETS[id].values })
-          ),
-          hint(preset ? TASK_PRESETS[preset].note : "Custom: your own mix. A preset sets every choice below.")
-        ),
-        choice("routing"),
-        flag("together"),
-        stack(
-          field(T.sideCap.label, pick(T.sideCap.label, String(s.sideCap), Object.entries(T.sideCap.choices), (v) => set("sideCap", Number(v)))),
-          hint(T.sideCap.note)
-        ),
-        !noSide && choice("queue", (v) => v === "true"),
-        !noSide && flag("split"),
-        !noSide && flag("mergeCheck"),
-        !noSide && choice("sideUpdates"),
-        !noSide && choice("sideStart"),
-        !noSide && (s.sideStart === "fresh" || s.sideStart === "handoff") && field(
-          "Model of a new side session",
-          pick(
-            "Model of a new side session",
-            s.sideModel,
-            [["", "The main session's model"], ...talkers.map((id) => [id, talkerLabel(id)])],
-            (id) => set("sideModel", id)
-          )
-        ),
-        hint("A call reads these when it starts. Ending the call resets its side tasks, queue, and work items; the side sessions stay in your list with their branches.")
-      ));
-    }
-    function main() {
-      return [
-        html`<p class="vcp-intro">Talk with Pi in a session: your words go to the session, and a fast model
-                    speaks for it. A new call uses these settings.</p>`,
-        card(
-          row("Your next call", "What each part will use on this device", badge("This browser")),
-          html`<div class="vcp-engines">
-                        ${cell("Listening", s.smartTurn ? "Silero + Smart Turn" : "Silero + silence timer", "This browser")}
-                        ${cell("Speech to text", STT[s.sttModel].short, onPage("stt") ? `This browser \xB7 ${DEVICES[s.sttDevice]}` : "The browser's dictation")}
-                        ${cell("Voice", `${TTS[s.ttsEngine].short}`, onPage("tts") ? `This browser \xB7 ${DEVICES[s.ttsDevice]}` : "The browser's voices")}
-                        ${cell("Talker", talkerLabel(talker), "Server \xB7 codex-lb")}
-                    </div>`
-        ),
-        section("Listening", card(
-          stack(
-            field("Speech to text", sttPick),
-            hint(STT[s.sttModel].dictation ? "Pi Pocket's dictation: Google in Chrome, this computer's own model in the desktop app." : "Runs in this browser. Moonshine is fastest. Parakeet and the larger Whisper models are more accurate and need a GPU.")
-          ),
-          stack(
-            html`<div class="vcp-title">When you pause</div>`,
-            segments("When you pause", "vcp-pause", PAUSES, s.fallbackMs, (n) => set("fallbackMs", n)),
-            hint(pauseNote)
-          ),
-          row(
-            "Talking over Pi stops it",
-            "Pi keeps only the words you heard",
-            toggle("bargeIn", "Talking over Pi stops it")
-          )
-        )),
-        section("Voice", card(
-          stack(field("Engine", engine), field("Voice", voice)),
-          stack(html`<div class="vcp-title">Speed</div>`, slide("speed", "Speed", speed)),
-          sampleRow()
-        )),
-        section("Talker", card(
-          stack(
-            field("Model", model),
-            modelError,
-            field("Thinking", select("talkerThinking", "Talker thinking", Object.entries(THINKING))),
-            hint("The fast model that speaks for the session. Off is fastest; the session keeps its own model and does the hard work.")
-          ),
-          stack(
-            field("Check in when it is quiet", select("nudge", "Check in when it is quiet", Object.entries(NUDGES))),
-            hint("A short fixed line, no model: \u201CI'm here whenever you're ready.\u201D")
-          )
-        )),
-        taskHandling(),
-        section("Where speech runs", card(
-          where(runners),
-          html`<div class="vcp-hint vcp-where-hint">Only this browser works now. The server and runners need the speech host: coming.</div>`,
-          row(
-            "Use this computer's engines",
-            html`Before any other host.
-                        ${badge("Desktop app, later", "later")}`,
-            switchFor("Use this computer's engines", false, void 0, true)
-          )
-        )),
-        html`<div class="vcp-card vcp-advanced-row">
-                    <button type="button" class="vcp-row" ref=${next} onClick=${() => {
-          mainScroll.current = body.current.scrollTop;
-          setAdvanced(true);
-        }}>
-                        ${rowText("Advanced", "Engines, models, and options for each part \xB7 hosts \xB7 API keys \xB7 timings")}
-                        ${icon("next")}
-                    </button>
-                </div>`
-      ];
-    }
-    function parts() {
-      return [
-        note("Listening, speech to text, and voice run in this browser. The talker runs on the server."),
-        section("Voice detection", card(stack(
-          field("Speech threshold", slide("threshold", "Speech threshold", decimal)),
-          grid(
-            field("Speech starts after", slide("startFrames", "Speech starts after", ms, FRAME_MS)),
-            field("Speech stops after", slide("stopFrames", "Speech stops after", ms, FRAME_MS))
-          )
-        ))),
-        section("Turn end", card(
-          row("Smart Turn", "Use Smart Turn to decide when you are done", toggle("smartTurn", "Smart Turn")),
-          stack(
-            field("Done when sure above", slide("turnProbability", "Done when sure above", decimal)),
-            grid(
-              field("If not sure, end anyway after", slide("fallbackMs", "If not sure, end anyway after", ms)),
-              field("Silence timer (without Smart Turn)", slide("silenceMs", "Silence timer", ms))
-            )
-          )
-        )),
-        section("Speech to text", card(
-          stack(grid(
-            field("Model", sttPick),
-            field("Device", select("sttDevice", "Speech to text device", Object.entries(DEVICES)))
-          )),
-          row("Start early", "When you pause, transcribe and start the reply before the turn ends", toggle("startEarly", "Start early"))
-        )),
-        section("Voice (text to speech)", card(stack(
-          field("Engine", engine),
-          grid(field("Device", select("ttsDevice", "Voice device", Object.entries(DEVICES))), field("Voice", voice)),
-          field("Speed", slide("speed", "Speed", speed)),
-          field("First phrase cut", select("firstCut", "First phrase cut", Object.entries(CUTS)))
-        ), sampleRow())),
-        section("Talker", card(stack(
-          field("Model", model),
-          modelError,
-          field("Thinking", select("talkerThinking", "Talker thinking", Object.entries(THINKING))),
-          grid(
-            field("Longest answer", select("maxTokens", "Longest answer", TOKEN_LIMITS.map((n) => [n, `${n} tokens`]))),
-            field("Turns of history it reads", select("historyTurns", "Turns of history it reads", HISTORY_LIMITS.map((n) => [n, `Last ${n}`])))
-          )
-        )))
-      ];
-    }
     function timings() {
       return [
         html`<p>See the time from when you stop talking to when you hear Pi.</p>`,
@@ -2670,40 +2906,325 @@ function createSettingsSheet(pocket, prefs) {
         ))
       ];
     }
-    function tabKey(event) {
-      const index = TABS.findIndex(([id]) => id === tab);
-      const target = {
-        ArrowRight: (index + 1) % TABS.length,
-        ArrowLeft: (index + TABS.length - 1) % TABS.length,
-        Home: 0,
-        End: TABS.length - 1
-      }[event.key];
-      if (target === void 0) return;
-      event.preventDefault();
-      setTab(TABS[target][0]);
-      event.currentTarget.querySelectorAll('[role="tab"]')[target].focus();
+    const PICKERS = {
+      stt: { title: "Speech to text", noun: "models", one: "model", key: "sttModel", items: () => sttItems },
+      tts: { title: "Voice engine", noun: "engines", one: "engine", key: "ttsEngine", items: () => TTS_ITEMS }
+    };
+    const metaOf = (kind, { entry, facts: f }) => [
+      f.languages,
+      entry.size,
+      f.runs,
+      kind === "tts" && entry.firstAudioMs !== void 0 && `first audio ${firstAudio(entry.firstAudioMs)} on Monolith's GPU`
+    ].filter(Boolean).join(" \xB7 ");
+    function pickerButton(kind) {
+      const spec = PICKERS[kind];
+      const item = spec.items().find(({ id }) => id === s[spec.key]);
+      return html`<button type="button" class="vcp-pickbtn" aria-haspopup="dialog"
+                aria-expanded=${picker === kind ? "true" : "false"} aria-labelledby=${`vcp-l-${kind} vcp-n-${kind}`}
+                aria-describedby=${`vcp-d-${kind}`} ref=${(el) => {
+        openers.current[kind] = el;
+      }}
+                onClick=${() => {
+        setQuery("");
+        setPicker(kind);
+      }}>
+                <span class="vcp-pickbtn-text">
+                    <span class="vcp-pickbtn-name" id=${`vcp-n-${kind}`}>${item.facts.name}</span>
+                    <span class="vcp-pickbtn-meta" id=${`vcp-d-${kind}`}>${[...item.facts.other, metaOf(kind, item)].filter(Boolean).join(" \xB7 ")}</span>
+                </span>
+                <span class="vcp-pickbtn-count">${spec.items().length} ${spec.noun}</span>${icon2("next")}
+            </button>`;
     }
-    return html`<div class="vcp-settings" data-view=${advanced ? "advanced" : "main"}>
-            <header class="vcp-sheet-head">
-                <button type="button" class="vcp-icon" aria-label=${advanced ? "Back to Voice calls" : "Back"}
-                    ref=${back} onClick=${advanced ? () => setAdvanced(false) : close}>${icon("back")}</button>
-                <h2>${advanced ? "Advanced" : "Voice calls"}</h2>
-                <button type="button" class="vcp-icon" aria-label="Close" onClick=${close}>${icon("close")}</button>
-            </header>
-            ${advanced && html`<div class="vcp-tabs" role="tablist" aria-label="Advanced sections" onKeyDown=${tabKey}>
-                ${TABS.map(([id, label]) => html`<button type="button" role="tab" id=${`vcp-tab-${id}`} key=${id}
-                    aria-selected=${id === tab ? "true" : "false"} aria-controls="vcp-tab-content"
-                    tabIndex=${id === tab ? 0 : -1} onClick=${() => setTab(id)}>${label}</button>`)}
-            </div>`}
-            <div class="vcp-sheet-body" id=${advanced ? "vcp-tab-content" : void 0} ref=${body}
-                role=${advanced ? "tabpanel" : void 0} aria-labelledby=${advanced ? `vcp-tab-${tab}` : void 0}>
-                ${prefsError && html`<p class="vcp-inline-error" role="status">${prefsError}</p>`}
-                ${advanced ? { parts, hosts: () => hosts(runners), models, keys, timings }[tab]() : main()}
+    function modelRow(kind, item) {
+      const { id, entry, facts: f } = item;
+      const chosen = s[PICKERS[kind].key] === id;
+      const playing = sampleBusy(`eng:${id}`);
+      return html`<tr key=${id} class=${chosen ? "vcp-chosen" : ""}>
+                <td class="vcp-m-name">
+                    <button type="button" class="vcp-m-pick" aria-pressed=${chosen ? "true" : "false"}
+                        onClick=${() => set(PICKERS[kind].key, id)}>
+                        <span class="vcp-m-mark" aria-hidden="true">${chosen && icon2("check")}</span>
+                        <span class="vcp-m-title">${f.name}</span>
+                    </button>
+                    ${f.other.length > 0 && html`<span class="vcp-m-meta">${f.other.join(" \xB7 ")}</span>`}
+                    <span class="vcp-m-meta vcp-m-narrow">${[f.languages, entry.size, f.runs].filter(Boolean).join(" \xB7 ")}</span>
+                </td>
+                <td class="vcp-m-size">${entry.size}</td>
+                <td class="vcp-m-lang">${f.languages || "\u2014"}</td>
+                <td class="vcp-m-runs">${f.runs || (entry.dictation || entry.system ? "Built in" : "CPU or GPU")}</td>
+                ${kind === "tts" && html`
+                    <td class="vcp-m-first">${entry.firstAudioMs !== void 0 && firstAudio(entry.firstAudioMs)}</td>
+                    <td class="vcp-m-play">
+                        <button type="button" class=${`vcp-icon${playing ? " vcp-on" : ""}`}
+                            aria-label=${playing ? `Stop the sample of ${entry.short}` : `Play a sample of ${entry.short}`}
+                            onClick=${() => playing ? preview.stop() : playSample(`eng:${id}`, id)}>${icon2(playing ? "stop" : "play")}</button>
+                    </td>`}
+            </tr>`;
+    }
+    function trap(event) {
+      if (event.key !== "Tab") return;
+      const items = [...event.currentTarget.querySelectorAll("button:not(:disabled), input:not(:disabled)")];
+      const edge = event.shiftKey ? items[0] : items.at(-1);
+      if (document.activeElement !== edge) return;
+      event.preventDefault();
+      (event.shiftKey ? items.at(-1) : items[0]).focus();
+    }
+    function pickerSheet(kind) {
+      const spec = PICKERS[kind];
+      const all = spec.items();
+      const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+      const found = all.filter((item) => words.every((word) => item.search.includes(word)));
+      const groups = /* @__PURE__ */ new Map();
+      for (const item of found) {
+        if (!groups.has(item.group)) groups.set(item.group, []);
+        groups.get(item.group).push(item);
+      }
+      const columns = kind === "tts" ? 6 : 4;
+      const status = sampleView.key.startsWith("eng:") && sampleView.status !== "idle" && sampleView;
+      const statusText = status && `${TTS[status.key.slice(4)]?.short}: ${status.status === "loading" ? `loading\u2026${status.message ? ` ${status.message}` : ""}` : status.status === "playing" ? "playing" : status.message}`;
+      return html`<div class="vcp-picker-layer">
+                <div class="vcp-scrim" aria-hidden="true" onClick=${() => setPicker(null)}></div>
+                <section class="vcp-picker" role="dialog" aria-modal="true" aria-labelledby="vcp-picker-title" onKeyDown=${trap}>
+                    <div class="vcp-grab" aria-hidden="true"></div>
+                    <header class="vcp-picker-head">
+                        <h3 id="vcp-picker-title">${spec.title}</h3>
+                        <button type="button" class="button vcp-primary" onClick=${() => setPicker(null)}>Done</button>
+                    </header>
+                    <div class="vcp-picker-tools">
+                        <label class="vcp-search">${icon2("search")}
+                            <input type="search" ref=${search} value=${query} placeholder=${`Search ${all.length} ${spec.noun}`}
+                                aria-label=${`Search ${spec.noun}`} aria-describedby="vcp-picker-count" autocomplete="off"
+                                onInput=${(event) => setQuery(event.currentTarget.value)} />
+                        </label>
+                        <p class="vcp-hint" id="vcp-picker-count" aria-live="polite">
+                            ${words.length ? `${found.length} of ${all.length} ${spec.noun}` : `${all.length} ${spec.noun}`}</p>
+                    </div>
+                    <div class="vcp-picker-list">
+                        ${found.length ? html`<table class=${`vcp-models vcp-models-${kind}`}>
+                            <caption class="vcp-visually-hidden">${spec.title}: choose one</caption>
+                            <thead><tr>
+                                <th scope="col">${kind === "stt" ? "Model" : "Engine"}</th>
+                                <th scope="col" class="vcp-m-size">Download</th>
+                                <th scope="col" class="vcp-m-lang">Languages</th>
+                                <th scope="col" class="vcp-m-runs">Runs on</th>
+                                ${kind === "tts" && html`<th scope="col" class="vcp-m-first">First audio</th>
+                                    <th scope="col" class="vcp-m-play"><span class="vcp-visually-hidden">Sample</span></th>`}
+                            </tr></thead>
+                            ${[...groups].map(([group, list]) => html`<tbody key=${group}>
+                                <tr class="vcp-m-group"><th scope="colgroup" colSpan=${columns}>${group} <span>${list.length}</span></th></tr>
+                                ${list.map((item) => modelRow(kind, item))}
+                            </tbody>`)}
+                        </table>` : html`<div class="vcp-empty">
+                            <p class="vcp-title">No ${spec.one} matches “${query.trim()}”</p>
+                            <button type="button" class="button" onClick=${() => {
+        setQuery("");
+        search.current?.focus();
+      }}>Clear the search</button>
+                        </div>`}
+                    </div>
+                    <footer class="vcp-picker-foot">
+                        ${kind === "tts" ? [
+        html`<p class="vcp-hint">First audio: measured once on Monolith's GPU (RTX 3080 Ti, WebGPU). A phone is slower. No time: not measured on the GPU.</p>`,
+        html`<p class="vcp-hint">A sample of an engine that is not on this device downloads it first.</p>`,
+        html`<p class=${`vcp-hint${status?.status === "error" ? " vcp-inline-error" : ""}`} role="status">${statusText}</p>`
+      ] : html`<p class="vcp-hint">${STT[s.sttModel].dictation ? "Pi Pocket's dictation: Google in Chrome, this computer's own model in the desktop app." : "Runs in this browser. Moonshine is fastest. Parakeet and the larger Whisper models are more accurate and need a GPU."}</p>`}
+                    </footer>
+                </section>
+            </div>`;
+    }
+    function taskHandling() {
+      const T = TASK_SETTINGS;
+      const preset = taskPreset(s);
+      const choice = (key, toValue = (v) => v) => {
+        const { label, choices, notes } = T[key];
+        return stack(tipField(
+          key,
+          label,
+          pick(label, String(s[key]), Object.entries(choices), (v) => set(key, toValue(v))),
+          notes[String(s[key])]
+        ));
+      };
+      const flag = (key) => tipRow(key, T[key].label, "", toggle(key, T[key].label), T[key].note);
+      const noSide = s.sideCap === 0;
+      return card(
+        stack(
+          html`<div class="vcp-title">Preset</div>`,
+          segments(
+            "Preset",
+            "vcp-task-preset",
+            Object.entries(TASK_PRESETS).map(([id, p]) => [id, p.label]),
+            preset,
+            (id) => prefs.set({ ...TASK_PRESETS[id].values })
+          ),
+          hint(preset ? TASK_PRESETS[preset].note : "Custom: your own mix. A preset sets every choice below.")
+        ),
+        choice("routing"),
+        flag("together"),
+        stack(tipField(
+          "sideCap",
+          T.sideCap.label,
+          pick(T.sideCap.label, String(s.sideCap), Object.entries(T.sideCap.choices), (v) => set("sideCap", Number(v))),
+          T.sideCap.note
+        )),
+        !noSide && choice("queue", (v) => v === "true"),
+        !noSide && flag("split"),
+        !noSide && flag("mergeCheck"),
+        !noSide && choice("sideUpdates"),
+        !noSide && choice("sideStart"),
+        !noSide && (s.sideStart === "fresh" || s.sideStart === "handoff") && stack(field(
+          "Model of a new side session",
+          pick(
+            "Model of a new side session",
+            s.sideModel,
+            [["", "The main session's model"], ...talkers.map((id) => [id, talkerLabel(id)])],
+            (id) => set("sideModel", id)
+          )
+        )),
+        stack(hint("A call reads these when it starts. Ending the call resets its side tasks, queue, and work items; the side sessions stay in your list with their branches."))
+      );
+    }
+    const partHead = (id, title, name, runs, level = 3) => html`<div class="vcp-part-head">
+            ${icon2(name)}
+            ${level === 3 ? html`<h3 id=${`vcp-h-${id}`} tabIndex="-1">${title}</h3>` : html`<h4 id=${`vcp-h-${id}`} tabIndex="-1">${title}</h4>`}
+            ${runs && html`<span class="vcp-runs"><span class="vcp-dot" aria-hidden="true"></span>${runs}</span>`}
+        </div>`;
+    const part = (id, title, name, runs, ...content) => html`<section class="vcp-part" id=${`vcp-p-${id}`}
+            aria-labelledby=${`vcp-h-${id}`}>${partHead(id, title, name, runs)}${content}</section>`;
+    function page() {
+      return [
+        html`<p class="vcp-intro">Talk with Pi in a session: your words go to the session, and a fast model
+                    speaks for it. A new call uses these settings.</p>`,
+        card(
+          row("Your next call", "What each part will use on this device", badge("This browser")),
+          html`<div class="vcp-engines">
+                        ${cell("Listening", s.smartTurn ? "Silero + Smart Turn" : "Silero + silence timer", "This browser")}
+                        ${cell("Speech to text", STT[s.sttModel].short, onPage("stt") ? `This browser \xB7 ${DEVICES[s.sttDevice]}` : "The browser's dictation")}
+                        ${cell("Voice", `${TTS[s.ttsEngine].short}`, onPage("tts") ? `This browser \xB7 ${DEVICES[s.ttsDevice]}` : "The browser's voices")}
+                        ${cell("Talker", talkerLabel(talker), "Server \xB7 codex-lb")}
+                    </div>`
+        ),
+        part("listening", "Listening", "mic", "This browser", card(
+          stack(html`<div class="vcp-field">
+                        <div class="vcp-tip-row"><span class="vcp-field-label" id="vcp-l-stt">Speech to text</span>
+                            ${tipButton("stt", "Speech to text")}</div>
+                        ${pickerButton("stt")}
+                        ${tipNote("stt", STT[s.sttModel].dictation ? "Pi Pocket's dictation: Google in Chrome, this computer's own model in the desktop app." : "Runs in this browser. Moonshine is fastest. Parakeet and the larger Whisper models are more accurate and need a GPU.")}
+                    </div>`),
+          stack(
+            html`<div class="vcp-tip-row"><span class="vcp-title">When you pause</span>${tipButton("pause", "When you pause")}</div>`,
+            segments("When you pause", "vcp-pause", PAUSES, s.fallbackMs, (n) => set("fallbackMs", n)),
+            tipNote("pause", pauseNote)
+          ),
+          row(
+            "Talking over Pi stops it",
+            "Pi keeps only the words you heard",
+            toggle("bargeIn", "Talking over Pi stops it")
+          ),
+          fold("listening", "More for listening", "Voice detection \xB7 turn end \xB7 device \xB7 start early", [
+            stack(
+              html`<div class="vcp-more-title">Voice detection</div>`,
+              field("Speech threshold", slide("threshold", "Speech threshold", decimal)),
+              grid(
+                field("Speech starts after", slide("startFrames", "Speech starts after", ms, FRAME_MS)),
+                field("Speech stops after", slide("stopFrames", "Speech stops after", ms, FRAME_MS))
+              )
+            ),
+            row("Smart Turn", "Use Smart Turn to decide when you are done", toggle("smartTurn", "Smart Turn")),
+            stack(
+              html`<div class="vcp-more-title">Turn end</div>`,
+              field("Done when sure above", slide("turnProbability", "Done when sure above", decimal)),
+              grid(
+                field("If not sure, end anyway after", slide("fallbackMs", "If not sure, end anyway after", ms)),
+                field("Silence timer (without Smart Turn)", slide("silenceMs", "Silence timer", ms))
+              )
+            ),
+            stack(field("Speech to text device", select("sttDevice", "Speech to text device", Object.entries(DEVICES)))),
+            row("Start early", "When you pause, transcribe and start the reply before the turn ends", toggle("startEarly", "Start early"))
+          ])
+        )),
+        part("voice", "Voice", "speaker", "This browser", card(
+          stack(
+            html`<div class="vcp-field"><span class="vcp-field-label" id="vcp-l-tts">Engine</span>${pickerButton("tts")}</div>`,
+            field("Voice", voice)
+          ),
+          stack(html`<div class="vcp-title">Speed</div>`, slide("speed", "Speed", speed)),
+          sampleRow(),
+          fold("voice", "More for the voice", "Device \xB7 first phrase cut", stack(grid(
+            field("Device", select("ttsDevice", "Voice device", Object.entries(DEVICES))),
+            field("First phrase cut", select("firstCut", "First phrase cut", Object.entries(CUTS)))
+          )))
+        )),
+        part("talker", "Talker", "chat", "Server \xB7 codex-lb", card(
+          stack(
+            field("Model", model),
+            modelError,
+            tipField(
+              "thinking",
+              "Thinking",
+              select("talkerThinking", "Talker thinking", Object.entries(THINKING)),
+              "The fast model that speaks for the session. Off is fastest; the session keeps its own model and does the hard work."
+            )
+          ),
+          stack(tipField(
+            "nudge",
+            "Check in when it is quiet",
+            select("nudge", "Check in when it is quiet", Object.entries(NUDGES)),
+            "A short fixed line, no model: \u201CI'm here whenever you're ready.\u201D"
+          )),
+          fold("talker", "More for the talker", "Longest answer \xB7 turns of history", stack(grid(
+            field("Longest answer", select("maxTokens", "Longest answer", TOKEN_LIMITS.map((n) => [n, `${n} tokens`]))),
+            field("Turns of history it reads", select("historyTurns", "Turns of history it reads", HISTORY_LIMITS.map((n) => [n, `Last ${n}`])))
+          )))
+        )),
+        part("tasks", "Task handling", "tasks", "", taskHandling()),
+        part("where", "Where speech runs", "host", "", card(
+          where(runners),
+          html`<div class="vcp-hint vcp-where-hint">Only this browser works now. The server and runners need the speech host: coming.</div>`,
+          row(
+            "Use this computer's engines",
+            html`Before any other host.
+                        ${badge("Desktop app, later", "later")}`,
+            switchFor("Use this computer's engines", false, void 0, true)
+          )
+        )),
+        html`<section class="vcp-part vcp-setup" id="vcp-p-setup" aria-labelledby="vcp-h-setup">
+                    ${partHead("setup", "Setup", "wrench", "")}
+                    ${SETUP.map(([id, title, name]) => html`<section key=${id} class="vcp-part vcp-setup-part" id=${`vcp-p-${id}`}
+                        aria-labelledby=${`vcp-h-${id}`}>
+                        ${partHead(id, title, name, "", 4)}
+                        <div class="vcp-setup-body">${{ hosts: () => hosts(runners), models, keys, timings }[id]()}</div>
+                    </section>`)}
+                </section>`
+      ];
+    }
+    const indexLink = ([id, title, name]) => html`<a key=${id} href=${`#vcp-p-${id}`}
+            aria-current=${active === id ? "location" : void 0} onClick=${(event) => jump(event, id)}>${icon2(name)}${title}</a>`;
+    return html`<div class="vcp-settings" ref=${root}>
+            <div class="vcp-settings-main" inert=${picker ? true : void 0}>
+                <header class="vcp-sheet-head">
+                    <button type="button" class="vcp-icon" aria-label="Back" onClick=${close}>${icon2("back")}</button>
+                    <h2>Voice calls</h2>
+                    <button type="button" class="vcp-icon" aria-label="Close" onClick=${close}>${icon2("close")}</button>
+                </header>
+                <div class="vcp-layout">
+                    <nav class="vcp-index" aria-label="Sections" ref=${index}>
+                        <span class="vcp-index-label">Call</span>
+                        ${PARTS.map(indexLink)}
+                        <span class="vcp-index-sep" aria-hidden="true"></span>
+                        <span class="vcp-index-label">Setup</span>
+                        ${SETUP.map(indexLink)}
+                    </nav>
+                    <div class="vcp-sheet-body" ref=${body} onScroll=${spy}>
+                        ${prefsError && html`<p class="vcp-inline-error" role="status">${prefsError}</p>`}
+                        ${page()}
+                    </div>
+                </div>
+                <footer class="vcp-sheet-foot">
+                    <span>Changes apply to your next call</span>
+                    <button type="button" class="button vcp-quiet" onClick=${prefs.reset}>Reset to defaults</button>
+                </footer>
             </div>
-            ${advanced && html`<footer class="vcp-sheet-foot">
-                <span>Changes apply to your next call</span>
-                <button type="button" class="button vcp-quiet" onClick=${prefs.reset}>Reset to defaults</button>
-            </footer>`}
+            ${picker && pickerSheet(picker)}
         </div>`;
   };
 }
@@ -2965,6 +3486,11 @@ function mount(root, io) {
   const loads = /* @__PURE__ */ new Map();
   const playedTimers = /* @__PURE__ */ new Set();
   const replyRequests = /* @__PURE__ */ new Set();
+  let tabs = null;
+  let callStartedAt = 0;
+  let capYouEl = null;
+  let capPiEl = null;
+  let capKey = "";
   function log(text, cls = "") {
     const line = document.createElement("div");
     line.className = `line ${cls}`;
@@ -3003,6 +3529,27 @@ function mount(root, io) {
     const phase = muted ? "muted" : state.phase;
     orb?.set({ phase, level });
     io.onLevel?.(phase, level);
+    showCaptions();
+  }
+  function showCaptions() {
+    if (state.phase === "off" || $("pane-talk").hidden) return;
+    const you = capYouEl?.isConnected ? capYouEl.textContent : "";
+    const reply2 = capPiEl?.isConnected ? capPiEl.textContent : "";
+    const heard = reply2 && reply2 !== "\u2026" ? heardText().replace(/…/g, "").split(/\s+/).filter(Boolean).length : 0;
+    const [said, rest] = splitHeard(reply2, heard);
+    const key = `${you}\0${said.length}\0${reply2}`;
+    if (key === capKey) return;
+    capKey = key;
+    $("capYou").hidden = !you;
+    $("capYouText").textContent = you;
+    $("capPi").hidden = !reply2;
+    $("capSaid").textContent = said;
+    $("capRest").textContent = rest;
+  }
+  function resetCaptions() {
+    capYouEl = capPiEl = null;
+    capKey = "";
+    $("capYou").hidden = $("capPi").hidden = true;
   }
   function setPhase(phase) {
     state.phase = phase;
@@ -3010,13 +3557,23 @@ function mount(root, io) {
   }
   function showEngines() {
     const next = prefs.get();
-    const text = state.phase === "off" ? engineChip(next.settings, next.models) : engineChip({ ...settings, talkerModel: talker }, [], devices);
+    const text = state.phase === "off" ? engineSentence(next.settings, next.models) : engineChip({ ...settings, talkerModel: talker }, [], devices);
     $("engineText").textContent = text;
   }
   function say(role, text) {
     const div = document.createElement("div");
     div.className = `msg ${role}`;
     div.textContent = text;
+    if (role.startsWith("agent")) {
+      const work = $("workLog");
+      const atEnd = work.scrollHeight - work.scrollTop - work.clientHeight < 8;
+      work.append(div);
+      while (work.children.length > 300) work.firstChild.remove();
+      if (atEnd) work.scrollTop = work.scrollHeight;
+      return div;
+    }
+    if (role === "user") capYouEl = div;
+    else if (role.startsWith("assistant")) capPiEl = div;
     const chat = $("chat");
     chat.hidden = false;
     chat.append(div);
@@ -3060,9 +3617,21 @@ function mount(root, io) {
             ${row("First audio made", rel(t.firstAudio), t.ttsMs ? `Kokoro took ${t.ttsMs} ms` : "")}
             ${row("<b>You heard it</b>", rel(t.played))}
         `;
+    $("fall").innerHTML = fallHtml([
+      ["VAD saw the stop", rel(t.vadStop)],
+      ["Turn ended", rel(t.turnEnd), t.turnReason ?? ""],
+      ["Transcript ready", rel(t.text), t.sttMs ? `STT took ${t.sttMs} ms${t.specUsed ? ", speculative" : ""}` : ""],
+      ["Talker's first word", rel(t.firstToken), t.ttft ? `model ${Math.round(t.ttft)} ms` : ""],
+      ["First phrase sent to voice", rel(t.firstPhrase)],
+      ["First audio made", rel(t.firstAudio), t.ttsMs ? `${TTS[settings.ttsEngine]?.short ?? "Voice"} took ${t.ttsMs} ms` : ""],
+      ["You heard it", rel(t.played)]
+    ]);
     if (t.played) {
       const total = Math.round(t.played - base);
       $("summary").textContent = `This turn: ${total} ms.`;
+      $("bigMs").hidden = false;
+      $("bigMs").textContent = `${(total / 1e3).toFixed(2)} s`;
+      $("bigNote").textContent = "from your last word to Pi's voice.";
       try {
         const history = JSON.parse(localStorage.getItem("x.voice-call-proto.runs") ?? "[]");
         history.unshift({ total, at: Date.now(), stt: STT[settings.sttModel].model, smart: settings.smartTurn });
@@ -3071,6 +3640,7 @@ function mount(root, io) {
         const totals = recent.map((h) => h.total).sort((a, b) => a - b);
         const p50 = totals[Math.floor(totals.length / 2)];
         $("summary").textContent += ` Median of the last ${totals.length}: ${p50} ms.`;
+        $("bigNote").textContent += ` Median of the last ${totals.length}: ${(p50 / 1e3).toFixed(2)} s.`;
       } catch {
       }
     }
@@ -3421,8 +3991,8 @@ ${lines.join("\n")}`, { relay: true, afterTools: true });
     }, 600);
   }
   const words = (text) => text.toLowerCase().match(/[a-z0-9']{3,}/g) ?? [];
-  function alreadySaid(sentence) {
-    const own = new Set(words(sentence));
+  function alreadySaid(sentence2) {
+    const own = new Set(words(sentence2));
     if (own.size < 5) return false;
     return state.said.some((before) => {
       let shared = 0;
@@ -3841,7 +4411,15 @@ ${lines.join("\n")}`, { relay: true, afterTools: true });
     $("callError").hidden = true;
     $("chat").replaceChildren();
     $("chat").hidden = true;
+    $("workLog").replaceChildren();
+    renderBoard(root, null);
+    $("lastCall").hidden = true;
+    resetCaptions();
+    callStartedAt = Date.now();
     $("timings").innerHTML = EMPTY_TIMINGS;
+    $("fall").replaceChildren();
+    $("bigMs").hidden = true;
+    $("bigNote").textContent = "Timings show after your first turn.";
     $("summary").textContent = "";
     setPhase("loading");
     if (heldFocus) $("end").focus({ preventScroll: true });
@@ -4056,8 +4634,12 @@ ${lines.join("\n")}`, { relay: true, afterTools: true });
     loadLabel = PHASE_LABELS.loading;
     $("prob").textContent = "0.00";
     if (prefs.get().sample === playSample) prefs.setSample(null);
+    resetCaptions();
+    showLastCall(root, callStartedAt);
     showPhase();
     showEngines();
+    showTasks(null);
+    if ($("lanes").children.length) $("boardHead").textContent = "When the call ended. Open a side task to see where it is now.";
     if (heldFocus && !unmounted) $("start").focus({ preventScroll: true });
   }
   root.innerHTML = PAGE_HTML;
@@ -4077,7 +4659,32 @@ ${lines.join("\n")}`, { relay: true, afterTools: true });
     } catch {
     }
     $("summary").textContent = "";
+    if (!$("bigMs").hidden) $("bigNote").textContent = "from your last word to Pi's voice.";
   };
+  tabs = createTabs(root, (name) => {
+    const list = name === "transcript" ? $("chat") : name === "work" ? $("workLog") : null;
+    if (list) list.scrollTop = list.scrollHeight;
+    if (name === "talk") {
+      capKey = "";
+      showCaptions();
+    }
+  });
+  root.addEventListener("click", (event) => {
+    const go = event.target.closest("[data-go]");
+    if (go) tabs.select(go.dataset.go, { focus: true });
+    const open = event.target.closest("[data-open]");
+    if (open) io.openSession?.(Number(open.dataset.open));
+  });
+  $("needsBanner").onclick = () => tabs.select("work", { focus: true });
+  function showTasks(board) {
+    const valid = board && Array.isArray(board.sides) ? board : null;
+    const needs = state.phase !== "off" ? renderBoard(root, valid) : [];
+    const count = $("workCount");
+    count.hidden = !needs.length;
+    count.innerHTML = needs.length ? `${needs.length}<span class="vcp-sr"> need you</span>` : "";
+    $("needsBanner").hidden = !needs.length;
+    $("needsText").innerHTML = needsText(needs);
+  }
   let showByDefault;
   const syncPrefs = ({ settings: next }) => {
     showEngines();
@@ -4111,10 +4718,11 @@ ${lines.join("\n")}`, { relay: true, afterTools: true });
     state: callState,
     /** An update from the session's agent (the extension's `thinker` event). */
     agent: onAgent,
-    /** The panel shows again: scroll the transcript to its end. */
+    /** The call's task board, from the server: the Work tab, its badge, and the Talk tab's banner. */
+    tasks: showTasks,
+    /** The panel shows again: scroll the transcript and the work log to their ends. */
     shown() {
-      const chat = $("chat");
-      chat.scrollTop = chat.scrollHeight;
+      for (const list of [$("chat"), $("workLog")]) list.scrollTop = list.scrollHeight;
     }
   };
 }
