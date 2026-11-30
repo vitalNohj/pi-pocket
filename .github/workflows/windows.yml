@@ -596,13 +596,31 @@ jobs:
 
             - name: Start the app without a window, as the sign-in shortcut does
               run: |
-                  Start-Process -FilePath (Join-Path $env:APP "Pi Pocket.exe") -ArgumentList "--hidden"
+                  $priorApps = @(Get-Process -Name "Pi Pocket" -ErrorAction SilentlyContinue).Count
+                  $launcherLog = Join-Path $env:APP "launcher.log"
+                  $logLines = @(Get-Content $launcherLog -ErrorAction SilentlyContinue).Count
+                  $hidden = Start-Process -FilePath (Join-Path $env:APP "Pi Pocket.exe") -ArgumentList "--hidden" -PassThru
                   $answer = $null
+                  $lastError = "None"
                   for ($try = 0; $try -lt 180 -and $null -eq $answer; $try++) {
                       Start-Sleep -Seconds 1
-                      try { $answer = Invoke-WebRequest -Uri "http://127.0.0.1:8787/" -UseBasicParsing -TimeoutSec 5 } catch {}
+                      try { $answer = Invoke-WebRequest -Uri "http://127.0.0.1:8787/" -UseBasicParsing -TimeoutSec 5 } catch {
+                          $lastError = if ($_.Exception.Response) { "HTTP $([int]$_.Exception.Response.StatusCode)" } else { $_.Exception.GetType().Name }
+                      }
                   }
-                  if ($null -eq $answer) { throw "The hidden app's server did not answer" }
+                  if ($null -eq $answer) {
+                      $hidden.Refresh()
+                      $state = if ($hidden.HasExited) { "exit $($hidden.ExitCode)" } else { "running" }
+                      $listeners = @(Get-NetTCPConnection -LocalPort 8787 -State Listen -ErrorAction SilentlyContinue).Count
+                      $finished = Test-Path (Join-Path $env:APP "app\setup-finished.txt")
+                      $running = Test-Path (Join-Path $env:USERPROFILE ".pi-pocket\launcher-running.json")
+                      Write-Host "Before hidden launch: $priorApps app processes. Hidden process: $state. Listener count: $listeners. Setup finished: $finished. Launcher record: $running. Last probe: $lastError."
+                      # Print only the app's fixed launcher status lines, never child output.
+                      Get-Content $launcherLog -ErrorAction SilentlyContinue | Select-Object -Skip $logLines |
+                          Where-Object { $_ -match '^(Server: [a-z-]+|The local launcher stopped unexpectedly \(exit code -?\d+\)|Error: (Pi Pocket is not fully installed|The installed pi-pocket package is older than this app))\.$' } |
+                          Select-Object -Last 30
+                      throw "The hidden app's server did not answer"
+                  }
                   $app = @(Get-Process -Name "Pi Pocket")
                   $view = @(Get-CimInstance Win32_Process -Filter "Name = 'msedgewebview2.exe'" |
                       Where-Object { $_.CommandLine -like "*$env:APP\WebView2 profile*" })

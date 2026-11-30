@@ -61,6 +61,9 @@ namespace PiPocket
             bridgeEnabled = host.PageBridge;
             allowed = host.OtherOrigins;
             Text = "Pi Pocket";
+#if DESKTOP_RECOVERY_SMOKE
+            if (RecoveryFixture && !IsMain) { Text = "Pi Pocket — Recovery extra"; }
+#endif
             Icon = icon;
             MinimumSize = new Size(420, 400);
             Rectangle work = Screen.PrimaryScreen.WorkingArea;
@@ -386,9 +389,15 @@ namespace PiPocket
 
         void ShowReadyNotice()
         {
+#if DESKTOP_RECOVERY_SMOKE
+            bool fixtureReady = RecoveryFixture && RecoveryState != "ready" && !host.PageReconnecting;
+#endif
             PresentRecovery("ready", host.PageReconnecting
                 ? "Connection lost. Pi Pocket will retry. Open Desktop Settings to retry now."
                 : !bridgeEnabled || !committed ? "Sign in on this page to use Pi Pocket" : null);
+#if DESKTOP_RECOVERY_SMOKE
+            if (fixtureReady) { host.WriteWebViewLog("Recovery fixture (" + Role + "): ready."); }
+#endif
         }
 
         void RetryNavigation()
