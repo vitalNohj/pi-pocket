@@ -59,9 +59,10 @@ pixel_check() {
     scale="$(( $(sips -g pixelWidth "$out/$name.png" | awk '/pixelWidth/ {print $2}') / 1024 ))"
     (( scale >= 1 )) || scale=1
     # shellcheck disable=SC2086
+    status=0
     bounded 20 node "$here/window-evidence.mjs" see-through "$out/$name.png" "$expect" $rect \
-        "$(( band * scale ))" left "$(( 78 * scale ))" "$name" "$area" | tee -a "$out/pixel-assertions.txt"
-    status="${PIPESTATUS[0]}"
+        "$(( band * scale ))" left "$(( 78 * scale ))" "$name" "$area" >> "$out/pixel-assertions.txt" || status=$?
+    tail -n 1 "$out/pixel-assertions.txt"
     if [ "$status" != 0 ] && [ "${PI_POCKET_WINDOW_BACKDROP:-}" = clear ]; then return 1; fi
     if [ "$status" != 0 ]; then echo "$name: recorded; the material check is not required on this runner." >> "$out/pixel-assertions.txt"; fi
 }

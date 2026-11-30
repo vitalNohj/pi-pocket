@@ -114,7 +114,9 @@ export function checkSeeThrough(
         return colors;
     };
 
-    const share = (colors) => colors.filter((color) => magenta(color) > 20).length / colors.length;
+    // A material blurs and lightens the magenta (macOS showed 228,211,234 through a light page); the themes'
+    // opaque grounds are neutral or blue (about -2), so a small margin separates them.
+    const share = (colors) => colors.filter((color) => magenta(color) > 8).length / colors.length;
     // The ground: by default the middle of the page; the caller can name a part with no solid panels.
     const body = sample(
         left + width * area[0],
