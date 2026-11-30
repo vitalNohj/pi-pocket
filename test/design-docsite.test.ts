@@ -22,6 +22,13 @@ import { loadSystem } from "./design-system-loader.ts";
 
 const FLAGSHIP = fileURLToPath(new URL("../docs/examples/design-system/pocket", import.meta.url));
 
+/**
+ * In the page: wait until the docs script set `data-docs-ready`, its last step (`docsite-js.ts`). Every stage is drawn
+ * then, and an error it threw came on the same CDP connection before this reply.
+ */
+const DOCS_READY =
+    "new Promise((resolve) => { const look = () => document.documentElement.hasAttribute('data-docs-ready') ? resolve(true) : setTimeout(look, 20); look(); })";
+
 const flagship = (): DesignSystem => {
     const system = loadSystem(FLAGSHIP);
 
@@ -483,9 +490,7 @@ test(
 
         await withRender(bundle, host, undefined, async (page) => {
             await page.load({ width: 1280, height: 800 });
-            await page.evaluate(
-                "new Promise((resolve) => { const look = () => document.documentElement.hasAttribute('data-docs-ready') ? resolve(true) : setTimeout(look, 20); look(); })",
-            );
+            await page.evaluate(DOCS_READY);
 
             assert.deepEqual(page.errors, []);
             assert.equal(
@@ -917,7 +922,7 @@ test(
 
         await withRender(bundle, host, undefined, async (page) => {
             await page.load({ width: 1280, height: 800 });
-            await page.evaluate("new Promise((resolve) => setTimeout(resolve, 500))");
+            await page.evaluate(DOCS_READY);
 
             assert.deepEqual(page.errors, []);
             assert.equal(
@@ -1160,7 +1165,7 @@ test(
 
         await withRender(bundle, host, undefined, async (page) => {
             await page.load({ width: 1280, height: 800 });
-            await page.evaluate("new Promise((resolve) => setTimeout(resolve, 400))");
+            await page.evaluate(DOCS_READY);
 
             assert.deepEqual(page.errors, []);
             assert.equal(await page.evaluate(visible), total, "every row on a wide screen");
@@ -1219,7 +1224,10 @@ test(
                 false,
             );
             await page.evaluate("location.hash = '#code-tokens-css'");
-            await page.evaluate("new Promise((resolve) => setTimeout(resolve, 100))");
+            // The page opens the fold on `hashchange`, which comes in a later task: at most 5 s, then the assert says it.
+            await page.evaluate(
+                "new Promise((resolve) => { let waited = 0; const look = () => document.getElementById('code-tokens-css').closest('details').open || waited >= 5000 ? resolve(true) : setTimeout(look, (waited += 20, 20)); look(); })",
+            );
             assert.equal(
                 await page.evaluate(
                     "document.getElementById('code-tokens-css').closest('details').open",
@@ -1236,7 +1244,7 @@ test(
 
         await withRender(bundle, host, undefined, async (page) => {
             await page.load({ width: 390, height: 844 });
-            await page.evaluate("new Promise((resolve) => setTimeout(resolve, 400))");
+            await page.evaluate(DOCS_READY);
 
             assert.deepEqual(page.errors, []);
             assert.equal(

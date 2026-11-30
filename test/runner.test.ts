@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import {
+    existsSync,
     mkdirSync,
     mkdtempSync,
     renameSync,
@@ -213,9 +214,22 @@ describe("runner conformance", () => {
     );
 });
 
-async function exec(env: ExecutionEnv, command: string): Promise<string> {
+async function exec(
+    env: ExecutionEnv,
+    command: string,
+    onOutput?: (text: string) => void,
+): Promise<string> {
     let output = "";
-    const result = await env.exec(command, { onOutput: (text) => (output += text) }, context);
+    const result = await env.exec(
+        command,
+        {
+            onOutput: (text) => {
+                output += text;
+                onOutput?.(text);
+            },
+        },
+        context,
+    );
 
     assert.ok(result.ok, result.ok ? "" : result.error.message);
 
@@ -301,11 +315,16 @@ describe("runner link", () => {
 
             const cwd = mkdtempSync(join(root, "drop-"));
             const env = await sessionEnv(setup, id, cwd);
-            const pending = exec(env, "echo before; sleep 1; echo during; sleep 1; echo after");
+            let seen = "";
+            const pending = exec(
+                env,
+                "echo before; sleep 1; echo during; sleep 1; echo after",
+                (text) => (seen += text),
+            );
 
-            await new Promise((resolve) => setTimeout(resolve, 300));
+            await until(() => seen.includes("before\n"), "the command's first output");
             runner.drop();
-            await new Promise((resolve) => setTimeout(resolve, 50));
+            // `drop` ends the socket at once: its state is CLOSING when it returns.
             assert.equal(runner.connected, false);
 
             assert.equal(await pending, "before\nduring\nafter\n");
@@ -332,9 +351,17 @@ describe("runner link", () => {
             await until(() => runner.connected, "the runner to connect");
 
             const env = await sessionEnv(setup, id, root);
-            const pending = exec(env, "echo start; sleep 2; echo end");
+            const ended = `ended-${randomUUID()}`;
+            let seen = "";
+            const pending = exec(
+                env,
+                `echo start; sleep 2; echo end; : > ${ended}`,
+                (text) => (seen += text),
+            );
+            let settled = false;
 
-            await new Promise((resolve) => setTimeout(resolve, 300));
+            void pending.finally(() => (settled = true));
+            await until(() => seen.includes("start\n"), "the command's first output");
             // The link stays down well past the command's end: the server refuses the runner's reconnects for a while.
             const listener = setup.server.listeners("upgrade")[0] as (...args: unknown[]) => void;
 
@@ -342,14 +369,12 @@ describe("runner link", () => {
             setup.server.on("upgrade", (_request, socket) => socket.destroy());
             runner.drop();
             await until(() => setup.runners.list()[0]!.away, "the computer to be offline");
-            await new Promise((resolve) => setTimeout(resolve, 3_000));
+            await until(() => existsSync(join(root, ended)), "the command to end while offline");
 
-            // Nothing failed meanwhile, and work asked for while it is offline waits too.
+            // Nothing failed meanwhile, and work asked for while it is offline waits too. Going offline keeps the
+            // daemon session (the socket's close handler in `runners.ts`), and nothing else ends it while offline.
             const later = exec(env, "echo later");
-            let settled = false;
 
-            void pending.finally(() => (settled = true));
-            await new Promise((resolve) => setTimeout(resolve, 200));
             assert.equal(settled, false);
             assert.ok(setup.lines.some((line) => line.includes("went offline; its work waits")));
 
@@ -480,9 +505,14 @@ describe("runner link", () => {
             await until(() => runner.connected, "the runner to connect");
 
             const env = await sessionEnv(setup, id, root);
-            const pending = env.exec("sleep 30", {}, context);
+            let seen = "";
+            const pending = env.exec(
+                "echo started; sleep 30",
+                { onOutput: (text) => (seen += text) },
+                context,
+            );
 
-            await new Promise((resolve) => setTimeout(resolve, 300));
+            await until(() => seen.includes("started\n"), "the command to start");
             // The app quit: its runner and the commands it ran are gone. A new runner connects as the same computer.
             await runner.stop();
 
@@ -606,7 +636,8 @@ describe("runner link", () => {
             const controller = new AbortController();
             const waiting = link.whenOnline(controller.signal);
 
-            setTimeout(() => controller.abort(new Error("stopped")), 200);
+            // `whenOnline` registers its waiter before it returns: the abort ends a wait under way.
+            controller.abort(new Error("stopped"));
             await assert.rejects(waiting, /stopped/);
             // What a person waits on says it at once.
             await assert.rejects(link.infoNow(), /Away is offline/);

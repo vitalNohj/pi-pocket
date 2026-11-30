@@ -298,7 +298,7 @@ const openToken = async (name: string, target = page) => {
     if (!open) {
         await evaluate(
             target,
-            `if (!document.querySelector('button[data-token="${name}"], [data-token="${name}"] .dsy-row-main')) { for (const head of document.querySelectorAll('.dsy-group-head[aria-expanded="false"]')) { head.click(); await new Promise((resolve) => setTimeout(resolve, 60)); if (document.querySelector('button[data-token="${name}"], [data-token="${name}"] .dsy-row-main')) { break; } } } return "null";`,
+            `if (!document.querySelector('button[data-token="${name}"], [data-token="${name}"] .dsy-row-main')) { for (const head of document.querySelectorAll('.dsy-group-head[aria-expanded="false"]')) { head.click(); for (let waited = 0; waited < 5000 && head.isConnected && head.getAttribute("aria-expanded") !== "true"; waited += 20) { await new Promise((resolve) => setTimeout(resolve, 20)); } if (document.querySelector('button[data-token="${name}"], [data-token="${name}"] .dsy-row-main')) { break; } } } return "null";`,
         );
         await pressed(
             `[data-token="${name}"] .dsy-row-main, button[data-token="${name}"]`,
@@ -2099,22 +2099,24 @@ test(
             "the note",
             `return JSON.stringify(document.querySelector(".dsy-check-options ~ .dsn-note")?.textContent.includes("canvas shows this page in dark") || false)`,
         );
-        await new Promise((resolve) => setTimeout(resolve, 400));
-        assert.equal(
-            await inPage<number>(`return JSON.stringify(window.__checks.length)`),
-            2,
-            "no check of its own accord",
-        );
         assert.deepEqual((await modes()).on, ["High contrast"]);
         assert.equal(
             await count('.dsn-tab[title="Check"] .dsn-count'),
             0,
             "no count from another mode's report",
         );
+        // A check of its own accord would start in the dock's effect on the new canvas mode (`check.js`), which runs at
+        // the latest when the dock draws again. The check asked for here draws the dock again with its report: when the
+        // report shows, a check of its own accord was sent already, if one went.
         await pressed(".dsn-dock-foot button", "Run the check");
         await waitFor(
             "the count on the Check tab",
             `return JSON.stringify(Boolean(document.querySelector('.dsn-tab[title="Check"] .dsn-count')))`,
+        );
+        assert.equal(
+            await inPage<number>(`return JSON.stringify(window.__checks.length)`),
+            3,
+            "no check of its own accord",
         );
 
         await pressed(".dsy-check-options ~ .dsn-note button", "Follow the canvas");

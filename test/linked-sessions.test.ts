@@ -862,7 +862,11 @@ const runEnds = (on: App) => {
     };
 };
 
-/** Time for a run end's report to land, when one goes: a report that does not come cannot be awaited. */
+/**
+ * Time for a run end's report to land, when one goes: a report that does not come cannot be awaited. The app decides
+ * at once when the run ends, but a report it wrongly sent would land only after several steps (`linked-sessions.ts`
+ * `#report`), so it cannot be seen at once. Only where no later report of the same lead follows in the test.
+ */
 const settle = () => new Promise((resolve) => setTimeout(resolve, 500));
 const runEndReport = /Linked session \S+ (finished its run|failed|was stopped)/;
 const hasSwitch = (id: ConversationId, on = app) =>
@@ -961,7 +965,7 @@ test("turning a lead's answers back on brings them back and removes the switch",
         const { session: target, address } = await start(id);
 
         await until(() => ends.count(target) === 1, "the first run");
-        await settle();
+        // No wait here: a report of this run that wrongly went shows below, as a report that is not of "more work".
         assert.equal((await reports(id, finished)).length, 0);
 
         assert.deepEqual(await takes(id, true), { take: true });
@@ -970,8 +974,14 @@ test("turning a lead's answers back on brings them back and removes the switch",
         await until(async () => (await reports(id, finished)).length === 1, "the report");
         assert.match((await reports(id, finished))[0]!, /more work/);
         await until(() => !app.isBusy(id), "the lead to answer");
-        await settle();
-        assert.equal((await reports(id, finished)).length, 1);
+        // A later run's report comes the same way: a second report of the first run would land before it.
+        await app.linkedSessions.send(id, { to: address, message: "later work" }, "later");
+        await until(async () => (await reports(id, finished)).length >= 2, "the later report");
+        const both = await reports(id, finished);
+
+        assert.equal(both.length, 2);
+        assert.match(both[0]!, /more work/);
+        assert.match(both[1]!, /later work/);
     } finally {
         ends.off();
     }
