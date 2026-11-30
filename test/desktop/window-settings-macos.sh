@@ -8,22 +8,25 @@ cp "$index" "$index.evidence-original"
 if [ -f "$AGENT" ]; then cp -p "$AGENT" "$RUNNER_TEMP/window-agent-original.plist"; fi
 
 saved() { [ "$(plutil -extract "preferences.$1.$2" raw "$PI_POCKET_DESKTOP_STATE/desktop.json" 2>/dev/null)" = "$3" ]; }
-# Settings uses a system title bar independent of the session window (28 points on these runners).
-settings_click() { drive click "$1" "$(( $2 + 28 ))"; }
-settings_select() { settings_click 450 "$1"; drive key "$2"; drive key 36; }
+# Drive Settings controls by their accessible names with the installer input driver.
+settings_ui() { bounded 25 "$RUNNER_TEMP/desktop-input" "$pid" "$1" 'Desktop Settings — Pi Pocket' "${@:2}"; }
+settings_section() { settings_ui click-button "$1"; sleep 0.5; }
+settings_toggle() { settings_ui toggle-check "$1"; }
+# The option's name, and up when it is above the current option (for the keyboard fallback).
+settings_select() { settings_ui choose-option "$1" "$2" "${3:-down}"; }
 settings_open() { drive key 43 command; wait_for 'open Desktop Settings' 15 has_windows 2; sleep 2; }
 settings_material() {
     settings_open
-    settings_click 75 327
-    settings_select 390 "$2"
+    settings_section Appearance
+    settings_select Blur "$2" "$3"
     wait_for "save $1 material for the capture" 10 saved appearance material "$1"
     drive escape
     wait_for 'return to Pi Pocket' 15 has_windows 1
 }
 settings_see_through() {
     settings_open
-    settings_click 75 327
-    settings_click 266 253
+    settings_section Appearance
+    settings_toggle 'See-through background'
     wait_for "save See-through background $1" 10 saved appearance transparent "$1"
     drive escape
     wait_for 'return to Pi Pocket' 15 has_windows 1
@@ -69,45 +72,44 @@ for mode in light dark; do
     wait_for 'open the real Pi Pocket page' 60 signed_in
     if [ "$mode" = light ]; then
         settings_open
-        settings_click 75 290 # Window
-        settings_click 266 202
+        settings_section Window
+        settings_toggle 'Close to tray'
         wait_for 'save Close to tray off' 10 saved window closeToTray false
-        settings_click 266 202
+        settings_toggle 'Close to tray'
         wait_for 'save Close to tray on' 10 saved window closeToTray true
         if [ -f "$AGENT" ]; then
-            settings_click 266 235
+            settings_toggle 'Launch at login'
             wait_for 'remove the pre-existing Launch at login entry' 10 test ! -e "$AGENT"
         fi
-        settings_click 266 235
+        settings_toggle 'Launch at login'
         wait_for 'register Launch at login with macOS' 10 test -f "$AGENT"
         [ "$(plutil -extract ProgramArguments.5 raw "$AGENT")" = --login ]
-        settings_click 266 267
+        settings_toggle 'Start hidden at login'
         wait_for 'save Start hidden' 10 saved window startHidden true
-        # WKWebView uses shorter Aqua selects than WebView2.
-        settings_select 360 125 # System
+        settings_select 'Title bar' System
         wait_for 'save System title bar' 10 saved window titleBar system
-        settings_select 360 126 # Seamless
+        settings_select 'Title bar' Seamless up
         wait_for 'save Seamless title bar' 10 saved window titleBar seamless
-        settings_select 424 125 # Browser
+        settings_select 'Links to Pi Pocket pages' 'System browser'
         wait_for 'save browser link routing' 10 saved window links browser
-        settings_select 424 126 # App
+        settings_select 'Links to Pi Pocket pages' 'App window' up
         wait_for 'save app link routing' 10 saved window links app
-        settings_click 266 458
+        settings_toggle 'Global show/hide shortcut'
         wait_for 'register the global shortcut' 10 saved window shortcutEnabled true
         shot desktop-settings-window
 
-        settings_click 75 327 # Appearance
-        settings_click 266 253
+        settings_section Appearance
+        settings_toggle 'See-through background'
         wait_for 'enable the see-through background' 10 saved appearance transparent true
-        settings_click 350 323
+        settings_ui focus-field 'Opacity (%)'
         drive key 0 command
         drive key 19
         drive key 28
         drive key 48
         wait_for 'save opacity' 10 saved appearance opacity 28
-        settings_select 390 125 # Sidebar
+        settings_select Blur Sidebar
         wait_for 'save Sidebar material' 10 saved appearance material sidebar
-        settings_select 390 126 # Window
+        settings_select Blur Window up
         wait_for 'save Window material' 10 saved appearance material window
         shot desktop-settings-appearance
         drive escape
@@ -117,11 +119,11 @@ for mode in light dark; do
         drive hotkey 35 command shift
         wait_for 'show Pi Pocket with the global shortcut' 10 has_windows 1
     else
-        settings_material window 126 # Restore Window after the light Sidebar capture.
+        settings_material window Window up # Restore Window after the light Sidebar capture.
     fi
     sleep 2
     shot "$chrome"
-    settings_material sidebar 125
+    settings_material sidebar Sidebar
     sleep 2
     shot "seamless-see-through-sidebar-$mode"
     # Capture a native-chrome session sheet over the active material before the opaque comparison.
@@ -152,12 +154,12 @@ drive hotkey 35 command shift
 wait_for 'restore the closed window with the global shortcut' 10 has_windows 1
 [ "$(drive window-ids)" = "$main_id" ]
 settings_open
-settings_click 75 290
-settings_click 266 235
+settings_section Window
+settings_toggle 'Launch at login'
 wait_for 'remove Launch at login' 10 test ! -e "$AGENT"
-settings_click 266 267
+settings_toggle 'Start hidden at login'
 wait_for 'save Start hidden off' 10 saved window startHidden false
-settings_click 266 202
+settings_toggle 'Close to tray'
 wait_for 'save Close to tray off' 10 saved window closeToTray false
 quit_fixture_app
 if [ -f "$LOG" ]; then mv "$LOG" "$RUNNER_TEMP/before-visible-login.log"; fi

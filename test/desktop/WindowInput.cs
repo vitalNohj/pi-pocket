@@ -34,6 +34,8 @@ static class WindowInput
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr window, StringBuilder text, int max);
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr window);
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern bool IsIconic(IntPtr window);
+    [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr window, int command);
     [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint threadId, ref GuiThread info);
     [DllImport("user32.dll")] static extern bool GetCursorPos(out Point point);
     [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point point);
@@ -174,6 +176,27 @@ static class WindowInput
                 return 0;
             }
             if (operation == "shot-without-focus") { Screenshot(window, args[3]); return 0; }
+            if (operation == "minimize")
+            {
+                ShowWindow(window, 6); // SW_MINIMIZE
+                for (int i = 0; i < 25 && !IsIconic(window); i++) { Thread.Sleep(200); }
+                if (!IsIconic(window)) { throw new InvalidOperationException("The installed window did not minimize."); }
+                return 0;
+            }
+            if (operation == "expect-front")
+            {
+                // Back must end on a shown, restored window that has the focus, without help from the driver.
+                for (int i = 0; i < 50 && (IsIconic(window) || !IsWindowVisible(window) || GetForegroundWindow() != window); i++)
+                {
+                    Thread.Sleep(200);
+                }
+                if (!IsWindowVisible(window) || IsIconic(window) || GetForegroundWindow() != window)
+                {
+                    throw new InvalidOperationException("'" + args[2] + "' is not a visible, restored foreground window: " +
+                        DescribeWindow(GetForegroundWindow()) + " has the focus.");
+                }
+                return 0;
+            }
             if (operation == "close" || operation == "close-to-tray")
             {
                 if (!PostMessage(window, 0x0112, new IntPtr(0xF060), IntPtr.Zero))
@@ -263,6 +286,7 @@ static class WindowInput
                 case "forward": SendKeys.SendWait("%{RIGHT}"); break;
                 case "zoom-out": SendKeys.SendWait("^-"); break;
                 case "full-screen": SendKeys.SendWait("{F11}"); break;
+                case "tab": SendKeys.SendWait("{TAB}"); break;
                 case "chooseNext": SendKeys.SendWait("{DOWN}{ENTER}"); break;
                 case "selectAll": SendKeys.SendWait("^a"); break;
                 case "select-file":
@@ -318,13 +342,16 @@ static class WindowInput
 
     static AutomationElement MatchingText(AutomationElement root, string text, bool anywhere = false)
     {
+        // Prefer text on screen; return text scrolled out of view so WaitForNamed can scroll to it.
+        AutomationElement hidden = null;
         foreach (AutomationElement item in root.FindAll(TreeScope.Descendants, Condition.TrueCondition))
         {
-            if (item.Current.IsOffscreen) { continue; }
             string name = item.Current.Name;
-            if (anywhere ? name.IndexOf(text, StringComparison.OrdinalIgnoreCase) >= 0 : name.StartsWith(text, StringComparison.Ordinal)) { return item; }
+            if (!(anywhere ? name.IndexOf(text, StringComparison.OrdinalIgnoreCase) >= 0 : name.StartsWith(text, StringComparison.Ordinal))) { continue; }
+            if (!item.Current.IsOffscreen) { return item; }
+            if (hidden == null) { hidden = item; }
         }
-        return null;
+        return hidden;
     }
 
     static AutomationElement WaitForNamed(Func<AutomationElement> find, string name, bool allowOffscreen = false)
@@ -335,12 +362,24 @@ static class WindowInput
             try
             {
                 AutomationElement item = find();
+                if (item != null && !allowOffscreen && item.Current.IsOffscreen && ScrollIntoView(item)) { item = find(); }
                 if (item != null && (allowOffscreen || !item.Current.IsOffscreen)) { return item; }
             }
             catch (ElementNotAvailableException) { }
             Thread.Sleep(200);
         }
         throw new InvalidOperationException("Could not see '" + name + "' in the installed app or notification area.");
+    }
+
+    // A Settings control below the fold is offscreen to UI Automation until the page scrolls to it.
+    static bool ScrollIntoView(AutomationElement item)
+    {
+        object pattern;
+        if (!item.TryGetCurrentPattern(ScrollItemPattern.Pattern, out pattern)) { return false; }
+        try { ((ScrollItemPattern)pattern).ScrollIntoView(); }
+        catch (InvalidOperationException) { return false; }
+        Thread.Sleep(300);
+        return true;
     }
 
     static void PressNamed(IntPtr window, string name)
@@ -593,7 +632,8 @@ static class WindowInput
             icon = WaitForUI(0, "Pi Pocket");
         }
         PointAt(icon, 8);
-        WaitForUI(pid, "Open Pi Pocket", exact: true);
+        // With a page open, the first row can read "Open Pi Pocket (N need you)".
+        WaitForUI(pid, "Open Pi Pocket");
         var row = WaitForUI(pid, label, exact: true);
         Capture(SystemInformation.VirtualScreen, path);
         PointAt(row, 2);

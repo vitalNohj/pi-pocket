@@ -214,9 +214,10 @@ async function exerciseUpdates(pid, fixture, downloaded, bad) {
         await screenshot(name, pid);
     }
 
-    const click = (x) => gui(pid, "click", settingsTitle, x, 270);
-    const check = () => click(295);
-    const download = () => click(390);
+    // Press the Updates buttons by name; each shows only when its step is next.
+    const click = (label) => gui(pid, win ? "press" : "click-button", settingsTitle, label);
+    const check = () => click("Check now");
+    const download = () => click("Download");
     const pending = join(cache, "pending.json");
 
     async function reopenUpdates(time, offline) {
@@ -267,7 +268,7 @@ async function exerciseUpdates(pid, fixture, downloaded, bad) {
     await capture("downloading", "07-downloading", next);
 
     async function pick(file) {
-        click(590); // Select installer…
+        click("Select installer…");
         await waitForStatus("selecting");
 
         if (win) {
@@ -290,7 +291,7 @@ async function exerciseUpdates(pid, fixture, downloaded, bad) {
     await pick(downloaded);
     await capture("ready", "09-ready-to-apply", next);
     await assert.rejects(stat(pending), { code: "ENOENT" });
-    click(480); // Apply
+    click("Apply");
     await capture("staged", "10-staged-for-next-start", next);
     assert.equal((await json(pending)).version, next);
     assert.equal(appVersion(), current);

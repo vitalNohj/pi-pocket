@@ -102,14 +102,14 @@ function Close-Settings($app, $handle) {
 
 function Check-OpaqueFallbacks($app, $main) {
     $handle = Open-Settings $app $main
-    [NativeWindowFixture]::Click($handle, 75, 290) # Window
-    Settings-Select $handle 369 '{END}'
+    Settings-Press $handle 'Window'
+    Settings-Select $handle 'Title bar' '{END}'
     Wait-For 'switch to a System title bar' { (Saved 'window' 'titleBar' 'system') -and [NativeWindowFixture]::FrameTop($main) -gt 20 }
     Close-Settings $app $handle
     Backdrop-Capture 'fallback-system-title-bar' $main 1
     $handle = Open-Settings $app $main
-    [NativeWindowFixture]::Click($handle, 75, 290)
-    Settings-Select $handle 369 '{HOME}'
+    Settings-Press $handle 'Window'
+    Settings-Select $handle 'Title bar' '{HOME}'
     Wait-For 'restore Seamless' { (Saved 'window' 'titleBar' 'seamless') -and [NativeWindowFixture]::Backdrop($main) -eq 3 }
     Close-Settings $app $handle
 
@@ -203,37 +203,37 @@ try {
         [void][NativeWindowFixture]::SetWindowPos($main, [IntPtr]::Zero, $left, $top, $width, $height, 0x14)
         if ($mode -eq 'light') {
             $handle = Open-Settings $app $main
-            [NativeWindowFixture]::Click($handle, 75, 290) # Window
-            [NativeWindowFixture]::Click($handle, 266, 202) # Close to tray
+            Settings-Press $handle 'Window'
+            Settings-Toggle $handle 'Close to tray'
             Wait-For 'save Close to tray off' { Saved 'window' 'closeToTray' $false }
-            [NativeWindowFixture]::Click($handle, 266, 202)
+            Settings-Toggle $handle 'Close to tray'
             Wait-For 'save Close to tray on' { Saved 'window' 'closeToTray' $true }
             if ($hadStartup) {
-                [NativeWindowFixture]::Click($handle, 266, 235)
+                Settings-Toggle $handle 'Launch at login'
                 Wait-For 'remove the pre-existing Startup shortcut' { -not (Test-Path $startup) }
             }
-            [NativeWindowFixture]::Click($handle, 266, 235)
+            Settings-Toggle $handle 'Launch at login'
             Wait-For 'register Launch at login with Windows' { Test-Path $startup }
             if ((New-Object -ComObject WScript.Shell).CreateShortcut($startup).Arguments -ne '--login') { throw 'Settings created the wrong Startup shortcut' }
-            [NativeWindowFixture]::Click($handle, 266, 267)
+            Settings-Toggle $handle 'Start hidden at login'
             Wait-For 'save Start hidden' { Saved 'window' 'startHidden' $true }
 
-            Settings-Select $handle 369 '{END}'
+            Settings-Select $handle 'Title bar' '{END}'
             Wait-For 'apply System title bar' { (Saved 'window' 'titleBar' 'system') -and [NativeWindowFixture]::FrameTop($main) -gt 20 }
-            Settings-Select $handle 369 '{HOME}'
+            Settings-Select $handle 'Title bar' '{HOME}'
             Wait-For 'apply Seamless title bar' { (Saved 'window' 'titleBar' 'seamless') -and [NativeWindowFixture]::FrameTop($main) -lt 20 }
-            Settings-Select $handle 479 '{END}'
+            Settings-Select $handle 'Links to Pi Pocket pages' '{END}'
             Wait-For 'save browser link routing' { Saved 'window' 'links' 'browser' }
-            Settings-Select $handle 479 '{HOME}'
+            Settings-Select $handle 'Links to Pi Pocket pages' '{HOME}'
             Wait-For 'save app link routing' { Saved 'window' 'links' 'app' }
-            [NativeWindowFixture]::Click($handle, 266, 520)
+            Settings-Toggle $handle 'Global show/hide shortcut'
             Wait-For 'register the global shortcut' { Saved 'window' 'shortcutEnabled' $true }
             Screenshot 'desktop-settings-window'
 
-            [NativeWindowFixture]::Click($handle, 75, 327) # Appearance
-            [NativeWindowFixture]::Click($handle, 266, 253)
+            Settings-Press $handle 'Appearance'
+            Settings-Toggle $handle 'See-through background'
             Wait-For 'enable Acrylic' { (Saved 'appearance' 'transparent' $true) -and [NativeWindowFixture]::Backdrop($main) -eq 3 }
-            [NativeWindowFixture]::Click($handle, 350, 323)
+            Settings-Input $handle 'focus-field' 'Opacity (%)'
             Send-WindowKeys '^a28{TAB}' $handle
             Wait-For 'save opacity' { Saved 'appearance' 'opacity' 28 }
             Screenshot 'desktop-settings-appearance'
@@ -256,22 +256,22 @@ try {
         # Each comparison uses the same page, window position, focus, wallpaper and opacity.
         Backdrop-Capture "seamless-see-through-$mode" $main 3
         $handle = Open-Settings $app $main
-        [NativeWindowFixture]::Click($handle, 75, 327) # Appearance
-        Settings-Select $handle 398 '{END}'
+        Settings-Press $handle 'Appearance'
+        Settings-Select $handle 'Blur' '{END}'
         Wait-For 'save Mica' { Saved 'appearance' 'material' 'mica' }
         Close-Settings $app $handle
         Backdrop-Capture "seamless-mica-$mode" $main 2
         $handle = Open-Settings $app $main
-        [NativeWindowFixture]::Click($handle, 75, 327)
-        Settings-Select $handle 398 '{HOME}'
+        Settings-Press $handle 'Appearance'
+        Settings-Select $handle 'Blur' '{HOME}'
         Wait-For 'save Acrylic' { Saved 'appearance' 'material' 'acrylic' }
-        [NativeWindowFixture]::Click($handle, 266, 253)
+        Settings-Toggle $handle 'See-through background'
         Wait-For 'save See-through off' { Saved 'appearance' 'transparent' $false }
         Close-Settings $app $handle
         Backdrop-Capture "seamless-opaque-$mode" $main 1
         $handle = Open-Settings $app $main
-        [NativeWindowFixture]::Click($handle, 75, 327)
-        [NativeWindowFixture]::Click($handle, 266, 253)
+        Settings-Press $handle 'Appearance'
+        Settings-Toggle $handle 'See-through background'
         Wait-For 'restore See-through for the next capture' { Saved 'appearance' 'transparent' $true }
         Close-Settings $app $handle
         Wait-For 'restore Acrylic after the opaque capture' { [NativeWindowFixture]::Backdrop($main) -eq 3 }
@@ -295,12 +295,12 @@ try {
     Send-WindowKeys '^+p'
     Wait-For 'restore the same session window with the global shortcut' { (Session-Window $app) -eq $main }
     $handle = Open-Settings $app (Session-Window $app)
-    [NativeWindowFixture]::Click($handle, 75, 290)
-    [NativeWindowFixture]::Click($handle, 266, 235)
+    Settings-Press $handle 'Window'
+    Settings-Toggle $handle 'Launch at login'
     Wait-For 'remove Launch at login' { -not (Test-Path $startup) }
-    [NativeWindowFixture]::Click($handle, 266, 267)
+    Settings-Toggle $handle 'Start hidden at login'
     Wait-For 'save Start hidden off' { Saved 'window' 'startHidden' $false }
-    [NativeWindowFixture]::Click($handle, 266, 202)
+    Settings-Toggle $handle 'Close to tray'
     Wait-For 'save Close to tray off' { Saved 'window' 'closeToTray' $false }
     Request-Quit
     Wait-For 'quit after changing login preferences' { $app.Refresh(); $app.HasExited }

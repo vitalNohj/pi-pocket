@@ -277,8 +277,7 @@ namespace PiPocket
             if (settings != null)
             {
                 if (section != null) { settings.SelectSection(section); }
-                settings.Show();
-                settings.Activate();
+                settings.ShowInFront();
                 return;
             }
             ShellSettings made = new ShellSettings(this, baseIcon, (command, data) => controller.Call(command, data));
@@ -306,6 +305,8 @@ namespace PiPocket
             }
         }
 
+        // Back always leaves a visible Pi Pocket window in front. With no page to return to,
+        // Settings stays; otherwise the page is restored and focused before Settings closes.
         void BackToPage()
         {
             if (settings != null && settingsPage != null && settingsPage.IsCurrent)
@@ -313,12 +314,18 @@ namespace PiPocket
                 // Keep the bundled view, including the section the user picked in it. The server
                 // never sees a Settings URL in its history, nor does it reload when we return.
                 settingsReturnHistory = settingsPage.HistoryEntries();
-                settings.Hide();
                 settingsPage.ShowWindow();
+                settings.Hide();
                 return;
             }
+            if (!ready)
+            {
+                if (settings != null) { settings.ShowInFront(); }
+                else { OpenSettings("home"); }
+                return;
+            }
+            OpenWindow();
             if (settings != null) { settings.Close(); }
-            if (ready) { OpenWindow(); }
         }
 
         void ClearSettingsHistory()

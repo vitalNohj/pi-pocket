@@ -1,315 +1,1567 @@
+/*
+ * Desktop Settings, drawn as the Electron app draws its Settings (vitalNohj/pi-pocket-gui,
+ * src/renderer/config/style.css): a sidebar with icons, cards of setting rows, switches and
+ * status pills. Colors are Pi Pocket's theme tokens. The native host sends the last palette of
+ * the open server (background, panel, text, accent, dark); settings.js sets the tokens from it.
+ * Spacing is on a 4 px grid; controls are 44 px tall, controls in a row 36 px.
+ */
 :root {
-    color-scheme: light;
-    --ground: #f4f6f9;
-    --panel: #fff;
-    --sidebar: #e9edf3;
-    --text: #192236;
-    --quiet: #4c586c;
-    --line: #cbd3df;
-    --accent: #364fbd;
-    --on-accent: #fff;
-    --selected: #dce5ff;
-    --alert: #8c3547;
-    font:
-        15px/1.5 system-ui,
-        sans-serif;
-}
-:root[data-theme="dark"] {
+    /* Tokyo Night, the Electron app's default before a server sends its theme. */
+    --desk: #0e0e14;
+    --bg: #1a1b26;
+    --text: #c0caf5;
+    --body: #a9b1d6;
+    --muted: #878ca9;
+    --accent: #7aa2f7;
+    --accent-ink: #1a1b26;
+    --brand: #eb927b;
+    --ok: #9ece6a;
+    --warn: #e0af68;
+    --err: #f7768e;
+    --code-bg: #13141c;
+
+    --raised: color-mix(in srgb, var(--body) 7%, var(--bg));
+    --control: color-mix(in srgb, var(--body) 12%, var(--bg));
+    --hover: color-mix(in srgb, var(--body) 7%, transparent);
+    --hair: color-mix(in srgb, var(--body) 11%, transparent);
+    --hair-2: color-mix(in srgb, var(--body) 22%, transparent);
+
+    --radius-lg: 8px;
+    --radius-xl: 12px;
+    --radius-2xl: 16px;
+    --control-height: 44px;
+    --sidebar: 256px;
+    --content: 880px;
+    --ease: cubic-bezier(0.22, 1, 0.36, 1);
+    --quick: 200ms;
+    --sans: system-ui, -apple-system, "Segoe UI", sans-serif;
+    --mono: ui-monospace, "Cascadia Mono", "SF Mono", Menlo, Consolas, monospace;
     color-scheme: dark;
-    --ground: #1a1e28;
-    --panel: #242a37;
-    --sidebar: #202532;
-    --text: #eff2fa;
-    --quiet: #b3bdd0;
-    --line: #505971;
-    --accent: #a6b6ff;
-    --on-accent: #151c38;
-    --selected: #353f60;
-    --alert: #ffb2c3;
 }
+
+/* Tokyo Night Day, for a light system theme before a server sends its own. */
+:root[data-theme="light"] {
+    --desk: #e1e2e7;
+    --bg: #f4f5f8;
+    --text: #1f2335;
+    --body: #3760bf;
+    --muted: #6172b0;
+    --accent: #2e7de9;
+    --accent-ink: #ffffff;
+    --brand: #b15c00;
+    --ok: #387068;
+    --warn: #8c6c3e;
+    --err: #c64343;
+    --code-bg: #e9e9ed;
+    color-scheme: light;
+}
+
+/* A server's own palette: settings.js sets desk, bg, text and accent. The other inks follow. */
+:root[data-palette] {
+    --body: color-mix(in srgb, var(--text) 84%, var(--bg));
+    --muted: color-mix(in srgb, var(--text) 62%, var(--bg));
+    --code-bg: color-mix(in srgb, var(--desk) 60%, var(--bg));
+}
+
 * {
     box-sizing: border-box;
 }
+
+/* Until the first state arrives with the server's colors, show only the window's ground. */
+html:not([data-ready]) body {
+    visibility: hidden;
+}
+
+/* The hidden attribute wins over a display set below. */
 [hidden] {
     display: none !important;
 }
+
+html,
 body {
     margin: 0;
-    color: var(--text);
-    background: var(--ground);
+    color: var(--body);
+    font: 16px/24px var(--sans);
+    -webkit-font-smoothing: antialiased;
 }
-.shell {
-    display: grid;
-    grid-template-columns: 200px minmax(0, 1fr);
-    min-height: 100vh;
+
+html {
+    background: var(--desk);
 }
-.sidebar {
-    position: sticky;
-    top: 0;
-    height: 100vh;
-    overflow: auto;
-    background: var(--sidebar);
-    border-inline-end: 1px solid var(--line);
-    padding: 24px 14px 16px;
-    display: flex;
-    flex-direction: column;
-    gap: 24px;
+
+.sprite {
+    display: none;
 }
-.brand {
-    display: flex;
-    align-items: center;
-    gap: 10px;
+
+svg.i {
+    width: 24px;
+    height: 24px;
+    flex: none;
+    fill: currentcolor;
 }
-.mark {
-    display: grid;
-    place-items: center;
-    width: 36px;
-    height: 36px;
-    border-radius: 11px;
-    background: var(--accent);
-    color: var(--on-accent);
-    font-size: 27px;
+
+svg.i.sm {
+    width: 16px;
+    height: 16px;
 }
-.brand strong,
-.brand div span {
-    display: block;
+
+.sr {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
 }
-.brand div span,
-.nav-heading,
-.version {
-    color: var(--quiet);
-    font-size: 12px;
-}
-.version {
-    margin-block-start: auto;
-    padding-inline: 10px;
-}
-.nav-heading {
-    margin: 14px 0 2px 10px;
-}
-nav {
-    display: grid;
-    gap: 2px;
-}
-nav button,
-.quiet {
-    border-color: transparent;
-    background: transparent;
-}
-nav button {
-    text-align: start;
-    font-weight: 500;
-}
-nav button[aria-current] {
-    background: var(--selected);
-    font-weight: 650;
-}
-main {
-    width: min(100%, 840px);
-    padding: 22px 32px 28px;
-}
-header {
-    display: flex;
-    gap: 12px;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-}
-header .quiet {
-    margin-inline-start: -9px;
-}
-.connection {
-    font-size: 13px;
-    font-weight: 600;
-}
-h1 {
-    margin: 20px 0 5px;
-    font-size: 32px;
-    letter-spacing: -0.035em;
-}
-h2 {
+
+h1,
+h2,
+h3,
+h4 {
     margin: 0;
-    font-size: 18px;
+    color: var(--text);
+    font-weight: 600;
+    text-wrap: balance;
 }
+
 p {
-    margin: 4px 0 12px;
-    max-width: 68ch;
+    margin: 0;
+    text-wrap: pretty;
 }
-.muted,
-.hint {
-    color: var(--quiet);
+
+code,
+kbd,
+.mono {
+    font-family: var(--mono);
 }
+
+code {
+    font-size: 0.9em;
+    color: var(--text);
+}
+
+.muted {
+    color: var(--muted);
+}
+
+.small,
+.caption {
+    font-size: 14px;
+    line-height: 20px;
+}
+
+.caption {
+    color: var(--muted);
+}
+
+.error {
+    color: var(--err);
+}
+
 .address {
     overflow-wrap: anywhere;
 }
-.update-status {
-    margin-block-start: 14px;
-    font-weight: 650;
+
+/* ——— Frame: the sidebar, and the view beside it ——— */
+
+.app {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    min-height: 100vh;
 }
-.update-failed {
-    color: var(--alert);
-}
-.choices,
-.actions,
-footer {
+
+.side {
+    position: sticky;
+    top: 0;
+    z-index: 3;
     display: flex;
-    gap: 8px;
+    align-items: center;
+    gap: 4px;
+    padding: 12px 16px 8px;
+    background: color-mix(in srgb, var(--desk) 88%, transparent);
+    backdrop-filter: blur(16px);
+    overflow-x: auto;
+    scrollbar-width: none;
+}
+
+.side .brand,
+.nav-label,
+.side-foot,
+.side kbd {
+    display: none;
+}
+
+nav {
+    display: contents;
+}
+
+button.nav-item {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 12px;
+    min-height: var(--control-height);
+    padding: 8px 12px;
+    border: 1px solid transparent;
+    border-radius: var(--radius-lg);
+    background: transparent;
+    color: var(--muted);
+    font: 500 14px/20px var(--sans);
+    white-space: nowrap;
+    transition:
+        background-color var(--quick) var(--ease),
+        color var(--quick) var(--ease);
+}
+
+button.nav-item:hover {
+    background: var(--hover);
+    color: var(--text);
+}
+
+button.nav-item[aria-current="page"] {
+    background: var(--bg);
+    border-color: var(--hair);
+    color: var(--text);
+}
+
+button.nav-item:active {
+    transform: none;
+}
+
+/* Home's status: a dot by the word Home. The connection pill says it in words. */
+.dot {
+    width: 8px;
+    height: 8px;
+    margin-left: auto;
+    border-radius: 999px;
+    background: var(--muted);
+}
+
+/* Back to Pi Pocket: first in the sidebar; Esc works too. */
+button.back {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 12px;
+    min-height: var(--control-height);
+    padding: 8px 12px;
+    border: 1px solid var(--accent);
+    border-radius: var(--radius-lg);
+    background: transparent;
+    color: var(--text);
+    font: 500 14px/20px var(--sans);
+}
+
+button.back:hover {
+    background: var(--hover);
+}
+
+.back svg {
+    color: var(--accent);
+    transition: transform var(--quick) var(--ease);
+}
+
+.back:hover svg {
+    transform: translateX(-2px);
+}
+
+/* No page to go back to: it stays pressable and says why it stays here. */
+button.back[aria-disabled="true"] {
+    border-color: var(--hair-2);
+    color: var(--muted);
+    cursor: not-allowed;
+}
+
+.back[aria-disabled="true"] svg {
+    color: var(--muted);
+    transform: none;
+}
+
+.back kbd {
+    margin-left: auto;
+    padding: 0 4px;
+    border: 1px solid var(--hair-2);
+    border-radius: 4px;
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--muted);
+}
+
+.back-note {
+    flex: none;
+    max-width: 240px;
+    color: var(--muted);
+    font-size: 12px;
+    line-height: 16px;
+}
+
+@media (min-width: 760px) {
+    .app {
+        grid-template-columns: var(--sidebar) minmax(0, 1fr);
+    }
+
+    .side {
+        height: 100vh;
+        flex-direction: column;
+        align-items: stretch;
+        padding: 24px 16px;
+        background: transparent;
+        backdrop-filter: none;
+        overflow: auto;
+    }
+
+    .side .brand {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        padding: 0 12px 24px;
+    }
+
+    .brand-text {
+        display: grid;
+    }
+
+    .brand strong {
+        color: var(--text);
+        font-weight: 500;
+    }
+
+    button.back {
+        margin-bottom: 24px;
+    }
+
+    .back-note {
+        max-width: none;
+        margin: -16px 4px 24px;
+    }
+
+    .side kbd {
+        display: inline;
+    }
+
+    nav {
+        display: grid;
+        gap: 2px;
+    }
+
+    .nav-label {
+        display: block;
+        padding: 0 12px 8px;
+        color: var(--muted);
+        font-size: 12px;
+        line-height: 16px;
+        font-weight: 600;
+    }
+
+    .nav-label ~ .nav-label {
+        margin-top: 22px;
+    }
+
+    .side-foot {
+        display: grid;
+        margin-top: auto;
+        padding: 16px 12px 0;
+    }
+}
+
+/* Pi Pocket's π, in the theme's brand color. */
+.logo {
+    display: inline-grid;
+    flex: none;
+    place-items: center;
+    width: 40px;
+    height: 40px;
+    border: 1px solid var(--hair);
+    border-radius: var(--radius-xl);
+    background: var(--bg);
+    color: var(--brand);
+    font: 24px/32px var(--sans);
+}
+
+.saved {
+    color: var(--ok);
+}
+
+main {
+    min-width: 0;
+    padding: 16px 16px 48px;
+    container-type: inline-size;
+}
+
+@media (min-width: 760px) {
+    main {
+        padding: 24px 40px 48px;
+    }
+}
+
+main > * {
+    max-width: var(--content);
+    margin-inline: auto;
+}
+
+.topbar {
+    display: flex;
+    justify-content: flex-end;
+    min-height: 26px;
+    margin-bottom: 16px;
+}
+
+.view {
+    display: grid;
+    /* One track that never grows past the column: a long address or log line wraps in its own box. */
+    grid-template-columns: minmax(0, 1fr);
+    gap: 24px;
+    animation: enter 400ms var(--ease);
+}
+
+@keyframes enter {
+    from {
+        opacity: 0;
+        transform: translateY(8px);
+    }
+}
+
+.foot {
+    display: flex;
     flex-wrap: wrap;
+    gap: 8px 12px;
+    margin-top: 40px;
+    padding-top: 16px;
+    border-top: 1px solid var(--hair);
 }
-.choices {
-    margin: 18px 0 10px;
+
+/* Inline notices: an error, or why Settings shows (info). */
+.banner {
+    margin-bottom: 24px;
+    padding: 12px 16px;
+    border: 1px solid color-mix(in srgb, var(--err) 50%, transparent);
+    border-radius: var(--radius-xl);
+    background: color-mix(in srgb, var(--err) 10%, var(--bg));
+    color: var(--text);
+    font-size: 14px;
+    line-height: 20px;
+    overflow-wrap: anywhere;
 }
-.panel {
-    border: 1px solid var(--line);
-    border-radius: 12px;
-    background: var(--panel);
-    padding: 16px;
-    margin-block: 12px;
+
+.banner[data-tone="info"] {
+    border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+    background: color-mix(in srgb, var(--accent) 9%, var(--bg));
 }
-.field {
+
+.banner[data-tone="warn"] {
+    border-color: color-mix(in srgb, var(--warn) 50%, transparent);
+    background: color-mix(in srgb, var(--warn) 10%, var(--bg));
+}
+
+.view > .banner {
+    margin-bottom: 0;
+}
+
+/* ——— Section heads ——— */
+
+.section-head {
+    display: grid;
+    gap: 8px;
+}
+
+.section-head h1 {
+    font-size: 24px;
+    line-height: 32px;
+}
+
+.section-head p {
+    color: var(--muted);
+    font-size: 14px;
+    line-height: 20px;
+}
+
+.group-heading {
+    padding: 8px 0 0;
+    font-size: 16px;
+    line-height: 24px;
+    font-weight: 500;
+}
+
+.view > .group-heading {
+    margin-bottom: -8px;
+}
+
+/* ——— Home ——— */
+
+.hero {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+    padding: 8px 0;
+}
+
+.eyebrow {
     display: flex;
-    gap: 6px;
-    flex-direction: column;
-    margin: 12px 0;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px;
+    overflow-wrap: anywhere;
 }
-.check {
+
+/* The heading's words: a gradient on the text only, from the theme's text to its muted color. */
+.hero-text {
+    max-width: 680px;
+    font-size: 36px;
+    line-height: 40px;
+    background: linear-gradient(
+        90deg,
+        var(--text),
+        color-mix(in srgb, var(--text) 55%, var(--muted))
+    );
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+}
+
+@container (max-width: 520px) {
+    .hero-text {
+        font-size: 30px;
+        line-height: 36px;
+    }
+}
+
+.hero-sub {
+    max-width: 680px;
+    color: var(--muted);
+}
+
+.hero .actions {
+    padding-top: 4px;
+}
+
+.panel {
+    padding: 24px;
+    gap: 16px;
+}
+
+/* Where Pi Pocket runs: two big choices. A click only shows that side. */
+.where {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+}
+
+@container (min-width: 600px) {
+    .where {
+        grid-template-columns: 1fr 1fr;
+    }
+}
+
+button.choice-card {
+    display: flex;
+    gap: 16px;
+    align-items: flex-start;
+    justify-content: flex-start;
+    min-width: 0;
+    padding: 16px 24px;
+    border: 1px solid var(--hair);
+    border-radius: var(--radius-2xl);
+    background: var(--bg);
+    color: inherit;
+    font: inherit;
+    font-weight: 400;
+    text-align: left;
+    white-space: normal;
+}
+
+button.choice-card:hover {
+    background: var(--raised);
+}
+
+.choice-card svg {
+    color: var(--muted);
+}
+
+button.choice-card[aria-current="true"] {
+    border-color: var(--accent);
+}
+
+.choice-card[aria-current="true"] svg {
+    color: var(--accent);
+}
+
+.choice {
+    display: grid;
+    gap: 4px;
+    min-width: 0;
+}
+
+/* The name and its status: the pill goes under the name where the choice is narrow. */
+.choice-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 8px;
+}
+
+.choice strong {
+    color: var(--text);
+    font-weight: 500;
+}
+
+.choice small {
+    color: var(--muted);
+    font-size: 14px;
+    line-height: 20px;
+}
+
+/* An error's first lines; the card shows all of it. */
+.choice .choice-error {
+    color: var(--err);
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+}
+
+/* At a glance: Runner, Updates, Dictation. A click opens that section. */
+.tiles {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+}
+
+@container (min-width: 600px) {
+    .tiles {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+}
+
+button.tile {
+    display: grid;
+    gap: 8px;
+    align-content: start;
+    justify-content: stretch;
+    padding: 16px 24px 24px;
+    border: 1px solid var(--hair);
+    border-radius: var(--radius-2xl);
+    background: var(--bg);
+    color: inherit;
+    text-align: left;
+    font: inherit;
+    font-weight: 400;
+    white-space: normal;
+}
+
+button.tile:hover {
+    background: var(--raised);
+}
+
+.tile-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    color: var(--muted);
+}
+
+.tile strong {
+    color: var(--text);
+    font-weight: 500;
+}
+
+.tile small {
+    color: var(--muted);
+    font-size: 14px;
+    line-height: 20px;
+}
+
+/* ——— Parts ——— */
+
+.card {
+    container-type: inline-size;
+    min-width: 0;
+    display: grid;
+    border: 1px solid var(--hair);
+    border-radius: var(--radius-2xl);
+    background: var(--bg);
+}
+
+.pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 12px;
+    border: 1px solid var(--hair-2);
+    border-radius: 999px;
+    color: var(--text);
+    font-size: 12px;
+    line-height: 16px;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.pill::before {
+    content: "";
+    flex: none;
+    width: 8px;
+    height: 8px;
+    border-radius: 999px;
+    background: var(--muted);
+}
+
+.pill:empty {
+    visibility: hidden;
+}
+
+.pill[data-state="ok"]::before,
+.dot[data-state="ok"] {
+    background: var(--ok);
+}
+
+.pill[data-state="error"]::before,
+.dot[data-state="error"] {
+    background: var(--err);
+}
+
+.pill[data-state="warn"]::before,
+.dot[data-state="warn"] {
+    background: var(--warn);
+}
+
+.pill[data-state="busy"]::before {
+    animation: pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes pulse {
+    50% {
+        opacity: 0.35;
+    }
+}
+
+.actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px;
+}
+
+.actions.end {
+    justify-content: flex-end;
+}
+
+.push {
+    margin-left: auto;
+}
+
+.form {
+    display: grid;
+    gap: 16px;
+}
+
+.mode {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 16px;
+    border: 0;
+    margin: 0;
+    padding: 0;
+    font-size: 14px;
+}
+
+.mode label {
     display: flex;
     align-items: center;
     gap: 8px;
-    margin: 10px 0;
+    min-height: 32px;
+    cursor: pointer;
 }
-.parts {
-    display: grid;
-    grid-template-columns: auto minmax(60px, 2fr) 76px minmax(76px, 1fr);
-    gap: 8px;
-}
-.parts .field {
-    min-width: 0;
-}
-.runner-status {
-    margin-block-start: 12px;
-}
-.runner-link {
-    min-inline-size: 0;
-    padding: 8px 14px 14px;
-    border: 1px solid var(--line);
-    border-radius: 8px;
-    margin: 12px 0 0;
-}
-.runner-link legend {
-    font-weight: 600;
-}
-.runner-trust {
-    color: var(--alert);
-}
-.runner-log {
-    max-block-size: 220px;
-    overflow: auto;
-    padding-inline-start: 22px;
-}
-button,
-input,
-select,
-textarea {
-    font: inherit;
-    color: var(--text);
+
+.mode input {
     accent-color: var(--accent);
 }
-button,
-input:not([type="checkbox"]),
+
+.fields {
+    display: flex;
+    gap: 12px;
+    flex-wrap: wrap;
+}
+
+.field {
+    display: grid;
+    gap: 8px;
+    min-width: 0;
+    font-size: 14px;
+    line-height: 20px;
+    color: var(--muted);
+}
+
+.field > span:first-child {
+    color: var(--text);
+    font-weight: 500;
+}
+
+.field.grow {
+    flex: 1 1 200px;
+}
+
+.field.narrow {
+    flex: 0 1 120px;
+}
+
+input[type="text"],
+input[type="url"],
+input[type="number"],
+input[type="password"],
 select,
 textarea {
-    background: var(--panel);
-    border: 1px solid var(--line);
-    border-radius: 8px;
-    min-height: 35px;
-    padding: 5px 10px;
+    min-width: 0;
+    width: 100%;
+    min-height: var(--control-height);
+    padding: 8px 12px;
+    border: 1px solid var(--hair-2);
+    border-radius: var(--radius-lg);
+    background: var(--code-bg);
+    color: var(--text);
+    font: 16px/24px var(--mono);
 }
-button {
-    cursor: pointer;
-    font-weight: 600;
+
+select {
+    font-family: var(--sans);
+    /* A row's choice keeps its words whole; the row's text wraps instead. */
+    flex: none;
 }
-button:disabled {
-    cursor: default;
-    opacity: 0.55;
+
+textarea {
+    resize: vertical;
+    font-size: 14px;
+    line-height: 20px;
 }
-.quiet,
-nav button {
-    background: transparent;
-    border-color: transparent;
+
+input:disabled,
+select:disabled,
+textarea:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
 }
-button:hover:not(:disabled) {
-    border-color: var(--accent);
+
+input::placeholder,
+textarea::placeholder {
+    color: var(--muted);
+    opacity: 0.7;
 }
-button.primary {
-    background: var(--accent);
-    border-color: var(--accent);
-    color: var(--on-accent);
-}
+
 :focus-visible {
     outline: 2px solid var(--accent);
-    outline-offset: 3px;
+    outline-offset: 2px;
 }
-summary {
-    cursor: pointer;
-    font-weight: 600;
-    margin-block: 10px;
+
+input.short,
+select.short {
+    width: 136px;
+    flex: none;
 }
-footer {
-    border-top: 1px solid var(--line);
-    margin-top: 22px;
-    padding-top: 10px;
+
+.row select {
+    width: auto;
+    max-width: 340px;
 }
-#warnings,
-#error {
-    color: var(--alert);
-    margin-top: 12px;
-}
-dialog {
-    background: var(--panel);
+
+button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    min-height: var(--control-height);
+    padding: 8px 16px;
+    border: 1px solid transparent;
+    border-radius: var(--radius-lg);
+    background: transparent;
     color: var(--text);
-    border: 1px solid var(--line);
-    border-radius: 12px;
-    width: min(440px, 90vw);
-    padding: 20px;
+    font: 600 16px/24px var(--sans);
+    white-space: nowrap;
+    cursor: pointer;
+    transition:
+        background-color var(--quick) var(--ease),
+        transform var(--quick) var(--ease),
+        opacity var(--quick) var(--ease);
 }
+
+button:active:not(:disabled) {
+    transform: scale(0.98);
+}
+
+button.small {
+    min-height: 36px;
+    padding: 4px 12px;
+    font-size: 14px;
+    line-height: 20px;
+}
+
+button.primary {
+    background: var(--accent);
+    color: var(--accent-ink);
+}
+
+button.primary:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--accent) 88%, white);
+}
+
+button.secondary {
+    background: var(--raised);
+    border-color: var(--hair-2);
+}
+
+button.secondary:hover:not(:disabled),
+button.ghost:hover:not(:disabled) {
+    background: var(--hover);
+}
+
+button.ghost {
+    border-color: var(--hair);
+}
+
+button.danger {
+    color: var(--err);
+}
+
+button:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
+button.done {
+    color: var(--ok);
+}
+
+.steps {
+    margin: 0;
+    padding: 4px 0 12px 20px;
+    display: grid;
+    gap: 12px;
+}
+
+.steps li {
+    min-width: 0;
+    padding-left: 4px;
+    overflow-wrap: anywhere;
+}
+
+.steps li::marker {
+    color: var(--muted);
+    font-weight: 600;
+}
+
+.command {
+    display: flex;
+    margin-top: 8px;
+    align-items: center;
+    gap: 12px;
+    padding: 8px 8px 8px 16px;
+    border: 1px solid var(--hair);
+    border-radius: var(--radius-xl);
+    background: var(--code-bg);
+}
+
+.command code {
+    flex: 1;
+    min-width: 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    color: var(--ok);
+}
+
+.command button {
+    flex: none;
+}
+
+/* Disclosures (Get the Server, Advanced, logs, Speech models): a button with aria-expanded. */
+button.summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
+    min-height: var(--control-height);
+    padding: 16px 24px;
+    border: 0;
+    border-radius: var(--radius-2xl);
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    white-space: normal;
+}
+
+button.summary:active:not(:disabled) {
+    transform: none;
+}
+
+.summary-text {
+    display: grid;
+    gap: 4px;
+    min-width: 0;
+}
+
+.summary-title {
+    color: var(--text);
+    font-size: 16px;
+    line-height: 24px;
+    font-weight: 500;
+}
+
+.card-description {
+    color: var(--muted);
+    font-size: 14px;
+    line-height: 20px;
+    font-weight: 400;
+}
+
+button.summary::after {
+    content: "›";
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 20px;
+    height: 20px;
+    margin-left: 12px;
+    color: var(--muted);
+    font-size: 20px;
+    line-height: 1;
+    transition: transform var(--quick) var(--ease);
+}
+
+button.summary[aria-expanded="true"]::after {
+    transform: rotate(90deg);
+}
+
+.disclosure.card {
+    padding: 0;
+}
+
+.disclosure.card > .rows {
+    padding-bottom: 24px;
+}
+
+/* Setting rows: a name and its description on the left, its control on the right. */
+.rows {
+    display: grid;
+    padding: 0 24px 8px;
+}
+
+.card.rows {
+    padding: 4px 24px;
+}
+
+.rows > * {
+    min-width: 0;
+}
+
+.row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 24px;
+    min-height: 44px;
+    padding: 16px 0;
+    border-top: 1px solid var(--hair);
+}
+
+.rows > .row:first-child,
+.rows > .row-group:first-child,
+.rows > .row-note:first-child,
+.rows > [hidden]:first-child + .row,
+.row-group + .row {
+    border-top: 0;
+}
+
+.row.stack {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+}
+
+.row-text {
+    display: grid;
+    flex: 1 1 240px;
+    min-width: 0;
+    gap: 2px;
+}
+
+.row.stack > .row-text {
+    flex: none;
+}
+
+.row.stack > .buttons {
+    justify-content: flex-start;
+}
+
+.row-text strong {
+    color: var(--text);
+    font-size: 14px;
+    line-height: 20px;
+    font-weight: 500;
+}
+
+.row-text small,
+.row-note {
+    overflow-wrap: anywhere;
+}
+
+.row-text small {
+    color: var(--muted);
+    font-size: 14px;
+    line-height: 20px;
+}
+
+.row.off .row-text,
+.row.off .range {
+    opacity: 0.5;
+}
+
+.row-group {
+    margin: 0;
+    padding: 16px 0 4px;
+    border-top: 1px solid var(--hair);
+    color: var(--muted);
+    font-size: 12px;
+    line-height: 16px;
+    font-weight: 600;
+}
+
+.row-note {
+    margin: 0;
+    padding: 12px 0;
+    color: var(--muted);
+    font-size: 14px;
+    line-height: 20px;
+}
+
+.row-note.error {
+    color: var(--err);
+}
+
+.row-note strong {
+    color: var(--text);
+    font-weight: 500;
+}
+
+/* A switch: the checkbox, drawn as Pi Pocket draws a toggle. */
+input[type="checkbox"] {
+    appearance: none;
+    position: relative;
+    flex: none;
+    width: 40px;
+    height: 24px;
+    margin: 0;
+    border: 1px solid var(--hair-2);
+    border-radius: 999px;
+    background: var(--control);
+    cursor: pointer;
+    transition:
+        background-color var(--quick) var(--ease),
+        border-color var(--quick) var(--ease);
+}
+
+input[type="checkbox"]::after {
+    content: "";
+    position: absolute;
+    top: 3px;
+    left: 3px;
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    background: var(--muted);
+    transition:
+        transform var(--quick) var(--ease),
+        background-color var(--quick) var(--ease);
+}
+
+input[type="checkbox"]:checked {
+    background: var(--accent);
+    border-color: var(--accent);
+}
+
+input[type="checkbox"]:checked::after {
+    transform: translateX(16px);
+    background: var(--accent-ink);
+}
+
+input[type="checkbox"]:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
+label.row {
+    cursor: pointer;
+}
+
+.buttons {
+    display: flex;
+    flex-wrap: wrap;
+    flex-shrink: 0;
+    justify-content: flex-end;
+    gap: 8px;
+}
+
+.row .buttons button,
+.row > button {
+    min-height: 36px;
+    padding: 4px 12px;
+    font-size: 14px;
+    line-height: 20px;
+}
+
+.range {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 12px;
+}
+
+input[type="range"] {
+    width: 160px;
+    accent-color: var(--accent);
+}
+
+.range output {
+    min-width: 4ch;
+    color: var(--text);
+    font: 14px/20px var(--mono);
+    text-align: right;
+}
+
+.path-field {
+    display: flex;
+    gap: 8px;
+}
+
+.path-field input {
+    flex: 1;
+}
+
+.path-field button {
+    flex: none;
+}
+
+.progress {
+    height: 6px;
+    max-width: 480px;
+    border-radius: 999px;
+    background: var(--hair);
+    overflow: hidden;
+}
+
+.progress > div {
+    width: 0;
+    height: 100%;
+    background: var(--accent);
+    transition: width var(--quick);
+}
+
+.progress.indeterminate > div {
+    width: 30%;
+    animation: slide 1.2s ease-in-out infinite;
+}
+
+@keyframes slide {
+    from {
+        transform: translateX(-100%);
+    }
+
+    to {
+        transform: translateX(340%);
+    }
+}
+
+.disclosure.advanced {
+    border-top: 1px solid var(--hair);
+}
+
+.disclosure.advanced > button.summary {
+    gap: 8px;
+    padding: 12px 0;
+    border-radius: 0;
+}
+
+.disclosure.advanced .summary-title {
+    font-size: 14px;
+    line-height: 20px;
+}
+
+.disclosure.advanced .card-description {
+    font-size: 12px;
+    line-height: 16px;
+}
+
+.disclosure.advanced > button.summary::after {
+    font-size: 16px;
+}
+
+.rows.nested {
+    padding: 0 0 0 12px;
+}
+
+.rows.nested > .row:first-child {
+    border-top: 0;
+}
+
+.disclosure.log {
+    border-top: 1px solid var(--hair);
+    padding: 8px 0;
+}
+
+.disclosure.log > button.summary {
+    justify-content: flex-start;
+    gap: 8px;
+    min-height: 36px;
+    padding: 4px 0;
+    border-radius: 0;
+}
+
+.disclosure.log .summary-title {
+    color: var(--muted);
+    font-size: 14px;
+    line-height: 20px;
+}
+
+.disclosure.log pre {
+    max-height: 220px;
+    overflow: auto;
+    margin: 8px 0;
+    padding: 12px;
+    border-radius: var(--radius-lg);
+    background: var(--code-bg);
+    color: var(--body);
+    font: 12px/16px var(--mono);
+    white-space: pre-wrap;
+    word-break: break-all;
+}
+
+.disclosure.log pre:empty {
+    display: none;
+}
+
+fieldset.plain {
+    display: grid;
+    gap: 12px;
+    min-width: 0;
+    margin: 0;
+    padding: 0 0 16px;
+    border: 0;
+    border-top: 1px solid var(--hair);
+}
+
+fieldset.plain > legend {
+    float: left;
+    width: 100%;
+    border-top: 0;
+}
+
+fieldset.plain > .row {
+    padding: 8px 0;
+    border-top: 0;
+}
+
+.row-text small.warn {
+    color: var(--warn);
+}
+
+.row-text small.error {
+    color: var(--err);
+}
+
+button.danger-fill {
+    background: var(--err);
+    color: var(--bg);
+}
+
+button.danger-fill:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--err) 88%, white);
+}
+
+/* Speech models: each a row with its tags and its download, use and remove. */
+/* A column of whole rows: a capped grid would shrink its rows to fit and overlap them. */
+.models {
+    display: flex;
+    flex-direction: column;
+    max-height: 420px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+}
+
+.models > * {
+    flex: none;
+}
+
+.models > .row:first-child {
+    border-top: 0;
+}
+
+.row.model > .row-text {
+    flex: 1;
+}
+
+.tag {
+    display: inline-block;
+    margin-left: 8px;
+    padding: 2px 8px;
+    border: 1px solid var(--hair);
+    border-radius: 999px;
+    color: var(--muted);
+    font-size: 12px;
+    line-height: 16px;
+    font-weight: 500;
+    vertical-align: 1px;
+}
+
+.tag.in-use {
+    border-color: var(--accent);
+    color: var(--accent);
+}
+
+.model-progress {
+    display: grid;
+    gap: 4px;
+    margin-top: 8px;
+}
+
+.security-note {
+    margin: 4px 0 12px;
+    padding: 12px;
+    border-left: 2px solid var(--warn);
+    border-radius: 0 var(--radius-lg) var(--radius-lg) 0;
+    background: var(--hover);
+    color: var(--body);
+}
+
+/* A recorder button: the keys in a keycap. */
+.key-record {
+    min-width: 132px;
+}
+
+.key-record kbd {
+    font: 500 14px/20px var(--mono);
+}
+
+.key-record[aria-pressed="true"],
+.key-record.recording {
+    border-color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 14%, var(--raised));
+}
+
+dialog {
+    width: min(480px, calc(100vw - 32px));
+    max-height: calc(100vh - 48px);
+    padding: 24px;
+    border: 1px solid var(--hair-2);
+    border-radius: var(--radius-2xl);
+    background: var(--bg);
+    color: var(--body);
+    box-shadow: 0 24px 64px rgb(0 0 0 / 35%);
+}
+
+dialog h2 {
+    font-size: 20px;
+    line-height: 28px;
+    margin-bottom: 8px;
+}
+
+dialog p {
+    margin-bottom: 16px;
+}
+
 dialog::backdrop {
-    background: #0007;
+    background: rgb(0 0 0 / 45%);
 }
-@media (max-width: 670px) {
-    .shell {
-        grid-template-columns: 144px minmax(0, 1fr);
+
+dialog[open] {
+    animation: enter 250ms var(--ease);
+}
+
+/* A card adapts to its own width. */
+@container (max-width: 520px) {
+    .row:has(> select),
+    .row:has(> .range),
+    .row:has(> .buttons),
+    .row:has(> button) {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 8px;
     }
-    .sidebar {
-        padding-inline: 10px;
+
+    /* In a column the basis is a height: let the text take only the room it needs. */
+    .row:has(> select) > .row-text,
+    .row:has(> .range) > .row-text,
+    .row:has(> .buttons) > .row-text,
+    .row:has(> button) > .row-text {
+        flex: none;
     }
-    main {
+
+    .row select {
+        width: 100%;
+        max-width: none;
+    }
+
+    .buttons {
+        flex-shrink: 1;
+        justify-content: flex-start;
+    }
+
+    .row > button {
+        align-self: flex-start;
+    }
+
+    .range {
+        justify-content: space-between;
+    }
+
+    input[type="range"] {
+        flex: 1;
+        min-width: 0;
+    }
+
+    .card.rows,
+    .rows,
+    button.summary {
         padding-inline: 16px;
     }
-    .parts {
-        grid-template-columns: repeat(2, minmax(0, 1fr));
+
+    .rows.nested,
+    .disclosure.advanced > button.summary,
+    .disclosure.log > button.summary {
+        padding-inline: 0;
+    }
+
+    .panel {
+        padding: 16px;
     }
 }
-@media (max-width: 490px) {
-    .shell {
-        display: block;
+
+@media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+        animation: none !important;
+        transition: none !important;
     }
-    .sidebar {
-        position: static;
+}
+
+@media (forced-colors: active) {
+    button.nav-item[aria-current="page"],
+    button.choice-card[aria-current="true"] {
+        border-color: Highlight;
+    }
+
+    input[type="checkbox"] {
+        appearance: auto;
+        width: auto;
         height: auto;
-        border-inline-end: 0;
-        gap: 10px;
     }
-    nav {
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-    .nav-heading,
-    .version {
+
+    input[type="checkbox"]::after {
         display: none;
     }
-}
-@media (forced-colors: active) {
-    nav button[aria-current] {
-        border-color: Highlight;
+
+    .hero-text {
+        background: none;
+        color: CanvasText;
     }
 }

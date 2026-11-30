@@ -15,9 +15,15 @@ async function mountSettings(platform, currentSection) {
     const makeElement = (tag) => {
         const element = {
             tag,
+            tagName: tag?.toUpperCase(),
             children: [],
+            get childNodes() {
+                return this.children;
+            },
             dataset: {},
+            style: { setProperty() {}, removeProperty() {} },
             add() {},
+            focus() {},
             append(...items) {
                 this.children.push(...items.filter((item) => item?.children));
             },
@@ -26,8 +32,9 @@ async function mountSettings(platform, currentSection) {
                 this.append(...items);
             },
             setAttribute() {},
+            getAttribute() {},
             removeAttribute() {},
-            classList: { toggle() {} },
+            classList: { toggle() {}, add() {}, remove() {} },
             querySelector(selector) {
                 return this.children.find((child) => child.tag === selector);
             },
@@ -55,7 +62,10 @@ async function mountSettings(platform, currentSection) {
     const document = {
         activeElement: null,
         documentElement: makeElement(),
+        body: makeElement(),
         createElement: makeElement,
+        createElementNS: (_space, tag) => makeElement(tag),
+        createTextNode: (text) => ({ nodeType: 3, textContent: text }),
         querySelectorAll: () => [section],
         querySelector(selector) {
             if (!fields.has(selector)) {

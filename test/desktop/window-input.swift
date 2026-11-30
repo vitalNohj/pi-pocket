@@ -156,6 +156,8 @@ func bounds(_ item: AXUIElement) -> CGRect? {
 }
 
 func clickCenter(_ item: AXUIElement) {
+    // WebKit scrolls a page control below the fold into view before the click.
+    if AXUIElementPerformAction(item, "AXScrollToVisible" as CFString) == .success { Thread.sleep(forTimeInterval: 0.3) }
     guard let rect = bounds(item) else { fail("The control has no screen bounds.") }
     pointAt(CGPoint(x: rect.midX, y: rect.midY), click: true)
 }
@@ -519,6 +521,31 @@ if operation == "peek-text" || operation == "peek-words" || operation == "shot-w
     exit(0)
 }
 
+if operation == "minimize" || operation == "expect-front" {
+    guard AXIsProcessTrusted() else { fail("The app's input driver needs Accessibility permission.") }
+    let app = AXUIElementCreateApplication(pid)
+    func titled() -> AXUIElement? {
+        (attribute(app, kAXWindowsAttribute) as? [AXUIElement])?.first { hasName($0, title) }
+    }
+    let owner = waitForElement("the '\(title)' window", timeout: 15, observe: titled)
+    if operation == "minimize" {
+        AXUIElementSetAttributeValue(owner, kAXMinimizedAttribute as CFString, kCFBooleanTrue)
+        _ = waitForElement("a minimized '\(title)' window", timeout: 5) {
+            guard let found = titled(), attribute(found, kAXMinimizedAttribute) as? Bool == true else { return nil }
+            return found
+        }
+        exit(0)
+    }
+    // Back must end on a shown, restored window that has the focus, without help from the driver.
+    _ = waitForElement("'\(title)' as the visible, restored, focused window", timeout: 10) {
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid, window() != nil,
+            let focused = elementAttribute(app, kAXFocusedWindowAttribute), hasName(focused, title),
+            attribute(focused, kAXMinimizedAttribute) as? Bool != true else { return nil }
+        return focused
+    }
+    exit(0)
+}
+
 if operation == "wait-closed" {
     guard AXIsProcessTrusted() else { fail("The app's input driver needs Accessibility permission.") }
     let app = AXUIElementCreateApplication(pid)
@@ -706,6 +733,9 @@ case "settings":
 case "escape":
     prepareInput()
     key(53)
+case "tab":
+    prepareInput()
+    key(48) // Leaves a field, so the page commits its change.
 case "selectAll":
     prepareInput()
     key(0, flags: .maskCommand) // Cmd+A
@@ -730,8 +760,9 @@ case "choose-option":
     if let option = named([popup, app], args[5], role: kAXMenuItemRole) {
         press(option)
     } else {
-        // These tests choose the next option. Some hosted desktops do not expose the open menu in AX.
-        key(125)
+        // Some hosted desktops do not expose the open menu in AX. Move to the option by its
+        // direction from the current one: the next option unless the caller says "up".
+        key(args.count > 6 && args[6] == "up" ? 126 : 125)
         Thread.sleep(forTimeInterval: 0.25)
         key(36)
     }

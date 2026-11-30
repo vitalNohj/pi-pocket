@@ -253,6 +253,32 @@ async function expectDarkSettings(name) {
     );
 }
 
+const sections = [
+    "Home",
+    "Runner",
+    "Updates",
+    "Dictation",
+    "Window",
+    "Appearance",
+    "Notifications",
+    "Server",
+];
+
+// Every Desktop Settings section in the remembered light or dark palette, for the visual review.
+async function gallery(mode) {
+    await gui("settings", page);
+    await gui("find", settings);
+
+    for (const section of sections) {
+        await gui(windows ? "press" : "click-button", settings, section);
+        await sleep(400);
+        await shot(settings, `settings-${mode}-${section.toLowerCase()}`);
+    }
+
+    await gui("press", settings, "Home");
+    await gui("press", settings, "Back to Pi Pocket");
+}
+
 try {
     await mkdir(evidence, { recursive: true });
     await new Promise((ready) => server.listen(0, "127.0.0.1", ready));
@@ -272,16 +298,27 @@ try {
     await start();
     await expectPalette("Light");
     await shot(page, "theme-light");
+    await gallery("light");
+    // Back restores and focuses a page that was minimized while Settings was open. (A minimized
+    // page keeps a "Pi Pocket" taskbar button, which the tray driver would find before the icon.)
+    await gui("settings", page);
+    await gui("expect-text", settings, "Connected · Another server");
+    await gui("minimize", page);
+    await shot(settings, "back-minimized-page");
+    await gui("press", settings, "Back to Pi Pocket");
+    await gui("expect-front", page);
+    await shot(page, "back-minimized-restored");
     await gui("press", page, "Dark");
     await expectPalette("Dark");
     await shot(page, "theme-dark");
+    await gallery("dark");
     await context("Theme fixture composer", "Paste", "composer-context", paste);
     await wait("paste from the native composer menu", () => pasted);
 
     if (windows) {
         await context("Theme fixture composer", "Desktop Settings…", "composer-settings-context");
         await gui("expect-text", settings, "Connected · Another server");
-        await gui("press", settings, "← Back to Pi Pocket");
+        await gui("press", settings, "Back to Pi Pocket");
         await context(
             "Untrusted framed composer",
             "Paste",
@@ -298,7 +335,7 @@ try {
     );
     await gui("expect-text", settings, "Connected · Another server");
     await expectDarkSettings("settings-from-context");
-    await gui("press", settings, "← Back to Pi Pocket");
+    await gui("press", settings, "Back to Pi Pocket");
     await gui("press", page, "High contrast");
     await expectPalette("High contrast");
     await shot(page, "theme-high-contrast");
@@ -310,6 +347,11 @@ try {
     await start();
     await gui("expect-text", settings, "No server open");
     await expectDarkSettings("settings-restarted-offline");
+    // With no page to return to, Back keeps Settings in front and says why.
+    await gui("press", settings, "Back to Pi Pocket");
+    await gui("expect-front", settings);
+    await gui("expect-text", settings, "Start Pi Pocket or connect to a server first.");
+    await shot(settings, "back-without-server");
     assert.equal(pages, loaded, "offline Settings used the cache without a page load");
 
     if (windows) {

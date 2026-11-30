@@ -461,17 +461,30 @@ extension AppDelegate {
         if settings?.window.isVisible == true { sessionBridge.notices.refreshPermission() }
     }
 
+    // Back always leaves a visible Pi Pocket window in front. With no page to return to,
+    // Settings stays; otherwise the page is restored and focused before Settings closes.
     func backToPage() {
         if let settings = settings, let source = settingsPage, recovery(for: source) != nil, let owner = source.window {
             // The hidden view retains the section picked in Settings. No page URL is loaded to
             // implement this step; the originating page and its own history stay as they were.
             settingsReturnItem = source.backForwardList.currentItem
-            settings.window.orderOut(nil)
+            NSApp.unhide(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            if owner.isMiniaturized { owner.deminiaturize(nil) }
             owner.makeKeyAndOrderFront(nil)
+            settings.window.orderOut(nil)
             return
         }
+        guard page != nil else {
+            if let settings = settings {
+                NSApp.unhide(nil)
+                NSApp.activate(ignoringOtherApps: true)
+                settings.open(nil)
+            } else { openSettings(nil) }
+            return
+        }
+        openWindow()
         settings?.window.close()
-        if page != nil { openWindow() }
     }
 
     func clearSettingsHistory() {

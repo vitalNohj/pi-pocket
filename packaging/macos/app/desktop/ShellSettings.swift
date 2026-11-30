@@ -64,6 +64,7 @@ final class ShellSettings: NSObject, NSWindowDelegate, WKNavigationDelegate, WKS
             section = next
             if loaded { send(["v": 1, "type": "section", "section": section]) }
         }
+        if window.isMiniaturized { window.deminiaturize(nil) }
         window.makeKeyAndOrderFront(nil)
     }
 
