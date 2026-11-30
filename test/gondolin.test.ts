@@ -657,6 +657,85 @@ test("applyPatchToNewBranch disables configured Git clean/smudge filters", async
     }
 });
 
+test("a stopping server waits for a sandbox's slow snapshot, past the modules' 3 s cleanup limit", async () => {
+    const dataDir = join(root, "data-slow-stop");
+    const app = await openApp(scriptedModel(), dataDir);
+    const driver = new FakeDriver();
+    const start = driver.start.bind(driver);
+
+    // The archive of /workspace takes 4 s, longer than the modules' cleanups may take when the server stops.
+    driver.start = async (spec, signal, onRunner) => {
+        const vm = await start(spec, signal, onRunner);
+        const exec = vm.exec.bind(vm);
+
+        vm.exec = (argv, options) => {
+            const run = exec(argv, options);
+
+            return argv.some((arg) => arg.includes("tar -czf"))
+                ? {
+                      ...run,
+                      result: new Promise((done) => setTimeout(() => done(run.result), 4000)),
+                  }
+                : run;
+        };
+
+        return vm;
+    };
+
+    const routes = new Map<string, (req: Record<string, unknown>) => Promise<unknown>>();
+    const fakeHost = {
+        dataDir,
+        registerWorkspaceProvider: (
+            scheme: string,
+            provider: Parameters<typeof app.registerWorkspaceProvider>[1],
+        ) => app.registerWorkspaceProvider(scheme, provider),
+        notice: () => {},
+        text: { quoted: (t: string) => t, defang: (t: string) => t },
+    };
+    const fakeWeb = {
+        settings: () => {},
+        setting: () => undefined,
+        // The module's own cleanup never runs here: only the app's close saves the workspace.
+        onDispose: () => {},
+        client: () => {},
+        route: (
+            method: string,
+            path: string,
+            handler: (req: Record<string, unknown>) => Promise<unknown>,
+        ) => {
+            routes.set(`${method} ${path}`, handler);
+        },
+        send: () => {},
+        error: (status: number, message: string) => Object.assign(new Error(message), { status }),
+    };
+
+    createGondolin(fakeHost as never, fakeWeb as never, { driver });
+
+    let cwd = "";
+    const created = (await routes.get("POST sandboxes")!({
+        body: { title: "Slow stop", source: "empty" },
+        createSession: async (options: { cwd: string }) => {
+            cwd = options.cwd;
+
+            return { id: 1 };
+        },
+    })) as { sandbox: { id: string } };
+    const session = await app.commands.createSession(app.config.users[0]!, { cwd });
+
+    await app.envFor(session.id).writeFile("work.txt", "unsaved work\n", BACKGROUND_CONTEXT);
+    const started = Date.now();
+
+    await app.close();
+    const took = Date.now() - started;
+
+    assert.ok(took >= 3900 && took < 9000, `closed after ${took} ms`);
+    assert.equal(
+        existsSync(join(dataDir, "gondolin", "sandboxes", created.sandbox.id, "workspace.tar.gz")),
+        true,
+        "the workspace was saved before the server stopped",
+    );
+});
+
 test("stop keeps VM running when workspace snapshot fails", async () => {
     const mgrDir = mkdtempSync(join(tmpdir(), "pocket-gondolin-failstop-"));
     const failingDriver: SandboxDriver = {
