@@ -1431,7 +1431,8 @@ button.danger-fill:hover:not(:disabled) {
     font: 500 14px/20px var(--mono);
 }
 
-.key-record[aria-pressed="true"] {
+.key-record[aria-pressed="true"],
+.key-record.recording {
     border-color: var(--accent);
     background: color-mix(in srgb, var(--accent) 14%, var(--raised));
 }

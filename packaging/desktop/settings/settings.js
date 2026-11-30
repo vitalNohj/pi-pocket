@@ -2292,7 +2292,8 @@
                 ? `Press a key or combination, then release it. Esc cancels.${conflict}`
                 : `${scope} Use a modifier, a function key, or a letter, number or Space with a modifier. System shortcuts cannot be used.`;
             learn.textContent = recording ? "Cancel learning" : "Learn key…";
-            learn.setAttribute("aria-pressed", String(Boolean(recording)));
+            // A class, not aria-pressed: AX would make it a toggle button, not a button.
+            learn.classList.toggle("recording", Boolean(recording));
             learn.disabled = reset.disabled = none.disabled = saving;
             mode.value = keyMode;
             mode.disabled = key === "none";

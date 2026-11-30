@@ -617,7 +617,8 @@ static class WindowInput
             icon = WaitForUI(0, "Pi Pocket");
         }
         PointAt(icon, 8);
-        WaitForUI(pid, "Open Pi Pocket", exact: true);
+        // With a page open, the first row can read "Open Pi Pocket (N need you)".
+        WaitForUI(pid, "Open Pi Pocket");
         var row = WaitForUI(pid, label, exact: true);
         Capture(SystemInformation.VirtualScreen, path);
         PointAt(row, 2);
