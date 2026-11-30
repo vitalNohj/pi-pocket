@@ -51,6 +51,21 @@ function endpoint(address, route) {
     return url;
 }
 
+export function bridgeIdentity(bridge) {
+    if (!Number.isInteger(bridge) || bridge < 0 || bridge > 1000) {
+        return null;
+    }
+
+    return bridge === 1
+        ? { kind: "pocket", bridge, message: "Pi Pocket is ready." }
+        : {
+              kind: "legacy",
+              bridge,
+              message:
+                  "Pi Pocket is ready. This bridge version does not support desktop page actions.",
+          };
+}
+
 function response(url, signal, peek) {
     const transport = url.protocol === "https:" ? https : http;
 
@@ -171,22 +186,10 @@ export async function probeServer(address, settings, canceled) {
     try {
         const info = await follow(endpoint(address, "/api/pocket/info"), origins, signal);
         const identity = body(info);
+        const match = identity?.name === "pi-pocket" && bridgeIdentity(identity.bridge);
 
-        if (
-            info.origin === origin &&
-            identity?.name === "pi-pocket" &&
-            Number.isInteger(identity.bridge) &&
-            identity.bridge >= 0 &&
-            identity.bridge <= 1000
-        ) {
-            return identity.bridge === 1
-                ? { kind: "pocket", bridge: 1, message: "Pi Pocket is ready." }
-                : {
-                      kind: "legacy",
-                      bridge: identity.bridge,
-                      message:
-                          "Pi Pocket is ready. This bridge version does not support desktop page actions.",
-                  };
+        if (info.origin === origin && match) {
+            return match;
         }
 
         const manifest = await follow(endpoint(address, "/manifest.webmanifest"), origins, signal);
