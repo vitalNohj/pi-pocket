@@ -579,6 +579,33 @@ export function workspaceOrder(state = store.state) {
 
 let ordered = {};
 
+/**
+ * Every session that is not archived, folded and quiet linked ones too: the numbered order first, then the rest in list
+ * order. For reading ahead, where a fold must not hide one that waits.
+ */
+function sessionOrder(state = store.state) {
+    const first = workspaceOrder(state);
+
+    if (orderedAll.sessions !== state.sessions || orderedAll.first !== first) {
+        const numbered = new Set(first.map((session) => session.id));
+
+        orderedAll = {
+            sessions: state.sessions,
+            first,
+            order: Object.freeze([
+                ...first,
+                ...state.sessions.filter(
+                    (session) => !session.archived && !numbered.has(session.id),
+                ),
+            ]),
+        };
+    }
+
+    return orderedAll.order;
+}
+
+let orderedAll = {};
+
 /** Server features the web app may use. `collab` 2 adds roles, take turns, reactions, pins, notes, mentions, push. */
 export const collab = () => (store.state.server?.collab ?? 0) >= 2;
 /** Viewers read and chat; they never steer Pi. */
