@@ -385,6 +385,49 @@ test("applyPatchToNewBranch commits onto a fresh branch without touching the liv
     }
 });
 
+test(
+    "applyPatchToNewBranch rejects, and does not stop the server, when git exits before it reads the patch",
+    { skip: process.platform === "win32" ? "the git stand-in is a shell script" : false },
+    async () => {
+        const repo = makeTempGitRepo();
+        const bin = mkdtempSync(join(tmpdir(), "pocket-gondolin-git-"));
+        const realGit = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+        const path = process.env.PATH;
+
+        // git applies nothing and stops before it reads stdin, as it does when it fails at startup or is killed.
+        writeFileSync(
+            join(bin, "git"),
+            `#!/bin/sh\nfor arg; do [ "$arg" = apply ] && { echo "apply stopped early" >&2; exit 1; }; done\nexec ${realGit} "$@"\n`,
+            { mode: 0o755 },
+        );
+        process.env.PATH = `${bin}:${path}`;
+
+        try {
+            // Well over a pipe's buffer, so the write is still going when git exits.
+            const added = Array.from({ length: 40_000 }, (_, n) => `+line ${n}`);
+            const patch = [
+                "diff --git a/README.md b/README.md",
+                "--- a/README.md",
+                "+++ b/README.md",
+                `@@ -1,2 +1,${2 + added.length} @@`,
+                " # Demo",
+                " hello",
+                ...added,
+                "",
+            ].join("\n");
+
+            await assert.rejects(
+                applyPatchToNewBranch({ repoPath: repo, branchName: "sandbox/early-exit", patch }),
+                /apply stopped early/,
+            );
+        } finally {
+            process.env.PATH = path;
+            rmSync(bin, { recursive: true, force: true });
+            rmSync(repo, { recursive: true, force: true });
+        }
+    },
+);
+
 test("validateSeedSource and validateGitUrl refuse sensitive roots and non-https URLs", () => {
     const dataDir = join(root, "fake-data");
 
