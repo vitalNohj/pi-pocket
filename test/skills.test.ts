@@ -573,7 +573,7 @@ test("someone who prompts in a session whose project waits tells who is in charg
             "Gale sees the new session",
         );
         assert.equal(app.trustRequests.list(owner(app))[0]?.folder, third);
-        app.setAccess(owner(app), gale.user.id, { role: "viewer" });
+        app.accessChanges.setAccess(owner(app), gale.user.id, { role: "viewer" });
         assert.deepEqual(app.trustRequests.list(owner(app)), []);
         assert.equal(app.trustRequests.asked("this-server", third), false);
     } finally {

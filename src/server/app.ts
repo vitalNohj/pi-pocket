@@ -6,11 +6,10 @@
  * What people ask of Pi lives in `commands.ts`, the people's side of a session in `collab.ts`, push notifications in
  * `alerts.ts`, provider sign-ins in `providers.ts`, and each conversation's shared live view in `room.ts`.
  */
-import { realpath, stat } from "node:fs/promises";
 import { type ManagedFolderProof, ManagedStorage } from "./managed-storage.ts";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
-import { isAbsolute, join, posix, resolve as resolvePath, win32 } from "node:path";
+import { isAbsolute, join, posix, win32 } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Draft } from "@earendil-works/chord/delta";
@@ -59,6 +58,7 @@ import {
 import { createNodePhotonImages } from "@earendil-works/pi-durable/images/node";
 import { CodingTools, createCodingTools } from "@earendil-works/pi-durable/tools";
 import { withRunnerEdit, withRunnerRead } from "./runner-read.ts";
+import { AccessChanges } from "./access-changes.ts";
 import { Alerts } from "./alerts.ts";
 import { ApprovalMethods, Authenticators } from "./approval-methods.ts";
 import { sweepAssets } from "./artifacts.ts";
@@ -79,8 +79,6 @@ import {
     APPROVAL_DAYS,
     approvalDays,
     ConfigStore,
-    FOLDER_LEVELS,
-    type FolderLevel,
     helloUser,
     modulesWith,
     type User,
@@ -88,8 +86,6 @@ import {
 import {
     COMPUTER_RIGHTS,
     PERSON_RIGHTS,
-    declared,
-    isRight,
     toldRights,
     type ComputerRight,
     type PersonRight,
@@ -114,24 +110,19 @@ import {
     type FolderFavorites as FolderFavoritesValue,
     DeletedDoc,
     FolderFavoritesDoc,
-    HooksDoc,
     MemoryDoc,
     type PinnedSessions as PinnedSessionsValue,
     PinnedSessionsDoc,
-    ProjectChatIndexDoc,
-    RepoWatchesDoc,
     RunFailureDoc,
     type RemovedSession,
     type SessionMeta,
     SessionsDoc,
     SpendDoc,
     type SubagentRecord,
-    ScheduleDoc,
     SubagentsDoc,
     type Turns,
     SurfacesDoc,
     TurnsDoc,
-    WatchDoc,
 } from "./docs.ts";
 import { describe, HttpError } from "./errors.ts";
 import { ExtensionCommands } from "./extension-commands.ts";
@@ -150,7 +141,7 @@ import {
 } from "./host.ts";
 import { type GuardStatus, LancetGuard } from "./lancet.ts";
 import { withReveal } from "./local-browser.ts";
-import { isGivenRole, rolePrompts, type GivenRole, type RoleSaid } from "./roles.ts";
+import type { RoleSaid } from "./roles.ts";
 import {
     LOCAL_CLASSIFIER_SPEC,
     LocalClassifier,
@@ -263,7 +254,7 @@ import { Watches } from "./watches.ts";
 import { Workspace } from "./workspace.ts";
 import { WorkMaps } from "./work-map.ts";
 import { REMOTE_EXTENSIONS, REMOTE_SUBAGENT_WITHOUT, Runners } from "./runners.ts";
-import { AccessPolicy, forgetPerson, inFolder, noteShares, THIS_SERVER } from "./access.ts";
+import { AccessPolicy, inFolder, THIS_SERVER } from "./access.ts";
 import { realFolder } from "./runner-link/folders.ts";
 import { FolderRequests } from "./folder-requests.ts";
 import { TrustRequests, type TrustWait } from "./trust-requests.ts";
@@ -791,6 +782,8 @@ export class PocketApp {
     /** Artifacts published to anyone with their address (`share.ts`), which needs no sign-in. */
     readonly shares = new Shares(this);
     readonly sessionCleanup = new SessionCleanup(this);
+    /** Every change of who has what, and the hand-overs that follow (`access-changes.ts`). */
+    readonly accessChanges = new AccessChanges(this);
     /** Extension modules' pages for anyone with the address (`public-links.ts`), which need no sign-in. */
     readonly publicLinks = new PublicLinks(this);
     /** What happens in the app, for extensions (`app-events.ts`, `host.on`). */
@@ -873,8 +866,6 @@ export class PocketApp {
     /** The extensions installed now: every conversation runs with them, except PiP's own, which PiP alone selects. */
     #registry: Registry | undefined;
     #unsubscribeCommits: (() => void) | undefined;
-    /** The change of a computer's people that runs now, or the last one: the next waits for it (`#choose`). */
-    #choosing: Promise<void> = Promise.resolve();
     #unsetComponents: (() => void) | undefined;
     #unsubscribeRunEnds: (() => void) | undefined;
     #unsubscribeApprovals: (() => void) | undefined;
@@ -898,14 +889,14 @@ export class PocketApp {
      */
     readonly #modelProviders = new Map<string, { token: symbol; config: ProviderConfig }[]>();
     readonly #appRoot: string;
-    readonly #home: string;
+    readonly home: string;
     /** The clock durable work runs by. */
     readonly now: () => number;
 
     private constructor(options: OpenOptions) {
         this.#configureModels = options.configureModels;
         this.#appRoot = options.appRoot ?? APP_ROOT;
-        this.#home = options.home ?? (process.env.HOME || homedir());
+        this.home = options.home ?? (process.env.HOME || homedir());
         this.now = options.now ?? Date.now;
         this.dataDir = options.dataDir;
         this.defaultCwd = options.defaultCwd;
@@ -959,7 +950,7 @@ export class PocketApp {
                 this.alerts.folderRequest(
                     request,
                     request.session === undefined
-                        ? (this.config.runnerById(request.computer)?.createdBy ?? this.#ownerId())
+                        ? (this.config.runnerById(request.computer)?.createdBy ?? this.ownerId())
                         : this.policy.inChargeOf(request.session),
                     request.computer === THIS_SERVER ? undefined : request.computerName,
                 ),
@@ -1753,19 +1744,7 @@ export class PocketApp {
         await this.#realFolders().catch((error: unknown) =>
             this.#log(`[warn] Session folders not checked: ${describe(error)}`),
         );
-        // A removal a restart cut short: what is still saved for someone no longer here goes to who is in charge. After
-        // the observer, so what is kept in memory follows.
-        await this.#handOverGone();
-
-        // An unchoose a restart cut short: what the people it dropped still have there is taken back. And a folder taken
-        // back, or all sessions in one, whose hand-over a restart cut short.
-        for (const id of [THIS_SERVER, ...this.config.runners.map((each) => each.id)]) {
-            await this.#finishLeaving(id);
-            await this.#finishHandOvers(id);
-        }
-
-        // A server from before the access rules: its people keep the sessions that were here.
-        await this.#finishUpgrade();
+        await this.accessChanges.recover();
 
         this.#unsubscribeRunEnds = this.linkedSessions.watch();
         this.#unsubscribeApprovals = this.approvals.subscribe((id) => {
@@ -1829,7 +1808,7 @@ export class PocketApp {
         await this.pip.tuneAll((line) => this.#log(line));
         await this.#tuneRemote();
         const expire = () =>
-            this.expireAccounts().catch((error: unknown) => {
+            this.accessChanges.expireAccounts().catch((error: unknown) => {
                 this.#log(`Account expiry failed: ${describe(error)}`);
             });
 
@@ -3022,7 +3001,7 @@ export class PocketApp {
         }
 
         if (arriving) {
-            this.#peopleChanged(client.user.id);
+            this.peopleChanged(client.user.id);
         }
 
         await this.#enter(client);
@@ -3234,7 +3213,7 @@ export class PocketApp {
         this.#closePip(client);
 
         if (!this.#online(client.user.id)) {
-            this.#peopleChanged(client.user.id);
+            this.peopleChanged(client.user.id);
         }
 
         if (client.conversationId === undefined) {
@@ -3680,7 +3659,7 @@ export class PocketApp {
     /** Change someone's name: shown at once on their messages, in the people lists, and on their avatar. */
     rename(user: User, name: string): void {
         this.config.updateUser(user.id, { name });
-        this.#peopleChanged();
+        this.peopleChanged();
         this.runners.changed();
 
         for (const pending of this.#rooms.values()) {
@@ -3701,7 +3680,7 @@ export class PocketApp {
             this.config.updateUser(user.id, { avatar: Date.now() });
         }
 
-        this.#peopleChanged();
+        this.peopleChanged();
 
         for (const pending of this.#rooms.values()) {
             void pending.then(
@@ -3712,7 +3691,7 @@ export class PocketApp {
     }
 
     /** Someone came, went, or changed: remember when they were last here and tell everyone. */
-    #peopleChanged(userId?: string): void {
+    peopleChanged(userId?: string): void {
         if (userId !== undefined && this.config.userById(userId) !== undefined) {
             // Only a timestamp: a full disk must not stop the server on every connect and close.
             try {
@@ -3764,7 +3743,7 @@ export class PocketApp {
         };
     }
 
-    /** The people list each viewer's tab last got (`#peopleChanged`, `#tellPeople`), as JSON. */
+    /** The people list each viewer's tab last got (`peopleChanged`, `#tellPeople`), as JSON. */
     readonly #peopleTold = new WeakMap<Client, string>();
 
     /** Send `client`, whose person is `user`, the people list as it is now, unless it is what their tab last got. */
@@ -3811,7 +3790,7 @@ export class PocketApp {
                 ? []
                 : computers
                       .filter((id) => this.policy.inCharge(each, id))
-                      .map((id) => (id === THIS_SERVER ? "This server" : this.#computerName(id)));
+                      .map((id) => (id === THIS_SERVER ? "This server" : this.computerName(id)));
 
             return names.length === 0 ? {} : { inCharge: names };
         };
@@ -3942,7 +3921,7 @@ export class PocketApp {
      */
     #makePolicy(): AccessPolicy {
         const config = this.config;
-        const ownerId = () => this.#ownerId();
+        const ownerId = () => this.ownerId();
 
         return new AccessPolicy({
             get ownerId() {
@@ -3982,7 +3961,7 @@ export class PocketApp {
                 const held = this.#atSave ? this.#lineSessions.get(root) : undefined;
                 const meta: AccessMeta | undefined =
                     held === undefined ? this.#sessions[root] : (held.meta ?? undefined);
-                const folder = (): string => this.#accessFolder(meta!);
+                const folder = (): string => this.accessFolder(meta!);
 
                 return meta === undefined
                     ? undefined
@@ -4018,7 +3997,7 @@ export class PocketApp {
         return {
             id: THIS_SERVER,
             name: "This server",
-            createdBy: this.#ownerId(),
+            createdBy: this.ownerId(),
             users: (server.users ?? []).flatMap((id) => {
                 const person = this.config.userById(id);
 
@@ -4113,7 +4092,7 @@ export class PocketApp {
             user,
             {
                 computer,
-                computerName: this.#computerName(computer),
+                computerName: this.computerName(computer),
                 folder: real,
                 kind: "new",
             },
@@ -4262,7 +4241,7 @@ export class PocketApp {
             this.policy.seesFolder(
                 person,
                 meta.runner ?? THIS_SERVER,
-                this.#accessFolder(meta),
+                this.accessFolder(meta),
                 meta.createdAt,
             )
         );
@@ -4274,7 +4253,7 @@ export class PocketApp {
 
         return meta === undefined || meta.pip !== undefined
             ? undefined
-            : { computer: meta.runner ?? THIS_SERVER, path: this.#accessFolder(meta) };
+            : { computer: meta.runner ?? THIS_SERVER, path: this.accessFolder(meta) };
     }
 
     /**
@@ -4282,208 +4261,13 @@ export class PocketApp {
      * Its own counts only while it works in it. Moved to another folder, it is judged by that folder: the record of its
      * worktree stays, to remove the worktree later (`commands.ts` `removeWorktree`), and gives nobody anything.
      */
-    #accessFolder(meta: AccessMeta): string {
+    accessFolder(meta: AccessMeta): string {
         const own =
             meta.worktree !== undefined && inFolder(meta.cwd, meta.worktree.path)
                 ? meta.worktree.source
                 : undefined;
 
         return own ?? this.#worktreeSource(meta.runner ?? THIS_SERVER, meta.cwd) ?? meta.cwd;
-    }
-
-    /**
-     * The owner, or who is in charge of runner `id`, gives `person` these folders on computer `id` (`THIS_SERVER` or a
-     * runner): the whole list, replacing the last. A person must be chosen there first. Folders here are resolved to real
-     * paths; a runner's must be folders there. Sessions in folders no longer given move to who is in charge.
-     */
-    async giveFolders(
-        by: User,
-        id: string,
-        person: string,
-        folders: readonly string[],
-    ): Promise<void> {
-        this.#requireGiving(by, id, person);
-
-        const real = await this.#foldersOn(id, folders);
-
-        await this.#saveFolders(by, id, person, () => real);
-    }
-
-    /** The real paths of `folders` on computer `id`, links followed; refused when one is not a folder there. */
-    #foldersOn(id: string, folders: readonly string[]): Promise<string[]> {
-        return Promise.all(
-            folders
-                .map((each) => each.trim())
-                .filter((each) => each !== "")
-                .map(async (each) => {
-                    if (id !== THIS_SERVER) {
-                        return this.runners.checkFolder(id, each);
-                    }
-
-                    const path = resolvePath(this.#home, each.replace(/^~(?=\/|$)/, this.#home));
-                    const found = await realpath(path).catch(() => undefined);
-
-                    if (found === undefined || !(await stat(found)).isDirectory()) {
-                        throw new HttpError(400, `${each} is not a folder here.`);
-                    }
-
-                    return found;
-                }),
-        );
-    }
-
-    /**
-     * Who is in charge of computer `id` saves `person`'s folders there: `next` gives the new list from the list as it
-     * is when its turn comes (`#inTurn`), never from one read before. Two changes at once each keep the other's.
-     */
-    async #saveFolders(
-        by: User,
-        id: string,
-        person: string,
-        next: (had: readonly string[]) => readonly string[],
-    ): Promise<void> {
-        await this.#inTurn(async () => {
-            // Checked again where it is saved: the folders were looked up meanwhile.
-            this.#requireGiving(by, id, person);
-            this.config.setGivenFolders(
-                id,
-                person,
-                next(this.config.givenFolders(id, person)),
-                by.id,
-            );
-            await this.#finishHandOvers(id, person);
-        });
-        this.accessChanged();
-        this.runners.changed();
-    }
-
-    /**
-     * `person` as `by` sees them in People, and not `by`: whom they give something of their own to (`giveFolder`,
-     * `seeFolder`). Someone not in their People is no person to them.
-     */
-    #other(by: User, person: string): User {
-        const target = this.people(by).some((each) => each.id === person)
-            ? this.config.userById(person)
-            : undefined;
-
-        if (target === undefined) {
-            throw new HttpError(404, "No such person.");
-        }
-
-        if (target.id === by.id) {
-            throw new HttpError(400, "That is you: what you have is yours already.");
-        }
-
-        return target;
-    }
-
-    /**
-     * `by` gives `person` one folder on computer `id`, or takes it back (`on`). Who is in charge gives any folder
-     * (`giveFolders`, with that one change). Anyone else gives only a folder that was given to them, exactly as their
-     * own list has it, while they share what they were given (`access.ts` `mayGiveFolder`), and to someone who uses
-     * that computer already: who uses a computer is its one in charge's to choose. They take back only a folder they
-     * gave (`mayTakeFolder`). Nobody gives what they do not have. Taken back, the person's sessions in it move to who is
-     * in charge, as when the one in charge takes it.
-     */
-    async giveFolder(
-        by: User,
-        id: string,
-        person: unknown,
-        folder: unknown,
-        on: unknown,
-    ): Promise<void> {
-        if (typeof person !== "string" || typeof folder !== "string" || typeof on !== "boolean") {
-            throw new HttpError(400, "Send person, folder, and on.");
-        }
-
-        if (!this.policy.prompts(by)) {
-            throw new HttpError(403, "Viewers cannot give folders. Ask to be made a user.");
-        }
-
-        if (id !== THIS_SERVER) {
-            this.runners.require(id);
-        }
-
-        if (this.policy.inCharge(by, id)) {
-            this.#requireGiving(by, id, person);
-
-            // Only the folder that is new is looked up. The list is changed from what it is at its turn.
-            const added = on ? await this.#foldersOn(id, [folder]) : [];
-
-            await this.#saveFolders(by, id, person, (had) =>
-                on ? [...had, ...added] : had.filter((each) => each !== folder),
-            );
-
-            return;
-        }
-
-        const target = this.#other(by, person);
-        const place = this.#computerName(id);
-
-        /** Whether there is a change to save; refused when it is not `by`'s to make. Asked again where it is saved. */
-        const changes = (): boolean => {
-            const has = this.config.givenFolders(id, person).includes(folder);
-
-            if (!on) {
-                if (has && !this.policy.mayTakeFolder(by, id, person, folder)) {
-                    throw new HttpError(
-                        403,
-                        `Only whoever gave ${target.name} that folder, or whoever is in charge of ${place}, can take it back.`,
-                    );
-                }
-
-                return has;
-            }
-
-            if (!this.policy.mayGiveFolder(by, id, folder)) {
-                throw new HttpError(
-                    403,
-                    this.policy.reshares(by, id)
-                        ? "You can give only a folder that was given to you."
-                        : `You cannot give folders on ${place}: Share what they were given is off for you there.`,
-                );
-            }
-
-            if (this.policy.inCharge(target, id)) {
-                throw new HttpError(
-                    400,
-                    `${target.name} is in charge of ${place}: every folder there is theirs.`,
-                );
-            }
-
-            if (!this.policy.mayStart(target, id)) {
-                throw new HttpError(
-                    400,
-                    !this.policy.prompts(target)
-                        ? `${target.name} is a viewer, and folders are given to users only.`
-                        : `${target.name} cannot use ${place}. Whoever is in charge of it chooses who uses it.`,
-                );
-            }
-
-            return !has;
-        };
-
-        if (!changes()) {
-            return;
-        }
-
-        await this.#inTurn(async () => {
-            if (!changes()) {
-                return;
-            }
-
-            const had = this.config.givenFolders(id, person);
-
-            this.config.setGivenFolders(
-                id,
-                person,
-                on ? [...had, folder] : had.filter((each) => each !== folder),
-                by.id,
-            );
-            await this.#finishHandOvers(id, person);
-        });
-        this.accessChanged();
-        this.runners.changed();
     }
 
     /**
@@ -4500,351 +4284,10 @@ export class PocketApp {
 
         return (
             meta.usedBy?.[person] ??
-            (meta.usedBy === undefined && (meta.createdBy ?? this.#ownerId()) === person
+            (meta.usedBy === undefined && (meta.createdBy ?? this.ownerId()) === person
                 ? meta.updatedAt
                 : undefined)
         );
-    }
-
-    /**
-     * `by` may change what `person` has on computer `id` (`THIS_SERVER` or a runner): the computer is linked, `by` is
-     * in charge of it, and `person` is chosen there. Checked when asked, and again where the change is saved.
-     */
-    #requireGiving(by: User, id: string, person: string): void {
-        if (id !== THIS_SERVER) {
-            this.runners.require(id);
-        }
-
-        this.policy.requireManage(by, id);
-
-        const target = this.config.userById(person);
-
-        if (target === undefined || !this.policy.mayStart(target, id)) {
-            throw new HttpError(400, "Choose them for this computer first.");
-        }
-    }
-
-    /**
-     * The owner, or who is in charge of runner `id`, lets `person` see every session in `folder` on computer `id`,
-     * whoever started it, or no longer (`access.ts` `seesFolder`). `folder` is one of the folders given to them there,
-     * as that list has it. On: the sessions in it now and the ones started later are theirs as shared ones are. Off:
-     * they leave the ones they had by it at once, and each task they set up on one moves to its starter (`handOver`);
-     * what they started, and what is shared with them one at a time, stays.
-     */
-    async seeFolder(
-        by: User,
-        id: string,
-        person: unknown,
-        folder: unknown,
-        on: unknown,
-    ): Promise<void> {
-        if (id !== THIS_SERVER) {
-            this.runners.require(id);
-        }
-
-        // Someone who is not in charge there sets it only on a folder they gave (`access.ts` `maySetSees`).
-        const lead =
-            !this.policy.mayManage(by, id) &&
-            typeof person === "string" &&
-            Object.values(this.config.givenBy(id, person)).includes(by.id);
-
-        if (!lead) {
-            this.policy.requireManage(by, id);
-        }
-
-        if (typeof person !== "string" || typeof folder !== "string" || typeof on !== "boolean") {
-            throw new HttpError(400, "Send person, folder, and on.");
-        }
-
-        const allowed = (): void => {
-            if (!lead) {
-                this.#requireGiving(by, id, person);
-
-                return;
-            }
-
-            const target = this.#other(by, person);
-
-            if (!this.policy.maySetSees(by, id, person, folder, on)) {
-                throw new HttpError(
-                    403,
-                    on
-                        ? `You can turn this on only for a folder you gave ${target.name}, while you access all sessions in it yourself.`
-                        : `Only whoever gave ${target.name} that folder, or whoever is in charge of ${this.#computerName(id)}, can turn this off.`,
-                );
-            }
-        };
-
-        allowed();
-        await this.#inTurn(async () => {
-            allowed();
-
-            if (!this.config.setSeenFolder(id, person, folder, on)) {
-                throw new HttpError(400, "Give them that folder first.");
-            }
-
-            if (!on) {
-                await this.#finishHandOvers(id, person);
-            }
-        });
-        this.accessChanged();
-    }
-
-    /**
-     * `by` sets what `person` has of `folder` on computer `id` (the Access menu of a folder's row in People:
-     * `config.ts` `FolderLevel`), in one save: "none" takes it back, "start" gives it to start sessions in (a user),
-     * "past" also shows them every session made in it up to now, "new" every one made in it from now on, and "all"
-     * every one, the ones there now and later ones. A viewer gets "past", "new", and "all" alone: they read, and start
-     * nothing. Who may change what is `access.ts` `maySetLevel`, asked
-     * again where it is saved. A folder new to them is resolved to its real path there, as `giveFolders` does. What they
-     * lose by it (sessions they started in it, the tasks they set up on sessions they no longer see) moves to who is
-     * in charge, in the hand-over of that save.
-     */
-    async setFolderLevel(
-        by: User,
-        id: string,
-        person: unknown,
-        folder: unknown,
-        level: unknown,
-    ): Promise<void> {
-        if (
-            typeof person !== "string" ||
-            typeof folder !== "string" ||
-            folder.trim() === "" ||
-            !(FOLDER_LEVELS as readonly unknown[]).includes(level)
-        ) {
-            throw new HttpError(
-                400,
-                `Send person, folder, and level: ${FOLDER_LEVELS.join(", ")}.`,
-            );
-        }
-
-        const to = level as FolderLevel;
-
-        if (id !== THIS_SERVER) {
-            this.runners.require(id);
-        }
-
-        const target = this.policy.inCharge(by, id)
-            ? this.config.userById(person)
-            : this.#other(by, person);
-
-        if (target === undefined) {
-            throw new HttpError(404, "No such person.");
-        }
-
-        const place = this.#computerName(id);
-
-        if (
-            target.sessions !== undefined ||
-            this.policy.inCharge(target, id) ||
-            !this.policy.mayUse(target, id)
-        ) {
-            throw new HttpError(
-                400,
-                this.policy.inCharge(target, id)
-                    ? `${target.name} is in charge of ${place}: every folder there is theirs.`
-                    : `${target.name} cannot use ${place}. Whoever is in charge of it chooses who uses it.`,
-            );
-        }
-
-        if (!this.policy.prompts(target) && to === "start") {
-            throw new HttpError(
-                400,
-                `${target.name} is a viewer: they start nothing. Choose Current sessions, New sessions, or All sessions.`,
-            );
-        }
-
-        /** Why `by`, who is not in charge there, cannot give a folder. */
-        const cannotGive = (): string =>
-            this.policy.reshares(by, id)
-                ? "You can give only a folder that was given to you."
-                : `You cannot give folders on ${place}: Share what they were given is off for you there.`;
-
-        // The folder as their list has it, or, new to them, its real path there.
-        const listed = this.config.givenFolders(id, person).includes(folder);
-
-        // Someone not in charge gives only a folder of their own list, by its path there. Any other is refused before
-        // it is looked up, with the answer a real folder gets: they do not learn which folders exist on that computer.
-        if (!listed && to !== "none" && !this.policy.mayGiveFolder(by, id, folder)) {
-            throw new HttpError(403, cannotGive());
-        }
-
-        const path =
-            listed || to === "none"
-                ? folder
-                : id === THIS_SERVER
-                  ? await this.#realFolderHere(folder)
-                  : await this.runners.checkFolder(id, folder);
-
-        const allowed = (): void => {
-            const from = this.config.folderLevel(id, person, path);
-
-            if (!this.policy.maySetLevel(by, id, target, path, from, to)) {
-                throw new HttpError(
-                    403,
-                    to === "none"
-                        ? `Only whoever gave ${target.name} that folder, or whoever is in charge of ${place}, can take it back.`
-                        : from === "none" && !this.policy.mayGiveFolder(by, id, path)
-                          ? cannotGive()
-                          : `You can let ${target.name} see the sessions in it only in a folder you gave them, while you access all sessions in it yourself.`,
-                );
-            }
-        };
-
-        allowed();
-        await this.#inTurn(async () => {
-            // Asked again where it is saved: the folder was looked up meanwhile.
-            allowed();
-
-            if (this.config.folderLevel(id, person, path) === to) {
-                return;
-            }
-
-            this.config.setFolderLevel(id, person, path, to, this.now(), by.id);
-            await this.#finishHandOvers(id, person);
-        });
-        this.accessChanged();
-        this.runners.changed();
-    }
-
-    /** `folder` on this server, `~` its home, as its real path; refused when it is not a folder here. */
-    async #realFolderHere(folder: string): Promise<string> {
-        const path = resolvePath(this.#home, folder.trim().replace(/^~(?=\/|$)/, this.#home));
-        const found = await realpath(path).catch(() => undefined);
-
-        if (found === undefined || !(await stat(found)).isDirectory()) {
-            throw new HttpError(400, `${folder.trim()} is not a folder here.`);
-        }
-
-        return found;
-    }
-
-    /**
-     * Give `person` one right, or take it back: the one setter for every right given one person at a time
-     * (`rights.ts`). With `computer`, a right held on that computer (`#setComputerRight`); without, one held
-     * everywhere (`#setPersonRight`).
-     */
-    setRight(
-        by: User,
-        change: { person: unknown; right: unknown; on: unknown; computer?: string },
-    ): void {
-        if (change.computer === undefined) {
-            this.#setPersonRight(by, change.person, change.right, change.on);
-        } else {
-            this.#setComputerRight(by, change.computer, change.person, change.right, change.on);
-        }
-    }
-
-    /**
-     * Who manages `person` gives them one right everywhere, or takes it back: to link computers of their own, invite
-     * people, manage people, keep sessions warm, or, to a viewer with a full account, chat with one person. One that
-     * only the owner gives (`rights.ts` `gives`), only the owner. Only to someone who can be given it; and a user who
-     * manages people gives only what they have themselves, else a second account of theirs would get more than they
-     * have (`access.ts` `offer`, which says the same to People). Taking it back needs none of that. It changes nothing
-     * done with it but what asks again: an invite they made stops working (`auth.ts` `redeem`); a session they keep
-     * warm stays so until someone turns it off; a viewer's chats stay stored, for when they have the chat again.
-     */
-    #setPersonRight(by: User, person: unknown, right: unknown, on: unknown): void {
-        if (typeof person !== "string" || !isRight(right, "person")) {
-            throw new HttpError(400, `Send right (${PERSON_RIGHTS.join(", ")}) and on.`);
-        }
-
-        if (typeof on !== "boolean") {
-            throw new HttpError(400, "on must be true or false.");
-        }
-
-        if (declared(right).gives === "owner" && !this.policy.isOwner(by)) {
-            throw new HttpError(403, "Only the owner gives that permission.");
-        }
-
-        const target = this.config.userById(person);
-
-        this.#requireManages(by, target);
-
-        if (target === undefined || this.policy.isOwner(target)) {
-            throw new HttpError(404, "No such person");
-        }
-
-        if (on) {
-            const offer = this.policy.offer(by, target, right);
-
-            if (offer === undefined) {
-                const { label, whole, viewers } = declared(right);
-
-                throw new HttpError(
-                    400,
-                    viewers === true
-                        ? `${target.name} must be a viewer with a full account to ${label.toLowerCase()}.`
-                        : `${target.name} must be a user${whole === true ? " who is not limited to one session" : ""} to ${label.toLowerCase()}.`,
-                );
-            }
-
-            // Not more than their own.
-            if (offer === "lacking") {
-                throw new HttpError(403, "You can only give what you have yourself.");
-            }
-        }
-
-        this.config.setPersonRight(person, right, on);
-        void this.#refreshUser(person);
-        this.#peopleChanged();
-        // Who links computers changes what the Runners sheet offers them.
-        this.accessChanged();
-    }
-
-    /**
-     * Who is in charge gives or takes back a right on computer `id` for a user chosen there. Only the computer's
-     * owner chooses who manages it. When someone's charge ends, what they had by it is handed over (`settle`).
-     */
-    #setComputerRight(by: User, id: string, person: unknown, right: unknown, on: unknown): void {
-        if (id !== THIS_SERVER) {
-            this.runners.require(id);
-        }
-
-        if (typeof person !== "string" || !isRight(right, "computer") || typeof on !== "boolean") {
-            throw new HttpError(400, `Send person, right (${COMPUTER_RIGHTS.join(", ")}), and on.`);
-        }
-
-        if (!this.policy.mayGiveRight(by, id, right)) {
-            if (right === "manages") {
-                throw new HttpError(403, "Only the owner of this computer chooses who manages it.");
-            }
-
-            this.policy.requireManage(by, id);
-        }
-
-        const target = this.config.userById(person);
-
-        if (target === undefined || !this.policy.mayUse(target, id)) {
-            throw new HttpError(400, "Choose them for this computer first.");
-        }
-
-        if (
-            right === "manages"
-                ? this.config.linkerOf(id) === target.id
-                : this.policy.inCharge(target, id)
-        ) {
-            throw new HttpError(
-                400,
-                "Who is in charge of a computer needs no such permission there.",
-            );
-        }
-
-        if (!this.policy.prompts(target)) {
-            throw new HttpError(400, "A viewer cannot prompt: make them a user first.");
-        }
-
-        if (!this.config.setComputerRight(id, person, right, on)) {
-            throw new HttpError(400, "Choose them for this computer first.");
-        }
-
-        if (right === "manages") {
-            void this.#refreshUser(person);
-            this.#peopleChanged();
-        }
-
-        this.accessChanged();
     }
 
     /**
@@ -4854,7 +4297,7 @@ export class PocketApp {
     setApprovalDays(by: User, person: string, days: unknown): void {
         const target = this.config.userById(person);
 
-        this.#requireManages(by, target);
+        this.policy.requireManagePerson(by, target);
 
         if (target === undefined) {
             throw new HttpError(404, "No such person");
@@ -4877,16 +4320,16 @@ export class PocketApp {
         this.config.updateUser(person, {
             approvalDays: days === null ? undefined : (days as number),
         });
-        this.#peopleChanged();
+        this.peopleChanged();
         this.#approvalsChanged();
     }
 
     /** The owner's id. */
-    #ownerId(): string {
+    ownerId(): string {
         return this.config.owner?.id ?? "";
     }
 
-    #computerName(computer: string): string {
+    computerName(computer: string): string {
         return computer === THIS_SERVER ? "this server" : this.runners.name(computer);
     }
 
@@ -4897,7 +4340,7 @@ export class PocketApp {
     #approvalFolder(id: ConversationId): string {
         const meta = this.#sessions[String(this.rootOf(id))];
 
-        return meta === undefined ? this.cwdOf(id) : this.#accessFolder(meta);
+        return meta === undefined ? this.cwdOf(id) : this.accessFolder(meta);
     }
 
     /**
@@ -4950,7 +4393,7 @@ export class PocketApp {
             user,
             {
                 computer: facts.computer,
-                computerName: this.#computerName(facts.computer),
+                computerName: this.computerName(facts.computer),
                 folder: this.#approvalFolder(id),
                 kind: "renew",
                 session: root,
@@ -4999,7 +4442,7 @@ export class PocketApp {
         if (code === undefined || !this.policy.mayRenewWithCode(user, root)) {
             throw new HttpError(
                 403,
-                `Only its starter, with their own code, or whoever is in charge of ${this.#computerName(facts.computer)} can renew it.`,
+                `Only its starter, with their own code, or whoever is in charge of ${this.computerName(facts.computer)} can renew it.`,
             );
         }
 
@@ -5045,76 +4488,15 @@ export class PocketApp {
         for (const person of this.config.users) {
             if (person.sessions?.includes(old) === true && !person.sessions.includes(next)) {
                 this.config.updateUser(person.id, { sessions: [...person.sessions, next] });
-                void this.#refreshUser(person.id);
+                void this.refreshUser(person.id);
                 changed = true;
             }
         }
 
         if (changed) {
             this.accessChanged();
-            this.#peopleChanged();
+            this.peopleChanged();
         }
-    }
-
-    /**
-     * `by`, in charge of session `id`'s computer, takes that one session from `personId`, and nothing else of theirs:
-     * shared with them, it is no longer; started by them, it moves to `by` with the tasks they set up in it
-     * (`handOver`); invited to it alone, they are no longer. They leave it at once.
-     */
-    async revokeSession(by: User, id: ConversationId, personId: unknown): Promise<void> {
-        const root = this.rootOf(id);
-        const facts = this.policy.session(String(root));
-
-        this.requireSee(by, root);
-
-        if (facts === undefined || facts.pip !== undefined) {
-            throw new HttpError(404, "Not a session");
-        }
-
-        this.policy.requireManage(by, facts.computer);
-
-        const person = typeof personId === "string" ? this.config.userById(personId) : undefined;
-
-        if (person === undefined) {
-            throw new HttpError(400, "That person is not on this server.");
-        }
-
-        if (this.policy.inCharge(person, facts.computer)) {
-            throw new HttpError(
-                400,
-                `${person.name} is in charge of ${this.#computerName(facts.computer)}: every session there is theirs.`,
-            );
-        }
-
-        const invited = person.sessions?.includes(facts.id) === true;
-
-        // Theirs by its folder alone: there is no one session to take, only the folder's switch.
-        if (this.policy.seesOnlyByFolder(person, facts.id)) {
-            throw new HttpError(
-                400,
-                `${person.name} accesses all sessions in that folder. Turn that off on the folder.`,
-            );
-        }
-
-        if (
-            !invited &&
-            this.policy.starter(facts) !== person.id &&
-            facts.sharedWith?.includes(person.id) !== true
-        ) {
-            throw new HttpError(404, `${person.name} does not have that session.`);
-        }
-
-        if (invited) {
-            this.config.updateUser(person.id, {
-                sessions: person.sessions!.filter((each) => each !== facts.id),
-            });
-        }
-
-        await this.handOver(person.id, facts.computer, facts.id);
-        void this.#refreshUser(person.id);
-        this.accessChanged();
-        this.#peopleChanged();
-        await this.collab.activity(root, by, `took the session from ${person.name}`);
     }
 
     /**
@@ -5184,7 +4566,7 @@ export class PocketApp {
         this.policy.requireManagesServer(user);
 
         this.config.setTasksExpire(on, this.now());
-        this.#peopleChanged();
+        this.peopleChanged();
     }
 
     /** The approvals `user` may list: of sessions they started, and on computers they are in charge of. */
@@ -5199,305 +4581,6 @@ export class PocketApp {
                     this.policy.inCharge(user, facts.computer))
             );
         });
-    }
-
-    /**
-     * `person` leaves computer `computer` (undefined: every one): removed, no longer chosen there, no longer given a
-     * folder, or limited to sessions. Their sessions there that they may no longer use move to who is in charge of it, and so does each task they
-     * set up on a session there that they may no longer steer: on their own sessions and on sessions shared with them
-     * alike (`handTasks`). One commit moves both, so a restart never leaves a task with someone who left
-     * (`#handOverGone` finishes one that removing a person began). The same save drops a removed person from session
-     * shares. Nothing stops.
-     *
-     * With `only` (a top session there), that session alone is taken from them (`revokeSession`): it is no longer
-     * shared with them, and one they started moves although they may still use its folder.
-     */
-    async handOver(person: string, computer?: string, only?: string): Promise<void> {
-        const gone = this.config.userById(person) === undefined;
-        const on = (where: string) => computer === undefined || where === computer;
-        const moved = new Map<string, string>();
-        let lost = new Map<string, string>();
-
-        await this.commit(async (tx) => {
-            const sessions = await this.sessionsIn(tx);
-
-            for (const [id, meta] of Object.entries(sessions.items)) {
-                const where = meta.runner ?? THIS_SERVER;
-
-                if ((only !== undefined && id !== only) || !on(where)) {
-                    continue;
-                }
-
-                // Removed: no session says when they used it, or that a share was theirs to end.
-                if (gone) {
-                    forgetPerson(meta, person);
-                }
-
-                if (only !== undefined || (gone && meta.sharedWith?.includes(person) === true)) {
-                    const kept = meta.sharedWith?.filter((each) => each !== person);
-
-                    if (kept === undefined || kept.length === 0) {
-                        delete meta.sharedWith;
-                    } else {
-                        meta.sharedWith = kept;
-                    }
-
-                    noteShares(meta);
-                }
-
-                if (meta.createdBy !== person || meta.pip !== undefined) {
-                    continue;
-                }
-
-                // By the record, whatever their role: a viewer who started it as a user keeps it while its folder is
-                // still given to them (`access.ts` `holdsFolder`). Someone limited to sessions uses no computer, and
-                // keeps the ones they started among those: they still see them (`seesWith`).
-                const stays =
-                    only === undefined &&
-                    !gone &&
-                    (this.config.userById(person)?.sessions?.includes(id) === true ||
-                        this.policy.holdsFolder({ id: person }, where, this.#accessFolder(meta)));
-
-                if (stays) {
-                    continue;
-                }
-
-                moved.set(id, this.#takeFrom(meta, id, person));
-            }
-
-            lost = await this.handTasks(tx, sessions, person, {
-                ...(computer === undefined ? {} : { computer }),
-                ...(only === undefined ? {} : { only }),
-                moved,
-            });
-        }, context);
-
-        // Pi worked for them in a session that is no longer theirs: it now works for who has it, until someone writes.
-        this.worksFor(person, lost);
-
-        if (gone) {
-            this.attribution.forget(person, (id) => this.sessionMeta(this.rootOf(id))?.createdBy);
-        }
-    }
-
-    /**
-     * In an open commit: each task `person` set up on a session they no longer have goes to who is in charge of that
-     * session's computer (the owner for this server, a runner's linker): its webhooks, its repository and pull request
-     * watches, its schedules, and the background commands Pi runs for them there. One rule for every way of losing a
-     * session: it is no longer shared with them, it was taken from them, they left its computer or its folder, or they
-     * were removed. Whether they still have a session is the policy's to say, by its one rule (`access.ts` `seesWith`),
-     * over the session as this commit leaves it (`sessions`): a share counts for someone not chosen there, and a person
-     * invited to sessions alone has exactly those. Their role is not asked: made a viewer, they keep their tasks, and
-     * prompt again with them.
-     *
-     * `scope`: only the sessions on `computer`; only the top session `only`; `moved`: the sessions this commit already
-     * took from them, with who has each now. Returns each top session they lost, with who has its tasks now, for
-     * `worksFor` once the commit is saved.
-     */
-    async handTasks(
-        tx: Tx,
-        sessions: { items: Record<string, SessionMeta> },
-        person: string,
-        scope: { computer?: string; only?: string; moved?: ReadonlyMap<string, string> } = {},
-    ): Promise<Map<string, string>> {
-        const gone = this.config.userById(person) === undefined;
-        const lost = new Map<string, string>();
-
-        for (const [id, meta] of Object.entries(sessions.items)) {
-            const computer = meta.runner ?? THIS_SERVER;
-
-            if (
-                meta.pip !== undefined ||
-                (scope.computer !== undefined && computer !== scope.computer) ||
-                (scope.only !== undefined && id !== scope.only)
-            ) {
-                continue;
-            }
-
-            const folder = (): string => this.#accessFolder(meta);
-            const has =
-                !gone &&
-                scope.moved?.has(id) !== true &&
-                this.policy.seesWith(
-                    { id: person },
-                    {
-                        id,
-                        computer,
-                        createdAt: meta.createdAt,
-                        ...(meta.createdBy === undefined ? {} : { createdBy: meta.createdBy }),
-                        ...(meta.sharedWith === undefined
-                            ? {}
-                            : { sharedWith: [...meta.sharedWith] }),
-                        get folder() {
-                            return folder();
-                        },
-                    },
-                );
-
-            if (has) {
-                continue;
-            }
-
-            // Who is in charge there; the owner, where that is someone no longer here.
-            const charge = scope.moved?.get(id) ?? this.policy.inChargeOf(id);
-            const to = this.config.userById(charge) === undefined ? this.#ownerId() : charge;
-
-            if (to !== person) {
-                lost.set(id, to);
-            }
-        }
-
-        if (lost.size === 0) {
-            return lost;
-        }
-
-        const swap = (target: number, item: { by?: string; requestedBy?: string }): void => {
-            const to = lost.get(String(this.rootOf(target as unknown as ConversationId)));
-
-            if (to === undefined) {
-                return;
-            }
-
-            if (item.by === person) {
-                item.by = to;
-            }
-
-            if (item.requestedBy === person) {
-                item.requestedBy = to;
-            }
-        };
-
-        for (const hook of Object.values((await tx.doc(HooksDoc)).items)) {
-            swap(hook.target, hook);
-        }
-
-        for (const watch of Object.values((await tx.doc(RepoWatchesDoc)).items)) {
-            swap(watch.target, watch);
-        }
-
-        for (const [key, to] of lost) {
-            const root = Number(key) as unknown as ConversationId;
-
-            for (const conversation of this.conversationsOf(root)) {
-                const watch = (await tx.doc(WatchDoc, conversation)).watch;
-
-                if (watch !== undefined) {
-                    swap(Number(conversation), watch);
-                }
-
-                for (const schedule of Object.values(
-                    (await tx.doc(ScheduleDoc, conversation)).items,
-                )) {
-                    swap(Number(conversation), schedule);
-                }
-
-                // A command Pi runs for them in the background: Pi is told of its end as the work of who has its
-                // tasks now. One whose message is already saved to go (`batch`) goes as it was.
-                for (const task of Object.values(
-                    (await tx.doc(BackgroundDoc, conversation)).items,
-                )) {
-                    if (
-                        task.requestedBy === person &&
-                        task.toldAt === undefined &&
-                        task.batch === undefined
-                    ) {
-                        task.requestedBy = to;
-                    }
-                }
-            }
-        }
-
-        return lost;
-    }
-
-    /**
-     * In an open commit: session `id` (`meta`, its record there) is no longer `person`'s, who started it. It is now
-     * that of who is in charge of its computer, who is returned, and it is shared with neither of them.
-     */
-    #takeFrom(meta: SessionMeta, id: string, person: string): string {
-        const to = this.policy.inChargeOf(id);
-
-        meta.createdBy = to;
-        meta.sharedWith = meta.sharedWith?.filter((each) => each !== to && each !== person);
-        noteShares(meta);
-
-        return to;
-    }
-
-    /**
-     * In an open commit that moved top session `id` to another folder (`sessions`: as this commit leaves them), what
-     * follows from its folder, in this same save: nothing that cuts a move short leaves a session or a task with
-     * someone who lost it.
-     *
-     * Its starter, moved by someone else out of the folders given to them: the session is no longer theirs to use, as
-     * with a folder taken back (`handOver`), so it and their tasks on it go to who is in charge of its computer. Only
-     * when the move is what took it: a starter who could not work in its folder before either keeps what they had.
-     *
-     * Whoever had it by its folder alone (`access.ts` `seesFolder`) and no longer does hands the tasks they set up on
-     * it to who is in charge (`handTasks`). Who still has it another way, or by its new folder too, keeps theirs.
-     *
-     * Returns, for each such person, what `handTasks` does, for `worksFor` once the commit is saved.
-     */
-    async handMoved(
-        tx: Tx,
-        sessions: { items: Record<string, SessionMeta> },
-        id: string,
-    ): Promise<[string, Map<string, string>][]> {
-        const was = this.#sessions[id];
-        const now = sessions.items[id];
-        const handed: [string, Map<string, string>][] = [];
-
-        if (was === undefined || now === undefined || was.pip !== undefined) {
-            return handed;
-        }
-
-        const computer = was.runner ?? THIS_SERVER;
-        const from = this.#accessFolder(was);
-        const to = this.#accessFolder(now);
-
-        if (from === to) {
-            return handed;
-        }
-
-        const starter = now.createdBy;
-
-        if (
-            starter !== undefined &&
-            this.policy.mayUseFolder({ id: starter }, computer, from) &&
-            !this.policy.mayUseFolder({ id: starter }, computer, to)
-        ) {
-            const charge = this.#takeFrom(now, id, starter);
-
-            if (charge !== starter) {
-                handed.push([
-                    starter,
-                    await this.handTasks(tx, sessions, starter, {
-                        only: id,
-                        moved: new Map([[id, charge]]),
-                    }),
-                ]);
-            }
-        }
-
-        for (const person of this.config.users) {
-            // Only someone who accesses all sessions in a folder there can lose a session by its move. Whether they had
-            // it is asked of the record as it is published: the move is not saved yet.
-            if (
-                person.id === starter ||
-                this.config.seenFolders(was.runner ?? THIS_SERVER, person.id).length === 0 ||
-                !this.policy.maySee(person, id)
-            ) {
-                continue;
-            }
-
-            const lost = await this.handTasks(tx, sessions, person.id, { only: id });
-
-            if (lost.size > 0) {
-                handed.push([person.id, lost]);
-            }
-        }
-
-        return handed;
     }
 
     /**
@@ -5560,7 +4643,7 @@ export class PocketApp {
                     agent: at !== undefined && cwd !== at,
                     ...(moved ? { worktree } : {}),
                 });
-                before.set(key, this.#accessFolder(meta));
+                before.set(key, this.accessFolder(meta));
             }
         }
 
@@ -5602,7 +4685,7 @@ export class PocketApp {
                 continue;
             }
 
-            const folder = this.#accessFolder(meta);
+            const folder = this.accessFolder(meta);
 
             this.folderApprovals.moved(key, folder);
 
@@ -5623,76 +4706,13 @@ export class PocketApp {
 
         for (const person of people) {
             if (chosen.includes(person)) {
-                await this.handOver(person, THIS_SERVER);
+                await this.accessChanges.handOver(person, THIS_SERVER);
             }
         }
 
         this.#log(
             `[info] Folders: ${changes.size} sessions are now saved by the folder they really work in.`,
         );
-    }
-
-    /**
-     * At startup: hand over what is still saved for people no longer here, whose removal a restart cut short before its
-     * hand-over was saved.
-     */
-    async #handOverGone(): Promise<void> {
-        const known = new Set(this.config.users.map((each) => each.id));
-        const left = new Set<string>();
-
-        const check = (by: string | undefined): void => {
-            if (by !== undefined && !known.has(by)) {
-                left.add(by);
-            }
-        };
-
-        for (const meta of Object.values(this.#sessions)) {
-            if (meta.pip === undefined) {
-                check(meta.createdBy);
-
-                for (const person of meta.sharedWith ?? []) {
-                    check(person);
-                }
-            }
-        }
-
-        const hooks = await this.harness.snapshot(HooksDoc, context);
-        const watches = await this.harness.snapshot(RepoWatchesDoc, context);
-
-        for (const hook of Object.values(hooks?.items ?? {})) {
-            check(hook.by);
-        }
-
-        for (const watch of Object.values(watches?.items ?? {})) {
-            check(watch.by);
-        }
-
-        for (const key of Object.keys(this.#sessions)) {
-            for (const conversation of this.conversationsOf(
-                Number(key) as unknown as ConversationId,
-            )) {
-                check((await this.harness.snapshot(WatchDoc, conversation, context))?.watch?.by);
-
-                for (const schedule of Object.values(
-                    (await this.harness.snapshot(ScheduleDoc, conversation, context))?.items ?? {},
-                )) {
-                    check(schedule.by);
-                    check(schedule.requestedBy);
-                }
-            }
-        }
-
-        for (const person of left) {
-            await this.handOver(person);
-        }
-
-        // Their chats with one person too.
-        await this.direct.forgetGone();
-
-        // Do not create an index at startup just to finish deletions.
-        if ((await this.harness.snapshot(ProjectChatIndexDoc, context)) !== undefined) {
-            await this.projectChat.forgetGone();
-        }
     }
 
     /** Each person's tabs hear the approvals they may list. */
@@ -5720,7 +4740,7 @@ export class PocketApp {
     }
 
     /** End the trust requests whose asker no longer prompts in their session: removed, a viewer now, or it is gone. */
-    #pruneTrustRequests(): void {
+    pruneTrustRequests(): void {
         this.trustRequests.prune((request) =>
             this.policy.maySteer({ id: request.person }, request.session),
         );
@@ -5756,7 +4776,7 @@ export class PocketApp {
             throw new HttpError(403, this.runners.blockedReason(runner));
         }
 
-        const starter = meta.createdBy ?? this.#ownerId();
+        const starter = meta.createdBy ?? this.ownerId();
 
         if (this.policy.mayStart({ id: starter }, runner)) {
             return;
@@ -7122,7 +6142,7 @@ export class PocketApp {
 
             return computer === THIS_SERVER
                 ? `Only the owner, or someone who manages this server, can allow a command ${whose} typed.`
-                : `Only ${this.#inChargeName(request.conversationId)}, who is in charge of ${this.#computerName(computer)}, can allow a command ${whose} typed.`;
+                : `Only ${this.#inChargeName(request.conversationId)}, who is in charge of ${this.computerName(computer)}, can allow a command ${whose} typed.`;
         }
 
         if (this.config.approvalRule !== "others" || this.policy.inCharge(user, computer)) {
@@ -7238,7 +6258,7 @@ export class PocketApp {
      * longer steer (`#cancelRevoked`). It resolves when that is saved; a failure is logged here, so a caller that does
      * not wait leaves nothing unhandled.
      */
-    #stopRevoked(personId: string): Promise<void> {
+    stopRevoked(personId: string): Promise<void> {
         const denied = [...this.#agents.keys()].filter(
             (id) => this.steeringUser(id, personId) === undefined,
         );
@@ -7247,159 +6267,6 @@ export class PocketApp {
         cleanup.catch((error: unknown) =>
             this.log(`Cannot cancel work after an access change: ${describe(error)}`),
         );
-
-        return cleanup;
-    }
-
-    /**
-     * `by` may change what `target` may do, or remove them (`access.ts` `mayManagePerson`): the owner, or a user the
-     * owner lets manage people, who changes neither themselves nor another who manages people. What is said of the
-     * owner as a target is each caller's own.
-     */
-    #requireManages(by: User, target: User | undefined): void {
-        if (!this.policy.managesPeople(by)) {
-            throw new HttpError(403, "Only someone who manages users can do that.");
-        }
-
-        if (
-            this.policy.isOwner(by) ||
-            target === undefined ||
-            this.policy.mayManagePerson(by, target)
-        ) {
-            return;
-        }
-
-        throw new HttpError(
-            403,
-            target.id === by.id
-                ? "You cannot change your own access."
-                : this.policy.isOwner(target)
-                  ? "Only the owner can do that"
-                  : "Only the owner changes someone who manages users.",
-        );
-    }
-
-    /** As `#requireManages`, for a route that changes `person` through something else (`http/api.ts`). */
-    requireManages(by: User, person: string): void {
-        this.#requireManages(by, this.config.userById(person));
-    }
-
-    /**
-     * Who manages them changes what someone may do: their role, or which session they may open. A refusal is thrown at
-     * once. What it returns ends when the work they may no longer steer has stopped (`#stopRevoked`).
-     */
-    setAccess(
-        by: User,
-        userId: string,
-        patch: { role?: unknown; sessions?: unknown; temporary?: unknown; expiresAt?: unknown },
-    ): Promise<void> {
-        const target = this.config.userById(userId);
-
-        this.#requireManages(by, target);
-
-        if (target === undefined) {
-            throw new HttpError(404, "No such person");
-        }
-
-        if (patch.expiresAt !== undefined && target.temporary !== true) {
-            throw new HttpError(409, "Only a temporary account expires.");
-        }
-
-        if (this.policy.isOwner(target)) {
-            throw new HttpError(400, "The owner can do everything");
-        }
-
-        const change: {
-            sessions?: string[] | undefined;
-            temporary?: false;
-            expiresAt?: number;
-        } = {};
-        let role: GivenRole | undefined;
-
-        // A temporary account becomes a full one, never the other way: an invite alone makes one temporary.
-        if (patch.temporary !== undefined) {
-            if (patch.temporary !== false) {
-                throw new HttpError(400, "A temporary account can only be made a full one.");
-            }
-
-            change.temporary = false;
-        }
-
-        if (patch.expiresAt !== undefined) {
-            if (patch.expiresAt === null) {
-                change.expiresAt = undefined;
-            } else if (
-                typeof patch.expiresAt === "number" &&
-                Number.isFinite(patch.expiresAt) &&
-                patch.expiresAt > this.now()
-            ) {
-                change.expiresAt = patch.expiresAt;
-            } else {
-                throw new HttpError(400, "expiresAt must be a time in the future, or null");
-            }
-        }
-
-        if (patch.role !== undefined) {
-            if (!isGivenRole(patch.role)) {
-                throw new HttpError(400, "role must be guest or viewer");
-            }
-
-            // A temporary account links no authenticator, so it stays a viewer until it is a full account.
-            if (rolePrompts(patch.role) && target.temporary === true) {
-                throw new HttpError(
-                    409,
-                    `${target.name} has a temporary account. Turn on "Allow viewer to become a user and prompt" first.`,
-                );
-            }
-
-            // Steering needs their own authenticator: it proves it is them when a session needs an approval.
-            if (
-                rolePrompts(patch.role) &&
-                !this.policy.prompts(target) &&
-                !this.authenticators.linked(target.id)
-            ) {
-                throw new HttpError(
-                    409,
-                    `${target.name} must link an authenticator first: on their page in People.`,
-                );
-            }
-
-            role = patch.role;
-        }
-
-        if (patch.sessions !== undefined) {
-            if (patch.sessions === null) {
-                change.sessions = undefined;
-            } else if (
-                Array.isArray(patch.sessions) &&
-                // A session they have already, or one the owner may share (`access.ts` `mayShare`): never one on a computer
-                // someone else is in charge of, which the owner does not see. Such a one answers as a missing one.
-                patch.sessions.every(
-                    (each) =>
-                        this.#sessions[String(each)] !== undefined &&
-                        (target.sessions?.includes(String(each)) === true ||
-                            this.policy.mayShare(by, String(each))),
-                )
-            ) {
-                change.sessions = patch.sessions.map(String);
-            } else {
-                throw new HttpError(400, "sessions must be null or a list of session ids");
-            }
-        }
-
-        // One save. A role is written in one place (`config.ts` `giveRole`).
-        if (role === undefined) {
-            this.config.updateUser(userId, change);
-        } else {
-            this.config.giveRole(userId, role, change);
-        }
-
-        // They may steer less now: what Pi did for them where they no longer steer stops, and what they queued there goes.
-        const cleanup = this.#stopRevoked(userId);
-
-        void this.#refreshUser(userId);
-        this.accessChanged();
-        this.#peopleChanged();
 
         return cleanup;
     }
@@ -7433,7 +6300,7 @@ export class PocketApp {
                       request.folder,
                   ),
         );
-        this.#pruneTrustRequests();
+        this.pruneTrustRequests();
         this.#approvalsChanged();
 
         // Someone chosen, or no longer, for this server, or given a right on a computer, or no longer: their tabs learn
@@ -7443,7 +6310,7 @@ export class PocketApp {
                 this.#rightsTold.has(user.id) &&
                 this.#rightsTold.get(user.id) !== JSON.stringify(this.#rightsOf(user))
             ) {
-                void this.#refreshUser(user.id);
+                void this.refreshUser(user.id);
             }
         }
 
@@ -7478,377 +6345,17 @@ export class PocketApp {
                 (id) => this.config.handOvers(id).length > 0,
             )
         ) {
-            void this.settle().catch((error: unknown) =>
-                this.#log(`[warn] Hand-overs not finished: ${describe(error)}`),
-            );
+            void this.accessChanges
+                .settle()
+                .catch((error: unknown) =>
+                    this.#log(`[warn] Hand-overs not finished: ${describe(error)}`),
+                );
         }
     }
 
     /** Whether a person is a viewer until they link an authenticator again. */
     pausedPerson(id: string): boolean {
         return this.policy.isPaused({ id });
-    }
-
-    /**
-     * Remove `person`'s authenticator (`by`: themselves with a code, or who manages them). Steering needs one
-     * (`setAccess`), so a guest views until they link a new one. Their tabs, requests, and lists follow at once.
-     */
-    removeAuthenticator(person: string, by: User, code?: string): void {
-        this.authenticators.remove(
-            person,
-            by,
-            code,
-            this.policy.isOwner(by) || this.policy.mayManagePerson(by, { id: person }),
-        );
-
-        const target = this.config.userById(person);
-
-        if (target !== undefined && this.policy.isUser(target)) {
-            this.config.pauseUser(person);
-            void this.#refreshUser(person);
-            this.accessChanged();
-        }
-
-        this.#peopleChanged();
-    }
-
-    /**
-     * Confirm their authenticator and restore a paused user with what was saved when it was removed. Who manages them
-     * reads that one is linked, and may make them a user only then: every people list follows, also when nothing was
-     * paused (a first link).
-     */
-    confirmAuthenticator(user: User, code: string): void {
-        this.authenticators.confirm(user.id, code);
-
-        const person = this.config.userById(user.id);
-
-        if (
-            person !== undefined &&
-            person.paused !== undefined &&
-            !this.policy.prompts(person) &&
-            person.temporary !== true
-        ) {
-            this.config.resumeUser(user.id);
-            void this.#refreshUser(user.id);
-            this.accessChanged();
-        }
-
-        this.#peopleChanged();
-    }
-
-    async removeUser(by: User, userId: string): Promise<void> {
-        this.#requireManages(by, this.config.userById(userId));
-
-        if (this.policy.isOwner({ id: userId })) {
-            throw new HttpError(400, "The owner cannot be removed");
-        }
-
-        await this.#forget(userId);
-    }
-
-    /** Remove temporary accounts that have reached their end, as if someone removed them in People. */
-    async expireAccounts(now = this.now()): Promise<number> {
-        let removed = 0;
-
-        for (const user of this.config.users) {
-            if (
-                !this.policy.isOwner(user) &&
-                user.expiresAt !== undefined &&
-                user.expiresAt <= now &&
-                this.config.userById(user.id) !== undefined
-            ) {
-                await this.#forget(user.id);
-                removed += 1;
-            }
-        }
-
-        return removed;
-    }
-
-    /**
-     * Who is in charge of computer `id` chooses its people: the whole list. Who is no longer chosen leaves its sessions
-     * at once; their sessions there, and their tasks, move to who is in charge (`handOver`).
-     */
-    async choosePeople(id: string, users: string[], by?: User): Promise<void> {
-        await this.#choose(id, (now) => {
-            if (by !== undefined) {
-                this.#requireChoosing(
-                    by,
-                    id,
-                    now.filter((person) => !users.includes(person)),
-                );
-            }
-
-            return users;
-        });
-    }
-
-    /** Check the current list and rights before any change to who is chosen is saved. */
-    #requireChoosing(by: User, id: string, removed: readonly string[]): void {
-        this.policy.requireManage(by, id);
-
-        if (removed.some((person) => !this.policy.mayUnchoose(by, id, { id: person }))) {
-            throw new HttpError(403, "Only the owner of this computer takes a manager off it.");
-        }
-    }
-
-    /**
-     * Change the people of computer `id`: `next` gives the new list from the list as it is. One such change at a time,
-     * on any computer: a change reads the list, saves it, and takes back what the people it dropped had there
-     * (`#finishLeaving`), and a second change in between could end the mark of someone the first has not finished.
-     *
-     * The list is saved first, with everyone it drops marked as leaving in that same save (`config.ts`
-     * `ComputerAccess.leaving`): from then on no share there counts for them (`access.ts` `Computer.leaving`), though
-     * the shares themselves are saved elsewhere and are removed a moment later.
-     */
-    async #choose(id: string, next: (now: readonly string[]) => string[]): Promise<void> {
-        await this.#inTurn(async () => {
-            const users = next(this.config.computer(id)?.users ?? []);
-            const managers = this.config.rightHolders(id, "manages");
-
-            this.config.setUsers(id, users);
-
-            if (
-                managers.some((person) => !this.config.rightHolders(id, "manages").includes(person))
-            ) {
-                this.#peopleChanged();
-            }
-
-            // Their tabs leave at once, before the saves below: no event of a session there reaches them meanwhile.
-            this.accessChanged();
-            await this.#finishLeaving(id);
-        });
-    }
-
-    /**
-     * One change of what people have on a computer at a time, on any computer: who is chosen (`#choose`), a person's
-     * folders (`giveFolders`), and all sessions in one (`seeFolder`). Each saves the settings, then takes back what
-     * they no longer cover, and ends the mark of what is still owed; a second change in between could end the mark of
-     * something the first has not finished. A change that fails does not hold up the next.
-     */
-    async #inTurn<T>(change: () => Promise<T>): Promise<T> {
-        const earlier = this.#choosing;
-
-        let done = (): void => {};
-
-        this.#choosing = new Promise<void>((resolve) => {
-            done = resolve;
-        });
-
-        try {
-            await earlier;
-
-            return await change();
-        } finally {
-            done();
-        }
-    }
-
-    /**
-     * A server from before the access rules, at its first start with them (`config.ts` `keepAccess`). The people it
-     * chose had every session here, so each session here is shared with them, in one commit. Then the sessions someone
-     * other than the owner prompts get the owner's approval, in one save, so the upgrade itself locks nobody out: the
-     * ones used within the default approval time, and the ones a person is held to. An older one would have ended by
-     * now anyway, and is renewed as any other. Sessions on a runner are left alone: no server had runners without
-     * rules of their own for them. Only after both saves is the file done: a start cut short leaves it as it was, and
-     * the next start does all of this again, which adds nothing twice.
-     */
-    async #finishUpgrade(): Promise<void> {
-        const upgrade = this.config.accessUpgrade;
-
-        if (upgrade === undefined) {
-            return;
-        }
-
-        const chosen = this.config.server.users ?? [];
-        const people = upgrade.filter((each) => chosen.includes(each));
-        const owner = this.#ownerId();
-        let shared = 0;
-
-        await this.commit(async (tx) => {
-            shared = 0;
-
-            for (const meta of Object.values((await this.sessionsIn(tx)).items)) {
-                if (meta.pip !== undefined || meta.runner !== undefined) {
-                    continue;
-                }
-
-                const starter = meta.createdBy ?? owner;
-                const next = [
-                    ...new Set([
-                        ...(meta.sharedWith ?? []),
-                        ...people.filter((each) => each !== starter),
-                    ]),
-                ];
-
-                if (next.length > (meta.sharedWith?.length ?? 0)) {
-                    meta.sharedWith = next;
-                    noteShares(meta);
-                    shared++;
-                }
-            }
-        }, context);
-
-        // Only a guest is ever locked out: the owner is never asked here, and a viewer prompts nothing.
-        const guests = this.config.users.filter((each) => this.policy.isUser(each));
-        const held = new Set(guests.flatMap((each) => each.sessions ?? []));
-        const since = this.now() - approvalDays({}) * DAY_MS;
-        const approved =
-            guests.length === 0
-                ? 0
-                : this.folderApprovals.approveNew(
-                      Object.entries(this.#sessions)
-                          .filter(
-                              ([key, meta]) =>
-                                  meta.pip === undefined &&
-                                  meta.runner === undefined &&
-                                  (held.has(key) || meta.updatedAt >= since),
-                          )
-                          .map(([key, meta]) => ({
-                              session: key,
-                              computer: THIS_SERVER,
-                              folder: this.#accessFolder(meta),
-                              user: meta.createdBy ?? owner,
-                          })),
-                      "owner",
-                      owner,
-                  );
-
-        this.#log(
-            `[info] Access rules: ${people.length} people keep what they had on this server (${shared} sessions shared, ${approved} approved).`,
-        );
-        this.config.clearAccessUpgrade();
-        this.accessChanged();
-    }
-
-    /**
-     * Take back what the people leaving computer `id` still have there (`config.ts` `ComputerAccess.leaving`): their
-     * shares, in one commit; then their sessions and tasks, which move to who is in charge (`handOver`). Only then are
-     * they no longer marked: a restart in between leaves the mark, and the next start finishes it. Chosen again later,
-     * they see only what is shared with them anew.
-     */
-    async #finishLeaving(id: string): Promise<void> {
-        const leaving = [...this.config.leaving(id)];
-
-        if (leaving.length === 0) {
-            return;
-        }
-
-        await this.commit(async (tx) => {
-            for (const meta of Object.values((await this.sessionsIn(tx)).items)) {
-                if ((meta.runner ?? THIS_SERVER) !== id || meta.sharedWith === undefined) {
-                    continue;
-                }
-
-                const kept = meta.sharedWith.filter((each) => !leaving.includes(each));
-
-                if (kept.length === 0) {
-                    delete meta.sharedWith;
-                } else {
-                    meta.sharedWith = kept;
-                }
-
-                noteShares(meta);
-            }
-        }, context);
-
-        for (const person of leaving) {
-            await this.handOver(person, id);
-        }
-
-        this.config.clearLeaving(id, leaving);
-        this.accessChanged();
-    }
-
-    /**
-     * Hand over what the people marked on computer `id` may no longer use there (`config.ts`
-     * `ComputerAccess.handOver`), and `also`'s: a folder was taken back from them, or all sessions in one. Their sessions
-     * in folders no longer theirs, and the tasks they set up on sessions they no longer steer, move on (`handOver`). The
-     * settings were saved first, with the mark in that save; only after the hand-overs is it ended, so a restart in
-     * between leaves it and the next start finishes it.
-     *
-     * A hand-over is marked from outside this line too (a right or a role taken back: `#setComputerRight`,
-     * `setAccess`), also while this pass waits for a save. Such a mark can be for someone this pass handed over a
-     * moment before, by what they still had then, and the list does not show it twice. So the marks are counted
-     * (`config.ts` `handOverMarks`): when one was made during the pass, nothing is ended and the pass is made again.
-     */
-    async #finishHandOvers(id: string, also?: string): Promise<void> {
-        for (;;) {
-            const marks = this.config.handOverMarks;
-            const owed = [...this.config.handOvers(id)];
-
-            for (const person of new Set(also === undefined ? owed : [...owed, also])) {
-                await this.handOver(person, id);
-            }
-
-            if (this.config.handOverMarks === marks) {
-                this.config.clearHandOvers(id, owed);
-
-                return;
-            }
-        }
-    }
-
-    /**
-     * Finish the hand-overs the settings still owe (`config.ts` `ComputerAccess.handOver`), on every computer: after a
-     * change that ended someone's charge of a computer, their sessions outside the folders given to them, and the
-     * tasks they set up on sessions they no longer steer, move to its owner (`handOver`). The mark was saved with the
-     * change, so a restart in between
-     * leaves it and the next start finishes it. `accessChanged` starts this; a route that made such a change waits
-     * for it, so that its answer says what is so.
-     */
-    async settle(): Promise<void> {
-        await this.#inTurn(async () => {
-            let owed = false;
-
-            for (const id of [THIS_SERVER, ...this.config.runners.map((each) => each.id)]) {
-                if (this.config.handOvers(id).length > 0) {
-                    owed = true;
-                    await this.#finishHandOvers(id);
-                }
-            }
-
-            if (owed) {
-                this.accessChanged();
-            }
-        });
-    }
-
-    /**
-     * Who is in charge of computer `id` chooses `person` for it, or no longer: its list as it is now, with that one
-     * change (`choosePeople`). Read and saved in one step, so two such changes at once both count. A person who cannot be
-     * chosen is refused with the reason, where the whole list leaves them out without a word.
-     */
-    async choosePerson(id: string, person: string, on: boolean, by?: User): Promise<void> {
-        const target = this.config.userById(person);
-
-        if (target === undefined) {
-            throw new HttpError(404, "No such person");
-        }
-
-        // The computer's owner has it without being chosen. A person who manages it must be chosen for it.
-        if (
-            on &&
-            target.id ===
-                (id === THIS_SERVER ? this.#ownerId() : this.config.runnerById(id)?.createdBy)
-        ) {
-            throw new HttpError(400, `${target.name} is in charge of it, and has it anyway.`);
-        }
-
-        if (on && target.sessions !== undefined) {
-            throw new HttpError(
-                400,
-                `${target.name} is invited to one session only. Remove that limit first.`,
-            );
-        }
-
-        await this.#choose(id, (now) => {
-            if (by !== undefined) {
-                this.#requireChoosing(by, id, on ? [] : [person]);
-            }
-
-            return on ? [...now, person] : now.filter((each) => each !== person);
-        });
     }
 
     /**
@@ -7859,86 +6366,6 @@ export class PocketApp {
         this.runners.remove(id);
         this.accessChanged();
         await this.projectChat.forgetGone();
-    }
-
-    /**
-     * Someone joined with `inviter`'s invite to every session: they see the sessions `inviter` started, as they are now.
-     * Sessions started later are not theirs to see unless shared. Only the inviter's own: a session someone else
-     * started is not the inviter's to give, also when it is shared with them, or with everyone on its computer
-     * (`access.ts` `mayShare`). And only sessions `inviter` may still see.
-     *
-     * With `scope.folder`, the invite was to one folder: only the sessions `inviter` started in it on that computer.
-     * With `scope.chosen`, it was to the sessions `inviter` chose (top session ids): only those of them `inviter` may
-     * still share now (`access.ts` `mayShare`), started by them or not.
-     *
-     * They are also chosen for each computer on which a session became theirs, where `inviter` is in charge of it: a
-     * session is shared only with people chosen for its computer (`commands.ts` `shareSession`), so its switch says
-     * what they have, and turning it off takes those sessions back. On a computer someone else is in charge of, the
-     * sessions are shared and the choice stays with who is in charge.
-     */
-    async welcome(
-        person: string,
-        inviter: string,
-        scope: {
-            folder?: { computer: string; path: string };
-            chosen?: readonly string[];
-        } = {},
-    ): Promise<void> {
-        const { folder, chosen } = scope;
-        const by = this.config.userById(inviter);
-
-        if (by === undefined) {
-            return;
-        }
-
-        const computers = new Set<string>();
-
-        await this.commit(async (tx) => {
-            const sessions = await this.sessionsIn(tx);
-
-            // It can run again: only what this run shared counts.
-            computers.clear();
-
-            for (const [key, meta] of Object.entries(sessions.items)) {
-                if (meta.pip !== undefined || !this.policy.maySee(by, key)) {
-                    continue;
-                }
-
-                const computer = meta.runner ?? THIS_SERVER;
-                const given =
-                    chosen !== undefined
-                        ? chosen.includes(key) && this.policy.mayShare(by, key)
-                        : (meta.createdBy ?? this.#ownerId()) === inviter &&
-                          (folder === undefined ||
-                              (computer === folder.computer &&
-                                  inFolder(this.#accessFolder(meta), folder.path)));
-
-                if (given) {
-                    // One they had already keeps who shared it with them.
-                    if (meta.sharedWith?.includes(person) !== true) {
-                        meta.sharedWith = [...(meta.sharedWith ?? []), person];
-                        noteShares(meta, [person], inviter);
-                    }
-
-                    computers.add(computer);
-                }
-            }
-        }, context);
-
-        const joined = this.config.userById(person);
-
-        for (const computer of computers) {
-            if (
-                joined !== undefined &&
-                joined.sessions === undefined &&
-                this.policy.inCharge(by, computer) &&
-                !this.policy.mayUse(joined, computer)
-            ) {
-                await this.choosePerson(computer, person, true);
-            }
-        }
-
-        this.accessChanged();
     }
 
     /**
@@ -7960,18 +6387,19 @@ export class PocketApp {
         this.config.updateUser(person.id, {
             accessRequest: { at: this.now(), ...(words === "" ? {} : { note: words }) },
         });
-        this.#peopleChanged();
+        this.peopleChanged();
     }
 
     /**
-     * A request for access ends: `by` takes back their own, or, managing `person` (`#requireManages`), has answered
-     * theirs. Giving access is done where it always is, on that person's page; this only clears what they asked.
+     * A request for access ends: `by` takes back their own, or, managing `person` (`access.ts` `requireManagePerson`),
+     * has answered theirs. Giving access is done where it always is, on that person's page; this only clears what they
+     * asked.
      */
     clearAccessRequest(by: User, person: string = by.id): void {
         const target = this.config.userById(person);
 
         if (person !== by.id) {
-            this.#requireManages(by, target);
+            this.policy.requireManagePerson(by, target);
         }
 
         if (target === undefined) {
@@ -7983,7 +6411,7 @@ export class PocketApp {
         }
 
         this.config.updateUser(person, { accessRequest: undefined });
-        this.#peopleChanged();
+        this.peopleChanged();
     }
 
     /**
@@ -8005,19 +6433,18 @@ export class PocketApp {
                 user.tunnel !== undefined &&
                 user.tunnel !== current
             ) {
-                void this.#forget(user.id);
+                void this.accessChanges.forget(user.id);
             }
         }
 
         this.config.endTunnelDevices(current);
     }
 
-    async #forget(userId: string): Promise<void> {
-        // The computers they linked go to the owner; their sessions and tasks, to who is in charge of each computer.
-        this.config.removeUser(userId);
-        // What Pi did for them stops, and what they queued goes: nobody is left to answer for it.
-        const cleanup = this.#stopRevoked(userId);
-
+    /**
+     * A removed person's open tabs end, and what their last hello said of their rights is forgotten
+     * (`access-changes.ts` `forget`).
+     */
+    signOut(userId: string): void {
         // Their open tabs end now, before anything is saved: no event reaches them meanwhile. Reconnecting fails, so
         // they land on the sign-in screen.
         for (const client of [...this.#clients]) {
@@ -8030,23 +6457,8 @@ export class PocketApp {
             client.close?.();
         }
 
-        for (const runner of this.config.runners) {
-            if (runner.createdBy === userId) {
-                this.config.setRunnerLinker(runner.id, this.#ownerId());
-            }
-        }
-
-        await this.handOver(userId);
+        // The person is gone from `config.users`, so `accessChanged` skips their rights.
         this.#rightsTold.delete(userId);
-        this.folderRequests.prune((request) => request.person !== userId);
-        this.#pruneTrustRequests();
-        this.runners.changed();
-        removeAvatar(this.dataDir, userId);
-        this.pushStore?.removeUser(userId);
-        await this.direct.forget(userId);
-        this.#peopleChanged();
-
-        return cleanup;
     }
 
     /** Take a tab out of a conversation it may no longer see; it keeps app-wide events. */
@@ -8107,7 +6519,7 @@ export class PocketApp {
     }
 
     /** Someone's rights changed: their tabs get a fresh hello and session list. */
-    async #refreshUser(userId: string): Promise<void> {
+    async refreshUser(userId: string): Promise<void> {
         const user = this.config.userById(userId);
 
         if (user === undefined) {
@@ -8313,7 +6725,7 @@ export class PocketApp {
             // Unreadable settings: the default folders still count, and no project is trusted unasked.
         }
 
-        return { agentDir: getAgentDir(), home: this.#home, settingsPaths, defaultProjectTrust };
+        return { agentDir: getAgentDir(), home: this.home, settingsPaths, defaultProjectTrust };
     }
 
     /** Pi's skills for a session working in `cwd`, from the places Pi looks (`skills.ts`). */
@@ -8337,7 +6749,7 @@ export class PocketApp {
         if (!this.policy.inCharge(user, computer)) {
             throw new HttpError(
                 403,
-                `Only ${this.#inChargeName(id)}, who is in charge of ${this.#computerName(computer)}, decides which projects Pi trusts there.`,
+                `Only ${this.#inChargeName(id)}, who is in charge of ${this.computerName(computer)}, decides which projects Pi trusts there.`,
             );
         }
 
@@ -8411,7 +6823,7 @@ export class PocketApp {
 
             this.trustRequests.ask(user, {
                 computer,
-                computerName: this.#computerName(computer),
+                computerName: this.computerName(computer),
                 folder: trust.folder,
                 session: String(root),
                 title: this.sessionMeta(root)?.title ?? "New session",
@@ -8529,7 +6941,7 @@ export class PocketApp {
                     409,
                     computer === THIS_SERVER
                         ? "Pi's trust store (~/.pi/agent/trust.json) cannot be read, so no answer can be saved. Mend or delete it first."
-                        : `The trust decisions for ${this.#computerName(computer)} cannot be read, so no answer can be saved.`,
+                        : `The trust decisions for ${this.computerName(computer)} cannot be read, so no answer can be saved.`,
                 );
             }
 
@@ -8681,7 +7093,7 @@ export class PocketApp {
         // A remote workspace has no project folder here: only Pi's own templates and whole paths.
         if (this.workspaceScheme(cwd) !== undefined) {
             return loadPromptTemplates(
-                this.#home,
+                this.home,
                 getAgentDir(),
                 paths.filter((path) => isAbsolute(expandHome(path.trim()))),
                 { project: false },

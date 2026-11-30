@@ -241,8 +241,13 @@ test("who is in charge sets this server's downloads folder, an absolute one; its
 
     const mia = person("Mia", "guest");
 
-    await app.choosePerson(THIS_SERVER, mia.id, true);
-    app.setRight(owner(app), { person: mia.id, right: "manages", on: true, computer: THIS_SERVER });
+    await app.accessChanges.choosePerson(THIS_SERVER, mia.id, true);
+    app.accessChanges.setRight(owner(app), {
+        person: mia.id,
+        right: "manages",
+        on: true,
+        computer: THIS_SERVER,
+    });
 
     try {
         const cleared = await call<ServerView>(mia, `runners/${THIS_SERVER}/settings`, {
@@ -254,7 +259,7 @@ test("who is in charge sets this server's downloads folder, an absolute one; its
         assert.equal(app.config.serverDownloads, undefined);
         assert.equal(file(), undefined, "no settings left in the file");
     } finally {
-        await app.removeUser(owner(app), mia.id);
+        await app.accessChanges.removeUser(owner(app), mia.id);
     }
 });
 
@@ -458,7 +463,7 @@ test("an invite to every session passes on only the sessions its maker started",
     // The owner's invite: the session the owner started, never Alex's, never Gina's.
     const fromOwner = person("Olive", "viewer");
 
-    await app.welcome(fromOwner.id, owner(app).id);
+    await app.accessChanges.welcome(fromOwner.id, owner(app).id);
     assert.equal(app.canSee(fromOwner, local), true, "the inviter's own session");
     assert.equal(app.canSee(fromOwner, alexs), false, "not a session someone else started");
     assert.equal(app.canSee(fromOwner, hers), false, "not a session the inviter may not see");
@@ -479,7 +484,7 @@ test("an invite to every session passes on only the sessions its maker started",
     // the owner's, shared with Alex too.
     const fromAlex = person("Abe", "viewer");
 
-    await app.welcome(fromAlex.id, alex.id);
+    await app.accessChanges.welcome(fromAlex.id, alex.id);
     assert.equal(app.canSee(fromAlex, alexs), true, "the inviter's own session");
     assert.equal(app.canSee(fromAlex, hers), false, "not a session shared with the inviter");
     assert.equal(app.canSee(fromAlex, local), false, "nor the owner's");
@@ -513,7 +518,7 @@ test("an invite to a folder passes on only its maker's sessions in that folder, 
 
     const fay = person("Fay", "viewer");
 
-    await app.welcome(fay.id, owner(app).id, { folder });
+    await app.accessChanges.welcome(fay.id, owner(app).id, { folder });
     assert.equal(app.canSee(fay, inside), true, "the inviter's session in the folder");
     assert.equal(app.canSee(fay, outside), false, "not the inviter's session in another folder");
     assert.equal(app.canSee(fay, alexs), false, "not someone else's session in the folder");
@@ -526,7 +531,7 @@ test("an invite to a folder passes on only its maker's sessions in that folder, 
     // The same path on another computer is another folder.
     const finn = person("Finn", "viewer");
 
-    await app.welcome(finn.id, owner(app).id, {
+    await app.accessChanges.welcome(finn.id, owner(app).id, {
         folder: { computer: runnerId, path: folder.path },
     });
     assert.equal(app.canSee(finn, inside), false);

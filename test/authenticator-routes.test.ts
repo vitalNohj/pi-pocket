@@ -199,7 +199,7 @@ test("removing a guest's authenticator ends their steering until they link one a
 
     clock += STEP_MS;
     await link(gina);
-    app.setAccess(owner(app), gina.id, { role: "guest" });
+    app.accessChanges.setAccess(owner(app), gina.id, { role: "guest" });
     assert.equal(app.config.userById(gina.id)?.role, "guest", "linked: the owner lets her steer");
 
     // She removes her own with a code: she is a viewer again.
@@ -212,7 +212,7 @@ test("removing a guest's authenticator ends their steering until they link one a
     );
     assert.equal(app.config.userById(gina.id)?.role, "viewer");
     assert.throws(
-        () => app.setAccess(owner(app), gina.id, { role: "guest" }),
+        () => app.accessChanges.setAccess(owner(app), gina.id, { role: "guest" }),
         /must link an authenticator first/,
     );
 
@@ -334,7 +334,7 @@ test("a device link for someone with an authenticator takes two codes: its own, 
     const dana = person("Dana", "viewer");
     const secret = await link(dana);
 
-    app.setAccess(owner(app), dana.id, { role: "guest" });
+    app.accessChanges.setAccess(owner(app), dana.id, { role: "guest" });
 
     const made = await call<{ code: string }>(dana, "me/device", {});
 
@@ -446,7 +446,7 @@ test("the owner makes a device link for someone else; their authenticator is sti
     const again = await call<{ code: string }>(owner(app), `users/${lou.id}/device`, {});
 
     assert.equal((await join(again.body.code)).status, 200);
-    await app.removeUser(owner(app), lou.id);
+    await app.accessChanges.removeUser(owner(app), lou.id);
     assert.equal((await join(again.body.code)).status, 410);
 });
 
@@ -530,7 +530,7 @@ test("an invite makes a temporary account unless it says otherwise: it links no 
 
     // Nobody makes them a user, and nobody but the owner ends it; it is never turned on again.
     assert.throws(
-        () => app.setAccess(owner(app), tess.id, { role: "guest" }),
+        () => app.accessChanges.setAccess(owner(app), tess.id, { role: "guest" }),
         /has a temporary account/,
     );
     assert.equal((await call(tess, `users/${tess.id}`, { temporary: false })).status, 403);
@@ -553,7 +553,7 @@ test("an invite makes a temporary account unless it says otherwise: it links no 
     assert.deepEqual((await call(tess, "me/authenticator")).body, { linked: false });
     clock += STEP_MS;
     await link(tess);
-    app.setAccess(owner(app), tess.id, { role: "guest" });
+    app.accessChanges.setAccess(owner(app), tess.id, { role: "guest" });
     assert.equal(app.config.userById(tess.id)?.role, "guest");
 });
 

@@ -891,22 +891,22 @@ test("viewers read and chat but never steer; people invited to one session see o
         app.detach(tab.client);
 
         // The owner widens Sam's access and makes Vee a guest.
-        app.setAccess(owner(), scoped.id, { sessions: null });
+        app.accessChanges.setAccess(owner(), scoped.id, { sessions: null });
         assert.equal(app.config.userById(scoped.id)?.sessions, undefined);
         // Steering needs Vee's own authenticator first.
-        assert.throws(() => app.setAccess(owner(), viewer.id, { role: "guest" }), {
+        assert.throws(() => app.accessChanges.setAccess(owner(), viewer.id, { role: "guest" }), {
             status: 409,
             message: /must link an authenticator first/,
         });
         linkAuthenticator(app, viewer);
-        app.setAccess(owner(), viewer.id, { role: "guest" });
+        app.accessChanges.setAccess(owner(), viewer.id, { role: "guest" });
         assert.equal(app.config.userById(viewer.id)?.role, "guest");
         assert.throws(
-            () => app.setAccess(viewer, scoped.id, { role: "viewer" }),
+            () => app.accessChanges.setAccess(viewer, scoped.id, { role: "viewer" }),
             /Only someone who manages users can do that/,
         );
         assert.throws(
-            () => app.setAccess(owner(), owner().id, { role: "viewer" }),
+            () => app.accessChanges.setAccess(owner(), owner().id, { role: "viewer" }),
             /owner can do everything/,
         );
     } finally {
@@ -1588,7 +1588,7 @@ test("a session no longer shared while its room opens sends nothing of it, on a 
 
             if (!hit && opened === id) {
                 hit = true;
-                app.setAccess(owner(), userId, { sessions: keep });
+                app.accessChanges.setAccess(owner(), userId, { sessions: keep });
             }
 
             return opening;
@@ -2823,7 +2823,7 @@ test("the owner and users can sign another device in as themselves: the link wor
         // A user can make a link while limited to a session. A viewer must ask for one.
         const left = await link(scoped.token);
 
-        app.setAccess(owner(), scoped.user.id, { role: "viewer" });
+        app.accessChanges.setAccess(owner(), scoped.user.id, { role: "viewer" });
 
         for (const token of [viewer.token, scoped.token]) {
             const refused = await call(token, "me/device", {});
@@ -3004,7 +3004,7 @@ test("an invite lasts as long as asked (a device link always 15 minutes), outliv
     const MINUTE = 60_000;
 
     // The owner lets Gil invite people: off until then.
-    app.setRight(owner(), { person: guest.user.id, right: "invites", on: true });
+    app.accessChanges.setRight(owner(), { person: guest.user.id, right: "invites", on: true });
 
     try {
         // As long as asked, 15 minutes when not said; a device link, 15 whatever is asked.
@@ -3502,7 +3502,7 @@ test("access holds: a refused tab hears nothing, narrowed access evicts, removal
 
         // Narrowing Sam's access takes his tab out of the session at once.
         await app.attach(samTab.client);
-        app.setAccess(owner(), sam.id, { sessions: [String(other)] });
+        app.accessChanges.setAccess(owner(), sam.id, { sessions: [String(other)] });
         assert.match(String(samTab.last("missing")?.message), /no longer shared/);
         await app.collab.postChat(id, owner(), { text: "after the change", requestId: "acc-1" });
         await new Promise((resolve) => setTimeout(resolve, 50));
@@ -3538,7 +3538,7 @@ test("access holds: a refused tab hears nothing, narrowed access evicts, removal
 
         // Removing Vee closes her tab.
         await app.attach(veeTab.client);
-        await app.removeUser(owner(), vee.id);
+        await app.accessChanges.removeUser(owner(), vee.id);
         assert.equal(closed, 1);
         assert.ok(veeTab.events.some((each) => each.event === "closing"));
     } finally {
@@ -3597,12 +3597,12 @@ test("an invite stops working when its creator loses the right to invite", async
 
     try {
         // Let by the owner, so the invite would work; then made a viewer, who invites nobody.
-        app.setRight(owner(), { person: guest.id, right: "invites", on: true });
+        app.accessChanges.setRight(owner(), { person: guest.id, right: "invites", on: true });
 
         const { code } = auth.createInvite(guest, { role: "guest" });
 
         assert.ok(auth.inviteValid(code));
-        app.setAccess(owner(), guest.id, { role: "viewer" });
+        app.accessChanges.setAccess(owner(), guest.id, { role: "viewer" });
         assert.equal(auth.redeem(code, "Mallory"), undefined);
         assert.ok(!app.config.users.some((each) => each.name === "Mallory"));
         const fine = auth.createInvite(owner(), { role: "viewer" });

@@ -177,7 +177,9 @@ for (const openChanges of [false, true]) {
                 await until(() => check(page, `!${select(".files-tile")}`), "Files to close");
             }
 
-            await app.setAccess(owner(app), guest.user.id, { sessions: [String(other)] });
+            await app.accessChanges.setAccess(owner(app), guest.user.id, {
+                sessions: [String(other)],
+            });
             await notFound(page);
 
             assert.equal(
@@ -243,7 +245,7 @@ test("a sheet open over a lost session closes with it", real, async (t) => {
         "the file's text in a sheet",
     );
 
-    await app.setAccess(owner(app), guest.user.id, { sessions: [String(other)] });
+    await app.accessChanges.setAccess(owner(app), guest.user.id, { sessions: [String(other)] });
     await notFound(page);
 
     assert.equal(

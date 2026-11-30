@@ -45,7 +45,7 @@ async function person(name: string, role: User["role"] = "guest", sessions?: str
 }
 
 const give = (user: User, on = true) =>
-    app.setRight(owner(app), { person: user.id, right: "managesServer", on });
+    app.accessChanges.setRight(owner(app), { person: user.id, right: "managesServer", on });
 
 async function call(user: User, [path, body, method]: Request) {
     const response = await fetch(`${address}/api/${path}`, {

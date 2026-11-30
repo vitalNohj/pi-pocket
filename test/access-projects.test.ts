@@ -124,8 +124,8 @@ before(async () => {
     alex = await person("Alex", "guest");
     vera = await person("Vera", "viewer");
     manager = await person("Manager", "guest");
-    await app.choosePerson(THIS_SERVER, manager.id, true);
-    app.setRight(owner(app), {
+    await app.accessChanges.choosePerson(THIS_SERVER, manager.id, true);
+    app.accessChanges.setRight(owner(app), {
         person: manager.id,
         right: "manages",
         on: true,
@@ -140,7 +140,12 @@ before(async () => {
     app.config.setUsers(laptop, [owner(app).id, alex.id, vera.id]);
     desk = app.config.addRunner("Desk", owner(app).id, newIdentity().publicKey).id;
     app.config.setUsers(desk, [alex.id, manager.id]);
-    app.setRight(owner(app), { person: manager.id, right: "manages", on: true, computer: desk });
+    app.accessChanges.setRight(owner(app), {
+        person: manager.id,
+        right: "manages",
+        on: true,
+        computer: desk,
+    });
 
     server = createServer(
         createHandler({ app, listen: { host: "127.0.0.1", port: 0 }, restart: () => {} }),
@@ -448,7 +453,7 @@ test("someone who loses charge while the projects are read gets 404, and no proj
         const answer = call<ProjectsView>(manager, `runners/${THIS_SERVER}/projects`);
 
         await reading;
-        app.setRight(owner(app), {
+        app.accessChanges.setRight(owner(app), {
             person: manager.id,
             right: "manages",
             on: false,
@@ -461,7 +466,7 @@ test("someone who loses charge while the projects are read gets 404, and no proj
     } finally {
         Reflect.deleteProperty(memory, "project");
         release();
-        app.setRight(owner(app), {
+        app.accessChanges.setRight(owner(app), {
             person: manager.id,
             right: "manages",
             on: true,

@@ -1,7 +1,7 @@
 // A person no longer chosen for a computer loses the sessions shared with them there at once. Who is chosen is saved in
 // the settings file and the shares with the sessions, so the two cannot be saved in one step: the settings mark the
 // person as leaving in the same save that drops them (`config.ts` `ComputerAccess.leaving`), no share there counts
-// for them from then on (`access.ts` `Computer.leaving`), and the rest (`app.ts` `#finishLeaving`) is finished by the
+// for them from then on (`access.ts` `Computer.leaving`), and the rest (`access-changes.ts` `#finishLeaving`) is finished by the
 // next start when a restart cut it short. A real App.
 import {
     type App,
@@ -51,7 +51,7 @@ test("an unchoose a restart cut short ends the shares at once, and the next star
 
     const vera = app.config.addUser("Vera", "guest").user;
 
-    await app.choosePerson(THIS_SERVER, vera.id, true);
+    await app.accessChanges.choosePerson(THIS_SERVER, vera.id, true);
 
     // The owner's session, shared with Vera; and one Vera started.
     const shared = await newSession(app);
@@ -80,7 +80,7 @@ test("an unchoose a restart cut short ends the shares at once, and the next star
     assert.equal(sees(vera, shared), false);
 
     // Chosen again, she sees nothing from before: only what is shared with her anew.
-    await app.choosePerson(THIS_SERVER, vera.id, true);
+    await app.accessChanges.choosePerson(THIS_SERVER, vera.id, true);
     assert.equal(sees(vera, shared), false);
     assert.equal(sees(vera, hers), false);
     assert.deepEqual(await app.commands.shareSession(shared, owner(app), [vera.id]), [vera.id]);
@@ -90,7 +90,7 @@ test("an unchoose a restart cut short ends the shares at once, and the next star
 test("a share saved while its person is unchosen does not come back", async () => {
     const wes = app.config.addUser("Wes", "guest").user;
 
-    await app.choosePerson(THIS_SERVER, wes.id, true);
+    await app.accessChanges.choosePerson(THIS_SERVER, wes.id, true);
 
     const id = await newSession(app);
 
@@ -98,7 +98,7 @@ test("a share saved while its person is unchosen does not come back", async () =
 
     // Both at once: the share's check passes while Wes is still chosen, and its save comes with him unchosen.
     await Promise.all([
-        app.choosePerson(THIS_SERVER, wes.id, false),
+        app.accessChanges.choosePerson(THIS_SERVER, wes.id, false),
         app.commands.shareSession(id, owner(app), [wes.id]),
     ]);
     assert.equal(app.sessionMeta(id)?.sharedWith, undefined);
@@ -110,7 +110,7 @@ test("a share saved while its person is unchosen does not come back", async () =
 test("a share is not kept for someone who is leaving, and turning them off again finishes it", async () => {
     const xan = app.config.addUser("Xan", "guest").user;
 
-    await app.choosePerson(THIS_SERVER, xan.id, true);
+    await app.accessChanges.choosePerson(THIS_SERVER, xan.id, true);
 
     const kept = await newSession(app);
     const other = await newSession(app);
@@ -130,7 +130,7 @@ test("a share is not kept for someone who is leaving, and turning them off again
     assert.deepEqual(app.sessionMeta(other)?.sharedWith, [xan.id], "this one is still saved");
 
     // The switch, turned off again, takes back the rest.
-    await app.choosePerson(THIS_SERVER, xan.id, false);
+    await app.accessChanges.choosePerson(THIS_SERVER, xan.id, false);
     assert.equal(app.sessionMeta(other)?.sharedWith, undefined);
     assert.deepEqual(app.config.leaving(THIS_SERVER), []);
     assert.equal(sees(xan, other), false);
@@ -139,7 +139,7 @@ test("a share is not kept for someone who is leaving, and turning them off again
 test("a share still saved for someone who is leaving this server is not theirs: their page says so, and it is not shared again", async () => {
     const quin = app.config.addUser("Quin", "guest").user;
 
-    await app.choosePerson(THIS_SERVER, quin.id, true);
+    await app.accessChanges.choosePerson(THIS_SERVER, quin.id, true);
 
     const id = await newSession(app);
 
@@ -153,7 +153,7 @@ test("a share still saved for someone who is leaving this server is not theirs: 
     const listed = () => app.sessions(owner(app)).find((each) => each.id === Number(id));
     const zed = app.config.addUser("Zed", "guest").user;
 
-    await app.choosePerson(THIS_SERVER, zed.id, true);
+    await app.accessChanges.choosePerson(THIS_SERVER, zed.id, true);
     await app.commands.shareSession(id, owner(app), [quin.id, zed.id]);
     assert.equal(row()?.state, "shared");
     assert.deepEqual([...(listed()?.sharedWith ?? [])].sort(), [quin.id, zed.id].sort());
@@ -187,7 +187,7 @@ test("a share still saved for someone who is leaving this server is not theirs: 
     assert.deepEqual(app.sessionMeta(id)?.sharedWith, [quin.id]);
 
     // The switch, turned off again, takes back the rest.
-    await app.choosePerson(THIS_SERVER, quin.id, false);
+    await app.accessChanges.choosePerson(THIS_SERVER, quin.id, false);
     assert.equal(app.sessionMeta(id)?.sharedWith, undefined);
     assert.deepEqual(app.config.leaving(THIS_SERVER), []);
 });
@@ -196,14 +196,14 @@ test("two people changed at once both count", async () => {
     const yara = app.config.addUser("Yara", "guest").user;
     const zed = app.config.addUser("Zed", "guest").user;
 
-    await app.choosePerson(THIS_SERVER, yara.id, true);
+    await app.accessChanges.choosePerson(THIS_SERVER, yara.id, true);
 
     const id = await newSession(app);
 
     await app.commands.shareSession(id, owner(app), [yara.id]);
     await Promise.all([
-        app.choosePerson(THIS_SERVER, yara.id, false),
-        app.choosePerson(THIS_SERVER, zed.id, true),
+        app.accessChanges.choosePerson(THIS_SERVER, yara.id, false),
+        app.accessChanges.choosePerson(THIS_SERVER, zed.id, true),
     ]);
     assert.equal(chosen().includes(zed.id), true);
     assert.equal(chosen().includes(yara.id), false);
@@ -215,7 +215,7 @@ test("leaving a linked computer ends the shares there, and no others", async () 
     const kim = app.config.addUser("Kim", "guest").user;
     const laptop = app.config.addRunner("Laptop", owner(app).id, newIdentity().publicKey);
 
-    await app.choosePerson(laptop.id, kim.id, true);
+    await app.accessChanges.choosePerson(laptop.id, kim.id, true);
 
     // One session on the laptop and one on this server, both shared with Kim, who was never chosen for this server.
     const there = await newSession(app);

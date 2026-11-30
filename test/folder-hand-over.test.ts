@@ -1,9 +1,9 @@
 // What follows from a folder is finished whatever cuts it short. A folder taken back from a person, or all sessions in
 // one, is saved in the settings file, and the sessions and tasks that go with it are saved with the sessions: the
 // settings mark the hand-over as owed in that same save (`config.ts` `ComputerAccess.handOver`), and the next start
-// finishes one a restart cut short (`app.ts` `#finishHandOvers`). A move is one save: where Pi works and the session's
+// finishes one a restart cut short (`access-changes.ts` `#finishHandOvers`). A move is one save: where Pi works and the session's
 // record of it, which access is judged by, never differ (`commands.ts` `configure`, `removeWorktree`). And such
-// changes go one at a time, each checked again where it is saved (`app.ts` `#inTurn`, `#requireGiving`). A real App.
+// changes go one at a time, each checked again where it is saved (`access-changes.ts` `#inTurn`, `#requireGiving`). A real App.
 import { type App, cleanUp, context, openApp, owner, root, scriptedModel } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -154,8 +154,8 @@ function gate(): {
 test("a folder taken back, cut short by a restart: the next start hands its sessions and tasks over", async () => {
     app = await openApp(scriptedModel(), data);
     vera = app.config.addUser("Vera", "guest").user;
-    await app.choosePerson(THIS_SERVER, vera.id, true);
-    await app.giveFolders(owner(app), THIS_SERVER, vera.id, [first, second]);
+    await app.accessChanges.choosePerson(THIS_SERVER, vera.id, true);
+    await app.accessChanges.giveFolders(owner(app), THIS_SERVER, vera.id, [first, second]);
     assert.deepEqual(owed(), [], "giving owes nothing");
 
     // Vera's sessions, one in each folder, and a webhook she made on each.
@@ -188,7 +188,7 @@ test("all sessions in a folder, turned off and cut short by a restart: the next 
     const theirs = await sessionIn(second, owner(app));
     const hers = await sessionIn(second, vera);
 
-    await app.seeFolder(owner(app), THIS_SERVER, vera.id, second, true);
+    await app.accessChanges.seeFolder(owner(app), THIS_SERVER, vera.id, second, true);
     assert.deepEqual(owed(), [], "turning it on owes nothing");
     assert.equal(app.canSee(vera, theirs), true, "by its folder");
     await hookOf("vera-on-theirs", vera, theirs);
@@ -214,7 +214,7 @@ test("New sessions after All sessions, cut short by a restart: the next start ha
     const before = await sessionIn(second, owner(app));
     const hers = await sessionIn(second, vera);
 
-    await app.setFolderLevel(owner(app), THIS_SERVER, vera.id, second, "all");
+    await app.accessChanges.setFolderLevel(owner(app), THIS_SERVER, vera.id, second, "all");
     assert.deepEqual(owed(), [], "All sessions owes nothing");
     assert.equal(app.canSee(vera, before), true, "by its folder");
     await hookOf("vera-on-before", vera, before);
@@ -247,10 +247,10 @@ test("New sessions after All sessions, cut short by a restart: the next start ha
     assert.equal(app.canSee(vera, later), true, "a session made later is hers");
 
     // Back to All sessions: she has the earlier one again, and nothing is owed.
-    await app.setFolderLevel(owner(app), THIS_SERVER, vera.id, second, "all");
+    await app.accessChanges.setFolderLevel(owner(app), THIS_SERVER, vera.id, second, "all");
     assert.equal(app.canSee(vera, before), true);
     assert.deepEqual(owed(), []);
-    await app.seeFolder(owner(app), THIS_SERVER, vera.id, second, false);
+    await app.accessChanges.seeFolder(owner(app), THIS_SERVER, vera.id, second, false);
 });
 
 test("a session moved out of a folder someone accesses all sessions in: their tasks on it go to who is in charge, in the save of the move", async () => {
@@ -259,7 +259,7 @@ test("a session moved out of a folder someone accesses all sessions in: their ta
     const inside = await sessionIn(second, owner(app));
     const shared = await sessionIn(second, owner(app));
 
-    await app.seeFolder(owner(app), THIS_SERVER, vera.id, second, true);
+    await app.accessChanges.seeFolder(owner(app), THIS_SERVER, vera.id, second, true);
     await app.commands.shareSession(shared, owner(app), [vera.id]);
 
     for (const [name, target] of [
@@ -328,7 +328,7 @@ test("a session moved out of a folder someone accesses all sessions in: their ta
     assert.equal(app.canSee(vera, shared), true, "shared with her");
     assert.equal(await hookBy("vera-shared"), vera.id);
 
-    await app.seeFolder(owner(app), THIS_SERVER, vera.id, second, false);
+    await app.accessChanges.seeFolder(owner(app), THIS_SERVER, vera.id, second, false);
     assert.deepEqual(owed(), []);
     assert.equal(await hookBy("vera-inside"), owner(app).id, "off, the rest follows as before");
     assert.equal(await hookBy("vera-shared"), vera.id);
@@ -455,31 +455,35 @@ test("removing a worktree is one save: Pi goes back and the record says so toget
 test("folder changes go one at a time, and one that fails does not hold up the next", async (t) => {
     const wim = app.config.addUser("Wim", "guest").user;
 
-    await app.choosePerson(THIS_SERVER, wim.id, true);
-    await app.giveFolders(owner(app), THIS_SERVER, vera.id, [first, second]);
+    await app.accessChanges.choosePerson(THIS_SERVER, wim.id, true);
+    await app.accessChanges.giveFolders(owner(app), THIS_SERVER, vera.id, [first, second]);
 
     // Vera's hand-over is held at its save, as a slow one is.
     const slow = gate();
-    const handOver = app.handOver.bind(app);
+    const handOver = app.accessChanges.handOver.bind(app.accessChanges);
     let held = false;
 
-    t.mock.method(app, "handOver", async (...args: Parameters<App["handOver"]>) => {
-        if (!held) {
-            held = true;
-            slow.reach();
-            await slow.held;
-        }
+    t.mock.method(
+        app.accessChanges,
+        "handOver",
+        async (...args: Parameters<App["accessChanges"]["handOver"]>) => {
+            if (!held) {
+                held = true;
+                slow.reach();
+                await slow.held;
+            }
 
-        await handOver(...args);
-    });
+            await handOver(...args);
+        },
+    );
 
-    const taking = app.giveFolders(owner(app), THIS_SERVER, vera.id, [second]);
+    const taking = app.accessChanges.giveFolders(owner(app), THIS_SERVER, vera.id, [second]);
 
     await slow.reached;
     assert.deepEqual(owed(), [vera.id], "owed while it is handed over");
 
     // A second change waits for the first: it saves nothing, and ends no mark, meanwhile.
-    const giving = app.giveFolders(owner(app), THIS_SERVER, wim.id, [first]);
+    const giving = app.accessChanges.giveFolders(owner(app), THIS_SERVER, wim.id, [first]);
 
     await new Promise((resolve) => setTimeout(resolve, 150));
     assert.deepEqual(given(wim), [], "not saved while the first is not finished");
@@ -492,11 +496,14 @@ test("folder changes go one at a time, and one that fails does not hold up the n
     t.mock.restoreAll();
 
     // A change that is refused leaves the line free.
-    await assert.rejects(app.seeFolder(owner(app), THIS_SERVER, wim.id, second, true), {
-        status: 400,
-        message: /Give them that folder first/,
-    });
-    await app.giveFolders(owner(app), THIS_SERVER, wim.id, [first, second]);
+    await assert.rejects(
+        app.accessChanges.seeFolder(owner(app), THIS_SERVER, wim.id, second, true),
+        {
+            status: 400,
+            message: /Give them that folder first/,
+        },
+    );
+    await app.accessChanges.giveFolders(owner(app), THIS_SERVER, wim.id, [first, second]);
     assert.deepEqual(given(wim), [first, second]);
 });
 
@@ -507,7 +514,7 @@ test("two folder changes at once by who is in charge both hold: neither saves a 
     const add = async (name: string): Promise<User> => {
         const { user } = app.config.addUser(name, "guest");
 
-        await app.choosePerson(THIS_SERVER, user.id, true);
+        await app.accessChanges.choosePerson(THIS_SERVER, user.id, true);
 
         return user;
     };
@@ -516,8 +523,8 @@ test("two folder changes at once by who is in charge both hold: neither saves a 
     const gina = await add("Gina");
 
     await Promise.all([
-        app.giveFolder(boss, THIS_SERVER, gina.id, first, true),
-        app.giveFolder(boss, THIS_SERVER, gina.id, second, true),
+        app.accessChanges.giveFolder(boss, THIS_SERVER, gina.id, first, true),
+        app.accessChanges.giveFolder(boss, THIS_SERVER, gina.id, second, true),
     ]);
     assert.deepEqual([...given(gina)].sort(), [first, second]);
 
@@ -525,10 +532,10 @@ test("two folder changes at once by who is in charge both hold: neither saves a 
     for (const order of ["take first", "give first"]) {
         const lea = await add(`Lea, ${order}`);
 
-        await app.giveFolders(boss, THIS_SERVER, lea.id, [first]);
+        await app.accessChanges.giveFolders(boss, THIS_SERVER, lea.id, [first]);
 
-        const take = () => app.giveFolder(boss, THIS_SERVER, lea.id, first, false);
-        const give = () => app.giveFolder(boss, THIS_SERVER, lea.id, second, true);
+        const take = () => app.accessChanges.giveFolder(boss, THIS_SERVER, lea.id, first, false);
+        const give = () => app.accessChanges.giveFolder(boss, THIS_SERVER, lea.id, second, true);
 
         await Promise.all(order === "take first" ? [take(), give()] : [give(), take()]);
         assert.deepEqual(given(lea), [second], order);
@@ -539,8 +546,8 @@ test("two folder changes at once by who is in charge both hold: neither saves a 
     const noor = await add("Noor");
 
     await Promise.all([
-        app.giveFolders(boss, THIS_SERVER, noor.id, [first, second]),
-        app.giveFolder(boss, THIS_SERVER, noor.id, third, true),
+        app.accessChanges.giveFolders(boss, THIS_SERVER, noor.id, [first, second]),
+        app.accessChanges.giveFolder(boss, THIS_SERVER, noor.id, third, true),
     ]);
     assert.deepEqual(
         given(noor).filter((each) => each !== third),
@@ -551,7 +558,7 @@ test("two folder changes at once by who is in charge both hold: neither saves a 
     const laptop = app.config.addRunner("Slow laptop", boss.id, newIdentity().publicKey);
     const looking = gate();
 
-    await app.choosePerson(laptop.id, noor.id, true);
+    await app.accessChanges.choosePerson(laptop.id, noor.id, true);
     t.mock.method(app.runners, "checkFolder", async (_id: string, path: string) => {
         if (path === "/srv/slow") {
             looking.reach();
@@ -561,10 +568,10 @@ test("two folder changes at once by who is in charge both hold: neither saves a 
         return path;
     });
 
-    const slow = app.giveFolder(boss, laptop.id, noor.id, "/srv/slow", true);
+    const slow = app.accessChanges.giveFolder(boss, laptop.id, noor.id, "/srv/slow", true);
 
     await looking.reached;
-    await app.giveFolder(boss, laptop.id, noor.id, "/srv/quick", true);
+    await app.accessChanges.giveFolder(boss, laptop.id, noor.id, "/srv/quick", true);
     looking.go();
     await slow;
     assert.deepEqual(given(noor, laptop.id), ["/srv/quick", "/srv/slow"]);
@@ -573,12 +580,15 @@ test("two folder changes at once by who is in charge both hold: neither saves a 
     assert.deepEqual(owed(), []);
 
     // Still refused as before: a path that is no folder here, and a person who is not chosen.
-    await assert.rejects(app.giveFolder(boss, THIS_SERVER, noor.id, join(third, "none"), true), {
-        status: 400,
-        message: /is not a folder here/,
-    });
-    await app.choosePerson(THIS_SERVER, noor.id, false);
-    await assert.rejects(app.giveFolder(boss, THIS_SERVER, noor.id, third, false), {
+    await assert.rejects(
+        app.accessChanges.giveFolder(boss, THIS_SERVER, noor.id, join(third, "none"), true),
+        {
+            status: 400,
+            message: /is not a folder here/,
+        },
+    );
+    await app.accessChanges.choosePerson(THIS_SERVER, noor.id, false);
+    await assert.rejects(app.accessChanges.giveFolder(boss, THIS_SERVER, noor.id, third, false), {
         status: 400,
         message: /Choose them for this computer first/,
     });
@@ -588,7 +598,7 @@ test("a folder is given only by who is still in charge, to who is still chosen, 
     const lin = app.config.addUser("Lin", "guest").user;
     const laptop = app.config.addRunner("Laptop", lin.id, newIdentity().publicKey);
 
-    await app.choosePerson(laptop.id, vera.id, true);
+    await app.accessChanges.choosePerson(laptop.id, vera.id, true);
 
     // Looking a folder up on the laptop takes a while: held here, then answered as given.
     let looking = gate();
@@ -601,12 +611,15 @@ test("a folder is given only by who is still in charge, to who is still chosen, 
     });
 
     // Lin, who linked it, gives Vera a folder there, and is removed while the folder is looked up.
-    const byLin = assert.rejects(app.giveFolders(lin, laptop.id, vera.id, ["/srv/work"]), {
-        status: 403,
-    });
+    const byLin = assert.rejects(
+        app.accessChanges.giveFolders(lin, laptop.id, vera.id, ["/srv/work"]),
+        {
+            status: 403,
+        },
+    );
 
     await looking.reached;
-    await app.removeUser(owner(app), lin.id);
+    await app.accessChanges.removeUser(owner(app), lin.id);
     looking.go();
     await byLin;
     assert.deepEqual(given(vera, laptop.id), [], "nothing was given");
@@ -614,13 +627,16 @@ test("a folder is given only by who is still in charge, to who is still chosen, 
     // The owner is in charge of it now, and gives the folder; Vera is taken off the laptop meanwhile.
     looking = gate();
 
-    const byOwner = assert.rejects(app.giveFolders(owner(app), laptop.id, vera.id, ["/srv/work"]), {
-        status: 400,
-        message: /Choose them for this computer first/,
-    });
+    const byOwner = assert.rejects(
+        app.accessChanges.giveFolders(owner(app), laptop.id, vera.id, ["/srv/work"]),
+        {
+            status: 400,
+            message: /Choose them for this computer first/,
+        },
+    );
 
     await looking.reached;
-    await app.choosePerson(laptop.id, vera.id, false);
+    await app.accessChanges.choosePerson(laptop.id, vera.id, false);
     looking.go();
     await byOwner;
     assert.deepEqual(given(vera, laptop.id), []);
@@ -629,7 +645,7 @@ test("a folder is given only by who is still in charge, to who is still chosen, 
     // Chosen again, with nothing in between, it is given.
     looking = gate();
     looking.go();
-    await app.choosePerson(laptop.id, vera.id, true);
-    await app.giveFolders(owner(app), laptop.id, vera.id, ["/srv/work"]);
+    await app.accessChanges.choosePerson(laptop.id, vera.id, true);
+    await app.accessChanges.giveFolders(owner(app), laptop.id, vera.id, ["/srv/work"]);
     assert.deepEqual(given(vera, laptop.id), ["/srv/work"]);
 });

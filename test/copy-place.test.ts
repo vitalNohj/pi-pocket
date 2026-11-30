@@ -93,7 +93,7 @@ async function asking<T>(run: (guest: User) => Promise<T>): Promise<T> {
             app.config.setUsers(computer.id, []);
         }
 
-        await app.removeUser(owner(app), guest.id);
+        await app.accessChanges.removeUser(owner(app), guest.id);
     }
 }
 

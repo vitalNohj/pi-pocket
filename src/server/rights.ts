@@ -2,7 +2,7 @@
  * The rights a person is given one at a time, beyond what their role gives them. Each is declared here once. The
  * settings file keeps them in one shape (`config.ts` `User.rights`, and a computer's `rights`); the access policy
  * answers for all of them with one check (`access.ts` `has`), and says who may give one (`offer`); one setter changes
- * them (`app.ts` `setRight`); and the app draws their switches from what is said here (`hello.server.rights`). A new
+ * them (`access-changes.ts` `setRight`); and the app draws their switches from what is said here (`hello.server.rights`). A new
  * right is one entry here, and the code that asks for it. A viewer's right (`Right.viewers`) is given to a viewer, and
  * the owner and users have it by their role.
  *

@@ -758,7 +758,7 @@ export class AccessPolicy {
      * May `person` invite someone new: only who the owner lets (`invites`), and then to session `session` alone, who
      * may share it (`mayShare`); to their own sessions, or a folder's, who may start sessions on some computer: this
      * server or a runner, their own or one they were chosen for. Not on this server alone: an invite gives only what
-     * its maker has (`app.ts` `welcome`: the sessions they started, and a computer only where they are in charge of
+     * its maker has (`access-changes.ts` `welcome`: the sessions they started, and a computer only where they are in charge of
      * it), wherever that is. Every invite starts as a viewer (`auth.ts`), so it gives no more. Another device of
      * one's own takes a device link (`auth.ts` `createDeviceLink`), which anyone makes for themselves.
      */
@@ -836,7 +836,7 @@ export class AccessPolicy {
     /**
      * Is `folder` on computer `id` (a real path there) one of `person`'s by the record: in a folder given to them there,
      * while they use the computer; any folder for who is in charge. A viewer's too, who starts nothing there: a session
-     * they started in it, as a user, stays theirs when a folder is taken back (`app.ts` `handOver`).
+     * they started in it, as a user, stays theirs when a folder is taken back (`access-changes.ts` `handOver`).
      */
     holdsFolder(person: Pick<Person, "id">, id: string, folder: string): boolean {
         const current = this.#current(person);
@@ -1169,7 +1169,7 @@ export class AccessPolicy {
 
     /**
      * `maySee` for a top session as `facts` say it is: the one rule, also for a save that changes a session and asks
-     * what follows before the change is stored (`app.ts` `handOver`).
+     * what follows before the change is stored (`access-changes.ts` `handOver`).
      */
     seesWith(person: Pick<Person, "id">, facts: SessionFacts): boolean {
         const current = this.#current(person);
@@ -1397,6 +1397,30 @@ export class AccessPolicy {
                     : "Only whoever is in charge of this computer can change its settings.",
             );
         }
+    }
+
+    /**
+     * `by` may change what `target` may do, or remove them (`access.ts` `mayManagePerson`): the owner, or a user the
+     * owner lets manage people, who changes neither themselves nor another who manages people. What is said of the
+     * owner as a target is each caller's own.
+     */
+    requireManagePerson(by: Pick<Person, "id">, target: Pick<Person, "id"> | undefined): void {
+        if (!this.managesPeople(by)) {
+            throw new HttpError(403, "Only someone who manages users can do that.");
+        }
+
+        if (this.isOwner(by) || target === undefined || this.mayManagePerson(by, target)) {
+            return;
+        }
+
+        throw new HttpError(
+            403,
+            target.id === by.id
+                ? "You cannot change your own access."
+                : this.isOwner(target)
+                  ? "Only the owner can do that"
+                  : "Only the owner changes someone who manages users.",
+        );
     }
 
     /** Refuse who does not manage this server (`managesServer`): its settings are the owner's, and theirs. */

@@ -589,7 +589,7 @@ describe("a session on another computer", () => {
             });
         } finally {
             // As it was for the tests after this one: nobody chosen, nothing shared, and no decision saved.
-            await app.removeUser(owner(app), fellow.id);
+            await app.accessChanges.removeUser(owner(app), fellow.id);
             rmSync(join(app.dataDir, TRUST_FILE), { force: true });
         }
     });

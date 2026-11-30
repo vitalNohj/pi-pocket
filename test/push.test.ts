@@ -318,7 +318,7 @@ test("lockout notices and pushes go to the owner and managers who may manage the
     const plain = app.config.addUser("Plain user", "guest").user;
 
     for (const each of [manager, second]) {
-        app.setRight(first, { person: each.id, right: "managesUsers", on: true });
+        app.accessChanges.setRight(first, { person: each.id, right: "managesUsers", on: true });
     }
 
     const tabs = [first, manager, second, plain].map((each) => fakeTab(undefined, each));

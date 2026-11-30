@@ -314,7 +314,7 @@ test("a viewer has People and Settings, and no Computer", real, async () => {
     try {
         // Chosen for the Laptop, so they are told of it: a viewer still asks nothing of what can be shared there
         // (`GET /api/runners/:id/sharing` refuses a viewer).
-        await app.choosePerson(laptop, people[1]!.id, true);
+        await app.accessChanges.choosePerson(laptop, people[1]!.id, true);
         page = await theirs.open(1);
         await page.navigate(`${base}/login?token=${encodeURIComponent(viewerToken)}`);
         await load();
@@ -360,7 +360,7 @@ test("a viewer has People and Settings, and no Computer", real, async () => {
     } finally {
         page = owners;
         await theirs.closeAll({ final: true });
-        await app.choosePerson(laptop, people[1]!.id, false);
+        await app.accessChanges.choosePerson(laptop, people[1]!.id, false);
     }
 });
 
@@ -911,11 +911,19 @@ test(
         assert.equal((await heads())[people[1]!.name], "Viewer");
 
         try {
-            app.setRight(owner(app), { person: gil.id, right: "managesUsers", on: true });
+            app.accessChanges.setRight(owner(app), {
+                person: gil.id,
+                right: "managesUsers",
+                on: true,
+            });
             await until(async () => (await heads())[gil.name] === "Admin", "Admin in the open tab");
         } finally {
-            app.setRight(owner(app), { person: gil.id, right: "managesUsers", on: false });
-            app.setRight(owner(app), { person: gil.id, right: "invites", on: false });
+            app.accessChanges.setRight(owner(app), {
+                person: gil.id,
+                right: "managesUsers",
+                on: false,
+            });
+            app.accessChanges.setRight(owner(app), { person: gil.id, right: "invites", on: false });
         }
 
         await until(async () => (await heads())[gil.name] === "User", "User again");
@@ -1210,7 +1218,7 @@ test("a user who cannot link has Computer exactly when they have a computer", re
         await asPerson(person.token, async () => {
             await openAt("person");
             assert.deepEqual(await viewNames(), ["People", "Settings"]);
-            await app.choosePerson(THIS_SERVER, person.user.id, true);
+            await app.accessChanges.choosePerson(THIS_SERVER, person.user.id, true);
             await until(async () => (await viewNames()).length === 3, "the Computer view");
             assert.deepEqual(await viewNames(), ["People", "Computer", "Settings"]);
             await openAt("computer", THIS_SERVER);
@@ -1235,7 +1243,7 @@ test("a user who cannot link has Computer exactly when they have a computer", re
                 ),
                 false,
             );
-            await app.choosePerson(THIS_SERVER, person.user.id, false);
+            await app.accessChanges.choosePerson(THIS_SERVER, person.user.id, false);
             await until(
                 async () => (await viewNames()).length === 2,
                 "the Computer view goes away again",
@@ -1243,7 +1251,7 @@ test("a user who cannot link has Computer exactly when they have a computer", re
             assert.deepEqual(await viewNames(), ["People", "Settings"]);
         });
     } finally {
-        await app.removeUser(owner(app), person.user.id);
+        await app.accessChanges.removeUser(owner(app), person.user.id);
     }
 });
 
@@ -1299,7 +1307,7 @@ test(
             );
         } finally {
             await app.unlinkRunner(runner);
-            await app.removeUser(owner(app), linker.id);
+            await app.accessChanges.removeUser(owner(app), linker.id);
         }
     },
 );
@@ -1317,11 +1325,11 @@ test(
 
         try {
             for (const person of [giver.user, recipient, passer]) {
-                await app.choosePerson(THIS_SERVER, person.id, true);
+                await app.accessChanges.choosePerson(THIS_SERVER, person.id, true);
             }
 
-            await app.giveFolders(owner(app), THIS_SERVER, giver.user.id, [folder]);
-            app.setRight(owner(app), {
+            await app.accessChanges.giveFolders(owner(app), THIS_SERVER, giver.user.id, [folder]);
+            app.accessChanges.setRight(owner(app), {
                 computer: THIS_SERVER,
                 person: giver.user.id,
                 right: "reshares",
@@ -1434,7 +1442,7 @@ test(
             stop();
 
             for (const person of [giver.user, recipient, passer, outsider]) {
-                await app.removeUser(owner(app), person.id);
+                await app.accessChanges.removeUser(owner(app), person.id);
             }
         }
     },
@@ -1469,24 +1477,27 @@ test(
 
         try {
             for (const each of [manager.user, giver.user, other]) {
-                await app.choosePerson(THIS_SERVER, each.id, true);
+                await app.accessChanges.choosePerson(THIS_SERVER, each.id, true);
             }
 
-            app.setRight(owner(app), {
+            app.accessChanges.setRight(owner(app), {
                 computer: THIS_SERVER,
                 person: manager.user.id,
                 right: "manages",
                 on: true,
             });
-            await app.giveFolders(owner(app), THIS_SERVER, giver.user.id, [folder, second]);
-            app.setRight(owner(app), {
+            await app.accessChanges.giveFolders(owner(app), THIS_SERVER, giver.user.id, [
+                folder,
+                second,
+            ]);
+            app.accessChanges.setRight(owner(app), {
                 computer: THIS_SERVER,
                 person: giver.user.id,
                 right: "reshares",
                 on: true,
             });
             // The owner gave the second folder to the other person: not the giver's to change.
-            await app.giveFolders(owner(app), THIS_SERVER, other.id, [second]);
+            await app.accessChanges.giveFolders(owner(app), THIS_SERVER, other.id, [second]);
             await app.commands.createSession(giver.user, { cwd: folder, title: "Control: hers" });
             const owners = (
                 await app.commands.createSession(owner(app), {
@@ -1577,7 +1588,7 @@ test(
 
             for (const person of [manager.user, giver.user, other, invited]) {
                 if (person !== undefined) {
-                    await app.removeUser(owner(app), person.id);
+                    await app.accessChanges.removeUser(owner(app), person.id);
                 }
             }
         }
@@ -1593,8 +1604,8 @@ test(
         const folder = realpathSync(mkdtempSync(join(root, "refused-")));
 
         try {
-            await app.choosePerson(THIS_SERVER, giver.user.id, true);
-            await app.giveFolders(owner(app), THIS_SERVER, giver.user.id, [folder]);
+            await app.accessChanges.choosePerson(THIS_SERVER, giver.user.id, true);
+            await app.accessChanges.giveFolders(owner(app), THIS_SERVER, giver.user.id, [folder]);
             await app.commands.createSession(giver.user, {
                 cwd: folder,
                 title: "Visible after a good read",
@@ -1631,7 +1642,7 @@ test(
             });
         } finally {
             stop();
-            await app.removeUser(owner(app), giver.user.id);
+            await app.accessChanges.removeUser(owner(app), giver.user.id);
         }
     },
 );
@@ -1645,8 +1656,8 @@ test("a sharing answer that left before a share does not undo the newer answer",
     try {
         // The recipient must have no access before the share, including through the test folder.
         app.config.setSeenFolder(THIS_SERVER, to.id, root, false);
-        await app.choosePerson(THIS_SERVER, giver.user.id, true);
-        await app.giveFolders(owner(app), THIS_SERVER, giver.user.id, [folder]);
+        await app.accessChanges.choosePerson(THIS_SERVER, giver.user.id, true);
+        await app.accessChanges.giveFolders(owner(app), THIS_SERVER, giver.user.id, [folder]);
         const { id } = await app.commands.createSession(giver.user, {
             cwd: folder,
             title: "A recent session",
@@ -1699,7 +1710,7 @@ test("a sharing answer that left before a share does not undo the newer answer",
     } finally {
         app.config.setSeenFolder(THIS_SERVER, to.id, root, true);
         stop();
-        await app.removeUser(owner(app), giver.user.id);
+        await app.accessChanges.removeUser(owner(app), giver.user.id);
     }
 });
 
@@ -1923,7 +1934,13 @@ test(
                 "its cell to say so",
             );
         } finally {
-            await app.setFolderLevel(owner(app), THIS_SERVER, first.id, fresh, "none");
+            await app.accessChanges.setFolderLevel(
+                owner(app),
+                THIS_SERVER,
+                first.id,
+                fresh,
+                "none",
+            );
         }
     },
 );
@@ -2251,7 +2268,13 @@ test(
             );
         } finally {
             app.config.setSeenFolder(THIS_SERVER, viewer.id, root, true);
-            await app.setFolderLevel(owner(app), THIS_SERVER, viewer.id, real_, "none");
+            await app.accessChanges.setFolderLevel(
+                owner(app),
+                THIS_SERVER,
+                viewer.id,
+                real_,
+                "none",
+            );
         }
     },
 );

@@ -208,17 +208,23 @@ before(async () => {
 
                         if (chosen) {
                             await trySetting(() =>
-                                app.choosePerson(THIS_SERVER, user.id, true, admin),
+                                app.accessChanges.choosePerson(THIS_SERVER, user.id, true, admin),
                             );
                         }
 
                         await trySetting(() =>
-                            app.setFolderLevel(admin, THIS_SERVER, user.id, work, level),
+                            app.accessChanges.setFolderLevel(
+                                admin,
+                                THIS_SERVER,
+                                user.id,
+                                work,
+                                level,
+                            ),
                         );
 
                         if (role === "guest" && chosen && level === "all") {
                             await trySetting(() =>
-                                app.setRight(admin, {
+                                app.accessChanges.setRight(admin, {
                                     person: user.id,
                                     right: "reshares",
                                     on: true,
@@ -258,9 +264,11 @@ before(async () => {
             const user = person(name, "guest", undefined, `${name}: user, yes, no, ${level}, no`);
 
             app.setApprovalDays(admin, user.id, 0);
-            await trySetting(() => app.choosePerson(THIS_SERVER, user.id, true, admin));
             await trySetting(() =>
-                app.setRight(admin, {
+                app.accessChanges.choosePerson(THIS_SERVER, user.id, true, admin),
+            );
+            await trySetting(() =>
+                app.accessChanges.setRight(admin, {
                     person: user.id,
                     right,
                     on: true,
@@ -272,7 +280,7 @@ before(async () => {
             // so the budget route exercises both allowed and hidden sessions after its management check.
             if (serverManager) {
                 await trySetting(() =>
-                    app.setFolderLevel(admin, THIS_SERVER, user.id, work, level),
+                    app.accessChanges.setFolderLevel(admin, THIS_SERVER, user.id, work, level),
                 );
             }
         }

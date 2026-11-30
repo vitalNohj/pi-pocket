@@ -123,7 +123,7 @@ test("a viewer cannot sync pins, but their saved list returns when they become a
 
     linkAuthenticator(app, rae);
     assert.equal((await call(rae, { pinned: [9, 4] })).status, 200);
-    app.setAccess(boss, rae.id, { role: "viewer" });
+    app.accessChanges.setAccess(boss, rae.id, { role: "viewer" });
 
     assert.deepEqual(await call(rae, { pinned: [5] }), {
         status: 403,
@@ -144,7 +144,7 @@ test("a viewer cannot sync pins, but their saved list returns when they become a
         app.detach(tab.client);
     }
 
-    app.setAccess(boss, rae.id, { role: "guest" });
+    app.accessChanges.setAccess(boss, rae.id, { role: "guest" });
     assert.deepEqual((await call(rae)).body, { pinned: [9, 4] });
     assert.deepEqual((await app.hello(rae)).pinnedSessions, [9, 4]);
 });

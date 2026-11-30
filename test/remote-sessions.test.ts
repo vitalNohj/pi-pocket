@@ -129,7 +129,7 @@ async function asking<T>(run: (guest: User) => Promise<T>): Promise<T> {
         return await run(guest);
     } finally {
         app.config.setUsers(runnerId, []);
-        await app.removeUser(owner(app), guest.id);
+        await app.accessChanges.removeUser(owner(app), guest.id);
     }
 }
 
@@ -320,7 +320,7 @@ describe("a session on another computer", () => {
             /choose them for it first/,
         );
         app.config.setUsers(runnerId, [other.id]);
-        app.setAccess(owner(app), other.id, { role: "viewer" });
+        app.accessChanges.setAccess(owner(app), other.id, { role: "viewer" });
         await app.commands.shareSession(id as never, owner(app), [other.id]);
 
         try {
@@ -338,7 +338,7 @@ describe("a session on another computer", () => {
             await app.commands.shareSession(id as never, owner(app), []);
             app.config.setUsers(runnerId, []);
             linkAuthenticator(app, other);
-            app.setAccess(owner(app), other.id, { role: "guest" });
+            app.accessChanges.setAccess(owner(app), other.id, { role: "guest" });
         }
 
         assert.equal(app.canSee(other, id as never), false);
@@ -582,7 +582,7 @@ describe("a session on another computer", () => {
         } finally {
             answer = () => true;
             app.config.setUsers(runnerId, []);
-            await app.removeUser(owner(app), mover.id);
+            await app.accessChanges.removeUser(owner(app), mover.id);
         }
     });
 
@@ -833,7 +833,7 @@ describe("a session on another computer", () => {
             assert.equal(asked.length, 0, "an ungranted person cannot ask for the computer");
             assert.equal(app.sessions(owner(app)).length, before);
         } finally {
-            await app.removeUser(owner(app), other.id);
+            await app.accessChanges.removeUser(owner(app), other.id);
         }
     });
 

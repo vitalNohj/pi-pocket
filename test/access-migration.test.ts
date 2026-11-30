@@ -1,5 +1,5 @@
 // Moving to the access rules (`access.ts`). A server from before them gave everyone not held to a session the whole
-// server: its people keep what they had (`config.ts` `keepAccess`, `app.ts` `#finishUpgrade`), and what comes later
+// server: its people keep what they had (`config.ts` `keepAccess`, `access-changes.ts` `#finishUpgrade`), and what comes later
 // follows the rules. A server that had the rules already keeps who is chosen. The owner's sessions work as before.
 import {
     answerRequests,
@@ -279,7 +279,7 @@ test("every folder is a guest's to read through a session, but never this app's 
 test("it happens once: what the owner takes back afterwards stays taken back at the next start", async () => {
     await app.commands.shareSession(ownersSession, owner(app), [viewer.id]);
     assert.equal(app.canSee(person(guest), ownersSession), false);
-    await app.choosePerson(THIS_SERVER, viewer.id, false);
+    await app.accessChanges.choosePerson(THIS_SERVER, viewer.id, false);
     await app.close();
 
     app = await openApp(model);

@@ -76,7 +76,7 @@ async function call<T = { error?: string }>(
 async function manager(name: string, id = THIS_SERVER, by = owner(app)): Promise<User> {
     const user = person(name);
 
-    await app.choosePerson(id, user.id, true);
+    await app.accessChanges.choosePerson(id, user.id, true);
     await call(by, rights(id), 200, manage(user));
 
     return user;
@@ -114,8 +114,8 @@ test("1: a manager sees every session and starts in any folder on their computer
     const first = await app.commands.createSession(boss, { cwd: path });
     const second = await app.commands.createSession(boss, { cwd: root });
 
-    await app.choosePerson(THIS_SERVER, ada.id, true);
-    await app.choosePerson(THIS_SERVER, plain.id, true);
+    await app.accessChanges.choosePerson(THIS_SERVER, ada.id, true);
+    await app.accessChanges.choosePerson(THIS_SERVER, plain.id, true);
     const tab = fakeTab(undefined, ada);
 
     await app.attach(tab.client);
@@ -161,7 +161,7 @@ test("2: a manager gives wheel but cannot give or take manages", async () => {
     const other = await manager("Other manager");
     const plain = person("Chosen user");
 
-    await app.choosePerson(THIS_SERVER, plain.id, true);
+    await app.accessChanges.choosePerson(THIS_SERVER, plain.id, true);
     const path = rights(THIS_SERVER);
     const wheel = { person: plain.id, right: "wheel", on: true };
 
@@ -180,13 +180,13 @@ test("3: the linker gives manages on the runner, not the Pi Pocket owner", async
     const boss = owner(app);
     const plain = person("Chosen for Laptop");
 
-    await app.choosePerson(laptop.id, plain.id, true);
+    await app.accessChanges.choosePerson(laptop.id, plain.id, true);
 
     assert.equal((await call(boss, rights(laptop.id), 403, manage(plain))).error, whoGives);
     await call(linker, rights(laptop.id), 200, manage(plain));
     assert.equal(app.policy.inCharge(plain, laptop.id), true);
     assert.equal(app.policy.inCharge(boss, laptop.id), false);
-    await app.choosePerson(laptop.id, boss.id, true);
+    await app.accessChanges.choosePerson(laptop.id, boss.id, true);
     await call(linker, rights(laptop.id), 200, manage(boss));
     assert.equal(app.policy.inCharge(boss, laptop.id), true);
     assert.equal((await call(boss, rights(laptop.id), 403, manage(plain, false))).error, whoGives);
@@ -201,12 +201,12 @@ test("4: only a chosen user who is not limited to sessions can be given manages"
     const path = rights(THIS_SERVER);
     const chosen = person("Can manage");
 
-    await app.choosePerson(THIS_SERVER, viewer.id, true);
+    await app.accessChanges.choosePerson(THIS_SERVER, viewer.id, true);
     await call(boss, path, 400, manage(viewer));
     await call(boss, path, 400, manage(unchosen));
     await call(boss, path, 400, manage(limited));
     await call(boss, path, 400, manage(boss));
-    await app.choosePerson(THIS_SERVER, chosen.id, true);
+    await app.accessChanges.choosePerson(THIS_SERVER, chosen.id, true);
     await call(boss, path, 200, manage(chosen));
 });
 
@@ -252,7 +252,7 @@ test("6b: only its linker links a runner again; a manager with Link runners does
 
     // The manager links computers of their own, and still not this one again: a new key decides which machine its
     // sessions run on.
-    app.setRight(owner(app), { person: user.id, right: "linksRunners", on: true });
+    app.accessChanges.setRight(owner(app), { person: user.id, right: "linksRunners", on: true });
     await call(user, "runners/code", 200, { name: "The manager's own" });
     assert.equal((await call(user, "runners/code", 403, again)).error, refusal);
     assert.equal(flag(user), undefined);
@@ -271,7 +271,7 @@ test("6b: only its linker links a runner again; a manager with Link runners does
         "You do not have the Link runners permission.",
     );
     assert.equal(flag(linker), undefined);
-    app.setRight(owner(app), { person: linker.id, right: "linksRunners", on: true });
+    app.accessChanges.setRight(owner(app), { person: linker.id, right: "linksRunners", on: true });
     assert.equal(flag(linker), true);
 
     const made = await call<{ code: string }>(linker, "runners/code", 200, again);
@@ -284,7 +284,7 @@ test("6b: only its linker links a runner again; a manager with Link runners does
     const late = await call<{ code: string }>(linker, "runners/code", 200, again);
     const second = key();
 
-    app.setRight(owner(app), { person: linker.id, right: "linksRunners", on: false });
+    app.accessChanges.setRight(owner(app), { person: linker.id, right: "linksRunners", on: false });
     assert.throws(() => linkInProcess((each) => app.runners.redeem(each), late.code));
     assert.equal(key(), second);
 });
@@ -306,7 +306,7 @@ test("7: linking limits belong to people in charge of this server", async () => 
 test("8: revocation, demotion, limits and pauses owe only their computers a hand-over", async () => {
     const user = await manager("Manager to revoke");
 
-    await app.choosePerson(desktop.id, user.id, true);
+    await app.accessChanges.choosePerson(desktop.id, user.id, true);
     await call(owner(app), rights(desktop.id), 200, manage(user));
     const { id } = await app.commands.createSession(user, { cwd: folder });
 
@@ -316,32 +316,32 @@ test("8: revocation, demotion, limits and pauses owe only their computers a hand
     assert.deepEqual(app.config.handOvers(THIS_SERVER), [user.id]);
     assert.deepEqual(app.config.handOvers(desktop.id), []);
     assert.deepEqual(app.config.handOvers(laptop.id), []);
-    await app.settle();
+    await app.accessChanges.settle();
     assert.equal(app.sessionMeta(id)?.createdBy, owner(app).id);
 
     app.config.giveRole(user.id, "viewer");
     assert.deepEqual(app.config.rightHolders(desktop.id, "manages"), []);
     assert.deepEqual(app.config.handOvers(desktop.id), [user.id]);
-    await app.settle();
+    await app.accessChanges.settle();
 
     const limited = await manager("Manager to limit");
 
     app.config.updateUser(limited.id, { sessions: [String(id)] });
     assert.equal(app.config.rightHolders(THIS_SERVER, "manages").includes(limited.id), false);
     assert.ok(app.config.handOvers(THIS_SERVER).includes(limited.id));
-    await app.settle();
+    await app.accessChanges.settle();
 
     const paused = await manager("Manager to pause");
 
     linkAuthenticator(app, paused);
-    app.removeAuthenticator(paused.id, owner(app));
+    app.accessChanges.removeAuthenticator(paused.id, owner(app));
     assert.ok(app.config.rightHolders(THIS_SERVER, "manages").includes(paused.id));
     assert.ok(app.config.handOvers(THIS_SERVER).includes(paused.id));
     assert.equal(app.policy.inCharge(paused, THIS_SERVER), false);
-    await app.settle();
+    await app.accessChanges.settle();
     const { secret } = app.authenticators.begin(paused.id, paused.name);
 
-    app.confirmAuthenticator(
+    app.accessChanges.confirmAuthenticator(
         app.config.userById(paused.id)!,
         totp(secret, Math.floor(app.now() / STEP_MS)),
     );
@@ -357,10 +357,10 @@ test("8b: Manage this computer taken back by its route hands their work over bef
     const user = await manager("Manager revoked by the route");
     const { id } = await app.commands.createSession(user, { cwd: folder });
     // A hand-over made slow: an answer that does not wait for it comes back first.
-    const settle = app.settle.bind(app);
+    const settle = app.accessChanges.settle.bind(app.accessChanges);
     let settled = 0;
 
-    app.settle = async () => {
+    app.accessChanges.settle = async () => {
         await settle();
         await new Promise((resolve) => setTimeout(resolve, 300));
         settled += 1;
@@ -370,7 +370,7 @@ test("8b: Manage this computer taken back by its route hands their work over bef
         await call(owner(app), rights(THIS_SERVER), 200, manage(user, false));
         assert.ok(settled > 0, "the answer waited for the hand-over");
     } finally {
-        app.settle = settle;
+        app.accessChanges.settle = settle;
     }
 
     assert.deepEqual(app.config.handOvers(THIS_SERVER), [], "nothing is still owed");
@@ -386,9 +386,9 @@ test("8c: charge taken back while another hand-over is saved is still handed ove
     const pam = await manager("Pam, charge ends meanwhile");
     const quin = person("Quin, handed over first");
 
-    await app.choosePerson(THIS_SERVER, quin.id, true);
-    await app.giveFolders(boss, THIS_SERVER, pam.id, [given]);
-    await app.giveFolders(boss, THIS_SERVER, quin.id, [given]);
+    await app.accessChanges.choosePerson(THIS_SERVER, quin.id, true);
+    await app.accessChanges.giveFolders(boss, THIS_SERVER, pam.id, [given]);
+    await app.accessChanges.giveFolders(boss, THIS_SERVER, quin.id, [given]);
 
     // Pam, in charge, has a session outside the folder given to her.
     const { id } = await app.commands.createSession(pam, { cwd: folder });
@@ -399,26 +399,30 @@ test("8c: charge taken back while another hand-over is saved is still handed ove
     assert.deepEqual([...app.config.handOvers(THIS_SERVER)].sort(), [pam.id, quin.id].sort());
 
     // Her charge is taken back while Quin's hand-over is saved, after hers was.
-    const handOver = app.handOver.bind(app);
+    const handOver = app.accessChanges.handOver.bind(app.accessChanges);
     const order: string[] = [];
     let taken = false;
 
-    t.mock.method(app, "handOver", async (...args: Parameters<App["handOver"]>) => {
-        order.push(args[0]);
+    t.mock.method(
+        app.accessChanges,
+        "handOver",
+        async (...args: Parameters<App["accessChanges"]["handOver"]>) => {
+            order.push(args[0]);
 
-        if (args[0] === quin.id && !taken) {
-            taken = true;
-            app.setRight(boss, {
-                person: pam.id,
-                right: "manages",
-                on: false,
-                computer: THIS_SERVER,
-            });
-        }
+            if (args[0] === quin.id && !taken) {
+                taken = true;
+                app.accessChanges.setRight(boss, {
+                    person: pam.id,
+                    right: "manages",
+                    on: false,
+                    computer: THIS_SERVER,
+                });
+            }
 
-        await handOver(...args);
-    });
-    await app.settle();
+            await handOver(...args);
+        },
+    );
+    await app.accessChanges.settle();
     t.mock.restoreAll();
     assert.ok(
         order.indexOf(pam.id) < order.indexOf(quin.id),
@@ -435,7 +439,7 @@ test("8c: charge taken back while another hand-over is saved is still handed ove
     app.config.setGivenFolders(THIS_SERVER, quin.id, [given]);
     app.config.setGivenFolders(THIS_SERVER, quin.id, []);
     assert.equal(app.config.handOverMarks, before + 1);
-    await app.settle();
+    await app.accessChanges.settle();
     assert.deepEqual(app.config.handOvers(THIS_SERVER), []);
 });
 
@@ -520,7 +524,7 @@ test("12: the people list calls a manager a user and names their computer", asyn
     const tab = fakeTab(undefined, boss);
 
     assert.equal(row()?.inCharge, undefined);
-    await app.choosePerson(laptop.id, user.id, true);
+    await app.accessChanges.choosePerson(laptop.id, user.id, true);
     await app.attach(tab.client);
 
     try {
@@ -561,7 +565,7 @@ test("21: a manager cannot un-choose another manager or themselves in either for
     const plain = person("Whole list stays");
     const path = users(THIS_SERVER);
 
-    await app.choosePerson(THIS_SERVER, plain.id, true);
+    await app.accessChanges.choosePerson(THIS_SERVER, plain.id, true);
     const chosen = app.config.server.users!;
     const saved = readFileSync(app.config.file, "utf8");
 

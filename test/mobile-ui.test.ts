@@ -2318,7 +2318,7 @@ test("a session no longer shared is not kept, whatever the tab hears first", rea
 
         // The owner stops sharing it: the tab hears its new rights and list, not that the session is missing. Wherever
         // it goes then, nothing of the session is kept.
-        app.setAccess(owner(app), guest.user.id, { sessions: [String(other)] });
+        app.accessChanges.setAccess(owner(app), guest.user.id, { sessions: [String(other)] });
         await until(
             async () =>
                 (await inPage<boolean>(`
@@ -2615,7 +2615,7 @@ test(
             assert.equal(readFileSync(ran, "utf8"), "typed\n", "the cancelled one did not run");
 
             // With Allow their own calls on for her here, she allows her own: the guard still asks first.
-            app.setRight(owner(app), {
+            app.accessChanges.setRight(owner(app), {
                 computer: THIS_SERVER,
                 person: guest.id,
                 right: "allows",

@@ -398,7 +398,7 @@ test("peeks leave out sessions the person may not see, and end with the tab or t
         const room = await app.room(mine);
 
         // Narrowed to another session, the tile stops.
-        app.setAccess(owner(app), sam.id, { sessions: [String(theirs)] });
+        app.accessChanges.setAccess(owner(app), sam.id, { sessions: [String(theirs)] });
         assert.equal(tab.client.peeks?.has(mine), false);
         await until(() => room.peekers.size === 0, "the tile to end with the access");
 

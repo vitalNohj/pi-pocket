@@ -1561,7 +1561,7 @@ export class Commands {
                 continue;
             }
 
-            // Their share is ending (`app.ts` `#finishLeaving`): this save does not keep it.
+            // Their share is ending (`access-changes.ts` `#finishLeaving`): this save does not keep it.
             if (had.has(person.id) && !before.has(person.id)) {
                 continue;
             }
@@ -1670,14 +1670,16 @@ export class Commands {
 
             // Whoever this save takes off hands the tasks they set up on the session to who is in charge of its
             // computer, in this same save: nothing that cuts it short leaves a task with someone who lost the session.
-            // Who still has it another way (by its folder, or invited to it) keeps theirs (`app.ts` `handTasks`).
+            // Who still has it another way (by its folder, or invited to it) keeps theirs (`access-changes.ts` `handTasks`).
             const lost: [string, Map<string, string>][] = [];
 
             for (const each of now) {
                 if (!saved.includes(each)) {
                     lost.push([
                         each,
-                        await app.handTasks(tx, sessions, each, { only: String(root) }),
+                        await app.accessChanges.handTasks(tx, sessions, each, {
+                            only: String(root),
+                        }),
                     ]);
                 }
             }
@@ -1842,7 +1844,7 @@ export class Commands {
                     give: row.mayShare === true && (state === "none" || state === "folder"),
                     // A share ends for who made it, the session's starter, and who is in charge of its computer
                     // (`mayUnshare`); one they started, or were invited to alone, only for who is in charge
-                    // (`app.ts` `revokeSession`).
+                    // (`access-changes.ts` `revokeSession`).
                     take:
                         state === "shared"
                             ? app.policy.mayUnshare(user, String(id), person.id)
@@ -2039,7 +2041,7 @@ export class Commands {
      * `user` shares the sessions in `share` with `personId`, and takes the ones in `revoke` back, each alone: one that is
      * refused (not theirs to share, a person who cannot use its computer) is named in `refused` with the reason, and the
      * others are done. Sharing is `shareSession`'s, for that one person, with the others it is shared with left as they
-     * are at that moment. Taking back is `app.ts` `revokeSession` for who is in charge of the session's computer (also
+     * are at that moment. Taking back is `access-changes.ts` `revokeSession` for who is in charge of the session's computer (also
      * one they started, or were invited to alone); anyone else ends only a share, and only one that is theirs to end
      * (`access.ts` `mayUnshare`: they started the session, or made that share).
      */
@@ -2142,7 +2144,7 @@ export class Commands {
                 const { root, meta } = this.#sharable(user, id, person.id);
 
                 if (app.policy.inCharge(user, meta.runner ?? THIS_SERVER)) {
-                    await app.revokeSession(user, root, person.id);
+                    await app.accessChanges.revokeSession(user, root, person.id);
 
                     return;
                 }
@@ -4061,8 +4063,8 @@ export class Commands {
                 if (meta !== undefined) {
                     meta.cwd = cwd;
                     // Moved out of a folder someone accesses all sessions in, it leaves them: the tasks they set up
-                    // on it go to who is in charge of its computer, in this same save (`app.ts` `handMoved`).
-                    handed = await app.handMoved(tx, sessions, String(id));
+                    // on it go to who is in charge of its computer, in this same save (`access-changes.ts` `handMoved`).
+                    handed = await app.accessChanges.handMoved(tx, sessions, String(id));
                 }
             }
         }, saving);

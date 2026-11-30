@@ -181,7 +181,7 @@ export async function join(
         }
 
         if (redeemed.invitedBy !== undefined) {
-            await app.welcome(redeemed.user.id, redeemed.invitedBy, {
+            await app.accessChanges.welcome(redeemed.user.id, redeemed.invitedBy, {
                 ...(redeemed.folder === undefined ? {} : { folder: redeemed.folder }),
                 ...(redeemed.chosen === undefined ? {} : { chosen: redeemed.chosen }),
             });

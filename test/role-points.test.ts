@@ -152,8 +152,8 @@ describe("who reaches this machine itself", () => {
         // route, and still start no app-wide session through it.
         const manager = person("Manager", "guest");
 
-        await app.choosePerson(THIS_SERVER, manager.id, true);
-        app.setRight(owner(app), {
+        await app.accessChanges.choosePerson(THIS_SERVER, manager.id, true);
+        app.accessChanges.setRight(owner(app), {
             person: manager.id,
             right: "manages",
             on: true,
@@ -271,7 +271,7 @@ describe("who prompts", () => {
         app.config.setUsers(THIS_SERVER, [guest.id, viewer.id, other.id]);
         app.accessChanged();
         // The guest shares what they were given here: the words for a viewer are theirs to hear.
-        app.setRight(owner(app), {
+        app.accessChanges.setRight(owner(app), {
             person: guest.id,
             right: "reshares",
             on: true,
@@ -279,13 +279,16 @@ describe("who prompts", () => {
         });
 
         try {
-            await app.giveFolder(guest, THIS_SERVER, other.id, folder, true);
-            await assert.rejects(app.giveFolder(guest, THIS_SERVER, viewer.id, folder, true), {
-                status: 400,
-                message: "Viewer is a viewer, and folders are given to users only.",
-            });
+            await app.accessChanges.giveFolder(guest, THIS_SERVER, other.id, folder, true);
+            await assert.rejects(
+                app.accessChanges.giveFolder(guest, THIS_SERVER, viewer.id, folder, true),
+                {
+                    status: 400,
+                    message: "Viewer is a viewer, and folders are given to users only.",
+                },
+            );
         } finally {
-            app.setRight(owner(app), {
+            app.accessChanges.setRight(owner(app), {
                 person: guest.id,
                 right: "reshares",
                 on: false,
@@ -293,9 +296,9 @@ describe("who prompts", () => {
             });
         }
 
-        await app.setFolderLevel(owner(app), THIS_SERVER, guest.id, folder, "start");
+        await app.accessChanges.setFolderLevel(owner(app), THIS_SERVER, guest.id, folder, "start");
         await assert.rejects(
-            app.setFolderLevel(owner(app), THIS_SERVER, viewer.id, folder, "start"),
+            app.accessChanges.setFolderLevel(owner(app), THIS_SERVER, viewer.id, folder, "start"),
             {
                 status: 400,
                 message:
@@ -303,7 +306,7 @@ describe("who prompts", () => {
             },
         );
 
-        app.setRight(owner(app), {
+        app.accessChanges.setRight(owner(app), {
             person: guest.id,
             right: "wheel",
             on: true,
@@ -311,7 +314,7 @@ describe("who prompts", () => {
         });
         assert.throws(
             () =>
-                app.setRight(owner(app), {
+                app.accessChanges.setRight(owner(app), {
                     person: viewer.id,
                     right: "wheel",
                     on: true,
@@ -493,7 +496,7 @@ describe("what a page is told of a role, so that it compares none", () => {
         const mona = person("Mona", "guest");
 
         assert.deepEqual((await flags(mona)).inCharge, []);
-        await app.choosePerson(THIS_SERVER, mona.id, true);
+        await app.accessChanges.choosePerson(THIS_SERVER, mona.id, true);
         assert.equal(
             (
                 await call(owner(app), `runners/${THIS_SERVER}/rights`, {

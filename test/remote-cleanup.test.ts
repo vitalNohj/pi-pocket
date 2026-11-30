@@ -91,7 +91,7 @@ before(async () => {
     ({ id: computer, runner } = await link("Cleanup laptop", owner(app)));
     // The owner lets Lina link a computer of her own; she does, and chooses the owner for it.
     lina = app.config.addUser("Lina", "guest").user;
-    app.setRight(owner(app), { person: lina.id, right: "linksRunners", on: true });
+    app.accessChanges.setRight(owner(app), { person: lina.id, right: "linksRunners", on: true });
     ({ id: linas, runner: linasRunner } = await link("Lina's laptop", lina));
     app.config.setUsers(linas, [owner(app).id]);
     app.config.setGivenFolders(linas, owner(app).id, [root]);

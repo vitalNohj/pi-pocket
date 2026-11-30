@@ -540,8 +540,8 @@ test("New session offers Continue a Pi session on this server to its manager", r
 
     assert.equal(await option(), null, "not in charge");
     await guestPage.evaluate(`(await import('/store.js')).closeSheet()`);
-    await app.choosePerson("this-server", user.id, true);
-    app.setRight(owner(app), {
+    await app.accessChanges.choosePerson("this-server", user.id, true);
+    app.accessChanges.setRight(owner(app), {
         person: user.id,
         right: "manages",
         on: true,

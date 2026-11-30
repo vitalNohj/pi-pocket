@@ -544,7 +544,7 @@ test(
         const second = app.config.addUser("Also chosen", "guest").user;
 
         try {
-            await app.choosePerson(THIS_SERVER, second.id, true);
+            await app.accessChanges.choosePerson(THIS_SERVER, second.id, true);
             await open("people");
             await show("Gina");
             assert.deepEqual(await shownParts(), ["Computers (shown)", "Permissions", "Chat"]);
@@ -649,7 +649,7 @@ test(
                 "the level in her column",
             );
         } finally {
-            await app.removeUser(owner(app), second.id);
+            await app.accessChanges.removeUser(owner(app), second.id);
         }
     },
 );
@@ -846,7 +846,7 @@ test(
         );
 
         // One folder is taken from her alone: she stays chosen. The session she started in it goes with it, to who is
-        // in charge (`app.ts` `handOver`), which its Remove says first; the one shared with her elsewhere stays.
+        // in charge (`access-changes.ts` `handOver`), which its Remove says first; the one shared with her elsewhere stays.
         await open("people");
         await show("Gina");
         await jump("Gina");
@@ -877,7 +877,7 @@ test(
     "a computer's use record follows live, and links with no switch or column show everybody",
     real,
     async () => {
-        await app.choosePeople(runnerId, []);
+        await app.accessChanges.choosePeople(runnerId, []);
         await open("people");
         await show("Gina");
         assert.deepEqual(
@@ -891,7 +891,7 @@ test(
                 ),
             "the tab receives events",
         );
-        await app.choosePeople(runnerId, [guest.id]);
+        await app.accessChanges.choosePeople(runnerId, [guest.id]);
         await until(
             async () =>
                 (await computerRows()).find(([name]) => name === "Laptop")?.[1] ===
@@ -1047,8 +1047,8 @@ test("an invite on a laptop jumps to its one column and Revoke takes it back", r
     const owners = page;
 
     try {
-        await app.choosePerson(laptop, manager.user.id, true);
-        app.setRight(boss, {
+        await app.accessChanges.choosePerson(laptop, manager.user.id, true);
+        app.accessChanges.setRight(boss, {
             computer: laptop,
             person: manager.user.id,
             right: "manages",
@@ -1109,8 +1109,8 @@ test("an invite on a laptop jumps to its one column and Revoke takes it back", r
             delete (await tx.doc(SessionsDoc)).items[String(session)];
         }, context);
         await app.unlinkRunner(laptop);
-        await app.removeUser(boss, invited.id);
-        await app.removeUser(boss, manager.user.id);
+        await app.accessChanges.removeUser(boss, invited.id);
+        await app.accessChanges.removeUser(boss, manager.user.id);
     }
 });
 
@@ -1190,7 +1190,7 @@ test(
             await open("computers");
             await show("Gina's desktop");
             app.config.setUsers(ginas, [viewer.id, owner(app).id]);
-            app.setRight(guest, {
+            app.accessChanges.setRight(guest, {
                 computer: ginas,
                 person: owner(app).id,
                 right: "reshares",
@@ -1244,7 +1244,7 @@ test(
 
         try {
             // The owner makes Gina, who linked it, a viewer (`access.ts` `blocked`).
-            app.setAccess(owner(app), guest.id, { role: "viewer" });
+            app.accessChanges.setAccess(owner(app), guest.id, { role: "viewer" });
             assert.equal(app.policy.blocked(ginas), true);
             await open("computers");
             await show("Gina's desktop");
@@ -1932,14 +1932,14 @@ test(
         const hal = app.config.addUser("Hal", "viewer").user;
         const on = `This server: 0 folders · ${app.sessions(owner(app)).filter((row) => !row.runner && !row.archived && row.createdBy === owner(app).id).length} sessions`;
 
-        await app.welcome(hal.id, owner(app).id);
+        await app.accessChanges.welcome(hal.id, owner(app).id);
         assert.ok(app.sessions(hal).length > 0, "the owner's sessions are shared with Hal");
         assert.deepEqual(await shown("Hal", on), [on, laptop]);
 
         // Its switch takes them back.
         const nothing = "This server: Not chosen";
 
-        await app.choosePerson(THIS_SERVER, hal.id, false);
+        await app.accessChanges.choosePerson(THIS_SERVER, hal.id, false);
         assert.equal(app.sessions(hal).length, 0, "off: nothing of it is his");
         assert.deepEqual(await shown("Hal", nothing), [nothing, laptop]);
 
@@ -1953,11 +1953,11 @@ test(
         });
         const only = "This server: Not chosen · 1 session shared";
 
-        await app.choosePerson(THIS_SERVER, greta.id, true);
+        await app.accessChanges.choosePerson(THIS_SERVER, greta.id, true);
         await app.harness.commit(async (tx) => {
             (await tx.doc(SessionsDoc)).items[String(id)]!.createdBy = greta.id;
         }, context);
-        await app.welcome(hank.id, greta.id);
+        await app.accessChanges.welcome(hank.id, greta.id);
         assert.equal(app.sessions(hank).length, 1, "Greta's session is shared with Hank");
         assert.deepEqual(await shown("Hank", only), [only, laptop]);
     },
@@ -2216,7 +2216,7 @@ test(
 
             // Nor has another person's page, a user's, a viewer's, or the owner's: their title and role line, and no
             // line of what they do. Not under a chat either: Lee has none here, so no page is the chat alone.
-            app.setRight(owner(app), { person: user.id, right: "chats", on: false });
+            app.accessChanges.setRight(owner(app), { person: user.id, right: "chats", on: false });
             await ownPage();
 
             for (const [name, role] of [
@@ -2323,7 +2323,7 @@ test(
         } finally {
             page = owners;
             await Promise.all(made.map((each) => each.closeAll({ final: true })));
-            await app.removeUser(owner(app), user.id);
+            await app.accessChanges.removeUser(owner(app), user.id);
         }
 
         // Someone else's page has no Sign out and no photo buttons, and its line comes under its parts.
@@ -2363,7 +2363,7 @@ test("a viewer's own page shows only their account essentials on a phone", real,
             "base64",
         ),
     );
-    app.setAccess(owner(app), full.user.id, { role: "viewer" });
+    app.accessChanges.setAccess(owner(app), full.user.id, { role: "viewer" });
 
     try {
         page = await theirs.open(1);
@@ -2464,8 +2464,8 @@ test("a viewer's own page shows only their account essentials on a phone", real,
     } finally {
         page = owners;
         await theirs.closeAll({ final: true });
-        await app.removeUser(owner(app), full.user.id);
-        await app.removeUser(owner(app), temporary.user.id);
+        await app.accessChanges.removeUser(owner(app), full.user.id);
+        await app.accessChanges.removeUser(owner(app), temporary.user.id);
     }
 });
 
@@ -2539,7 +2539,7 @@ test(
             assert.ok(!detail.includes("Keep as viewer"));
             assert.equal(app.config.userById(user.id)?.paused, undefined);
         } finally {
-            await app.removeUser(owner(app), user.id);
+            await app.accessChanges.removeUser(owner(app), user.id);
         }
     },
 );
@@ -2613,7 +2613,7 @@ test(
             );
 
         linkAuthenticator(app, user);
-        app.removeAuthenticator(user.id, owner(app));
+        app.accessChanges.removeAuthenticator(user.id, owner(app));
         assert.ok(app.config.userById(user.id)?.paused !== undefined, "paused");
 
         try {
@@ -2685,7 +2685,7 @@ test(
             // The tests share one page: the owner's again, whatever happened.
             page = owners;
             await theirs.closeAll({ final: true });
-            await app.removeUser(owner(app), user.id);
+            await app.accessChanges.removeUser(owner(app), user.id);
         }
     },
 );
@@ -3238,7 +3238,7 @@ test(
             await page.setViewport(DESKTOP);
 
             if (viewer !== undefined) {
-                await app.removeUser(owner(app), viewer.id);
+                await app.accessChanges.removeUser(owner(app), viewer.id);
             }
         }
     },
@@ -3269,7 +3269,7 @@ test(
         assert.ok(token !== undefined);
         // Chosen for this server, so that starting sessions here is not what keeps her from inviting.
         app.config.setUsers(THIS_SERVER, [...new Set([...chosen, guest.id])]);
-        app.setRight(owner(app), { person: guest.id, right: "invites", on: false });
+        app.accessChanges.setRight(owner(app), { person: guest.id, right: "invites", on: false });
         app.accessChanged();
 
         try {
@@ -3321,7 +3321,11 @@ test(
             // The tests share one page: the owner's again, whatever happened.
             page = owners;
             await theirs.closeAll({ final: true });
-            app.setRight(owner(app), { person: guest.id, right: "invites", on: false });
+            app.accessChanges.setRight(owner(app), {
+                person: guest.id,
+                right: "invites",
+                on: false,
+            });
             app.config.setUsers(THIS_SERVER, chosen);
             app.accessChanged();
         }
@@ -3355,7 +3359,7 @@ test(
         assert.ok(token !== undefined);
         // A session of the owner's, shared with her: she prompts in it, and so may change it.
         app.config.setUsers(THIS_SERVER, [...new Set([...chosen, guest.id])]);
-        app.setRight(owner(app), { person: guest.id, right: "keepsWarm", on: false });
+        app.accessChanges.setRight(owner(app), { person: guest.id, right: "keepsWarm", on: false });
         app.accessChanged();
 
         const id = await newSession(app);
@@ -3395,7 +3399,11 @@ test(
             );
 
             // The owner turns it on for her: her card offers every time, without a reload.
-            app.setRight(owner(app), { person: guest.id, right: "keepsWarm", on: true });
+            app.accessChanges.setRight(owner(app), {
+                person: guest.id,
+                right: "keepsWarm",
+                on: true,
+            });
             await until(
                 async () => (await card())?.times.length === every.length,
                 "her card to offer the times",
@@ -3405,7 +3413,11 @@ test(
             await until(() => app.sessionMeta(id)?.keepWarm === 1, "the session to be kept warm");
 
             // Taken back: the session keeps its time, and she can only turn it off.
-            app.setRight(owner(app), { person: guest.id, right: "keepsWarm", on: false });
+            app.accessChanges.setRight(owner(app), {
+                person: guest.id,
+                right: "keepsWarm",
+                on: false,
+            });
             await until(
                 async () => (await card())?.times.length === 0,
                 "her card to offer no time",
@@ -3424,7 +3436,11 @@ test(
             // The tests share one page: the owner's again, whatever happened.
             page = owners;
             await theirs.closeAll({ final: true });
-            app.setRight(owner(app), { person: guest.id, right: "keepsWarm", on: false });
+            app.accessChanges.setRight(owner(app), {
+                person: guest.id,
+                right: "keepsWarm",
+                on: false,
+            });
             app.config.setUsers(THIS_SERVER, chosen);
             app.accessChanged();
         }
@@ -3541,8 +3557,8 @@ test("a long folder's sessions scroll in the grid, without moving its tools", re
     };
 
     try {
-        await app.choosePerson(THIS_SERVER, ines.id, true);
-        await app.giveFolders(owner(app), THIS_SERVER, ines.id, [tall]);
+        await app.accessChanges.choosePerson(THIS_SERVER, ines.id, true);
+        await app.accessChanges.giveFolders(owner(app), THIS_SERVER, ines.id, [tall]);
         await more(2);
         await open("people");
         await show("Ines");
@@ -3558,7 +3574,7 @@ test("a long folder's sessions scroll in the grid, without moving its tools", re
         assert.ok(scrolls.last, "the last row is reachable");
         assert.ok(scrolls.toolsStay, "only the grid scrolled");
     } finally {
-        await app.removeUser(owner(app), ines.id);
+        await app.accessChanges.removeUser(owner(app), ines.id);
     }
 });
 
@@ -3569,13 +3585,13 @@ const managerSwitch = '[data-right="manages"] [role="switch"]';
 async function managerCase(name: string): Promise<ReturnType<App["config"]["addUser"]>> {
     const added = app.config.addUser(name, "guest");
 
-    await app.choosePerson(THIS_SERVER, added.user.id, true);
+    await app.accessChanges.choosePerson(THIS_SERVER, added.user.id, true);
 
     return added;
 }
 
 function grantManagement(person: User): void {
-    app.setRight(owner(app), {
+    app.accessChanges.setRight(owner(app), {
         person: person.id,
         right: "manages",
         on: true,
@@ -3634,7 +3650,7 @@ test(
                 "Keep sessions warm",
             ]);
         } finally {
-            await app.removeUser(owner(app), user.id);
+            await app.accessChanges.removeUser(owner(app), user.id);
         }
     },
 );
@@ -3702,7 +3718,7 @@ test(
             );
             assert.equal(app.config.rightHolders(THIS_SERVER, "manages").includes(user.id), true);
         } finally {
-            await app.removeUser(owner(app), user.id);
+            await app.accessChanges.removeUser(owner(app), user.id);
         }
     },
 );
@@ -3738,7 +3754,7 @@ test("16: Choose replaces the not-chosen line with the switches", real, async ()
         );
         assert.equal(app.config.server.users?.includes(user.id), true);
     } finally {
-        await app.removeUser(owner(app), user.id);
+        await app.accessChanges.removeUser(owner(app), user.id);
     }
 });
 
@@ -3763,15 +3779,15 @@ test("17: a manager sees the card but not its management switch", real, async ()
     } finally {
         page = owners;
         await Promise.all(made.map((browser) => browser.closeAll({ final: true })));
-        await app.removeUser(owner(app), manager.user.id);
-        await app.removeUser(owner(app), target.user.id);
+        await app.accessChanges.removeUser(owner(app), manager.user.id);
+        await app.accessChanges.removeUser(owner(app), target.user.id);
     }
 });
 
 test("18: a viewer has no computer card even if chosen there", real, async () => {
     const { user } = app.config.addUser("Chosen viewer", "viewer");
 
-    await app.choosePerson(THIS_SERVER, user.id, true);
+    await app.accessChanges.choosePerson(THIS_SERVER, user.id, true);
 
     try {
         await open("people");
@@ -3779,7 +3795,7 @@ test("18: a viewer has no computer card even if chosen there", real, async () =>
         await showPart("Permissions");
         assert.deepEqual(await ruleCards(), ["Account", "Pi Pocket", "Sign-in"]);
     } finally {
-        await app.removeUser(owner(app), user.id);
+        await app.accessChanges.removeUser(owner(app), user.id);
     }
 });
 
@@ -3805,7 +3821,7 @@ test("19: the computer cards fit a 390 px viewport", real, async () => {
         assert.deepEqual(edges, { width: 390, cards: 2, overflow: [] });
     } finally {
         await page.setViewport(DESKTOP);
-        await app.removeUser(owner(app), user.id);
+        await app.accessChanges.removeUser(owner(app), user.id);
     }
 });
 
@@ -3867,8 +3883,8 @@ test(
         } finally {
             page = owners;
             await Promise.all(made.map((browser) => browser.closeAll({ final: true })));
-            await app.removeUser(owner(app), manager.user.id);
-            await app.removeUser(owner(app), target.user.id);
+            await app.accessChanges.removeUser(owner(app), manager.user.id);
+            await app.accessChanges.removeUser(owner(app), target.user.id);
         }
     },
 );
@@ -4064,10 +4080,18 @@ test(
 
         assert.ok(token !== undefined);
         // Gina has none of what a person can be given, and the usual approval time.
-        app.setRight(owner(app), { person: guest.id, right: "managesUsers", on: false });
-        app.setRight(owner(app), { person: guest.id, right: "linksRunners", on: false });
-        app.setRight(owner(app), { person: guest.id, right: "invites", on: false });
-        app.setRight(owner(app), { person: guest.id, right: "keepsWarm", on: false });
+        app.accessChanges.setRight(owner(app), {
+            person: guest.id,
+            right: "managesUsers",
+            on: false,
+        });
+        app.accessChanges.setRight(owner(app), {
+            person: guest.id,
+            right: "linksRunners",
+            on: false,
+        });
+        app.accessChanges.setRight(owner(app), { person: guest.id, right: "invites", on: false });
+        app.accessChanges.setRight(owner(app), { person: guest.id, right: "keepsWarm", on: false });
         app.setApprovalDays(owner(app), guest.id, null);
 
         try {
@@ -4207,7 +4231,11 @@ test(
             assert.match((await asked())[0] ?? "", /^Remove Tom\?/);
 
             // Another who manages users is the owner's alone to change.
-            app.setRight(owner(app), { person: uma.id, right: "managesUsers", on: true });
+            app.accessChanges.setRight(owner(app), {
+                person: uma.id,
+                right: "managesUsers",
+                on: true,
+            });
             await show("Uma");
             await until(async () => (await switches()).length === 0, "Uma's switches to go");
             assert.equal(await removable(), false);
@@ -4229,7 +4257,11 @@ test(
 
             // Taken back: she can no longer change Vera's permissions, and no switch is left on the page.
             page = ginas;
-            app.setRight(owner(app), { person: guest.id, right: "managesUsers", on: false });
+            app.accessChanges.setRight(owner(app), {
+                person: guest.id,
+                right: "managesUsers",
+                on: false,
+            });
             await until(async () => (await switches()).length === 0, "no switch remains");
             assert.equal(await inPage<boolean>(SHARE_NEW_GONE), true);
             assert.equal(await removable(), false);
@@ -4242,7 +4274,11 @@ test(
 
             await open("settings");
             assert.equal((await listed()).includes("Settings"), false);
-            app.setRight(owner(app), { person: guest.id, right: "managesServer", on: true });
+            app.accessChanges.setRight(owner(app), {
+                person: guest.id,
+                right: "managesServer",
+                on: true,
+            });
             await until(async () => (await listed()).includes("Settings"), "Settings to be hers");
             await show("Settings");
             assert.deepEqual(await switches(), [
@@ -4258,7 +4294,11 @@ test(
             );
             await flip("Tasks expire with the session");
             await until(() => app.config.server.tasksExpire !== true, "it to be taken back");
-            app.setRight(owner(app), { person: guest.id, right: "managesServer", on: false });
+            app.accessChanges.setRight(owner(app), {
+                person: guest.id,
+                right: "managesServer",
+                on: false,
+            });
             await until(async () => !(await listed()).includes("Settings"), "Settings to go");
         } finally {
             // The tests share one page: the owner's again, whatever happened.
@@ -4271,8 +4311,16 @@ test(
                 }
             }
 
-            app.setRight(owner(app), { person: guest.id, right: "managesUsers", on: false });
-            app.setRight(owner(app), { person: guest.id, right: "invites", on: false });
+            app.accessChanges.setRight(owner(app), {
+                person: guest.id,
+                right: "managesUsers",
+                on: false,
+            });
+            app.accessChanges.setRight(owner(app), {
+                person: guest.id,
+                right: "invites",
+                on: false,
+            });
             app.accessChanged();
         }
     },
@@ -4296,8 +4344,8 @@ test(
         const shared = (id: ConversationId) => app.sessionMeta(id)?.sharedWith ?? [];
 
         try {
-            await app.choosePerson(THIS_SERVER, dee.user.id, true);
-            await app.choosePerson(THIS_SERVER, eli.user.id, true);
+            await app.accessChanges.choosePerson(THIS_SERVER, dee.user.id, true);
+            await app.accessChanges.choosePerson(THIS_SERVER, eli.user.id, true);
             const first = await startedBy("reach: first", dee.user.id, folder);
             const second = await startedBy("reach: second", dee.user.id, folder);
             const owned = await startedBy("reach: the owner's", owner(app).id, folder, 1);
@@ -4376,7 +4424,13 @@ test(
             await press("Invite Eli to reach: the owner's");
             await until(() => shared(owned).includes(eli.user.id), "the owner's share");
             assert.deepEqual([...shared(owned)].sort(), [dee.user.id, eli.user.id].sort());
-            await app.setFolderLevel(owner(app), THIS_SERVER, eli.user.id, folder, "all");
+            await app.accessChanges.setFolderLevel(
+                owner(app),
+                THIS_SERVER,
+                eli.user.id,
+                folder,
+                "all",
+            );
             await until(
                 async () =>
                     (await gridCells("Eli")).some(
@@ -4401,7 +4455,13 @@ test(
             assert.equal(app.canSee(eli.user, owned), true);
             await press("Invite Eli to reach: first");
             await until(() => shared(first).includes(eli.user.id), "the separate share saved");
-            await app.setFolderLevel(owner(app), THIS_SERVER, eli.user.id, folder, "start");
+            await app.accessChanges.setFolderLevel(
+                owner(app),
+                THIS_SERVER,
+                eli.user.id,
+                folder,
+                "start",
+            );
             await until(
                 () => has("Invite Eli to reach: the owner's"),
                 "the folder no longer gives the owner's session",
@@ -4416,7 +4476,7 @@ test(
             await app.unlinkRunner(laptop);
 
             for (const each of [dee, eli, lin]) {
-                await app.removeUser(owner(app), each.user.id);
+                await app.accessChanges.removeUser(owner(app), each.user.id);
             }
         }
     },
@@ -4540,9 +4600,12 @@ test(
         try {
             mkdirSync(quartz);
             mkdirSync(topaz);
-            await app.choosePerson(THIS_SERVER, ann.user.id, true);
-            await app.choosePerson(THIS_SERVER, ben.user.id, true);
-            await app.giveFolders(owner(app), THIS_SERVER, ben.user.id, [quartz, topaz]);
+            await app.accessChanges.choosePerson(THIS_SERVER, ann.user.id, true);
+            await app.accessChanges.choosePerson(THIS_SERVER, ben.user.id, true);
+            await app.accessChanges.giveFolders(owner(app), THIS_SERVER, ben.user.id, [
+                quartz,
+                topaz,
+            ]);
 
             // Three that the owner started, and last sent to Pi in two hours, three days, and forty days ago. Two that
             // someone else started, which the owner never sent in. One of Ben's that is archived.
@@ -4860,11 +4923,14 @@ test(
 
         try {
             for (const each of [kay, lou, vee]) {
-                await app.choosePerson(THIS_SERVER, each.user.id, true);
+                await app.accessChanges.choosePerson(THIS_SERVER, each.user.id, true);
             }
 
-            await app.giveFolders(owner(app), THIS_SERVER, kay.user.id, [amber, beryl]);
-            app.setRight(owner(app), {
+            await app.accessChanges.giveFolders(owner(app), THIS_SERVER, kay.user.id, [
+                amber,
+                beryl,
+            ]);
+            app.accessChanges.setRight(owner(app), {
                 computer: THIS_SERVER,
                 person: kay.user.id,
                 right: "reshares",
@@ -4947,14 +5013,14 @@ test(
             );
             page = kays;
             assert.equal((await access(beryl))?.disabled, false, "hers to give while he has none");
-            await app.giveFolder(owner(app), THIS_SERVER, lou.user.id, beryl, true);
+            await app.accessChanges.giveFolder(owner(app), THIS_SERVER, lou.user.id, beryl, true);
             // A folder he has from someone else is not hers to change: no menu for it, not a disabled one.
             await until(
                 async () => (await access(beryl)) === null,
                 "a folder given by someone else has no menu",
             );
             assert.equal((await access(amber))?.disabled, false);
-            app.setRight(owner(app), {
+            app.accessChanges.setRight(owner(app), {
                 computer: THIS_SERVER,
                 person: kay.user.id,
                 right: "reshares",
@@ -4985,7 +5051,7 @@ test(
 
             for (const each of [kay.user, lou.user, vee.user, moe]) {
                 if (each !== undefined) {
-                    await app.removeUser(owner(app), each.id);
+                    await app.accessChanges.removeUser(owner(app), each.id);
                 }
             }
         }
@@ -5092,8 +5158,8 @@ test(
             app.canSee(app.config.userById(pia.id)!, id);
 
         try {
-            await app.choosePerson(THIS_SERVER, pia.id, true);
-            await app.choosePerson(THIS_SERVER, other.id, true);
+            await app.accessChanges.choosePerson(THIS_SERVER, pia.id, true);
+            await app.accessChanges.choosePerson(THIS_SERVER, other.id, true);
 
             const one = await startedBy("bulk one", owner(app).id, bulk);
             const two = await startedBy("bulk two zircon", owner(app).id, bulk);
@@ -5256,8 +5322,8 @@ test(
             );
 
             // One a folder still gives her after that: the question says so, and she keeps it.
-            await app.setFolderLevel(owner(app), THIS_SERVER, pia.id, bulk, "start");
-            await app.setFolderLevel(owner(app), THIS_SERVER, pia.id, bulk, "all");
+            await app.accessChanges.setFolderLevel(owner(app), THIS_SERVER, pia.id, bulk, "start");
+            await app.accessChanges.setFolderLevel(owner(app), THIS_SERVER, pia.id, bulk, "all");
             await until(
                 async () => (await bar()).startsWith("0 selected"),
                 "the selection cleared",
@@ -5317,8 +5383,8 @@ test(
             assert.equal(await says("Select"), false);
         } finally {
             await page.setViewport(DESKTOP);
-            await app.removeUser(owner(app), pia.id);
-            await app.removeUser(owner(app), other.id);
+            await app.accessChanges.removeUser(owner(app), pia.id);
+            await app.accessChanges.removeUser(owner(app), other.id);
         }
     },
 );
@@ -5336,14 +5402,14 @@ test(
             app.sessionMeta(id)?.sharedWith ?? [];
 
         try {
-            await app.choosePerson(THIS_SERVER, dee.user.id, true);
-            await app.choosePerson(THIS_SERVER, eli.user.id, true);
+            await app.accessChanges.choosePerson(THIS_SERVER, dee.user.id, true);
+            await app.accessChanges.choosePerson(THIS_SERVER, eli.user.id, true);
 
             const first = await startedBy("deal: first", dee.user.id);
             const second = await startedBy("deal: second", dee.user.id);
             const third = await startedBy("deal: third", dee.user.id);
 
-            app.setRight(owner(app), {
+            app.accessChanges.setRight(owner(app), {
                 computer: THIS_SERVER,
                 person: dee.user.id,
                 right: "reshares",
@@ -5498,8 +5564,8 @@ test(
         const made: Browsers[] = [];
         const owners = page;
 
-        await app.choosePerson(THIS_SERVER, bea.user.id, true);
-        await app.choosePerson(THIS_SERVER, val.user.id, true);
+        await app.accessChanges.choosePerson(THIS_SERVER, bea.user.id, true);
+        await app.accessChanges.choosePerson(THIS_SERVER, val.user.id, true);
 
         /** The folders whose listing the page asked for, in order, of this test's own (`~` and in `place`). */
         const reads = () =>
@@ -5669,7 +5735,7 @@ test(
                 await jump("Val");
 
                 // Someone not chosen for a computer is given no folder there: no All folders.
-                await app.choosePerson(THIS_SERVER, val.user.id, false);
+                await app.accessChanges.choosePerson(THIS_SERVER, val.user.id, false);
                 await until(
                     async () => !(await says("All folders")),
                     "no All folders for who is not chosen",
@@ -5733,7 +5799,7 @@ test(
 
         const pia = app.config.addUser("Pia", "guest");
 
-        await app.choosePerson(THIS_SERVER, pia.user.id, true);
+        await app.accessChanges.choosePerson(THIS_SERVER, pia.user.id, true);
 
         try {
             await asHome(place, async () => {
@@ -5816,8 +5882,8 @@ test(
             );
         const word = async (name: string) => (await rows())[name]?.split(" · ")[0];
 
-        app.setRight(owner(app), { person: ada.id, right: "managesUsers", on: true });
-        await app.choosePerson(THIS_SERVER, mia.id, true);
+        app.accessChanges.setRight(owner(app), { person: ada.id, right: "managesUsers", on: true });
+        await app.accessChanges.choosePerson(THIS_SERVER, mia.id, true);
         grantManagement(mia);
 
         try {
@@ -5844,13 +5910,29 @@ test(
             assert.match(await line(), /· in charge of This server$/);
 
             // Manage users given and taken back reaches the open tab, with no reload.
-            app.setRight(owner(app), { person: guest.id, right: "managesUsers", on: true });
+            app.accessChanges.setRight(owner(app), {
+                person: guest.id,
+                right: "managesUsers",
+                on: true,
+            });
             await until(async () => (await word("Gina")) === "admin", "Gina an admin");
-            app.setRight(owner(app), { person: guest.id, right: "managesUsers", on: false });
+            app.accessChanges.setRight(owner(app), {
+                person: guest.id,
+                right: "managesUsers",
+                on: false,
+            });
             await until(async () => (await word("Gina")) === "user", "Gina a user again");
         } finally {
-            app.setRight(owner(app), { person: guest.id, right: "managesUsers", on: false });
-            app.setRight(owner(app), { person: guest.id, right: "invites", on: false });
+            app.accessChanges.setRight(owner(app), {
+                person: guest.id,
+                right: "managesUsers",
+                on: false,
+            });
+            app.accessChanges.setRight(owner(app), {
+                person: guest.id,
+                right: "invites",
+                on: false,
+            });
 
             for (const each of [ada, mia]) {
                 app.config.removeUser(each.id);

@@ -410,7 +410,7 @@ test("an open board loses the subagents of a session no longer shared, at once",
         await app.attach(tab.client);
         app.setBoard(guest.user, tab.client.connection, true);
         assert.deepEqual(names(), ["hidden", "kept"]);
-        app.setAccess(owner(app), guest.user.id, { sessions: [String(shared)] });
+        app.accessChanges.setAccess(owner(app), guest.user.id, { sessions: [String(shared)] });
         // Nothing else changes on the server: the change of access alone sends the board again.
         await until(
             () => isDeepStrictEqual(names(), ["kept"]),

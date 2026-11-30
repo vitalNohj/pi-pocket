@@ -179,8 +179,16 @@ test("Run global commands opens running, stopping, suggestions and Running now, 
         (await app.hello(user)).server.extensionCommands.map((each) => each.name);
 
     assert.ok(!(await names(runner)).includes("count-all"));
-    app.setRight(owner(app), { person: runner.id, right: "runsGlobalCommands", on: true });
-    app.setRight(owner(app), { person: serverManager.id, right: "managesServer", on: true });
+    app.accessChanges.setRight(owner(app), {
+        person: runner.id,
+        right: "runsGlobalCommands",
+        on: true,
+    });
+    app.accessChanges.setRight(owner(app), {
+        person: serverManager.id,
+        right: "managesServer",
+        on: true,
+    });
 
     assert.ok((await names(runner)).includes("count-all"));
     assert.ok((await names(owner(app))).includes("count-all"));

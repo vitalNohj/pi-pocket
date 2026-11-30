@@ -456,7 +456,7 @@ export class Workspace {
             throw new HttpError(400, `${absolute} is a file, not a folder.`);
         }
 
-        // The resolver the folders given are saved with (`app.ts` `giveFolders`), so the two compare.
+        // The resolver the folders given are saved with (`access-changes.ts` `giveFolders`), so the two compare.
         try {
             return realpathSync.native(absolute);
         } catch {

@@ -241,7 +241,7 @@ test(
         assert.equal(await sheet(), null);
 
         // Leave the owner without one, for the next test: their own takes a code, and the next one is not used yet.
-        app.removeAuthenticator(
+        app.accessChanges.removeAuthenticator(
             owner(app).id,
             owner(app),
             totp(secret, Math.floor(Date.now() / STEP_MS) + 1),

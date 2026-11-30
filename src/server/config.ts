@@ -78,7 +78,7 @@ export interface User {
      */
     authenticator?: StoredAuthenticator;
     /**
-     * They were a user until their authenticator was removed (`app.ts` `removeAuthenticator`). They view until they
+     * They were a user until their authenticator was removed (`access-changes.ts` `removeAuthenticator`). They view until they
      * link one again, and then are a user again, with what is kept here. A change of their role by who manages them
      * ends it.
      */
@@ -98,10 +98,10 @@ export interface User {
     rights?: PersonRight[];
     /**
      * A temporary account, as its invite said: it links no authenticator, so it stays a viewer. Only the owner ends
-     * that, and it never comes back (`app.ts` `setAccess`).
+     * that, and it never comes back (`access-changes.ts` `setAccess`).
      */
     temporary?: true;
-    /** When this temporary account ends and is removed (`app.ts` `expireAccounts`). Absent: it does not end. */
+    /** When this temporary account ends and is removed (`access-changes.ts` `expireAccounts`). Absent: it does not end. */
     expiresAt?: number;
     /** Their other devices, each signed in with a link from one of their own (`auth.ts` `createDeviceLink`). */
     devices?: StoredDevice[];
@@ -243,14 +243,14 @@ export interface ComputerAccess {
     /** The people who is in charge chose: they may use this computer. Viewers among them only see. */
     users?: string[];
     /**
-     * People no longer chosen here whose shares and sessions here are not taken back yet (`app.ts` `#finishLeaving`).
+     * People no longer chosen here whose shares and sessions here are not taken back yet (`access-changes.ts` `#finishLeaving`).
      * Set in the same save that drops them from `users`, so no share here counts for them from then on (`access.ts`
      * `Computer.leaving`), also after a restart that cut the rest short.
      */
     leaving?: string[];
     /**
      * People from whom a folder here, or all sessions in one, was taken back, whose sessions and tasks there are not
-     * handed over yet (`app.ts` `#finishHandOvers`). Set in the same save that takes it back, so a restart that cut
+     * handed over yet (`access-changes.ts` `#finishHandOvers`). Set in the same save that takes it back, so a restart that cut
      * the hand-over short still finishes it.
      */
     handOver?: string[];
@@ -431,7 +431,7 @@ interface PocketConfig {
     access?: 1;
     /**
      * A file from before the access rules, not finished yet: the people who keep the sessions that were here, still to
-     * be shared with them when the app starts (`keepAccess`, `app.ts` `#finishUpgrade`). Empty: nobody to share with,
+     * be shared with them when the app starts (`keepAccess`, `access-changes.ts` `#finishUpgrade`). Empty: nobody to share with,
      * and the sessions people were invited to are still to approve. Absent: done, or never such a file.
      */
     accessUpgrade?: string[];
@@ -676,7 +676,7 @@ function knowsAccess(config: PocketConfig): boolean {
  * session had the whole server: a guest started sessions in any folder, prompted every session, and invited people;
  * a viewer read every session. So each of them is chosen for this server, and a guest is given every folder (`/`
  * holds them all, `access.ts` `inFolder`) and may invite. The sessions that are here are shared with them once the
- * app starts (`app.ts` `#finishUpgrade`), which takes the people returned here. It is what they had, not a rule for
+ * app starts (`access-changes.ts` `#finishUpgrade`), which takes the people returned here. It is what they had, not a rule for
  * what comes: a later session starts private until it is shared, or a folder's level shows it (`access.ts` `seesFolder`).
  * A person held to sessions has those as before, and nothing changes for them.
  */
@@ -1452,7 +1452,7 @@ export class ConfigStore {
     }
 
     /**
-     * Make person `id` a user or a viewer, as who manages them decided (`app.ts` `setAccess`), with whatever else that
+     * Make person `id` a user or a viewer, as who manages them decided (`access-changes.ts` `setAccess`), with whatever else that
      * decision changes, in one save. It ends a pause: what was kept for when they link an authenticator again is no
      * longer owed. The owner stays the owner.
      */
@@ -1461,7 +1461,7 @@ export class ConfigStore {
     }
 
     /**
-     * Person `id` was a user and their authenticator is gone (`app.ts` `removeAuthenticator`): they view until they
+     * Person `id` was a user and their authenticator is gone (`access-changes.ts` `removeAuthenticator`): they view until they
      * link one again. A right that lapses once they are a viewer (`rights.ts` `lapses`) is kept for then.
      */
     pauseUser(id: string): void {
@@ -1476,7 +1476,7 @@ export class ConfigStore {
     }
 
     /**
-     * Person `id` was paused and linked an authenticator again (`app.ts` `confirmAuthenticator`): a user again, with
+     * Person `id` was paused and linked an authenticator again (`access-changes.ts` `confirmAuthenticator`): a user again, with
      * the rights kept when they were paused. Nothing for someone who is not paused.
      */
     resumeUser(id: string): void {
@@ -1656,7 +1656,7 @@ export class ConfigStore {
                 (invite) => invite.createdBy !== id && invite.person !== id,
             );
 
-            // Nothing they were given outlives them; their sessions and tasks move to who is in charge (`app.ts`).
+            // Nothing they were given outlives them; their sessions and tasks move to who is in charge (`access-changes.ts`).
             for (const computer of [this.#config.server, ...(this.#config.runners ?? [])]) {
                 if (computer !== undefined) {
                     setList(computer, "given", id, []);
@@ -1912,7 +1912,7 @@ export class ConfigStore {
         return this.#config.accessUpgrade;
     }
 
-    /** Those sessions are shared and approved: only `app.ts` `#finishUpgrade` says so, after its saves. */
+    /** Those sessions are shared and approved: only `access-changes.ts` `#finishUpgrade` says so, after its saves. */
     clearAccessUpgrade(): void {
         if (this.#config.accessUpgrade !== undefined) {
             delete this.#config.accessUpgrade;
@@ -1926,7 +1926,7 @@ export class ConfigStore {
     }
 
     /**
-     * What `people` had on computer `id` is taken back: they are no longer leaving it. Only `app.ts` `#finishLeaving`
+     * What `people` had on computer `id` is taken back: they are no longer leaving it. Only `access-changes.ts` `#finishLeaving`
      * says so, after its saves; choosing a person again does not.
      */
     clearLeaving(id: string, people: readonly string[]): void {
@@ -1940,7 +1940,7 @@ export class ConfigStore {
 
     /**
      * How many times a hand-over was marked as owed since this start, on any computer, also for someone marked
-     * already. Not saved. A pass that hands over compares it before and after (`app.ts` `#finishHandOvers`): a mark
+     * already. Not saved. A pass that hands over compares it before and after (`access-changes.ts` `#finishHandOvers`): a mark
      * made meanwhile, which the list alone cannot show for someone already in it, is finished and not ended.
      */
     get handOverMarks(): number {
@@ -1954,7 +1954,7 @@ export class ConfigStore {
     }
 
     /**
-     * `people`'s hand-overs on computer `id` are saved: no longer owed. Only `app.ts` `#finishHandOvers` says so,
+     * `people`'s hand-overs on computer `id` are saved: no longer owed. Only `access-changes.ts` `#finishHandOvers` says so,
      * after its saves.
      */
     clearHandOvers(id: string, people: readonly string[]): void {

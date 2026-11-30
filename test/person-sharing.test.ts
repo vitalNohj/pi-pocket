@@ -59,7 +59,7 @@ async function person(
     tokens.set(user.id, token);
 
     if (chosen) {
-        await app.choosePerson(THIS_SERVER, user.id, true);
+        await app.accessChanges.choosePerson(THIS_SERVER, user.id, true);
     }
 
     return user;
@@ -184,8 +184,8 @@ test("who is in charge reads how one person has each session, and what can be gi
     // Theirs by its folder: it can be shared as well, and is not taken alone.
     const cy = await person("List Cy", "guest");
 
-    await app.giveFolders(boss, THIS_SERVER, cy.id, [work]);
-    await app.seeFolder(boss, THIS_SERVER, cy.id, work, true);
+    await app.accessChanges.giveFolders(boss, THIS_SERVER, cy.id, [work]);
+    await app.accessChanges.seeFolder(boss, THIS_SERVER, cy.id, work, true);
     assert.deepEqual(
         [rows(boss, cy).get("list: the owner's")].map((each) => [
             each?.state,
@@ -194,7 +194,7 @@ test("who is in charge reads how one person has each session, and what can be gi
         ]),
         [["folder", true, false]],
     );
-    await app.seeFolder(boss, THIS_SERVER, cy.id, work, false);
+    await app.accessChanges.seeFolder(boss, THIS_SERVER, cy.id, work, false);
 });
 
 test("a user shares the sessions they started with a person, several at once, and takes them back", async () => {
@@ -481,14 +481,14 @@ test("a folder a person accesses all sessions in changes no share: each session 
         return [row?.state, row?.give, row?.take, app.canSee(now(cy), id)];
     };
 
-    await app.giveFolders(boss, THIS_SERVER, cy.id, [work]);
+    await app.accessChanges.giveFolders(boss, THIS_SERVER, cy.id, [work]);
     assert.deepEqual((await call(boss, sharing(cy), { share: [Number(before)] })).body.refused, []);
     assert.deepEqual(state(before), ["shared", false, true, true]);
     assert.deepEqual(state(during), ["none", true, false, false]);
 
     // The folder's switch on: every session in it is theirs. The one shared before is still a share, to take back
     // alone; the others are theirs by the folder, and can be invited.
-    await app.seeFolder(boss, THIS_SERVER, cy.id, work, true);
+    await app.accessChanges.seeFolder(boss, THIS_SERVER, cy.id, work, true);
     assert.deepEqual(state(before), ["shared", false, true, true]);
     assert.deepEqual(state(during), ["folder", true, false, true]);
     assert.deepEqual(state(never), ["folder", true, false, true]);
@@ -514,7 +514,7 @@ test("a folder a person accesses all sessions in changes no share: each session 
     assert.match(refused.body.refused?.[0]?.reason ?? "", /accesses all sessions in that folder/);
 
     // The switch off: what they were invited to stays; the rest is gone, as each was left.
-    await app.seeFolder(boss, THIS_SERVER, cy.id, work, false);
+    await app.accessChanges.seeFolder(boss, THIS_SERVER, cy.id, work, false);
     assert.deepEqual(state(during), ["shared", false, true, true]);
     assert.deepEqual(state(before), ["none", true, false, false]);
     assert.deepEqual(state(never), ["none", true, false, false]);
@@ -547,8 +547,8 @@ test("who is in charge takes back what a person started or was invited to; a sta
     const ana = await person("Take Ana", "guest", { chosen: false });
     const laptop = app.config.addRunner("Take laptop", lin.id, newIdentity().publicKey).id;
 
-    await app.choosePerson(laptop, bo.id, true);
-    await app.choosePerson(laptop, ana.id, true);
+    await app.accessChanges.choosePerson(laptop, bo.id, true);
+    await app.accessChanges.choosePerson(laptop, ana.id, true);
 
     const there = await session("take: Bo's on the laptop", bo);
     const anas = await session("take: Ana's on the laptop", ana);
@@ -630,7 +630,12 @@ test("someone who shares what they were given shares a session shared with them,
     const mayShare = (user: User) =>
         app.sessions(now(user)).find((each) => each.id === Number(given))?.mayShare;
 
-    app.setRight(boss, { computer: THIS_SERVER, person: lea.id, right: "reshares", on: true });
+    app.accessChanges.setRight(boss, {
+        computer: THIS_SERVER,
+        person: lea.id,
+        right: "reshares",
+        on: true,
+    });
     await app.commands.shareSession(given, boss, [lea.id, pat.id]);
     await app.commands.shareSession(also, boss, [lea.id]);
 
@@ -753,17 +758,22 @@ test("someone who shares what they were given shares a session shared with them,
     assert.deepEqual((await call(boss, sharing(ana), { revoke: [Number(also)] })).body.refused, []);
     assert.deepEqual(app.sessionMeta(also)?.sharedBy, { [lea.id]: boss.id });
     assert.deepEqual((await call(lea, sharing(ana), { share: [Number(also)] })).body.refused, []);
-    await app.choosePerson(THIS_SERVER, ana.id, false);
+    await app.accessChanges.choosePerson(THIS_SERVER, ana.id, false);
     assert.deepEqual(sharedWith(also), [lea.id]);
     assert.deepEqual(app.sessionMeta(also)?.sharedBy, { [lea.id]: boss.id });
-    await app.choosePerson(THIS_SERVER, ana.id, true);
+    await app.accessChanges.choosePerson(THIS_SERVER, ana.id, true);
     await app.commands.shareSession(also, boss, [lea.id, ana.id]);
     assert.equal(app.sessionMeta(also)?.sharedBy?.[ana.id], boss.id);
     assert.equal(rows(lea, ana).get("lead: the owner's, shared too")?.take, false);
 
     // The right taken back: what they shared is still theirs to take back, and they share nothing more.
     assert.deepEqual((await call(lea, sharing(ana), { share: [Number(given)] })).body.refused, []);
-    app.setRight(boss, { computer: THIS_SERVER, person: lea.id, right: "reshares", on: false });
+    app.accessChanges.setRight(boss, {
+        computer: THIS_SERVER,
+        person: lea.id,
+        right: "reshares",
+        on: false,
+    });
     assert.equal(mayShare(lea), undefined);
     assert.deepEqual(
         [rows(lea, ana).get(title)].map((each) => [each?.state, each?.give, each?.take]),
@@ -780,10 +790,15 @@ test("someone who shares what they were given shares a session shared with them,
 
     // Removed: a share they made stays, for its starter or who is in charge to end; who made it is forgotten.
     await app.commands.shareSession(pats, now(pat), [lea.id]);
-    app.setRight(boss, { computer: THIS_SERVER, person: lea.id, right: "reshares", on: true });
+    app.accessChanges.setRight(boss, {
+        computer: THIS_SERVER,
+        person: lea.id,
+        right: "reshares",
+        on: true,
+    });
     assert.deepEqual((await call(lea, sharing(tom), { share: [Number(pats)] })).body.refused, []);
     assert.deepEqual(app.sessionMeta(pats)?.sharedBy, { [lea.id]: pat.id, [tom.id]: lea.id });
-    await app.removeUser(boss, lea.id);
+    await app.accessChanges.removeUser(boss, lea.id);
     assert.deepEqual(sharedWith(pats), [tom.id]);
     assert.equal(app.sessionMeta(pats)?.sharedBy, undefined);
     assert.equal(app.canSee(now(tom), pats), true);
@@ -844,12 +859,12 @@ test("a session tells each person when they last used it themselves, and nobody 
     const ivy = await person("Used Ivy", "viewer", { chosen: false });
     const leas = await session("used: Lea's", lea);
 
-    await app.welcome(ivy.id, lea.id);
+    await app.accessChanges.welcome(ivy.id, lea.id);
     assert.deepEqual(app.sessionMeta(leas)?.sharedBy, { [ivy.id]: lea.id });
     assert.equal(app.sessionMeta(id)?.sharedBy?.[ivy.id], undefined, "only what they started");
     // Welcomed again, a share they had already keeps who made it.
     await app.commands.shareSession(leas, boss, [ivy.id]);
-    await app.welcome(ivy.id, lea.id);
+    await app.accessChanges.welcome(ivy.id, lea.id);
     assert.deepEqual(app.sessionMeta(leas)?.sharedBy, { [ivy.id]: lea.id });
 
     // A person's page gets it with each session, and who started it; an archived session is not listed.
@@ -882,10 +897,15 @@ test("someone who shares what they were given gives a folder that was given to t
     const told = (by: User, target: User) => app.commands.sharingWith(now(by), target.id).computers;
     const folder = (by: User, target: User) => told(by, target)[0]?.folders[0];
 
-    app.setRight(boss, { computer: THIS_SERVER, person: lea.id, right: "reshares", on: true });
+    app.accessChanges.setRight(boss, {
+        computer: THIS_SERVER,
+        person: lea.id,
+        right: "reshares",
+        on: true,
+    });
 
     for (const each of [lea, pat, tom]) {
-        await app.giveFolders(boss, THIS_SERVER, each.id, [work]);
+        await app.accessChanges.giveFolders(boss, THIS_SERVER, each.id, [work]);
     }
 
     // What each is told they can give a person: their own folders with the right, nothing without it. Who is in
@@ -966,7 +986,7 @@ test("someone who shares what they were given gives a folder that was given to t
     });
 
     // The whole list saved again by who is in charge (Runners) keeps who gave a folder that stays in it.
-    await app.giveFolders(boss, THIS_SERVER, ana.id, [work]);
+    await app.accessChanges.giveFolders(boss, THIS_SERVER, ana.id, [work]);
     assert.deepEqual(app.config.givenBy(THIS_SERVER, ana.id), { [work]: lea.id });
 
     // A folder someone else gave is not theirs to take back, nor its switch theirs to set.
@@ -992,7 +1012,7 @@ test("someone who shares what they were given gives a folder that was given to t
 
     assert.equal(early.status, 403);
     assert.match(String(early.body.error), /while you access all sessions in it yourself/);
-    await app.seeFolder(boss, THIS_SERVER, lea.id, work, true);
+    await app.accessChanges.seeFolder(boss, THIS_SERVER, lea.id, work, true);
     assert.equal(folder(lea, ana)?.see, true);
 
     const on = await sees(lea, ana.id, work, true);
@@ -1008,7 +1028,12 @@ test("someone who shares what they were given gives a folder that was given to t
     const anas = await session("give: Ana's in the folder", ana);
 
     // The right taken back: they give nothing more, and what they gave is still theirs to turn off and take back.
-    app.setRight(boss, { computer: THIS_SERVER, person: lea.id, right: "reshares", on: false });
+    app.accessChanges.setRight(boss, {
+        computer: THIS_SERVER,
+        person: lea.id,
+        right: "reshares",
+        on: false,
+    });
     assert.equal((await give(lea, pat.id, work, true)).status, 403);
     assert.deepEqual(
         [folder(lea, ana)].map((each) => [each?.has, each?.give, each?.take, each?.see]),
@@ -1039,9 +1064,14 @@ test("someone who shares what they were given gives a folder that was given to t
     assert.deepEqual(app.config.givenBy(THIS_SERVER, tom.id), { [work]: boss.id });
 
     // A removed person is forgotten as who gave a folder: it stays given, for who is in charge to take back.
-    app.setRight(boss, { computer: THIS_SERVER, person: lea.id, right: "reshares", on: true });
+    app.accessChanges.setRight(boss, {
+        computer: THIS_SERVER,
+        person: lea.id,
+        right: "reshares",
+        on: true,
+    });
     assert.equal((await give(lea, ana.id, work, true)).status, 200);
-    await app.removeUser(boss, lea.id);
+    await app.accessChanges.removeUser(boss, lea.id);
     assert.deepEqual(has(ana), [work]);
     assert.deepEqual(app.config.givenBy(THIS_SERVER, ana.id), {});
 });
@@ -1057,7 +1087,7 @@ test("what was given is shared on by computer: on for one is not on for another,
     const folder = "/srv/each";
 
     for (const each of [lea, ana, tom, boss]) {
-        await app.choosePerson(laptop, each.id, true);
+        await app.accessChanges.choosePerson(laptop, each.id, true);
     }
 
     // A session of the owner's here, and one of Lin's on the laptop: both shared with Lea, the one there with the owner
@@ -1070,7 +1100,7 @@ test("what was given is shared on by computer: on for one is not on for another,
     }, context);
     await app.commands.shareSession(here, boss, [lea.id]);
     await app.commands.shareSession(there, now(lin), [lea.id, boss.id]);
-    await app.giveFolders(boss, THIS_SERVER, lea.id, [work]);
+    await app.accessChanges.giveFolders(boss, THIS_SERVER, lea.id, [work]);
     app.config.setGivenFolders(laptop, lea.id, [folder]);
     app.config.setGivenFolders(laptop, boss.id, [folder]);
     app.accessChanged();
@@ -1178,9 +1208,9 @@ test("what was given is shared on by computer: on for one is not on for another,
     assert.deepEqual(await share(lea, here, tom), [cannot]);
 
     // No longer chosen for the laptop, she holds nothing there, also when chosen again.
-    await app.choosePerson(laptop, lea.id, false);
+    await app.accessChanges.choosePerson(laptop, lea.id, false);
     assert.deepEqual(app.config.rightHolders(laptop, "reshares"), [boss.id]);
-    await app.choosePerson(laptop, lea.id, true);
+    await app.accessChanges.choosePerson(laptop, lea.id, true);
     assert.deepEqual(holds(lea), [false, false]);
     assert.deepEqual(app.config.rightHolders(laptop, "reshares"), [boss.id]);
 });
@@ -1210,7 +1240,7 @@ test("nothing shares the sessions a person starts from now on: no route, no answ
     const stop = answerRequests(app, () => true);
 
     try {
-        await app.giveFolders(boss, THIS_SERVER, giver.id, [work]);
+        await app.accessChanges.giveFolders(boss, THIS_SERVER, giver.id, [work]);
 
         for (const each of [boss, giver]) {
             const { id } = await app.commands.createSession(now(each), { cwd: work });
@@ -1259,8 +1289,13 @@ test("a computer's grid for someone not in charge of it: each person they can gi
     const cell = async (by: User, target: User) =>
         (await grid(by)).people?.find((each) => each.id === target.id);
 
-    app.setRight(boss, { computer: THIS_SERVER, person: lea.id, right: "reshares", on: true });
-    await app.giveFolders(boss, THIS_SERVER, lea.id, [work]);
+    app.accessChanges.setRight(boss, {
+        computer: THIS_SERVER,
+        person: lea.id,
+        right: "reshares",
+        on: true,
+    });
+    await app.accessChanges.giveFolders(boss, THIS_SERVER, lea.id, [work]);
     await app.commands.shareSession(second, now(lea), [ana.id]);
 
     // Lea started two sessions here: a column for everyone who uses this server and is not in charge of it, a viewer
@@ -1396,9 +1431,14 @@ test("a computer's grid names a person only when there is something to do for th
         );
 
     // The owner gives Rea and Tom the same folder, and lets Rea pass on what she was given. Neither started a session.
-    app.setRight(boss, { computer: THIS_SERVER, person: rea.id, right: "reshares", on: true });
-    await app.giveFolders(boss, THIS_SERVER, rea.id, [work]);
-    await app.giveFolders(boss, THIS_SERVER, tom.id, [work]);
+    app.accessChanges.setRight(boss, {
+        computer: THIS_SERVER,
+        person: rea.id,
+        right: "reshares",
+        on: true,
+    });
+    await app.accessChanges.giveFolders(boss, THIS_SERVER, rea.id, [work]);
+    await app.accessChanges.giveFolders(boss, THIS_SERVER, tom.id, [work]);
 
     // Tom has it from the owner: Rea can not give it again, take it back, or change its level, so he has no column.
     // Ula does not have it: Rea can give it to her.
@@ -1416,7 +1456,7 @@ test("a computer's grid names a person only when there is something to do for th
     );
 
     // Once she gave it, Ula keeps her column: it is Rea's to take back.
-    await app.giveFolder(now(rea), THIS_SERVER, ula.id, work, true);
+    await app.accessChanges.giveFolder(now(rea), THIS_SERVER, ula.id, work, true);
     assert.equal((await columns(rea)).includes(ula.id), true, "Ula: hers to take back");
 
     // A session Tom started and shared with Rea is hers to pass on, but not to him: he started it, and only who is in
@@ -1491,7 +1531,7 @@ test("a computer's grid is refused to a viewer, and a computer someone may not u
     const laptop = app.config.addRunner("Refuse laptop", lin.id, newIdentity().publicKey).id;
     const on = (computer: string) => `runners/${computer}/sharing`;
 
-    await app.choosePerson(laptop, vera.id, true);
+    await app.accessChanges.choosePerson(laptop, vera.id, true);
 
     // A viewer shares nothing, wherever they are chosen, and for a computer that is not there.
     for (const computer of [THIS_SERVER, laptop, "no-such-computer"]) {
@@ -1536,8 +1576,8 @@ test("a computer's grid is refused to a viewer, and a computer someone may not u
     assert.equal(listed(vera) !== undefined && !("mayUse" in listed(vera)!), true);
 
     // Chosen for it, Gil is told; taken off it again, no longer.
-    await app.choosePerson(laptop, gil.id, true);
+    await app.accessChanges.choosePerson(laptop, gil.id, true);
     assert.equal((await call(gil, on(laptop))).status, 200);
-    await app.choosePerson(laptop, gil.id, false);
+    await app.accessChanges.choosePerson(laptop, gil.id, false);
     assert.equal((await call(gil, on(laptop))).status, 404);
 });

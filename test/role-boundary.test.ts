@@ -41,7 +41,7 @@ const COMPARE = ["roles.ts", "rights.ts", "access.ts", "config.ts"];
  */
 const ASK: Record<string, string> = {
     "config.ts": "the record keeper: the policy reads from it",
-    "app.ts": "the code that changes a role reads the role a page asked for",
+    "access-changes.ts": "the code that changes a role reads the role a page asked for",
     "auth.ts": "the default when no policy is given (tests of sign-in alone)",
     "runners.ts": "the default when no policy is given (tests of runners alone)",
     "approval-methods.ts": "the default when no policy is given (tests of the methods alone)",
@@ -233,9 +233,9 @@ function writes(text: string): string[] {
         .map(({ line, at }) => `${String(at + 1)}: ${line.trim()}`);
 }
 
-/** The files of the server that call method `name` of the record keeper. */
-function callers(name: string): string[] {
-    return sources(SERVER)
+/** The files in `folder` that call method `name` of the record keeper. */
+function callers(name: string, folder = SERVER): string[] {
+    return sources(folder)
         .filter((file) => new RegExp(`\\.${name}\\(`).test(code(file)))
         .map((file) => relative(SERVER, file).split(sep).join("/"))
         .sort();
@@ -264,10 +264,43 @@ describe("the one place a role is written", () => {
     });
 
     it("gives, pauses, and resumes a role from the app alone, and adds a person from sign-in alone", () => {
-        assert.deepEqual(callers("giveRole"), ["app.ts"]);
-        assert.deepEqual(callers("pauseUser"), ["app.ts"]);
-        assert.deepEqual(callers("resumeUser"), ["app.ts"]);
+        assert.deepEqual(callers("giveRole"), ["access-changes.ts"]);
+        assert.deepEqual(callers("pauseUser"), ["access-changes.ts"]);
+        assert.deepEqual(callers("resumeUser"), ["access-changes.ts"]);
         assert.deepEqual(callers("addUser"), ["auth.ts"]);
+    });
+
+    it("what a person has is written from one file", () => {
+        const src = join(ROOT, "src");
+
+        for (const writer of [
+            "setUsers",
+            "setGivenFolders",
+            "setSeenFolder",
+            "setPersonRight",
+            "setComputerRight",
+            "giveRole",
+            "pauseUser",
+            "resumeUser",
+            "clearLeaving",
+            "clearHandOvers",
+            "clearAccessUpgrade",
+        ]) {
+            assert.deepEqual(
+                callers(writer, src).filter((file) => file !== "config.ts"),
+                ["access-changes.ts"],
+                writer,
+            );
+        }
+
+        // `setFolderLevel` is also the name of the access change itself, which a route calls: here by its receiver.
+        assert.deepEqual(
+            sources(src)
+                .filter((file) => /\bconfig\.setFolderLevel\(/.test(code(file)))
+                .map(name),
+            ["access-changes.ts"],
+            "setFolderLevel",
+        );
     });
 
     it("takes no role through updateUser: its patch has none", () => {

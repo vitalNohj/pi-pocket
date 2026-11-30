@@ -142,7 +142,7 @@ export class FolderApprovals {
     /**
      * Approve many sessions in one save, `method` by `by`: each of `targets` that never had an approval gets one, used
      * now by its `user`. One that has an approval, live or ended, keeps it. For sessions from before approvals
-     * (`app.ts` `#finishUpgrade`): nobody waits for these, so no one is told. Returns how many it approved.
+     * (`access-changes.ts` `#finishUpgrade`): nobody waits for these, so no one is told. Returns how many it approved.
      */
     approveNew(
         targets: readonly { session: string; computer: string; folder: string; user: string }[],

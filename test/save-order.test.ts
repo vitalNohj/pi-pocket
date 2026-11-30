@@ -131,8 +131,8 @@ test("4. Moving out of Bob's folder refuses his save queued next", async (t) => 
 
     mkdirSync(given);
     mkdirSync(outside);
-    await app.giveFolders(boss, THIS_SERVER, bob.id, [given]);
-    await app.seeFolder(boss, THIS_SERVER, bob.id, given, true);
+    await app.accessChanges.giveFolders(boss, THIS_SERVER, bob.id, [given]);
+    await app.accessChanges.seeFolder(boss, THIS_SERVER, bob.id, given, true);
     const id = await newSession(app, given);
     const title = app.sessionMeta(id)?.title;
 

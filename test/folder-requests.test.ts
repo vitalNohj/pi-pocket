@@ -620,7 +620,7 @@ test("a person invited to one session waits for its renewal like everyone on it"
     await sending;
     assert.equal(through, true);
 
-    await app.removeUser(owner(app), invited.id);
+    await app.accessChanges.removeUser(owner(app), invited.id);
 });
 
 test("the owner renews or revokes a session's approval from the list; its starter revokes their own", async () => {
@@ -966,7 +966,7 @@ test("a session's own worktree counts as the folder it came from: its copies and
 
     // The copy has no worktree record of its own, and stays its starter's when folders are given again.
     assert.equal(app.sessionMeta(copy.id)!.worktree, undefined);
-    await app.giveFolders(owner(app), THIS_SERVER, alex.id, [given]);
+    await app.accessChanges.giveFolders(owner(app), THIS_SERVER, alex.id, [given]);
     assert.equal(app.sessionMeta(copy.id)!.createdBy, alex.id);
     assert.equal(app.sessionMeta(id)!.createdBy, alex.id);
 
@@ -1032,7 +1032,7 @@ test("a worktree session moved to another folder is judged by that folder, not b
     writeFileSync(join(elsewhere, "secret.txt"), "not hers\n");
 
     // Gale accesses all sessions in the given folder, so the owner's worktree session from a repository in it too.
-    await app.seeFolder(owner(app), THIS_SERVER, gale.id, given, true);
+    await app.accessChanges.seeFolder(owner(app), THIS_SERVER, gale.id, given, true);
 
     try {
         const { id } = await app.commands.createSession(owner(app), { cwd: repo, worktree: true });
@@ -1057,13 +1057,13 @@ test("a worktree session moved to another folder is judged by that folder, not b
         assert.equal(app.canSee(gale, id), true);
         assert.equal(app.folderOf(id)?.path, repo);
     } finally {
-        await app.seeFolder(owner(app), THIS_SERVER, gale.id, given, false);
+        await app.accessChanges.seeFolder(owner(app), THIS_SERVER, gale.id, given, false);
     }
 
     // A person's own worktree session, moved to a folder that is then taken back from them, goes to who is in charge.
     const other = newFolder();
 
-    await app.giveFolders(owner(app), THIS_SERVER, alex.id, [repo, other]);
+    await app.accessChanges.giveFolders(owner(app), THIS_SERVER, alex.id, [repo, other]);
 
     const started = app.commands.createSession(alex, { cwd: repo, worktree: true });
 
@@ -1077,7 +1077,7 @@ test("a worktree session moved to another folder is judged by that folder, not b
     assert.equal(app.cwdOf(own), other);
     assert.equal(app.sessionMeta(own)!.createdBy, alex.id);
 
-    await app.giveFolders(owner(app), THIS_SERVER, alex.id, [repo]);
+    await app.accessChanges.giveFolders(owner(app), THIS_SERVER, alex.id, [repo]);
     assert.notEqual(app.sessionMeta(own)!.createdBy, alex.id, "its folder is no longer his");
     assert.equal(app.canSee(alex, own), false);
 });
@@ -1099,7 +1099,7 @@ test("a person removed from this server loses their waiting requests, and their 
     await until(() => app.folderRequests.list(gale).length === 1, "Gale's second request");
 
     try {
-        await app.choosePeople(THIS_SERVER, [alex.id, vera.id]);
+        await app.accessChanges.choosePeople(THIS_SERVER, [alex.id, vera.id]);
         await waiting;
         assert.deepEqual(app.folderRequests.list(owner(app)), []);
         assert.equal(
@@ -1128,7 +1128,7 @@ test("taking a folder back moves sessions there to the owner, and leaves the oth
     }
 
     app.config.setGivenFolders(THIS_SERVER, alex.id, [kept]);
-    await app.handOver(alex.id, THIS_SERVER);
+    await app.accessChanges.handOver(alex.id, THIS_SERVER);
     assert.equal(app.sessionMeta(ids[0]!)?.createdBy, alex.id);
     assert.equal(app.sessionMeta(ids[1]!)?.createdBy, owner(app).id);
 });
@@ -1494,7 +1494,7 @@ test("a rename and keep warm follow the wheel and the lock; archiving and turnin
     const meta = () => app.sessionMeta(id)!;
     const first = { ...meta() };
 
-    app.setRight(owner(app), { person: gale.id, right: "keepsWarm", on: true });
+    app.accessChanges.setRight(owner(app), { person: gale.id, right: "keepsWarm", on: true });
 
     try {
         // Take turns: Alex drives, so Gale changes nothing of the session, and stops nothing.
@@ -1587,6 +1587,6 @@ test("a rename and keep warm follow the wheel and the lock; archiving and turnin
         assert.notEqual(meta().archived, true);
     } finally {
         t.mock.restoreAll();
-        app.setRight(owner(app), { person: gale.id, right: "keepsWarm", on: false });
+        app.accessChanges.setRight(owner(app), { person: gale.id, right: "keepsWarm", on: false });
     }
 });

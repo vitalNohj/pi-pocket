@@ -459,7 +459,14 @@ function plan(index: number): Step {
 
             return {
                 text: `the owner sets ${person.name}'s level of ${basename(folder)} to ${level}`,
-                run: () => app.setFolderLevel(fresh(boss), THIS_SERVER, person.id, folder, level),
+                run: () =>
+                    app.accessChanges.setFolderLevel(
+                        fresh(boss),
+                        THIS_SERVER,
+                        person.id,
+                        folder,
+                        level,
+                    ),
             };
         }
 
@@ -476,7 +483,7 @@ function plan(index: number): Step {
 
             return {
                 text: `the owner ${on ? "chooses" : "un-chooses"} ${person.name} for this server`,
-                run: () => app.choosePerson(THIS_SERVER, person.id, on, fresh(boss)),
+                run: () => app.accessChanges.choosePerson(THIS_SERVER, person.id, on, fresh(boss)),
             };
         }
 
@@ -615,7 +622,7 @@ before(async () => {
     app.accessChanged();
 
     for (const each of [ulla, ugo]) {
-        await app.setFolderLevel(fresh(boss), THIS_SERVER, each.id, leak, "start");
+        await app.accessChanges.setFolderLevel(fresh(boss), THIS_SERVER, each.id, leak, "start");
     }
 
     // The owner's, shared with Ulla and Vera, and the one session Ina is invited to; the owner's alone; Ulla's own.

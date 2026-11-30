@@ -6,7 +6,7 @@
  *
  * The functions here are for code with no policy at hand: the record keeper, a default used when no policy is given
  * (`auth.ts`, `runners.ts`, `approval-methods.ts`, `extension-web.ts`), the sign-in pages, and the code that checks a
- * role a page asked for (`app.ts` `setAccess`). They read the record they are given, which may be stale: where it
+ * role a page asked for (`access-changes.ts` `setAccess`). They read the record they are given, which may be stale: where it
  * matters, ask the policy, which reads the current one.
  *
  * A role is written in one place: `config.ts` `giveRole`, `pauseUser`, and `resumeUser`, and `addUser` for a new person.

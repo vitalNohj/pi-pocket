@@ -93,7 +93,7 @@ const now = (user: User) => app.config.userById(user.id)!;
 
 /**
  * Run `during` with the guest no longer chosen for this server, as the settings alone say it: what a restart leaves
- * when it cuts an unchoose short (`app.ts` `#finishLeaving`), with nothing taken back yet. Then the guest is as before.
+ * when it cuts an unchoose short (`access-changes.ts` `#finishLeaving`), with nothing taken back yet. Then the guest is as before.
  * The app's own unchoose would take their shares and sessions here, which the tests after this one use.
  */
 async function withoutGuest(during: () => Promise<unknown>): Promise<void> {
@@ -160,7 +160,7 @@ before(async () => {
     }
 
     // The owner lets the guest invite people: off until then (`access.ts` `invites`).
-    app.setRight(owner(app), { person: guest.id, right: "invites", on: true });
+    app.accessChanges.setRight(owner(app), { person: guest.id, right: "invites", on: true });
     stopAnswering = answerRequests(app, () => true);
     app.accessChanged();
     await app.commands.shareSession(shared, owner(app), [guest.id, viewer.id]);
@@ -237,8 +237,8 @@ describe("the session cleanup browser module", () => {
         try {
             assert.equal(offered(), false);
             assert.equal(cleanup(), undefined);
-            await app.choosePerson(THIS_SERVER, manager.id, true);
-            app.setRight(owner(app), {
+            await app.accessChanges.choosePerson(THIS_SERVER, manager.id, true);
+            app.accessChanges.setRight(owner(app), {
                 person: manager.id,
                 right: "manages",
                 on: true,
@@ -250,7 +250,7 @@ describe("the session cleanup browser module", () => {
             assert.ok(cleanup() !== undefined);
             assert.equal(app.webs.file("session-cleanup", ["index.js"], guest), undefined);
 
-            app.setRight(owner(app), {
+            app.accessChanges.setRight(owner(app), {
                 person: manager.id,
                 right: "manages",
                 on: false,
@@ -266,8 +266,8 @@ describe("the session cleanup browser module", () => {
     it("keeps a drop-in named session-cleanup owner-only", async () => {
         const manager = person("Another cleanup manager", "guest");
 
-        await app.choosePerson(THIS_SERVER, manager.id, true);
-        app.setRight(owner(app), {
+        await app.accessChanges.choosePerson(THIS_SERVER, manager.id, true);
+        app.accessChanges.setRight(owner(app), {
             person: manager.id,
             right: "manages",
             on: true,
@@ -306,9 +306,13 @@ describe("notification preferences", () => {
         const runnerManager = person("Runner manager", "guest");
         const linker = person("Notification linker", "guest");
 
-        app.setRight(owner(app), { person: peopleManager.id, right: "managesUsers", on: true });
-        await app.choosePerson(THIS_SERVER, runnerManager.id, true);
-        app.setRight(owner(app), {
+        app.accessChanges.setRight(owner(app), {
+            person: peopleManager.id,
+            right: "managesUsers",
+            on: true,
+        });
+        await app.accessChanges.choosePerson(THIS_SERVER, runnerManager.id, true);
+        app.accessChanges.setRight(owner(app), {
             person: runnerManager.id,
             right: "manages",
             on: true,
@@ -1059,7 +1063,7 @@ describe("sharing and invites", () => {
             403,
         );
         // Someone not chosen does not see the session, so learns nothing of its folder, also when they may invite.
-        app.setRight(owner(app), { person: stranger.id, right: "invites", on: true });
+        app.accessChanges.setRight(owner(app), { person: stranger.id, right: "invites", on: true });
 
         try {
             assert.equal(
@@ -1067,7 +1071,11 @@ describe("sharing and invites", () => {
                 400,
             );
         } finally {
-            app.setRight(owner(app), { person: stranger.id, right: "invites", on: false });
+            app.accessChanges.setRight(owner(app), {
+                person: stranger.id,
+                right: "invites",
+                on: false,
+            });
         }
     });
 
@@ -1206,8 +1214,8 @@ describe("sharing and invites", () => {
             meta.createdBy = linker.id;
             meta.runner = laptop;
         }, context);
-        app.setRight(owner(app), { person: linker.id, right: "invites", on: true });
-        app.setRight(owner(app), { person: nowhere.id, right: "invites", on: true });
+        app.accessChanges.setRight(owner(app), { person: linker.id, right: "invites", on: true });
+        app.accessChanges.setRight(owner(app), { person: nowhere.id, right: "invites", on: true });
         app.accessChanged();
 
         try {
@@ -1259,8 +1267,16 @@ describe("sharing and invites", () => {
             assert.equal(app.canSee(lou, shared), false);
             assert.deepEqual(listed(lou), [String(hers)]);
         } finally {
-            app.setRight(owner(app), { person: linker.id, right: "invites", on: false });
-            app.setRight(owner(app), { person: nowhere.id, right: "invites", on: false });
+            app.accessChanges.setRight(owner(app), {
+                person: linker.id,
+                right: "invites",
+                on: false,
+            });
+            app.accessChanges.setRight(owner(app), {
+                person: nowhere.id,
+                right: "invites",
+                on: false,
+            });
         }
     });
 
@@ -1717,7 +1733,7 @@ describe("seeing every session in a folder", () => {
     });
 
     after(async () => {
-        await app.removeUser(owner(app), fellow.id);
+        await app.accessChanges.removeUser(owner(app), fellow.id);
     });
 
     it("shows a person given the folder its sessions, the ones started later too, and lets them open and prompt them", async () => {
@@ -1947,8 +1963,8 @@ describe("a folder's level, for a viewer and a user", () => {
     });
 
     after(async () => {
-        await app.removeUser(owner(app), vera.id);
-        await app.removeUser(owner(app), ulla.id);
+        await app.accessChanges.removeUser(owner(app), vera.id);
+        await app.accessChanges.removeUser(owner(app), ulla.id);
         app.config.setUsers(THIS_SERVER, [guest.id, viewer.id]);
         app.accessChanged();
     });
