@@ -716,6 +716,9 @@ try {
             remote.requests.some(({ path }) => path.endsWith(`/speech-${suffix}`));
 
         await until("the fixture attached the native dictation capability", () => seen("ready"));
+        // A first click on an empty part of the fixture page makes its window key, so the button's click below
+        // carries user activation: an arm64 runner once delivered the only click to a window that was not key.
+        await gui("click", "Pi Pocket", 600, 100);
         await gui("click", "Pi Pocket", 172, 199);
 
         try {

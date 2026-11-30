@@ -421,6 +421,17 @@ static class WindowInput
             IntPtr owner = WindowAt(new Point { X = (int)point.X, Y = (int)point.Y });
             Console.Error.WriteLine("No clickable point; clicking the middle of " + bounds + " over " + DescribeWindow(owner) + ".");
         }
+        // A seamless window's caption buttons and top resize edge sit over the top band of the page. A control that
+        // scrolled into that band gets a click on the frame, so scroll the page down a step first, as a person would.
+        Rect frame;
+        IntPtr root = WindowAt(new Point { X = (int)point.X, Y = (int)point.Y });
+        for (int i = 0; i < 4 && root != IntPtr.Zero && GetWindowRect(root, out frame) && point.Y - frame.Top < 56; i++)
+        {
+            SetCursorPos((frame.Left + frame.Right) / 2, (frame.Top + frame.Bottom) / 2);
+            mouse_event(0x0800, 0, 0, 120, UIntPtr.Zero); // MOUSEEVENTF_WHEEL, one notch up
+            Thread.Sleep(300);
+            if (!item.TryGetClickablePoint(out point)) { break; }
+        }
         if (!SetCursorPos((int)point.X, (int)point.Y)) { throw new InvalidOperationException("Cannot move the pointer to the control."); }
         mouse_event(2, 0, 0, 0, UIntPtr.Zero);
         mouse_event(4, 0, 0, 0, UIntPtr.Zero);

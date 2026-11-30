@@ -83,6 +83,11 @@ html:not([data-ready]) body {
     padding-inline-end: var(--controls-width);
 }
 
+/* Focus and find scroll a control below the window's buttons, not under them. */
+:root[data-window-overlay] {
+    scroll-padding-top: calc(var(--controls-height) + 8px);
+}
+
 /* See-through: the window's ground lets the desktop through at the chosen opacity. Cards, fields and
    dialogs stay solid, so text keeps its contrast. */
 :root[data-window-glass] {
