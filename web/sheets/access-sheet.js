@@ -560,7 +560,11 @@ function ComputerView({ computer, only }) {
         : answerSource(computer, {
               people: answer?.people.filter((each) => !hidden.has(each.id)) ?? [],
           });
-    const grid = gridOf(source, { group, projects: projects?.projects });
+    const grid = gridOf(source, {
+        group,
+        projects: projects?.projects,
+        folders: projects?.folders,
+    });
     const starters = new Set(grid.rows.map((each) => each.starter));
     const by = ordered(store.state.users.filter((each) => starters.has(each.id)));
     const words = wordsOf(state.query);
@@ -716,7 +720,9 @@ function ComputerView({ computer, only }) {
                     ...${
                         mine
                             ? {
-                                  trustColumn: group !== "sessions" && projects !== undefined,
+                                  // Only with something in it: a computer with no project and no folder to decide
+                                  // about has no empty column.
+                                  trustColumn: group !== "sessions" && grid.trusts,
                                   fallback: projects?.defaultProjectTrust,
                                   after: html`<${UseSwitches} computer=${computer} people=${everyone} />`,
                                   allFolders: true,

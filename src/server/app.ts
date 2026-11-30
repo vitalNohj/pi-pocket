@@ -272,7 +272,7 @@ import {
     readRemoteText,
     saveTrust,
 } from "./remote-context.ts";
-import { projectsOf, type ProjectsView } from "./projects.ts";
+import { foldersWithTrust, projectsOf, type ProjectsView } from "./projects.ts";
 
 const context = BACKGROUND_CONTEXT;
 
@@ -451,6 +451,9 @@ const BOARD_FINISHED = 24;
 
 /** How long a read of Pi's settings serves skills and trust before it is read again. */
 const SETTINGS_STALE_MS = 30_000;
+
+/** How long the Access sheet's grid waits for the folders on a runner to be read again, before it goes by the last reading. */
+const SCAN_WAIT_MS = 3000;
 
 /** With "Tasks expire with the session" on: how long a session's tasks run on after its approval ends. */
 const TASK_GRACE_MS = 7 * 86_400_000;
@@ -6969,8 +6972,61 @@ export class PocketApp {
     }
 
     /**
+     * Whether the own skills of `folder` on runner `computer` wait for a trust decision, from the scan of a session
+     * that works in it (`sessions`: the ones there): read again while the computer is online, until `until` at the
+     * latest; else as last read. A folder no session works in is not read, and does not wait.
+     */
+    async #waitsThere(
+        computer: string,
+        folder: string,
+        sessions: readonly number[],
+        until: number,
+    ): Promise<boolean> {
+        for (const session of sessions) {
+            const id = session as unknown as ConversationId;
+
+            if (this.cwdOf(id) !== folder) {
+                continue;
+            }
+
+            const env = (() => {
+                try {
+                    return this.#remoteEnv(id);
+                } catch {
+                    // Its starter may no longer use the computer: another session there can still tell.
+                    return undefined;
+                }
+            })();
+
+            if (env === undefined) {
+                continue;
+            }
+
+            const known = (): FolderScan | undefined => knownScan(env, folder);
+            const scan = this.runners.link(computer).online
+                ? await new Promise<FolderScan | undefined>((resolve) => {
+                      const timer = setTimeout(
+                          () => resolve(known()),
+                          Math.max(0, until - Date.now()),
+                      );
+
+                      void latestScan(env, folder).then((value) => {
+                          clearTimeout(timer);
+                          resolve(value ?? known());
+                      });
+                  })
+                : known();
+
+            return scan !== undefined && projectThere(scan, computer, this.#remoteDirs()).trust.ask;
+        }
+
+        return false;
+    }
+
+    /**
      * The projects of the sessions on `computer` that are not archived, and how Pi trusts their folders (`projects.ts`),
-     * for who is in charge of it alone; 404 for anyone else.
+     * with the other folders of the grid that have a trust control of their own; for who is in charge of it alone, 404
+     * for anyone else.
      */
     async projectsOn(user: User, computer: string): Promise<ProjectsView> {
         const allowed = (): void => {
@@ -6984,36 +7040,65 @@ export class PocketApp {
 
         allowed();
 
-        const sessions = Object.entries(this.#sessions).flatMap(([id, meta]) =>
-            meta.archived === true ||
-            meta.pip !== undefined ||
-            (meta.runner ?? THIS_SERVER) !== computer ||
-            this.workspaceScheme(meta.cwd) !== undefined
-                ? []
-                : [{ id: Number(id), cwd: meta.cwd }],
+        const there = Object.entries(this.#sessions).filter(
+            ([, meta]) =>
+                meta.archived !== true &&
+                meta.pip === undefined &&
+                (meta.runner ?? THIS_SERVER) === computer &&
+                this.workspaceScheme(meta.cwd) === undefined,
         );
+        const sessions = there.map(([id, meta]) => ({ id: Number(id), cwd: meta.cwd }));
         const sources = this.#skillSources();
         const paths = this.#pathsOf(computer);
+        const trustOf = (folder: string) =>
+            computer === THIS_SERVER
+                ? folderTrust(folder, sources.agentDir, sources.defaultProjectTrust)
+                : folderTrustThere(this.#remoteDirs(), computer, folder, paths);
+        // The folders with a row in the grid (`web/sheets/access-tree.js` `foldersOf`): the home folder, each folder
+        // given there, and the folder each session counts as working in. Here the home folder is the one the skills go
+        // by (`#skillSources`), whose own `.agents/skills` is everyone's and waits for no decision.
+        const home =
+            computer === THIS_SERVER ? this.home : this.runners.stored(computer)?.platform?.home;
+        const fallback =
+            computer === THIS_SERVER ? sources.defaultProjectTrust : defaultTrust(sources.agentDir);
+        const rows = [
+            ...(home ? [home] : []),
+            ...Object.values(this.config.computer(computer)?.given ?? {}).flat(),
+            ...there.map(([, meta]) => this.accessFolder(meta)),
+        ];
+        const ids = sessions.map((each) => each.id);
 
         const projects = await projectsOf(
             sessions,
             (session) => this.memory.project(session.id as unknown as ConversationId, session.cwd),
-            (folder) =>
-                computer === THIS_SERVER
-                    ? folderTrust(folder, sources.agentDir, sources.defaultProjectTrust)
-                    : folderTrustThere(this.#remoteDirs(), computer, folder, paths),
+            trustOf,
         );
+        // After the projects, not beside them: which folders are in a project decides which are read below.
+        const inProject = (folder: string): boolean =>
+            projects.some((each) => inFolder(folder, each.root) || each.folders.includes(folder));
+        // One limit for all the folders read on a runner: a computer that does not answer holds the grid no longer.
+        const until = Date.now() + SCAN_WAIT_MS;
+        const folders = await foldersWithTrust(rows, trustOf, async (folder) => {
+            // Pi asks about a folder only with this setting: with another, nothing waits. And a folder in a project is
+            // not read: its project's row says "Not decided", and a computer can have hundreds of those.
+            if (fallback !== "ask" || inProject(folder)) {
+                return false;
+            }
+
+            if (computer !== THIS_SERVER) {
+                return this.#waitsThere(computer, folder, ids, until);
+            }
+
+            // Each folder's skill files are read in one go: other work gets its turn between two folders.
+            await new Promise<void>((resolve) => setImmediate(resolve));
+
+            return readProjectTrust(folder, sources).ask;
+        });
 
         // Asked again: the projects were looked up meanwhile (git, here or on the runner), and the right can have gone.
         allowed();
 
-        return {
-            defaultProjectTrust:
-                computer === THIS_SERVER
-                    ? sources.defaultProjectTrust
-                    : defaultTrust(sources.agentDir),
-            projects,
-        };
+        return { defaultProjectTrust: fallback, projects, folders };
     }
 
     /**

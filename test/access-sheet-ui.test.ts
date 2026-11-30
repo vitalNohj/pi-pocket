@@ -18,10 +18,10 @@ import {
 } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import { after, before, test } from "node:test";
 import { THIS_SERVER } from "../src/server/access.ts";
 import { Browsers } from "../src/server/browser.ts";
@@ -30,6 +30,7 @@ import type { BrowserPage } from "../src/server/browser/page.ts";
 import { type Viewport, VIEWPORTS } from "../src/server/browser/viewport.ts";
 import type { User } from "../src/server/config.ts";
 import { createHandler } from "../src/server/http.ts";
+import { savedTrust, TRUST_FILE } from "../src/server/remote-context.ts";
 
 const chromium = findBrowser();
 const real = {
@@ -2374,5 +2375,164 @@ test(
             app.config.setUsers(THIS_SERVER, all);
             app.accessChanged();
         }
+    },
+);
+
+/** The grid's Project trust column, as it is drawn: its head, and what each trust button says by its row's folder. */
+const trustColumn = () =>
+    inPage<{ head: boolean; wide: boolean; says: [string, string][]; notes: string[] }>(`
+        return JSON.stringify({
+            head: document.querySelector(".ag-trust-head") !== null,
+            wide: document.querySelector(".ag-scroll").classList.contains("with-trust"),
+            says: [...document.querySelectorAll(".ag-group")].flatMap((row) => {
+                const button = row.querySelector(":scope > .ag-trust-cell .ag-trust-button");
+
+                return button ? [[row.querySelector(".ag-toggle").title, button.textContent.trim()]] : [];
+            }),
+            notes: [...document.querySelectorAll(".ag-group > .ag-note")].map((each) => each.textContent.trim()),
+        });
+    `);
+
+/** Ask the server again for the projects and folder trust of every computer, as the sheet does when it opens. */
+const readProjects = () =>
+    inPage(`
+        const access = await import("/sheets/access.js");
+
+        await access.loadProjects();
+
+        return JSON.stringify(true);
+    `);
+
+test(
+    "Project trust is a column only with something in it: none on a computer with no project, one once a folder there has a decision",
+    real,
+    async () => {
+        const laptop = app.config.runners.find((each) => each.name === "Laptop")!.id;
+        const given = "/srv/app";
+        const saved = () => savedTrust(app.dataDir, laptop, given, posix);
+
+        app.config.setUsers(laptop, [people[0]!.id]);
+        app.config.setGivenFolders(laptop, people[0]!.id, [given, "/srv/other"]);
+        app.accessChanged();
+
+        try {
+            await load(DESKTOP);
+            await openAt("computer", laptop);
+            await until(
+                async () =>
+                    await inPage<boolean>(`
+                        const access = await import("/sheets/access.js");
+                        const computer = access.computers().find((each) => each.id === ${JSON.stringify(laptop)});
+
+                        return JSON.stringify(
+                            access.projectsOf(computer) !== undefined &&
+                                document.querySelector(${JSON.stringify(`.ag-group .ag-toggle[title=${JSON.stringify(given)}]`)}) !== null,
+                        );
+                    `),
+                "the Laptop's grid, with its projects answered",
+            );
+
+            // No project there and nothing decided: no column, not an empty one.
+            assert.deepEqual(await trustColumn(), {
+                head: false,
+                wide: false,
+                says: [],
+                notes: [],
+            });
+
+            // A decision saved for a folder given there (as a session's Project trust saves it): its row says it, and
+            // the other folder's row says nothing.
+            app.setFolderTrust(owner(app), laptop, [given], "trust");
+            await readProjects();
+            await until(async () => (await trustColumn()).head, "the column");
+            assert.deepEqual(await trustColumn(), {
+                head: true,
+                wide: true,
+                says: [[given, "Trusted"]],
+                notes: [],
+            });
+
+            // The row's menu changes it, for that folder.
+            await inPage(
+                `document.querySelector(".ag-group .ag-trust-button").click(); return JSON.stringify(true);`,
+            );
+            await until(
+                async () =>
+                    await inPage<boolean>(
+                        `return JSON.stringify(document.querySelectorAll(".ag-trust-cell .at-level-menu [role=menuitemradio]").length === 3)`,
+                    ),
+                "the trust menu",
+            );
+            await inPage(`
+                [...document.querySelectorAll(".ag-trust-cell .at-level-menu [role=menuitemradio]")]
+                    .find((each) => each.querySelector(".at-level-name").textContent.trim() === "Don't trust")
+                    .click();
+
+                return JSON.stringify(true);
+            `);
+            await until(() => saved()?.trusted === false, "the decision saved");
+            assert.deepEqual(saved(), { path: given, trusted: false });
+            await until(
+                async () => (await trustColumn()).says[0]?.[1] === "Not trusted",
+                "the row to say so",
+            );
+            assert.deepEqual((await trustColumn()).notes, [
+                "Its own skills and model defaults stay off.",
+            ]);
+
+            // The decision gone: the column goes with it.
+            rmSync(join(app.dataDir, TRUST_FILE), { force: true });
+            await readProjects();
+            await until(async () => !(await trustColumn()).head, "no column again");
+            assert.deepEqual(await trustColumn(), {
+                head: false,
+                wide: false,
+                says: [],
+                notes: [],
+            });
+        } finally {
+            rmSync(join(app.dataDir, TRUST_FILE), { force: true });
+            app.config.setGivenFolders(laptop, people[0]!.id, []);
+            app.config.setUsers(laptop, []);
+            app.accessChanged();
+        }
+    },
+);
+
+test(
+    "grouped by folder, a project's top folder has its trust control, and a folder with nothing to decide has none",
+    real,
+    async () => {
+        await load(DESKTOP);
+        await openAt("computer", THIS_SERVER);
+        await grid();
+        await inPage(`
+            [...document.querySelectorAll(".ak-group [role=radio]")]
+                .find((each) => each.textContent.trim() === "Folders")
+                .click();
+
+            return JSON.stringify(true);
+        `);
+        await until(
+            async () =>
+                await inPage<boolean>(
+                    `return JSON.stringify(document.querySelector(".ag-first-head span").textContent.trim() === "Folder")`,
+                ),
+            "the grid by folder",
+        );
+        // Not shop: an earlier test leaves a decision saved for it.
+        const docs = join(projects, "docs");
+
+        await openGridTo(docs);
+
+        const column = await trustColumn();
+
+        assert.equal(column.head, true);
+        // The test folder above it is a row too (given to each person here), with nothing to decide: no control.
+        assert.deepEqual(
+            column.says.filter(([folder]) => folder === docs || folder === root),
+            [[docs, "Not decidedPi asks"]],
+            JSON.stringify(column.says),
+        );
     },
 );
