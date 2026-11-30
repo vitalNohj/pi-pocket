@@ -81,6 +81,8 @@ const speechPage = `
         if (connection) {
             ping('/speech-ready');
             document.getElementById('dictate').onclick = () => {
+                // Stage signals for the installer log: the click arrived, then start() returned or threw.
+                ping(navigator.userActivation?.isActive ? '/speech-clicked-active' : '/speech-clicked-inactive');
                 const speech = new connection.Recognition();
                 const composer = document.getElementById('composer');
                 composer.focus();
@@ -93,7 +95,12 @@ const speechPage = `
                     const normalized = composer.value.toLowerCase().replace(/[^a-z ]/g, '');
                     ping(/ask what you can do for your country/.test(normalized) ? '/speech-pass' : '/speech-mismatch');
                 };
-                speech.start();
+                try {
+                    speech.start();
+                    ping('/speech-started');
+                } catch {
+                    ping('/speech-start-threw');
+                }
             };
         }
     </script>`;
@@ -185,7 +192,9 @@ export async function fixture({
         } else if (
             dictation &&
             request.method === "POST" &&
-            /^\/speech-(ready|pass|error|mismatch)$/.test(request.url.slice(prefix.length)) &&
+            /^\/speech-(ready|pass|error|mismatch|clicked-active|clicked-inactive|started|start-threw)$/.test(
+                request.url.slice(prefix.length),
+            ) &&
             request.url.startsWith(prefix + "/")
         ) {
             send(204, "text/plain", "");
