@@ -81,6 +81,9 @@ async function until(description, condition, timeout = 30_000) {
 }
 
 const prefs = async () => JSON.parse(await readFile(settings, "utf8")).preferences;
+// Settings controls by their accessible names. On macOS, click-button stays in the Settings window,
+// so a status menu item or menu bar title with the same name does not match.
+const settingsButton = (label) => gui(windows ? "press" : "click-button", settingsTitle, label);
 
 async function gui(command, title, ...args) {
     const parameters = [String(app), command, title, ...args.map(String)];
@@ -146,7 +149,7 @@ async function testServerSetupHelp() {
     const draft = "https://pocket.example.invalid/test";
     const before = await prefs();
 
-    await gui("click", settingsTitle, 420, 193); // Another server
+    await settingsButton("Another server");
 
     // Put a disposable address in the form and in the OS clipboard before Copy.
     if (windows) {
@@ -183,7 +186,7 @@ async function testServerSetupHelp() {
     );
     assert(!copied.includes(draft), "the guide does not copy the address draft");
     await shot(settingsTitle, "home-server-setup-help");
-    await press("Back to Home");
+    await press("Get the Server"); // A second press closes the steps.
     await shown("No server open");
     await gui("focus-field", settingsTitle, "Server address");
     await gui("expect-field", settingsTitle, draft);
@@ -473,13 +476,7 @@ async function testOwnedLauncherRecovery() {
     await expect("Not running");
     await shot(settingsTitle, "launcher-ready-to-start");
 
-    if (windows) {
-        // Use the same viewport input as the fresh Home smoke: WebView2 can expose the
-        // Start button before it returns a clickable point on the first frame.
-        await gui("click", settingsTitle, 308, 352);
-    } else {
-        await press("Start Pi Pocket");
-    }
+    await settingsButton("Start Pi Pocket");
 
     let pid = await ready();
 
@@ -591,13 +588,8 @@ async function testOwnedLauncherRecovery() {
         app = await start();
         await expect("Already running (console or other launcher)");
 
-        if (windows) {
-            await press("Open Pi Pocket");
-        } else {
-            // The Mac accessibility tree also has a status menu item called Open Pi Pocket.
-            // Click the button on the Home card, not the menu item.
-            await gui("click", settingsTitle, 308, 352);
-        }
+        // The Mac accessibility tree also has a status menu item called Open Pi Pocket.
+        await settingsButton("Open Pi Pocket");
 
         await until(
             "the borrowed server was selected",
@@ -647,7 +639,7 @@ try {
     remote = await fixture({ dictation: Boolean(speechCache) });
 
     if (speechCache) {
-        await gui("click", settingsTitle, 95, 217); // Dictation in the installed sidebar.
+        await settingsButton("Dictation");
         await shot(settingsTitle, "dictation-settings");
         assert.notDeepEqual(
             await readFile(join(out, "dictation-settings.png")),
@@ -656,11 +648,9 @@ try {
         );
     }
 
-    // The installed Settings asset has a fixed sidebar and starts with the Home section.
-    // The OS adapters convert these viewport points to screen coordinates.
-    await gui("click", settingsTitle, 95, 287); // Window section
+    await settingsButton("Window");
     await shot(settingsTitle, "desktop-settings");
-    await gui("click", settingsTitle, 254, 192); // Close to tray
+    await gui("toggle-check", settingsTitle, "Close to tray");
     await until(
         "Window preference saved",
         async () => (await prefs()).window.closeToTray === false,
@@ -670,8 +660,8 @@ try {
 
     await until("second launch raised the first process", () => exited(second));
     await waitForSettings(2);
-    await gui("click", settingsTitle, 95, 287);
-    await gui("click", settingsTitle, 254, 192);
+    await settingsButton("Window");
+    await gui("toggle-check", settingsTitle, "Close to tray");
     await until(
         "saved preference restored when the window reopened",
         async () => (await prefs()).window.closeToTray === true,
@@ -680,20 +670,18 @@ try {
         "Settings opened offline, saved a Window preference, and restored it when reopened.",
     );
 
-    await gui("click", settingsTitle, 95, 104); // Home section
-    await gui("click", settingsTitle, 420, 193); // Another server
+    await settingsButton("Home");
+    await settingsButton("Another server");
     await shot(settingsTitle, "home-another-server");
-    // WebKit uses a shorter native select control above these two buttons.
-    const remoteButtonCenter = windows ? 442 : 430;
 
     try {
-        await gui("click", settingsTitle, 390, 384); // Server address
+        await gui("focus-field", settingsTitle, "Server address");
         await gui("selectAll", settingsTitle);
         await gui("type", settingsTitle, remote.address);
         console.log("Home: Typed the fixture server address.");
         await gui("expect-field", settingsTitle, remote.address);
         console.log("Home: Read the exact fixture address from the focused field.");
-        await gui("click", settingsTitle, 280, remoteButtonCenter); // Check
+        await settingsButton("Check");
         console.log("Home: Clicked Check.");
         await until("Check used the base-path identity endpoint", () =>
             remote.requests.some(({ path }) => path === "/pocket/api/pocket/info"),
@@ -707,7 +695,7 @@ try {
 
     assert.equal((await prefs()).home.mode, null);
     assert(!remote.requests.some(({ path }) => path === "/pocket"));
-    await gui("click", settingsTitle, 350, remoteButtonCenter); // Connect
+    await settingsButton("Connect");
     await until(
         "Another server connection saved",
         async () => (await prefs()).home.remoteAddress === remote.address,

@@ -276,7 +276,7 @@ async function gallery(mode) {
     }
 
     await gui("press", settings, "Home");
-    await gui("press", settings, "← Back to Pi Pocket");
+    await gui("press", settings, "Back to Pi Pocket");
 }
 
 try {
@@ -303,7 +303,7 @@ try {
     await gui("minimize", page);
     await gui("tray-shot", "Desktop Settings…", photo("back-minimized-menu"));
     await gui("expect-text", settings, "Connected · Another server");
-    await gui("press", settings, "← Back to Pi Pocket");
+    await gui("press", settings, "Back to Pi Pocket");
     await gui("expect-front", page);
     await shot(page, "back-minimized-restored");
     await gui("press", page, "Dark");
@@ -316,7 +316,7 @@ try {
     if (windows) {
         await context("Theme fixture composer", "Desktop Settings…", "composer-settings-context");
         await gui("expect-text", settings, "Connected · Another server");
-        await gui("press", settings, "← Back to Pi Pocket");
+        await gui("press", settings, "Back to Pi Pocket");
         await context(
             "Untrusted framed composer",
             "Paste",
@@ -333,7 +333,7 @@ try {
     );
     await gui("expect-text", settings, "Connected · Another server");
     await expectDarkSettings("settings-from-context");
-    await gui("press", settings, "← Back to Pi Pocket");
+    await gui("press", settings, "Back to Pi Pocket");
     await gui("press", page, "High contrast");
     await expectPalette("High contrast");
     await shot(page, "theme-high-contrast");
@@ -346,7 +346,7 @@ try {
     await gui("expect-text", settings, "No server open");
     await expectDarkSettings("settings-restarted-offline");
     // With no page to return to, Back keeps Settings in front and says why.
-    await gui("press", settings, "← Back to Pi Pocket");
+    await gui("press", settings, "Back to Pi Pocket");
     await gui("expect-front", settings);
     await gui("expect-text", settings, "Start Pi Pocket or connect to a server first.");
     await shot(settings, "back-without-server");

@@ -159,25 +159,21 @@ function exited() {
 }
 
 async function connect(path) {
-    await gui("click", settingsTitle, 95, 104); // Home
+    const button = (label) => gui(windows ? "press" : "click-button", settingsTitle, label);
+
+    await button("Home");
 
     if (path === base) {
-        await gui("click", settingsTitle, 420, 193); // Another server on fresh Home
-        await gui("click", settingsTitle, 390, 384); // Server address
-    } else {
-        // Home adds the active address above the choices after the first connection.
-        await gui("focus-field", settingsTitle, "Server address");
+        await button("Another server"); // Fresh Home shows This computer first.
     }
+
+    await gui("focus-field", settingsTitle, "Server address");
 
     await gui("selectAll", settingsTitle);
     await gui("type", settingsTitle, origin + path);
     await gui("expect-field", settingsTitle, origin + path);
 
-    if (path === base) {
-        await gui("click", settingsTitle, 350, windows ? 442 : 430); // Connect
-    } else {
-        await gui("press", settingsTitle, "Connect");
-    }
+    await button("Connect");
 }
 
 try {

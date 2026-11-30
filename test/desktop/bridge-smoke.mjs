@@ -153,18 +153,22 @@ export async function testBridge({
 
     await tray("settings", "-", "Desktop Settings");
     await waitForSettings(3);
-    await gui("click", settings, 95, 361); // Notifications section
+    await gui(windows ? "press" : "click-button", settings, "Notifications");
     await shot(settings, "notifications-settings");
-    const click = (x, y) => gui("click", settings, x, y);
+    const toggle = (label) => gui("toggle-check", settings, label);
     const check = (key, value) =>
         until(
             `Notifications saved ${key} = ${value}`,
             async () => (await prefs()).notifications[key] === value,
         );
 
-    const chooseNext = async () => {
-        await click(450, windows ? 302 : 297);
-        await gui("chooseNext", settings);
+    const chooseNext = async (label) => {
+        if (windows) {
+            await gui("focus-choice", settings, "Approve from notifications");
+            await gui("chooseNext", settings);
+        } else {
+            await gui("choose-option", settings, "Approve from notifications", label);
+        }
     };
 
     const expectDecision = async (call, code) => {
@@ -178,27 +182,28 @@ export async function testBridge({
         );
     };
 
-    await click(252, 202); // Show notifications
+    await toggle("Show notifications");
     await check("enabled", false);
-    await click(252, 235); // Play a sound
+    await toggle("Play a sound");
     await check("sound", false);
-    await chooseNext(); // When the full command is shown -> Always
+    await chooseNext("Always"); // When the full command is shown -> Always
     await check("approve", "always");
-    await click(282, windows ? 429 : 422); // Advanced
-    await click(380, windows ? 496 : 490); // Command length limit
+    await gui(windows ? "press" : "click-button", settings, "Advanced");
+    await gui("focus-field", settings, "Command length limit (characters)");
     await gui("selectAll", settings);
     await gui("type", settings, "20");
-    await click(340, 100); // Commit the input by leaving it.
+    await gui("tab", settings); // Commit the input by leaving it.
+
     await check("commandLimit", 20);
     await expectDecision("read: notes", "suppressed");
-    await click(252, 202);
+    await toggle("Show notifications");
     await check("enabled", true);
     await shot(settings, "notifications-settings");
     await expectDecision("read:\n" + "fixture command ".repeat(8), "silent.allow-deny");
-    await chooseNext(); // Always -> Never
+    await chooseNext("Never"); // Always -> Never
     await check("approve", "never");
     await expectDecision("read: notes", "silent.deny");
-    await click(252, 235);
+    await toggle("Play a sound");
     await check("sound", true);
     await expectDecision("read: notes", "sound.deny");
     console.log(

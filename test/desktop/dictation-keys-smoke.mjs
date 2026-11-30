@@ -129,7 +129,7 @@ const learn = async () => {
 };
 
 const edit = () => click(page, "Dictation settings");
-const back = () => click(settings, "← Back to Pi Pocket");
+const back = () => click(settings, "Back to Pi Pocket");
 const focus = (target = "Draft") => gui("focus-field", page, target);
 
 async function until(description, predicate) {

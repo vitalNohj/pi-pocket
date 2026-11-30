@@ -199,8 +199,17 @@ function Saved($section, $name, $value) {
     } finally { $reader.Dispose() }
 }
 
-function Settings-Select($handle, $y, $keys) {
-    [NativeWindowFixture]::Click($handle, 450, $y)
+# Drive Settings controls by their accessible names, not by viewport points.
+function Settings-Input($handle, $operation, $name) {
+    & $inputDriver $fixtureState.appId $operation ([NativeWindowFixture]::Title($handle)) $name | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw "Desktop Settings: $operation '$name' failed." }
+}
+
+function Settings-Press($handle, $name) { Settings-Input $handle 'press' $name; Start-Sleep -Milliseconds 400 }
+function Settings-Toggle($handle, $name) { Settings-Input $handle 'toggle-check' $name }
+
+function Settings-Select($handle, $name, $keys) {
+    Settings-Input $handle 'focus-choice' $name
     Send-WindowKeys ($keys + '{ENTER}') $handle
 }
 

@@ -286,6 +286,7 @@ static class WindowInput
                 case "forward": SendKeys.SendWait("%{RIGHT}"); break;
                 case "zoom-out": SendKeys.SendWait("^-"); break;
                 case "full-screen": SendKeys.SendWait("{F11}"); break;
+                case "tab": SendKeys.SendWait("{TAB}"); break;
                 case "chooseNext": SendKeys.SendWait("{DOWN}{ENTER}"); break;
                 case "selectAll": SendKeys.SendWait("^a"); break;
                 case "select-file":

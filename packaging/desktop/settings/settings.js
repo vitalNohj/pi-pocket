@@ -11,6 +11,7 @@
     let card = "local";
     let remoteDraft;
     let busy = false;
+    let savedTimer;
 
     let refresh = () => {};
 
@@ -20,6 +21,7 @@
     const content = $("#content");
     const systemDark = matchMedia("(prefers-color-scheme: dark)");
     const forcedColors = matchMedia("(forced-colors: active)");
+    const NO_PAGE = "Start Pi Pocket or connect to a server first.";
 
     function call(command, value) {
         return new Promise((resolve, reject) => {
@@ -97,6 +99,8 @@
         Object.defineProperty(window, "__desktopSettingsReceive", { value: receive });
     }
 
+    // ——— Building blocks, drawn as the Electron Settings draws them ———
+
     function element(tag, text, props = {}) {
         const node = document.createElement(tag);
 
@@ -109,12 +113,57 @@
         return node;
     }
 
-    function action(label, run, primary = false) {
-        return element("button", label, {
+    function icon(name, small = true) {
+        const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+        const use = document.createElementNS("http://www.w3.org/2000/svg", "use");
+
+        svg.setAttribute("class", small ? "i sm" : "i");
+        svg.setAttribute("aria-hidden", "true");
+        use.setAttribute("href", `#i-${name}`);
+        svg.append(use);
+
+        return svg;
+    }
+
+    // A button. Its text is its accessible name, so an icon goes before a separate text node.
+    function action(label, run, kind = "secondary", glyph) {
+        const button = element("button", glyph ? "" : label, {
             type: "button",
-            className: primary ? "primary" : "",
+            className: kind,
             onclick: run,
         });
+
+        if (glyph) {
+            button.append(icon(glyph), document.createTextNode(label));
+        }
+
+        return button;
+    }
+
+    function setLabel(button, label) {
+        const text = [...button.childNodes].find((node) => node.nodeType === 3);
+
+        if (text) {
+            text.textContent = label;
+        } else {
+            button.textContent = label;
+        }
+    }
+
+    function pill(text = "", tone = "checking") {
+        const node = element("span", text, { className: "pill" });
+
+        node.dataset.state = tone;
+
+        return node;
+    }
+
+    function setPill(node, text, tone) {
+        if (node.textContent !== text) {
+            node.textContent = text;
+        }
+
+        node.dataset.state = tone;
     }
 
     function sayError(message = "") {
@@ -122,6 +171,14 @@
 
         error.hidden = !message;
         error.textContent = message;
+    }
+
+    function saved() {
+        const note = $("#saved");
+
+        note.textContent = "Saved";
+        clearTimeout(savedTimer);
+        savedTimer = setTimeout(() => (note.textContent = ""), 2000);
     }
 
     async function run(id, data, pendingUI = false) {
@@ -148,15 +205,279 @@
         }
     }
 
-    async function patch(section, key, value) {
+    async function patch(group, key, value) {
         sayError();
 
         try {
-            applyState(await api.patchPreferences({ [section]: { [key]: value } }));
+            applyState(await api.patchPreferences({ [group]: { [key]: value } }));
+            saved();
         } catch (error) {
             sayError(error.message);
             refresh();
         }
+    }
+
+    // The section's title and the one line under it.
+    function head(title, text) {
+        const node = element("div", "", { className: "section-head" });
+
+        node.append(element("h1", title));
+
+        if (text) {
+            node.append(element("p", text));
+        }
+
+        return node;
+    }
+
+    function cardOf(...children) {
+        const node = element("div", "", { className: "card rows" });
+
+        node.append(...children);
+
+        return node;
+    }
+
+    function group(text) {
+        return element("h4", text, { className: "row-group" });
+    }
+
+    function note(text, className = "") {
+        return element("p", text, { className: `row-note ${className}`.trim() });
+    }
+
+    function rowText(title, description) {
+        const text = element("span", "", { className: "row-text" });
+        const name = element("strong", title);
+        const small = element("small", description ?? "");
+
+        small.hidden = !description;
+        text.append(name, small);
+
+        return { text, name, small };
+    }
+
+    // A setting row: its name and description on the left, its control on the right. The control's
+    // own name is the row's title, so UI Automation and Accessibility find it by that exact name.
+    function row(title, description, control, tag = "div") {
+        const node = element(tag, "", { className: "row" });
+        const text = rowText(title, description);
+
+        if (control && control.tagName !== "BUTTON" && control.tagName !== "SPAN") {
+            control.setAttribute("aria-label", title);
+        }
+
+        node.append(text.text);
+
+        if (control) {
+            node.append(control);
+        }
+
+        return { row: node, small: text.small, name: text.name };
+    }
+
+    function stackRow(title, description, ...controls) {
+        const node = element("div", "", { className: "row stack" });
+
+        node.append(rowText(title, description).text, ...controls);
+
+        return node;
+    }
+
+    function options(values, value) {
+        const select = element("select");
+
+        for (const [key, label] of values) {
+            select.add(new Option(label, key));
+        }
+
+        select.value = value;
+
+        return select;
+    }
+
+    function switchRow(title, description, groupName, name, disabled = false) {
+        const input = element("input", "", {
+            type: "checkbox",
+            checked: state.preferences[groupName][name],
+            disabled,
+        });
+
+        input.name = name;
+        input.onchange = () => patch(groupName, name, input.checked);
+
+        return { ...row(title, description, input, "label"), input };
+    }
+
+    function selectRow(title, description, groupName, name, values, disabled = false) {
+        const control = options(values, state.preferences[groupName][name]);
+
+        control.name = name;
+        control.disabled = disabled;
+        control.onchange = () => patch(groupName, name, control.value);
+
+        return { ...row(title, description, control, "label"), control };
+    }
+
+    // A whole number as a plain text field: an Edit to UI Automation and a text field to
+    // Accessibility on both systems. It saves when the person leaves it or presses Enter.
+    function numberInput(title, groupName, name, min, max) {
+        const control = element("input", "", {
+            type: "text",
+            inputMode: "numeric",
+            name,
+            maxLength: 5,
+            value: state.preferences[groupName][name],
+            className: "short",
+        });
+
+        control.setAttribute("aria-label", title);
+
+        control.onchange = () => {
+            const value = Number(control.value);
+
+            if (!/^\d+$/.test(String(control.value).trim()) || value < min || value > max) {
+                sayError(`${title}: enter a whole number from ${min} to ${max}.`);
+
+                return;
+            }
+
+            return patch(groupName, name, value);
+        };
+
+        return control;
+    }
+
+    function numberRow(title, description, groupName, name, min, max) {
+        return row(title, description, numberInput(title, groupName, name, min, max), "label");
+    }
+
+    // A labelled text field above its control, as in the Electron connect form.
+    function field(label, control, className = "") {
+        const wrapper = element("label", "", { className: `field ${className}`.trim() });
+
+        control.setAttribute("aria-label", label);
+        wrapper.append(element("span", label), control);
+
+        return wrapper;
+    }
+
+    // A disclosure. It is a button with aria-expanded, so tests and screen readers can press it.
+    function disclosure(title, description, body, { open = false, className = "advanced" } = {}) {
+        const wrapper = element("div", "", { className: `disclosure ${className}` });
+        const toggle = element("button", "", { type: "button", className: "summary" });
+        const label = element("span", "", { className: "summary-text" });
+
+        label.append(element("span", title, { className: "summary-title" }));
+
+        if (description) {
+            label.append(element("small", description, { className: "card-description" }));
+        }
+
+        toggle.append(label);
+        toggle.setAttribute("aria-label", title);
+        body.hidden = !open;
+        toggle.setAttribute("aria-expanded", String(open));
+
+        toggle.onclick = () => {
+            body.hidden = !body.hidden;
+            toggle.setAttribute("aria-expanded", String(!body.hidden));
+        };
+
+        wrapper.append(toggle, body);
+
+        return { wrapper, toggle, body };
+    }
+
+    function advanced(...children) {
+        const body = element("div", "", { className: "rows nested" });
+
+        body.append(...children);
+
+        return disclosure("Advanced", "Most people do not change these.", body).wrapper;
+    }
+
+    function copyText(text, button, done = "Copied") {
+        // WKWebView's custom Settings scheme does not provide the async Clipboard API.
+        const area = element("textarea", "", { value: text, readOnly: true, tabIndex: -1 });
+
+        area.style.cssText = "position:fixed;top:0;left:0;opacity:0";
+        document.body.append(area);
+        let copied = false;
+
+        try {
+            area.select();
+            copied = document.execCommand("copy");
+        } catch {
+            // Leave the visible text selectable if the OS blocks clipboard writes.
+        } finally {
+            area.remove();
+            button.focus({ preventScroll: true });
+        }
+
+        if (copied) {
+            const label = button.textContent;
+
+            setLabel(button, done);
+            button.classList.add("done");
+            setTimeout(() => {
+                setLabel(button, label);
+                button.classList.remove("done");
+            }, 1600);
+        }
+
+        return copied;
+    }
+
+    async function confirm(title, message, yes = "Continue", danger = false) {
+        const dialog = $("#confirm");
+        const accept = dialog.querySelector('button[value="yes"]');
+
+        $("#confirm-title").textContent = title;
+        $("#confirm-message").textContent = message;
+        accept.textContent = yes;
+        accept.className = danger ? "primary danger-fill" : "primary";
+        dialog.returnValue = "cancel";
+        dialog.showModal();
+
+        return new Promise((resolve) =>
+            dialog.addEventListener("close", () => resolve(dialog.returnValue === "yes"), {
+                once: true,
+            }),
+        );
+    }
+
+    // ——— State ———
+
+    function connectionText() {
+        const { active } = state.home;
+
+        if (!active) {
+            return ["No server open", "checking"];
+        }
+
+        const where = active.mode === "local" ? "This computer" : "Another server";
+
+        if (active.status === "reconnecting") {
+            return [`Reconnecting · ${where}`, "warn"];
+        }
+
+        return [`${active.kind === "preview" ? "Sign-in webpage" : "Connected"} · ${where}`, "ok"];
+    }
+
+    // Home's dot in the sidebar: the state of the side the person uses now.
+    function homeTone() {
+        const { active, local, check } = state.home;
+
+        if (active) {
+            return active.status === "reconnecting" ? "warn" : "ok";
+        }
+
+        if (local.status === "error" || check?.status === "error") {
+            return "error";
+        }
+
+        return local.status === "starting" || check?.status === "checking" ? "warn" : "checking";
     }
 
     function applyState(next) {
@@ -170,22 +491,49 @@
         applyTheme(state.window.theme);
 
         if (first) {
-            card = state.preferences.home.mode === "remote" ? "remote" : "local";
+            card =
+                state.home.active?.mode === "remote" ||
+                (!state.home.active && state.preferences.home.mode === "remote")
+                    ? "remote"
+                    : "local";
             remoteDraft = state.preferences.home.remoteAddress;
-            $("#version").textContent = `App version ${state.version}`;
-            $("#content").removeAttribute("aria-busy");
+            $("#version").textContent = `Desktop ${state.version}`;
+            content.removeAttribute("aria-busy");
+            document.documentElement.dataset.ready = "";
             render();
         }
 
-        const { active } = state.home;
+        const [text, tone] = connectionText();
+        const back = $("#back");
+        const page = Boolean(state.home.active);
 
-        $("#connection").textContent = active
-            ? `${active.status === "reconnecting" ? "Reconnecting" : active.kind === "preview" ? "Sign-in webpage" : "Connected"} · ${active.mode === "local" ? "This computer" : "Another server"}`
-            : "No server open";
+        setPill($("#connection"), text, tone);
+        $("#nav-status").dataset.state = homeTone();
         $("#warnings").hidden = !state.warnings.length;
         $("#warnings").textContent = state.warnings.join(" ");
+        // With no page, Back stays here and says why. It stays focusable so the reason is heard.
+        back.setAttribute("aria-disabled", String(!page));
+        back.title = page ? "Back to Pi Pocket (Esc)" : NO_PAGE;
+
+        if (page) {
+            $("#back-note").hidden = true;
+        }
+
         refresh();
         listeners.forEach((listener) => listener(state));
+    }
+
+    function goBack() {
+        if (!state?.home.active) {
+            const reason = $("#back-note");
+
+            reason.textContent = NO_PAGE;
+            reason.hidden = false;
+
+            return;
+        }
+
+        void run("settings.back");
     }
 
     function showSection(next) {
@@ -215,96 +563,7 @@
         }
     }
 
-    function field(label, control) {
-        const wrapper = element("label", "", { className: "field" });
-
-        wrapper.append(element("span", label), control);
-
-        return wrapper;
-    }
-
-    function options(values, value) {
-        const select = element("select");
-
-        for (const [key, label] of values) {
-            select.add(new Option(label, key));
-        }
-
-        select.value = value;
-
-        return select;
-    }
-
-    function checkbox(label, group, name, disabled = false) {
-        const wrapper = element("label", "", { className: "check" });
-        const input = element("input", "", {
-            type: "checkbox",
-            checked: state.preferences[group][name],
-            disabled,
-        });
-
-        input.name = name;
-        input.onchange = () => patch(group, name, input.checked);
-        wrapper.append(input, label);
-
-        return wrapper;
-    }
-
-    function selectField(label, group, name, values, disabled = false) {
-        const control = options(values, state.preferences[group][name]);
-
-        control.name = name;
-        control.disabled = disabled;
-        control.onchange = () => patch(group, name, control.value);
-
-        return field(label, control);
-    }
-
-    function number(label, group, name, min, max, disabled = false) {
-        const control = element("input", "", {
-            type: "number",
-            name,
-            min,
-            max,
-            value: state.preferences[group][name],
-            disabled,
-        });
-
-        control.onchange = () => patch(group, name, control.valueAsNumber);
-
-        return field(label, control);
-    }
-
-    function panel(title, ...children) {
-        const panel = element("section", "", { className: "panel" });
-
-        panel.append(element("h2", title), ...children);
-
-        return panel;
-    }
-
-    function advanced(...children) {
-        const details = element("details");
-
-        details.append(element("summary", "Advanced"), ...children);
-
-        return details;
-    }
-
-    async function confirm(title, message) {
-        const dialog = $("#confirm");
-
-        $("#confirm-title").textContent = title;
-        $("#confirm-message").textContent = message;
-        dialog.returnValue = "cancel";
-        dialog.showModal();
-
-        return new Promise((resolve) =>
-            dialog.addEventListener("close", () => resolve(dialog.returnValue === "yes"), {
-                once: true,
-            }),
-        );
-    }
+    // ——— Home ———
 
     function localSettingsPending() {
         const applied = state.home.local.settings;
@@ -326,67 +585,114 @@
         }
     }
 
-    function localPanel() {
-        const status = element("p", "", { className: "muted" });
-        const details = element("p", "", { className: "address" });
+    const localLabels = {
+        stopped: ["Not running", "checking"],
+        starting: ["Starting…", "busy"],
+        error: ["Could not start", "error"],
+    };
+
+    function localHero() {
+        const hero = element("section", "", { className: "hero" });
+        const status = pill();
+        const address = element("span", "", { className: "mono caption address" });
+        const eyebrow = element("div", "", { className: "eyebrow" });
+        const title = element("h2", "", { className: "hero-text", id: "local-title" });
+        const detail = element("p", "", { className: "hero-sub address" });
         const controls = element("div", "", { className: "actions" });
         const start = action(
             "Start Pi Pocket",
             () => run("home.local.open", undefined, true),
-            true,
+            "primary",
+            "play",
         );
-        const stop = action("Stop", async () => {
-            if (
-                await confirm(
-                    "Stop Pi Pocket on this computer?",
-                    "This stops the server started by this app. Work on that server will pause.",
-                )
-            ) {
-                await run("home.local.stop", undefined, true);
-            }
-        });
         const restart = action("Restart", () =>
             localSettingsPending()
                 ? applyLocalSettings()
                 : run("home.local.restart", undefined, true),
         );
-
-        status.setAttribute("role", "status");
-        controls.append(
-            start,
-            stop,
-            restart,
-            action("Show server log", () => run("local.log")),
-            action("Local server settings", () => showSection("server")),
+        const stop = action(
+            "Stop",
+            async () => {
+                if (
+                    await confirm(
+                        "Stop Pi Pocket on this computer?",
+                        "This stops the server started by this app. Work on that server will pause.",
+                        "Continue",
+                        true,
+                    )
+                ) {
+                    await run("home.local.stop", undefined, true);
+                }
+            },
+            "ghost",
         );
 
-        refresh = () => {
-            const { local } = state.home;
+        status.setAttribute("role", "status");
+        hero.setAttribute("aria-labelledby", title.id);
+        eyebrow.append(status, address);
+        const back = action("Back to Pi Pocket", goBack, "primary", "arrow-left");
 
-            status.textContent = {
-                stopped: "Not running",
+        controls.append(
+            back,
+            start,
+            restart,
+            stop,
+            action("Show server log", () => run("local.log"), "ghost"),
+            action("Local server settings", () => showSection("server"), "ghost"),
+        );
+        hero.append(eyebrow, title, detail, controls);
+
+        const update = () => {
+            const { local } = state.home;
+            const running = local.status === "running";
+            const [label, tone] = running
+                ? [local.owned ? "Running" : "Running elsewhere", "ok"]
+                : localLabels[local.status];
+            const heading = {
+                stopped: "Pi Pocket on this computer",
                 starting: "Starting Pi Pocket…",
                 error: "Pi Pocket could not start",
                 running: local.owned
                     ? "Running on this computer"
                     : "Already running (console or other launcher)",
             }[local.status];
-            details.textContent =
-                local.message ||
-                local.address ||
-                "Use the Pi Pocket server included in this installation.";
-            start.textContent = local.status === "running" ? "Open Pi Pocket" : "Start Pi Pocket";
-            start.disabled = busy || local.status === "starting";
-            stop.hidden = !local.owned || local.status !== "running";
-            const pending = localSettingsPending();
 
-            restart.textContent = pending ? "Restart to apply" : "Restart";
-            restart.hidden = !local.verified && !pending;
+            setPill(status, label, tone);
+            address.textContent = running ? (local.address ?? "") : "";
+            title.textContent = heading;
+            detail.textContent =
+                local.message ||
+                (running
+                    ? local.owned
+                        ? "Quitting the desktop app stops this server. Sessions continue after it starts again."
+                        : "Another launcher started this server. This app opens it and leaves it running when you quit."
+                    : "Start runs the Pi Pocket server included in this installation, while the app is open.");
+            setLabel(start, running ? "Open Pi Pocket" : "Start Pi Pocket");
+            start
+                .querySelector("use")
+                ?.setAttribute("href", running ? "#i-arrow-square-out" : "#i-play");
+            start.disabled = busy || local.status === "starting";
+            // The page of this server is open: going back is the first action, as in the Electron app.
+            back.hidden = state.home.active?.mode !== "local";
+            start.className = back.hidden ? "primary" : "secondary";
+            stop.hidden = !local.owned || !running;
+            const pendingRestart = localSettingsPending();
+
+            setLabel(restart, pendingRestart ? "Restart to apply" : "Restart");
+            restart.hidden = !local.verified && !pendingRestart;
             stop.disabled = restart.disabled = busy;
         };
 
-        return panel("This computer", status, details, controls);
+        return { hero, update };
     }
+
+    const checkLabels = {
+        checking: ["Checking…", "busy"],
+        pocket: ["Detected", "ok"],
+        legacy: ["Detected", "ok"],
+        preview: ["Sign-in page", "warn"],
+        error: ["Not detected", "error"],
+    };
 
     function serverSetupHelp() {
         const builds =
@@ -403,78 +709,70 @@
         const text = [intro, ...steps.map((step, index) => `${index + 1}. ${step}`), updates].join(
             "\n\n",
         );
-        const help = element("dialog");
-        const title = element("h2", "Server setup", { id: "server-setup-title" });
-        const status = element("p", "", { role: "status" });
-        const list = element("ol", "", { className: "address" });
-        const controls = element("div", "", { className: "actions" });
-        const back = action("Back to Home", () => help.close());
-        const copy = action(
-            "Copy setup steps",
-            () => {
-                // WKWebView's custom Settings scheme does not provide the async Clipboard API.
-                const area = element("textarea", "", { value: text, readOnly: true, tabIndex: -1 });
+        const status = element("p", "", { className: "caption", role: "status" });
+        const list = element("ol", "", { className: "steps" });
+        const copy = action("Copy setup steps", () => {
+            status.textContent = copyText(text, copy)
+                ? "Setup steps copied."
+                : "Could not copy. Select the steps and copy them with Ctrl+C or ⌘C.";
+        });
+        const link = element("div", "", { className: "command" });
+        const copyLink = action("Copy", () => copyText(builds, copyLink), "ghost small");
+        const body = element("div", "", { className: "rows" });
+        const buttons = element("div", "", { className: "actions" });
 
-                area.style.cssText = "position:fixed;top:0;left:0;opacity:0";
-                help.append(area);
-                let copied = false;
+        link.append(element("code", builds), copyLink);
+        list.append(
+            ...steps.map((step, index) => {
+                const item = element("li");
 
-                try {
-                    area.select();
-                    copied = document.execCommand("copy");
-                } catch {
-                    // Leave the visible instructions selectable if the OS blocks clipboard writes.
-                } finally {
-                    area.remove();
-                    copy.focus({ preventScroll: true });
+                item.append(element("span", index ? step : step.replace(`: ${builds}`, ".")));
+
+                if (!index) {
+                    item.append(link);
                 }
 
-                status.textContent = copied
-                    ? "Setup steps copied."
-                    : "Could not copy. Select the steps and copy them with Ctrl+C or ⌘C.";
-            },
-            true,
+                return item;
+            }),
         );
-
-        back.autofocus = true;
-        controls.append(copy, back);
-        list.append(...steps.map((step) => element("li", step)));
-        help.setAttribute("aria-labelledby", title.id);
-        help.append(
-            title,
-            controls,
-            status,
-            element("p", intro),
+        buttons.append(
+            copy,
+            action("Pi Pocket on GitHub", () => run("help.repository"), "secondary"),
+            action("Documentation", () => run("help.documentation"), "ghost"),
+            action("Open Runner settings", () => showSection("runner"), "ghost"),
+        );
+        body.append(
+            note(intro),
             list,
-            element("p", updates),
-            action("Open the fork on GitHub", () => run("help.repository")),
-            element(
-                "p",
-                "To run sessions on this computer for a server, link a runner separately.",
-            ),
-            action("Open Runner settings", () => {
-                help.close();
-                showSection("runner");
-            }),
+            note(updates),
+            note("To run sessions on this computer for a server, link a runner separately."),
+            buttons,
+            status,
         );
 
-        return [
-            action("Get the Server", () => {
-                status.textContent = "";
-                help.showModal();
-            }),
-            help,
-        ];
+        const help = disclosure("Get the Server", "Set up Pi Pocket on another computer.", body, {
+            className: "card get",
+        });
+
+        // A second press closes the steps and leaves the address draft as it was.
+        help.toggle.addEventListener("click", () => {
+            status.textContent = "";
+        });
+
+        return help.wrapper;
     }
 
-    function remotePanel() {
-        const type = options(
-            [
-                ["full", "Full address"],
-                ["parts", "Host and port"],
-            ],
-            "full",
-        );
+    function remoteHero() {
+        const hero = element("section", "", { className: "hero" });
+        const status = pill();
+        const address = element("span", "", { className: "mono caption address" });
+        const eyebrow = element("div", "", { className: "eyebrow" });
+        const title = element("h2", "", { className: "hero-text", id: "connection-title" });
+        const formCard = element("div", "", { className: "card panel" });
+        const detail = element("p", "", { className: "muted small address", role: "status" });
+        const format = element("div", "", { className: "mode", role: "radiogroup" });
+        const fullChoice = element("input", "", { type: "radio", name: "format", checked: true });
+        const partsChoice = element("input", "", { type: "radio", name: "format" });
         const entry = element("input", "", {
             type: "url",
             value: remoteDraft,
@@ -482,53 +780,116 @@
             maxLength: 2048,
             spellcheck: false,
         });
-        const full = field("Server address", entry);
+        const full = element("div", "", { className: "fields" });
         const scheme = options(
             [
-                ["https", "HTTPS"],
-                ["http", "HTTP"],
+                ["https", "https"],
+                ["http", "http"],
             ],
             "https",
         );
-        const host = element("input", "", { spellcheck: false, maxLength: 256 });
-        const port = element("input", "", { type: "number", min: 1, max: 65535 });
+        const host = element("input", "", {
+            spellcheck: false,
+            maxLength: 256,
+            placeholder: "127.0.0.1",
+        });
+        const port = element("input", "", {
+            type: "text",
+            inputMode: "numeric",
+            maxLength: 5,
+            placeholder: "8787",
+        });
         const path = element("input", "", { placeholder: "/", maxLength: 1024, spellcheck: false });
-        const parts = element("div", "", { className: "parts", hidden: true });
-        const status = element("p", "", { className: "muted address" });
+        const parts = element("div", "", { className: "fields", hidden: true });
+        const invalid = element("p", "", { className: "error small", role: "alert", hidden: true });
         const controls = element("div", "", { className: "actions" });
         const check = action("Check", () => submit("home.check"));
-        const connect = action("Connect", () => submit("home.connect"), true);
+        const connect = action("Connect", () => submit("home.connect"), "primary");
         const retry = action("Retry now", () => run("home.retry", undefined, true));
         const preview = action("Open webpage anyway", async () => {
-            const address = remoteDraft;
+            const draft = remoteDraft;
 
             if (
                 await confirm(
                     "Open this webpage?",
-                    `Pi Pocket could not verify ${address}. Open it to sign in without desktop page actions.`,
+                    `Pi Pocket could not verify ${draft}. Open it to sign in without desktop page actions.`,
                 )
             ) {
-                await run("home.preview", { address }, true);
+                await run("home.preview", { address: draft }, true);
             }
         });
+        const shortcut = element("p", "", { className: "muted small" });
+        const backRow = element("div", "", { className: "actions" });
+
+        backRow.append(action("Back to Pi Pocket", goBack, "primary", "arrow-left"));
+        format.setAttribute("aria-label", "Address format");
+
+        for (const [input, label] of [
+            [fullChoice, "Full address"],
+            [partsChoice, "Host and port"],
+        ]) {
+            const option = element("label");
+
+            option.append(input, ` ${label}`);
+            format.append(option);
+            input.onchange = showFormat;
+        }
+
+        // Live validation, as in the Electron form: say what is wrong before Check or Connect.
+        function problem() {
+            if (!remoteDraft) {
+                return "Enter the server address.";
+            }
+
+            if (!/^https?:\/\//i.test(remoteDraft)) {
+                return "Start the address with http:// or https://.";
+            }
+
+            try {
+                const url = new URL(remoteDraft);
+
+                if (url.username || url.password) {
+                    return "Remove the user name and password from the address.";
+                }
+
+                if (url.search || url.hash) {
+                    return "Use the server address, not a sign-in link.";
+                }
+            } catch {
+                return "Enter a valid address, for example https://pocket.example.com.";
+            }
+
+            return "";
+        }
+
+        let touched = false;
 
         function submit(id) {
+            touched = true;
+
+            if (problem()) {
+                refresh();
+                (partsChoice.checked ? host : entry).focus();
+
+                return;
+            }
+
             return run(id, { address: remoteDraft }, true);
         }
 
         function fromParts() {
             const name = host.value.trim();
-            const address = name.includes(":") && !name.startsWith("[") ? `[${name}]` : name;
+            const bracketed = name.includes(":") && !name.startsWith("[") ? `[${name}]` : name;
 
             remoteDraft = name
-                ? `${scheme.value}://${address}${port.value ? `:${port.value}` : ""}${path.value ? `/${path.value.replace(/^\/+/, "")}` : ""}`
+                ? `${scheme.value}://${bracketed}${port.value ? `:${port.value}` : ""}${path.value ? `/${path.value.replace(/^\/+/, "")}` : ""}`
                 : "";
             entry.value = remoteDraft;
             refresh();
         }
 
-        type.onchange = () => {
-            full.hidden = type.value !== "full";
+        function showFormat() {
+            full.hidden = !fullChoice.checked;
             parts.hidden = !full.hidden;
 
             if (full.hidden) {
@@ -543,39 +904,56 @@
                     /* Keep the draft until the person enters the parts. */
                 }
             }
-        };
+        }
 
         entry.oninput = () => {
             remoteDraft = entry.value.trim();
             refresh();
         };
 
-        entry.onkeydown = (event) => {
-            if (event.key === "Enter") {
-                void submit("home.connect");
-            }
-        };
+        for (const control of [entry, host, port, path]) {
+            control.onkeydown = (event) => {
+                if (event.key === "Enter") {
+                    void submit("home.connect");
+                }
+            };
+        }
 
         for (const control of [scheme, host, port, path]) {
             control.oninput = fromParts;
         }
 
+        full.append(field("Server address", entry, "grow"));
         parts.append(
-            field("Scheme", scheme),
-            field("Host", host),
-            field("Port", port),
-            field("Entry path", path),
+            field("Protocol", scheme, "narrow"),
+            field("Host", host, "grow"),
+            field("Port", port, "narrow"),
+            field("Path", path, "grow"),
         );
-        status.setAttribute("role", "status");
-        controls.append(check, connect, retry, preview);
+        controls.append(check, retry, connect, preview);
+        shortcut.textContent = `Open Desktop Settings from the ${state.platform === "macos" ? "π status menu" : "tray menu"}, the page’s right-click menu, or ${state.platform === "macos" ? "⌘ ," : "Ctrl + ,"}.`;
+        formCard.append(detail, format, full, parts, invalid, controls, shortcut);
+        hero.setAttribute("aria-labelledby", title.id);
+        eyebrow.append(status, address);
+        hero.append(
+            eyebrow,
+            title,
+            element(
+                "p",
+                "Use the address you open in a browser, not a model API address. Then sign in inside the app as you would in a browser.",
+                { className: "hero-sub" },
+            ),
+            backRow,
+            formCard,
+        );
 
-        refresh = () => {
+        const update = () => {
             const { home, preferences } = state;
-            const address = remoteDraft.replace(/\/$/, "");
-            let normalized = address;
+            const draft = remoteDraft.replace(/\/$/, "");
+            let normalized = draft;
 
             try {
-                normalized = new URL(address).href.replace(/\/$/, "");
+                normalized = new URL(draft).href.replace(/\/$/, "");
             } catch {
                 /* An unfinished address. */
             }
@@ -583,13 +961,38 @@
             const same = (candidate) => candidate?.replace(/\/$/, "") === normalized;
             const current = home.active?.mode === "remote" ? home.active : null;
             const match = same(home.check?.address) ? home.check : null;
+            const open = current && same(current.address) && current.status !== "reconnecting";
+            const issue = problem();
 
-            status.textContent =
+            if (open) {
+                setPill(status, current.kind === "preview" ? "Sign-in webpage" : "Connected", "ok");
+            } else if (current?.status === "reconnecting" && same(current.address)) {
+                setPill(status, "Reconnecting", "warn");
+            } else if (match) {
+                setPill(status, ...checkLabels[match.status]);
+            } else {
+                setPill(status, current ? "Disconnected" : "Not connected", "checking");
+            }
+
+            address.textContent = current?.address ?? "";
+            title.textContent = open
+                ? "Connected to your Pi Pocket server"
+                : "Connect to your Pi Pocket server";
+            detail.textContent =
                 match?.message ||
                 (current && same(current.address)
                     ? current.message
                     : "Enter the HTTP or HTTPS address of an existing Pi Pocket server.");
-            check.disabled = connect.disabled = !address || busy;
+            invalid.textContent = touched && draft ? issue : "";
+            invalid.hidden = !invalid.textContent;
+            check.disabled = connect.disabled = !draft || busy;
+            setLabel(
+                check,
+                busy && match?.status === "checking" && !current ? "Checking…" : "Check",
+            );
+            backRow.hidden = !open;
+            connect.disabled ||= Boolean(open);
+            connect.title = open ? "Already open at this address. Use Back to Pi Pocket." : "";
             preview.hidden = match?.status !== "preview";
             preview.disabled = retry.disabled = busy;
             retry.hidden = !(
@@ -598,59 +1001,189 @@
             );
         };
 
-        return panel(
-            "Another server",
-            field("Address format", type),
-            full,
-            parts,
-            controls,
-            status,
-            element(
-                "p",
-                "Sign in inside the app as you would in a browser. Plain HTTP on another computer does not support the web microphone.",
-                { className: "hint" },
-            ),
-            ...serverSetupHelp(),
-        );
+        entry.addEventListener("blur", () => {
+            touched = Boolean(remoteDraft);
+            update();
+        });
+
+        return { hero, update };
     }
+
+    function choiceCard(mode, name, glyph, description) {
+        const button = element("button", "", { type: "button", className: "choice-card" });
+        const choice = element("span", "", { className: "choice" });
+        const top = element("span", "", { className: "choice-head" });
+        const status = pill();
+        const error = element("small", "", { className: "choice-error", hidden: true });
+
+        // A plain button, so UI Automation and Accessibility press it by name on both systems.
+        button.setAttribute("aria-label", name);
+
+        if (card === mode) {
+            button.setAttribute("aria-current", "true");
+        }
+
+        top.append(element("strong", name), status);
+        choice.append(top, element("small", description), error);
+        button.append(icon(glyph, false), choice);
+
+        button.onclick = () => {
+            card = mode;
+            sayError();
+            render();
+        };
+
+        return { button, status, error };
+    }
+
+    function tile(name, glyph, target) {
+        const button = element("button", "", { type: "button", className: "tile" });
+        const top = element("span", "", { className: "tile-head" });
+        const status = pill();
+        const text = element("small");
+
+        button.setAttribute("aria-label", `${name} settings`);
+        top.append(icon(glyph), status);
+        button.append(top, element("strong", name), text);
+        button.onclick = () => showSection(target);
+
+        return { button, status, text };
+    }
+
+    function runnerTone(runner) {
+        return runner.working || runner.status === "connected"
+            ? "ok"
+            : ["error", "unavailable", "ended"].includes(runner.status)
+              ? "error"
+              : ["offline", "retrying", "connecting"].includes(runner.status)
+                ? "warn"
+                : "checking";
+    }
+
+    const updateTones = {
+        current: "ok",
+        available: "warn",
+        ready: "warn",
+        staged: "warn",
+        failed: "error",
+        checking: "busy",
+        verifying: "busy",
+        staging: "busy",
+    };
 
     function home() {
-        const choices = element("div", "", { className: "choices" });
-        const tiles = element("div", "", { className: "actions" });
-        const active = state.home.active;
+        const local = card === "local" ? localHero() : null;
+        const remote = card === "remote" ? remoteHero() : null;
+        const where = element("section", "", { className: "where-section" });
+        const choices = element("div", "", { className: "where", role: "group" });
+        const here = choiceCard(
+            "local",
+            "This computer",
+            "desktop",
+            "Run the server here, while the app is open.",
+        );
+        const there = choiceCard(
+            "remote",
+            "Another server",
+            "globe",
+            "Connect to Pi Pocket on another computer.",
+        );
+        const tiles = element("section", "", { className: "tiles" });
+        const runner = tile("Runner", "terminal-window", "runner");
+        const updates = tile("Updates", "arrows-clockwise", "updates");
+        const dictation = tile("Dictation", "microphone", "dictation");
+        const banner = element("div", "", { className: "banner", role: "alert", hidden: true });
 
-        for (const [mode, name] of [
-            ["local", "This computer"],
-            ["remote", "Another server"],
-        ]) {
-            const button = action(
-                name,
-                () => {
-                    card = mode;
-                    sayError();
-                    render();
-                },
-                card === mode,
-            );
-
-            button.setAttribute("aria-pressed", String(mode === card));
-            choices.append(button);
-        }
-
-        for (const name of ["Runner", "Updates", "Dictation"]) {
-            tiles.append(action(name, () => showSection(name.toLowerCase())));
-        }
-
+        choices.setAttribute("aria-label", "Where Pi Pocket runs");
+        tiles.setAttribute("aria-label", "At a glance");
+        choices.append(here.button, there.button);
+        where.append(
+            element("h2", "Where Pi Pocket runs", { className: "group-heading" }),
+            choices,
+        );
+        tiles.append(runner.button, updates.button, dictation.button);
         content.append(
-            element("p", "Start Pi Pocket here or connect to a server you already use."),
+            banner,
+            (local ?? remote).hero,
+            where,
+            ...(remote ? [serverSetupHelp()] : []),
+            tiles,
         );
 
-        if (active) {
-            content.append(element("p", active.address, { className: "address muted" }));
-        }
+        refresh = () => {
+            const { home: status, runner: runnerState, dictation: speech } = state;
+            const localState = status.local;
+            const active = status.active;
+            const check = status.check;
 
-        content.append(choices, card === "local" ? localPanel() : remotePanel(), tiles);
+            (local ?? remote).update();
+
+            if (localState.status === "running") {
+                setPill(here.status, localState.owned ? "Running" : "Running elsewhere", "ok");
+            } else {
+                setPill(here.status, ...localLabels[localState.status]);
+            }
+
+            here.error.textContent =
+                localState.status === "error" ? (localState.message ?? "") : "";
+            here.error.hidden = !here.error.textContent;
+
+            if (active?.mode === "remote") {
+                setPill(
+                    there.status,
+                    active.status === "reconnecting" ? "Reconnecting" : "Connected",
+                    active.status === "reconnecting" ? "warn" : "ok",
+                );
+            } else if (check) {
+                setPill(there.status, ...checkLabels[check.status]);
+            } else {
+                setPill(there.status, "Not connected", "checking");
+            }
+
+            there.error.textContent = check?.status === "error" ? (check.message ?? "") : "";
+            there.error.hidden = !there.error.textContent;
+
+            banner.textContent =
+                active?.status === "reconnecting"
+                    ? `Pi Pocket lost the connection to ${active.address}. It tries again on its own; Retry now tries at once.`
+                    : "";
+            banner.hidden = !banner.textContent;
+
+            setPill(
+                runner.status,
+                runnerState.working ? "Working" : runnerState.label,
+                runnerTone(runnerState),
+            );
+            runner.text.textContent = runnerState.linked
+                ? `Linked to ${runnerState.server}`
+                : "Let a server use this computer’s files and commands.";
+
+            const update = state.updates;
+
+            setPill(
+                updates.status,
+                updateLabels[update.status],
+                updateTones[update.status] ?? "checking",
+            );
+            updates.text.textContent = `Desktop ${state.version}${update.latest && update.latest !== state.version ? ` · newest ${update.latest}` : ""}`;
+
+            const model = speech.models?.find(({ id }) => id === speech.selected);
+            const unavailable = speech.status !== "available";
+
+            setPill(
+                dictation.status,
+                unavailable ? "Unavailable" : model ? "Ready" : "No model",
+                unavailable ? "error" : model ? "ok" : "warn",
+            );
+            dictation.text.textContent = unavailable
+                ? (speech.message ?? "Speech models are not available.")
+                : model
+                  ? `${model.name}${state.preferences.dictation.anywhere ? " · in any app" : ""}`
+                  : "Download a speech model to dictate.";
+        };
     }
+
+    // ——— Server ———
 
     function localServerSettings() {
         const port = element("input", "", {
@@ -658,6 +1191,7 @@
             inputMode: "numeric",
             maxLength: 6,
             value: state.preferences.server.port,
+            className: "short",
         });
         const exposure = options(
             [
@@ -668,16 +1202,16 @@
             ],
             state.preferences.server.access,
         );
-        const scope = element("p", "", { className: "hint" });
-        const status = element("p", "", { className: "muted" });
+        const status = element("p", "", { className: "row-note", role: "status" });
         const pickers = [];
 
-        const folder = (key, label, buttonLabel) => {
+        const folder = (key, label, buttonLabel, description) => {
             const input = element("input", "", {
                 type: "text",
                 spellcheck: false,
                 maxLength: 2048,
                 value: state.preferences.server[key],
+                placeholder: key === "cwd" ? "Your home folder" : "The default data folder",
             });
             const pick = action(buttonLabel, async () => {
                 if (busy) {
@@ -704,21 +1238,35 @@
                     refresh();
                 }
             });
+            const line = element("div", "", { className: "path-field" });
 
+            input.setAttribute("aria-label", label);
             input.oninput = () => refresh();
+            line.append(input, pick);
             pickers.push(pick);
 
-            return { input, label: field(label, input), pick };
+            return { input, row: stackRow(label, description, line) };
         };
 
-        const sessionFolder = folder("cwd", "Default session folder", "Choose session folder…");
-        const dataFolder = folder("data", "Data folder", "Choose data folder…");
+        const sessionFolder = folder(
+            "cwd",
+            "Default session folder",
+            "Choose session folder…",
+            "New sessions start here.",
+        );
+        const dataFolder = folder(
+            "data",
+            "Data folder",
+            "Choose data folder…",
+            "Where the server keeps sessions and settings. Changing it does not move them.",
+        );
         const draft = () => ({
             cwd: sessionFolder.input.value,
             data: dataFolder.input.value,
             port: /^\d{1,5}$/.test(port.value) ? Number(port.value) : NaN,
             access: exposure.value,
         });
+        const portError = element("small", "", { className: "error", role: "alert" });
         const save = action(
             "Save local settings",
             async () => {
@@ -746,6 +1294,7 @@
 
                 try {
                     applyState(await api.patchPreferences({ server: settings }));
+                    saved();
                 } catch (error) {
                     sayError(error.message);
                 } finally {
@@ -753,30 +1302,49 @@
                     refresh();
                 }
             },
-            true,
+            "primary",
         );
-        const restart = action("Restart to apply", applyLocalSettings, true);
+        const restart = action("Restart to apply", applyLocalSettings, "primary");
         const actions = element("div", "", { className: "actions" });
-        const folderActions = element("div", "", { className: "actions" });
+        const scope = row("Who can connect", "", exposure, "label");
+        const portRow = row("Port", "", port, "label");
+        const restartRow = row(
+            "Restart to apply changes",
+            "Sessions continue after the server restarts.",
+            restart,
+        );
 
-        folderActions.append(sessionFolder.pick, dataFolder.pick);
+        portRow.small.replaceWith(portError);
         actions.append(
             save,
-            restart,
-            action("Go to Home", () => showSection("home")),
-            action("Show server log", () => run("local.log")),
+            action("Go to Home", () => showSection("home"), "ghost"),
+            action("Show server log", () => run("local.log"), "ghost"),
         );
-        status.setAttribute("role", "status");
         port.oninput = exposure.onchange = () => refresh();
 
-        refresh = () => {
+        content.append(
+            element("h3", "This computer", { className: "group-heading" }),
+            cardOf(
+                restartRow.row,
+                sessionFolder.row,
+                scope.row,
+                portRow.row,
+                dataFolder.row,
+                status,
+                actions,
+                note("Use Pi Pocket’s own menu to update the server."),
+            ),
+        );
+
+        return () => {
             const local = state.home.local;
-            const dirty = Object.entries(draft()).some(
+            const settings = draft();
+            const dirty = Object.entries(settings).some(
                 ([key, value]) => state.preferences.server[key] !== value,
             );
             const locked = busy || local.status === "starting";
 
-            scope.textContent = {
+            scope.small.textContent = {
                 local: "Only this computer can connect.",
                 lan: "Devices on your network can reach this server over HTTP.",
                 tailscale:
@@ -784,6 +1352,12 @@
                 cloudflare:
                     "The tunnel gives your server a public HTTPS address. Install cloudflared first. Check the tunnel in Pi Pocket → Access.",
             }[exposure.value];
+            scope.small.hidden = false;
+            portError.textContent =
+                port.value &&
+                (!Number.isInteger(settings.port) || settings.port < 1 || settings.port > 65535)
+                    ? "Use a whole number from 1 to 65535."
+                    : "";
             status.textContent =
                 local.status === "starting"
                     ? "Starting Pi Pocket…"
@@ -796,7 +1370,7 @@
                               ? `Running at ${local.address}`
                               : "Saved settings take effect the next time this app starts the server.");
             save.disabled = locked || !dirty;
-            restart.hidden = !localSettingsPending();
+            restartRow.row.hidden = !localSettingsPending();
             restart.disabled = locked || dirty;
 
             for (const control of [
@@ -809,107 +1383,118 @@
                 control.disabled = locked;
             }
         };
+    }
 
-        content.append(
-            panel(
-                "Local server",
-                sessionFolder.label,
-                dataFolder.label,
-                folderActions,
-                field("Port", port),
-                field("Who can connect", exposure),
-                scope,
-                actions,
-                status,
-                element(
-                    "p",
-                    "Changing the data folder does not move your sessions or server settings.",
-                    { className: "hint" },
-                ),
-                element("p", "Use Pi Pocket’s own menu to update the server.", {
-                    className: "hint",
-                }),
+    function remoteServerSettings() {
+        const origins = element("textarea", "", {
+            rows: 3,
+            value: state.preferences.home.allowedOrigins.join("\n"),
+            spellcheck: false,
+            placeholder: "https://login.example.com",
+        });
+
+        origins.setAttribute("aria-label", "Other allowed sign-in origins");
+        origins.onchange = () =>
+            patch("home", "allowedOrigins", origins.value.trim().split(/\s+/).filter(Boolean));
+
+        const panel = cardOf(
+            switchRow(
+                "Connect at startup",
+                "Open the saved server when the app starts.",
+                "home",
+                "connectAtStartup",
+            ).row,
+            stackRow(
+                "Other allowed sign-in origins",
+                "One per line. Check or connect again to use a changed list.",
+                origins,
+            ),
+            note(
+                `Sign in inside the app as you would in a browser. Plain HTTP on another computer does not support the web microphone.${state.platform === "macos" ? " Allow Local Network access to connect to a server on your network." : ""}`,
+            ),
+            advanced(
+                numberRow(
+                    "Seconds between checks",
+                    "0 turns off health checks.",
+                    "home",
+                    "healthInterval",
+                    0,
+                    300,
+                ).row,
+                numberRow(
+                    "Failed checks before reconnecting",
+                    "",
+                    "home",
+                    "failureThreshold",
+                    1,
+                    10,
+                ).row,
+                numberRow(
+                    "Maximum delay (seconds)",
+                    "The longest wait between retries.",
+                    "home",
+                    "maxBackoff",
+                    1,
+                    300,
+                ).row,
+                numberRow("Probe timeout (seconds)", "", "home", "probeTimeout", 1, 30).row,
             ),
         );
+
+        content.append(element("h3", "Another server", { className: "group-heading" }), panel);
+
+        return () => refreshControls(panel, "home");
     }
 
     function server() {
-        if (card === "local") {
-            localServerSettings();
-        } else {
-            content.append(element("p", "Settings for Another server"));
-            const origins = element("textarea", "", {
-                rows: 3,
-                value: state.preferences.home.allowedOrigins.join("\n"),
-                spellcheck: false,
-            });
+        content.append(
+            head(
+                "Server",
+                card === "local"
+                    ? "Pi Pocket on this computer. Settings for Another server follow."
+                    : "Your connection to another server. Settings for this computer follow.",
+            ),
+        );
 
-            origins.onchange = () =>
-                patch("home", "allowedOrigins", origins.value.trim().split(/\s+/).filter(Boolean));
-            content.append(
-                panel(
-                    "Connection",
-                    checkbox("Connect at startup", "home", "connectAtStartup"),
-                    field("Other allowed sign-in origins (one per line)", origins),
-                    element(
-                        "p",
-                        "Check or connect again to use a changed origin list. On macOS, allow Local Network access to connect to a server on your network.",
-                        { className: "hint" },
-                    ),
-                    advanced(
-                        number(
-                            "Seconds between checks (0 to turn off)",
-                            "home",
-                            "healthInterval",
-                            0,
-                            300,
-                        ),
-                        number(
-                            "Failed checks before reconnecting",
-                            "home",
-                            "failureThreshold",
-                            1,
-                            10,
-                        ),
-                        number("Maximum delay (seconds)", "home", "maxBackoff", 1, 300),
-                        number("Probe timeout (seconds)", "home", "probeTimeout", 1, 30),
-                    ),
-                ),
-            );
-        }
+        // The side in use comes first, as Home shows it.
+        const parts =
+            card === "local"
+                ? [localServerSettings(), remoteServerSettings()]
+                : [remoteServerSettings(), localServerSettings()];
+
+        refresh = () => parts.forEach((update) => update());
     }
 
+    // ——— Runner ———
+
     function runnerCard() {
-        const status = element("strong");
-        const activity = element("span", "", { className: "muted" });
-        const headline = element("p", "", { className: "runner-status" });
-        const identity = element("p", "", { className: "address" });
-        const message = element("p", "", { className: "hint" });
-        const controls = element("div", "", { className: "actions" });
-        const help = element("p", "", { className: "hint" });
-        const source = element("p", "", { className: "hint" });
-        let pending = false;
+        const status = rowText("", "");
+        const statusRow = element("div", "", { className: "row" });
+        const buttons = element("span", "", { className: "buttons" });
+        const identity = element("p", "", { className: "row-note address" });
+        const help = note("");
+        const source = note("");
+        let pendingAction = false;
         let editLink = false;
         let editedAddress = false;
 
-        headline.setAttribute("role", "status");
-        headline.append(status, activity);
+        status.text.setAttribute("role", "status");
 
         const stopWarning = () =>
             `${state.runner.working ? "The runner is working now. " : ""}Stopping the runner can interrupt commands. Its background tasks stop even when the runner is idle.`;
         const mayStop = () => state.runner.running || state.runner.status === "retrying";
 
-        async function perform(id, data, title, warning) {
-            if (pending || state.runner.busy) {
+        async function perform(id, data, title, warning, danger = false) {
+            if (pendingAction || state.runner.busy) {
                 return;
             }
 
-            pending = true;
+            pendingAction = true;
             sayError();
             refresh();
 
             try {
-                if (!title || (await confirm(title, warning))) {
+                if (!title || (await confirm(title, warning, "Continue", danger))) {
                     await api.action(id, { ...data, confirmed: Boolean(title) });
 
                     if (id === "runner.link" || id === "runner.unlink") {
@@ -919,7 +1504,7 @@
             } catch (error) {
                 sayError(error.message);
             } finally {
-                pending = false;
+                pendingAction = false;
                 refresh();
             }
         }
@@ -937,18 +1522,22 @@
                     stops ? stopWarning() : "",
                 );
             },
-            true,
+            "primary",
         );
         const reconnect = action("Reconnect", () =>
             perform("runner.reconnect", {}, "Reconnect the runner?", stopWarning()),
         );
-        const unlink = action("Unlink", () =>
-            perform(
-                "runner.unlink",
-                {},
-                "Unlink this computer?",
-                `${mayStop() ? `${stopWarning()} ` : ""}This removes the link from this app only. To cancel this computer’s key, also remove it in Menu → Access → Settings on the server.`,
-            ),
+        const unlink = action(
+            "Unlink",
+            () =>
+                perform(
+                    "runner.unlink",
+                    {},
+                    "Unlink this computer?",
+                    `${mayStop() ? `${stopWarning()} ` : ""}This removes the link from this app only. To cancel this computer’s key, also remove it in Menu → Access → Settings on the server.`,
+                    true,
+                ),
+            "secondary danger",
         );
         const relink = action("Link again", () => {
             editLink = !editLink;
@@ -956,16 +1545,18 @@
             refresh();
         });
 
-        controls.append(enable, reconnect, relink, unlink);
+        buttons.append(enable, reconnect, relink, unlink);
+        statusRow.append(status.text, buttons);
 
         const form = element("form", "", { autocomplete: "off" });
-        const fields = element("fieldset", "", { className: "runner-link" });
+        const fields = element("fieldset", "", { className: "plain" });
         const address = element("input", "", {
             type: "url",
             name: "runnerServer",
             maxLength: 2048,
             required: true,
             spellcheck: false,
+            placeholder: "https://pocket.example.com",
         });
         const code = element("input", "", {
             type: "password",
@@ -973,12 +1564,13 @@
             maxLength: 32,
             required: true,
             spellcheck: false,
+            placeholder: "XXXX-XXXX-XXXX",
         });
         const allowHttp = element("input", "", { type: "checkbox" });
-        const allow = element("label", "", { className: "check" });
         const trusted = element("input", "", { type: "checkbox", required: true });
-        const trust = element("label", "", { className: "check" });
         const link = element("button", "Link", { type: "submit", className: "primary" });
+        const inputs = element("div", "", { className: "fields" });
+        const linkActions = element("div", "", { className: "actions" });
 
         function clearLink() {
             code.value = "";
@@ -989,20 +1581,22 @@
             editedAddress = true;
         };
 
-        allow.append(allowHttp, "Allow plain HTTP for this link (trusted networks only)");
-        trust.append(trusted, "I trust this server");
+        inputs.append(
+            field("Runner server address", address, "grow"),
+            field("One-time code", code, "grow"),
+        );
+        linkActions.append(link);
         fields.append(
-            element("legend", "Link this computer"),
-            element(
-                "p",
+            element("legend", "Link this computer", { className: "row-group" }),
+            note(
                 "Sessions from this server can run commands and change files as your OS user. There is no sandbox. Link only to a server you trust.",
-                { className: "runner-trust" },
+                "security-note",
             ),
-            trust,
-            field("Runner server address", address),
-            field("One-time code", code),
-            allow,
-            link,
+            row("I trust this server", "Required before you link.", trusted, "label").row,
+            inputs,
+            row("Allow plain HTTP", "For this link only, on trusted networks.", allowHttp, "label")
+                .row,
+            linkActions,
         );
         form.append(fields);
 
@@ -1025,39 +1619,64 @@
             );
         };
 
-        const log = element("details");
-        const lines = element("ul", "", { className: "runner-log" });
-        const noLog = element("p", "No runner messages yet.", { className: "hint" });
+        const logText = element("pre");
+        const noLog = note("No runner messages yet.");
+        const logBody = element("div");
         let lastLog;
 
-        log.append(element("summary", "Runner log"), noLog, lines);
+        logBody.append(noLog, logText);
+
+        const log = disclosure("Runner log", "", logBody, { className: "log" });
+        const linkedNote = note(
+            "This computer trusts its server fully: sessions run commands as your user here, not in a sandbox.",
+            "security-note",
+        );
+
+        content.append(
+            head("Runner", "Let your server use this computer’s files and commands."),
+            cardOf(
+                note(
+                    "The agent, models, API keys, and history stay on the server. The runner works while this app is open, including in the tray.",
+                ),
+                statusRow,
+                identity,
+                linkedNote,
+                form,
+                log.wrapper,
+                help,
+                source,
+            ),
+        );
 
         refresh = () => {
-            const { runner, home } = state;
-            const locked = pending || runner.busy || runner.status === "checking";
+            const { runner, home: homeState } = state;
+            const locked = pendingAction || runner.busy || runner.status === "checking";
             const ended = runner.status === "ended";
             const canStart = runner.linked && !ended && runner.status !== "unavailable";
             const working = runner.workingFolders;
 
-            status.textContent = runner.label;
-            activity.textContent = runner.working
-                ? ` · ${working} working ${working === 1 ? "folder" : "folders"}`
-                : "";
-            identity.textContent = runner.linked ? `${runner.name} · ${runner.server}` : "";
-            identity.hidden = !runner.linked;
-            message.textContent =
+            status.name.textContent = runner.label;
+            status.small.textContent = [
+                runner.working ? `${working} working ${working === 1 ? "folder" : "folders"}` : "",
                 runner.message ||
-                (runner.status === "disabled"
-                    ? "Enable the runner to let the linked server use this computer while Pi Pocket is open."
-                    : "");
-            message.hidden = !message.textContent;
-            enable.textContent = runner.enabled ? "Disable runner" : "Enable runner";
+                    (runner.status === "disabled"
+                        ? "Enable the runner to let the linked server use this computer while Pi Pocket is open."
+                        : ""),
+            ]
+                .filter(Boolean)
+                .join(" · ");
+            status.small.hidden = !status.small.textContent;
+            identity.textContent = runner.linked ? `${runner.name} · ${runner.server}` : "";
+            identity.hidden = linkedNote.hidden = !runner.linked;
+            setLabel(enable, runner.enabled ? "Disable runner" : "Enable runner");
+            enable.className = runner.enabled ? "secondary" : "primary";
             enable.hidden = reconnect.hidden = unlink.hidden = !runner.linked;
             relink.hidden = !runner.linked || ended;
-            relink.textContent = editLink ? "Cancel link again" : "Link again";
+            setLabel(relink, editLink ? "Cancel link again" : "Link again");
             enable.disabled = locked || (!canStart && !runner.enabled);
             reconnect.disabled = locked || !canStart || !runner.enabled;
             unlink.disabled = relink.disabled = locked;
+            buttons.hidden = !runner.linked;
             form.hidden = runner.status === "checking" || (runner.linked && !ended && !editLink);
             fields.disabled = locked || runner.status === "unavailable";
             link.textContent = runner.linked ? "Replace link" : "Link";
@@ -1068,7 +1687,7 @@
             source.hidden = !runner.source;
 
             if (!editedAddress) {
-                const active = home.active;
+                const active = homeState.active;
                 const candidate =
                     runner.server ||
                     (active?.kind !== "preview" && active?.status === "connected"
@@ -1086,51 +1705,48 @@
 
             if (text !== lastLog) {
                 lastLog = text;
-                lines.replaceChildren(...entries.map((entry) => element("li", entry)));
+                logText.textContent = text;
+                logText.hidden = noLog.hidden === false && !entries.length;
                 noLog.hidden = entries.length > 0;
             }
         };
-
-        content.append(
-            panel(
-                "This computer's runner",
-                headline,
-                identity,
-                message,
-                controls,
-                form,
-                log,
-                help,
-                source,
-            ),
-        );
     }
 
+    // ——— Updates ———
+
+    const updateLabels = {
+        disabled: "App updates are off",
+        unavailable: "No build available",
+        idle: "Not checked yet",
+        checking: "Checking for updates…",
+        current: "Up to date",
+        available: "Update available",
+        opening: "Opening the download link…",
+        downloading: "Downloading in your browser",
+        selecting: "Downloading in your browser",
+        verifying: "Verifying the installer…",
+        ready: "Ready to apply",
+        staging: "Staging the update…",
+        staged: "Update ready - restart to apply",
+        failed: "Update failed",
+    };
+
     function updates() {
-        const latest = element("p");
-        const status = element("p", "", { className: "update-status" });
-        const detail = element("p", "", { className: "muted" });
+        const status = rowText("", "");
+        const statusRow = element("div", "", { className: "row" });
+        const buttons = element("span", "", { className: "buttons" });
         const check = action("Check now", () => run("updates.check"));
-        const download = action("Download", () => run("updates.download"));
-        const apply = action("Apply", () => run("updates.apply"), true);
-        const select = action("Select installer…", () => run("updates.selectInstaller"));
-        const startup = checkbox("Check for app updates at startup", "updates", "checkAtStartup");
-        const labels = {
-            disabled: "App updates are off",
-            unavailable: "No build available",
-            idle: "Not checked yet",
-            checking: "Checking for updates…",
-            current: "Up to date",
-            available: "Update available",
-            opening: "Opening the download link…",
-            downloading: "Downloading in your browser",
-            selecting: "Downloading in your browser",
-            verifying: "Verifying the installer…",
-            ready: "Ready to apply",
-            staging: "Staging the update…",
-            staged: "Update ready - restart to apply",
-            failed: "Update failed",
-        };
+        const download = action("Download", () => run("updates.download"), "primary");
+        const apply = action("Apply", () => run("updates.apply"), "primary");
+        const select = action("Select installer…", () => run("updates.selectInstaller"), "primary");
+        const progress = element("div", "", { className: "progress indeterminate" });
+        const versions = row("Desktop app", "", null);
+        const startup = switchRow(
+            "Check for app updates at startup",
+            "Look for a newer desktop build each time the app starts.",
+            "updates",
+            "checkAtStartup",
+        );
         const instructions = {
             available: "Download opens GitHub in your browser. This is an unsigned test build.",
             downloading:
@@ -1140,65 +1756,84 @@
             ready: "The size and SHA-256 match. Apply stages the update without closing Pi Pocket.",
             staged: "Quit Pi Pocket and open it again to install the update.",
         };
-        const controls = element("div", "", { className: "actions" });
-        const announcement = element("div");
 
-        announcement.setAttribute("role", "status");
-        announcement.append(status, detail);
-        controls.append(check, download, apply, select);
+        progress.append(element("div"));
+        status.text.setAttribute("role", "status");
+        buttons.append(download, select, apply, check);
+        statusRow.append(status.text, buttons);
         content.append(
-            panel(
-                "Desktop app",
-                element("p", `Current version: ${state.version}`),
-                latest,
-                controls,
-                announcement,
-                startup,
+            head(
+                "Updates",
+                "Keep the desktop app up to date. The server updates itself from its own menu. This does not update the runner.",
             ),
-            element(
-                "p",
-                "This updates only the desktop app. The server updates itself from its own menu. This does not update the runner.",
-            ),
+            cardOf(statusRow, progress, versions.row, startup.row),
         );
 
         refresh = () => {
             const update = state.updates;
             const phase = update.status;
-            const label = labels[phase];
             const message = update.message || instructions[phase] || "";
-            const newest = `Newest build: ${update.latest ?? "—"}`;
             const working = ["checking", "opening", "selecting", "verifying", "staging"].includes(
                 phase,
             );
 
-            if (latest.textContent !== newest) {
-                latest.textContent = newest;
+            if (status.name.textContent !== updateLabels[phase]) {
+                status.name.textContent = updateLabels[phase];
             }
 
-            if (status.textContent !== label) {
-                status.textContent = label;
+            if (status.small.textContent !== message) {
+                status.small.textContent = message;
             }
 
-            if (detail.textContent !== message) {
-                detail.textContent = message;
-            }
-
-            detail.hidden = !message;
-            status.classList.toggle("update-failed", phase === "failed");
+            status.small.hidden = !message;
+            status.small.classList.toggle("error", phase === "failed");
+            versions.small.textContent = `This version: ${state.version} · Newest build: ${update.latest ?? "—"}`;
+            versions.small.hidden = false;
+            progress.hidden = !working;
             check.disabled = working || ["disabled", "ready", "staged"].includes(phase);
-            download.disabled = phase !== "available";
-            apply.disabled = phase !== "ready";
+            download.hidden = phase !== "available";
+            apply.hidden = phase !== "ready";
             select.hidden = !["downloading", "selecting", "verifying"].includes(phase);
             select.disabled = phase !== "downloading";
-            startup.querySelector("input").disabled = phase === "disabled";
+            startup.input.disabled = phase === "disabled";
         };
     }
 
+    // ——— Theme ———
+
+    // The palette the native host remembers for the open server: Settings uses the same colors.
     function applyTheme(theme) {
         const root = document.documentElement;
         const site = forcedColors.matches ? null : theme;
+        const colors = ["background", "panel", "text", "accent"];
+        const valid =
+            site && colors.every((key) => /^#[0-9a-f]{6}$/i.test(site[key] ?? "")) ? site : null;
 
         root.dataset.theme = (site?.dark ?? systemDark.matches) ? "dark" : "light";
+
+        if (valid) {
+            root.dataset.palette = "";
+            root.style.setProperty("--desk", valid.background);
+            root.style.setProperty("--bg", valid.panel);
+            root.style.setProperty("--text", valid.text);
+            root.style.setProperty("--accent", valid.accent);
+            root.style.setProperty("--accent-ink", ink(valid.accent));
+        } else {
+            delete root.dataset.palette;
+
+            for (const name of ["--desk", "--bg", "--text", "--accent", "--accent-ink"]) {
+                root.style.removeProperty(name);
+            }
+        }
+    }
+
+    // Dark text on a light accent, light text on a dark one.
+    function ink(hex) {
+        const [r, g, b] = [1, 3, 5].map((at) => parseInt(hex.slice(at, at + 2), 16) / 255);
+        const linear = (c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+        const light = 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b);
+
+        return light > 0.4 ? "#111111" : "#ffffff";
     }
 
     for (const query of [systemDark, forcedColors]) {
@@ -1207,9 +1842,9 @@
 
     applyTheme(null);
 
-    function refreshControls(panel, group) {
+    function refreshControls(panel, groupName) {
         for (const input of panel.querySelectorAll("input[name], select[name]")) {
-            const value = state.preferences[group][input.name];
+            const value = state.preferences[groupName][input.name];
 
             if (value === undefined) {
                 continue;
@@ -1217,12 +1852,14 @@
 
             if (input.type === "checkbox") {
                 input.checked = value;
-            } else if (input.type !== "number" || input !== document.activeElement) {
-                // A native status update must not replace a number as the user types it.
+            } else if (input !== document.activeElement) {
+                // A native status update must not replace a value as the user types it.
                 input.value = value;
             }
         }
     }
+
+    // ——— Window ———
 
     function describeShortcut(shortcut) {
         return shortcut
@@ -1249,12 +1886,16 @@
     }
 
     function windowOptions() {
+        const mac = state.platform === "macos";
         let settingLogin = false;
         let recording = false;
         const login = element("input", "", { type: "checkbox", name: "launchAtLogin" });
-        const launch = element("label", "", { className: "check" });
-
-        launch.append(login, "Launch at login");
+        const launch = row(
+            "Launch at login",
+            "Start the app when you sign in to this computer.",
+            login,
+            "label",
+        );
 
         login.onchange = async () => {
             settingLogin = true;
@@ -1263,6 +1904,7 @@
 
             try {
                 await api.action("window.login.set", { enabled: login.checked });
+                saved();
             } catch (error) {
                 sayError(error.message);
             } finally {
@@ -1275,6 +1917,8 @@
             recording = !recording;
             refresh();
         });
+
+        shortcutButton.classList.add("key-record");
 
         shortcutButton.onblur = () => {
             recording = false;
@@ -1319,45 +1963,90 @@
             );
         };
 
-        const defaultKey = state.platform === "macos" ? "Meta+Shift+P" : "Ctrl+Shift+P";
-        const shortcutStatus = element("p", "", { className: "hint", role: "status" });
-        const shortcutButtons = element("div", "", { className: "actions" });
+        const defaultKey = mac ? "Meta+Shift+P" : "Ctrl+Shift+P";
+        const shortcutButtons = element("span", "", { className: "buttons" });
 
         shortcutButtons.append(
             shortcutButton,
-            action("Use default", () => patch("window", "shortcut", defaultKey)),
+            action("Use default", () => patch("window", "shortcut", defaultKey), "ghost"),
         );
-        const controls = [
-            checkbox("Close to tray", "window", "closeToTray"),
-            launch,
-            checkbox("Start hidden at login", "window", "startHidden"),
-            element("p", "Login changes apply the next time you sign in to this computer.", {
-                className: "hint",
-            }),
-            selectField("Title bar", "window", "titleBar", [
-                ["seamless", "Seamless"],
-                ["system", "System"],
-            ]),
+
+        const shortcutRow = row("Shortcut", "", shortcutButtons);
+
+        shortcutRow.row.classList.add("stack");
+        const enabled = switchRow(
+            "Global show/hide shortcut",
+            "Show or hide Pi Pocket from any app.",
+            "window",
+            "shortcutEnabled",
+        );
+        const startup = [
+            group("Startup and tray"),
+            switchRow(
+                "Close to tray",
+                mac
+                    ? "Keep the app running in the menu bar after you close the window."
+                    : "Keep the app running in the tray after you close the window.",
+                "window",
+                "closeToTray",
+            ).row,
+            launch.row,
+            switchRow(
+                "Start hidden at login",
+                "Open in the tray instead of showing the window. Login changes apply the next time you sign in.",
+                "window",
+                "startHidden",
+            ).row,
+            group("Window and links"),
+            selectRow(
+                "Title bar",
+                "Seamless draws the title bar in Pi Pocket’s colors. System uses the standard one.",
+                "window",
+                "titleBar",
+                [
+                    ["seamless", "Seamless"],
+                    ["system", "System"],
+                ],
+            ).row,
         ];
 
-        if (state.platform === "windows") {
-            controls.push(checkbox("Show menu bar", "window", "showMenuBar"));
+        if (!mac) {
+            startup.push(
+                switchRow(
+                    "Show menu bar",
+                    "Show File, Edit, View and Help above the page. Alt shows it when hidden.",
+                    "window",
+                    "showMenuBar",
+                ).row,
+            );
         }
 
-        const settings = panel(
-            "Window options",
-            ...controls,
-            selectField("Links to Pi Pocket pages", "window", "links", [
-                ["app", "App window"],
-                ["browser", "System browser"],
-            ]),
-            checkbox("Global show/hide shortcut", "window", "shortcutEnabled"),
-            shortcutButtons,
-            shortcutStatus,
-            advanced(checkbox("Enable developer tools", "window", "developerTools")),
+        const settings = cardOf(
+            ...startup,
+            selectRow(
+                "Links to Pi Pocket pages",
+                "Where links to this server open.",
+                "window",
+                "links",
+                [
+                    ["app", "App window"],
+                    ["browser", "System browser"],
+                ],
+            ).row,
+            group("Keyboard shortcut"),
+            enabled.row,
+            shortcutRow.row,
+            advanced(
+                switchRow(
+                    "Enable developer tools",
+                    "Inspect the page with the browser’s developer tools.",
+                    "window",
+                    "developerTools",
+                ).row,
+            ),
         );
 
-        content.append(settings);
+        content.append(head("Window", "How the app opens, closes, and handles links."), settings);
 
         refresh = () => {
             refreshControls(settings, "window");
@@ -1367,63 +2056,126 @@
             }
 
             login.disabled = settingLogin || state.window.loginEnabled === null;
+            launch.small.textContent =
+                state.window.loginEnabled === null
+                    ? "This system does not report login items for Pi Pocket."
+                    : "Start the app when you sign in to this computer.";
             shortcutButton.textContent = recording
                 ? "Press a shortcut…"
                 : `Change shortcut (${describeShortcut(state.preferences.window.shortcut)})`;
             shortcutButton.setAttribute("aria-pressed", String(recording));
-            shortcutStatus.textContent = recording
+            shortcutRow.small.textContent = recording
                 ? "Use a letter or number with Ctrl, Alt or the system key. Esc cancels."
                 : state.preferences.window.shortcutEnabled && state.window.shortcutActive === false
                   ? "This shortcut is not active. It may be in use by another app. Choose another shortcut."
-                  : "";
-            shortcutStatus.hidden = !shortcutStatus.textContent;
+                  : `Now ${describeShortcut(state.preferences.window.shortcut)}.`;
+            shortcutRow.small.hidden = false;
+            shortcutRow.small.classList.toggle(
+                "error",
+                !recording &&
+                    state.preferences.window.shortcutEnabled &&
+                    state.window.shortcutActive === false,
+            );
+            shortcutRow.row.classList.toggle("off", !state.preferences.window.shortcutEnabled);
         };
     }
 
+    // ——— Appearance ———
+
     function appearanceOptions() {
         const windows = state.platform === "windows";
-        const note = element("p", "", { className: "hint", role: "status" });
-        const controls = [
-            element(
-                "p",
-                "Desktop Settings remember this server’s light or dark theme, even when the server is offline.",
+        const transparent = switchRow(
+            "See-through background",
+            "Show the desktop behind Pi Pocket, with blur.",
+            "appearance",
+            "transparent",
+        );
+        const opacity = element("input", "", {
+            type: "range",
+            min: 0,
+            max: 100,
+            step: 1,
+            value: state.preferences.appearance.opacity,
+        });
+        const exact = numberInput("Opacity (%)", "appearance", "opacity", 0, 100);
+        const range = element("span", "", { className: "range" });
+        const opacityRow = row(
+            "Opacity",
+            "Lower values show more of the desktop. Menus and cards stay solid.",
+            range,
+            "label",
+        );
+        const material = selectRow(
+            "Blur",
+            windows
+                ? "Acrylic blurs what is behind the window. Mica tints it with your wallpaper."
+                : "The macOS material behind the page.",
+            "appearance",
+            "material",
+            windows
+                ? [
+                      ["acrylic", "Acrylic"],
+                      ["mica", "Mica"],
+                  ]
+                : [
+                      ["window", "Window"],
+                      ["sidebar", "Sidebar"],
+                      ["dark", "Dark glass"],
+                      ["full-screen", "Full-screen"],
+                  ],
+        );
+
+        opacity.setAttribute("aria-label", "Opacity slider");
+
+        opacity.oninput = () => {
+            exact.value = opacity.value;
+        };
+
+        opacity.onchange = () => patch("appearance", "opacity", Number(opacity.value));
+
+        exact.oninput = () => {
+            opacity.value = exact.value;
+        };
+
+        range.append(opacity, exact, element("span", "%", { className: "caption" }));
+
+        const rows = [
+            transparent.row,
+            opacityRow.row,
+            material.row,
+            note(
+                "Desktop Settings use this server’s light or dark theme, and remember it while the server is offline.",
             ),
-            checkbox("See-through background", "appearance", "transparent"),
-            number("Opacity (%)", "appearance", "opacity", 0, 100),
-            selectField(
-                "Blur",
-                "appearance",
-                "material",
-                windows
-                    ? [
-                          ["acrylic", "Acrylic"],
-                          ["mica", "Mica"],
-                      ]
-                    : [
-                          ["window", "Window"],
-                          ["sidebar", "Sidebar"],
-                          ["dark", "Dark glass"],
-                          ["full-screen", "Full-screen"],
-                      ],
-            ),
-            note,
         ];
 
         if (windows) {
-            controls.push(
-                selectField("Tray menu style", "appearance", "trayStyle", [
-                    ["system", "Windows"],
-                    ["pocket", "Pi Pocket"],
-                ]),
+            rows.push(
+                selectRow(
+                    "Tray menu style",
+                    "Windows uses the standard menu. Pi Pocket draws it in the app’s colors.",
+                    "appearance",
+                    "trayStyle",
+                    [
+                        ["system", "Windows"],
+                        ["pocket", "Pi Pocket"],
+                    ],
+                ).row,
             );
         }
 
-        const settings = panel("Desktop appearance", ...controls);
+        const settings = cardOf(...rows);
 
-        content.append(settings);
+        content.append(
+            head(
+                "Appearance",
+                "Colors follow your Pi Pocket theme. Adjust the background and system effects here.",
+            ),
+            settings,
+        );
 
         refresh = () => {
             refreshControls(settings, "appearance");
+            const on = state.preferences.appearance.transparent;
             const text = {
                 unsupported: windows
                     ? "See-through needs Windows 11 version 22H2 or later, with transparency on and high contrast off."
@@ -1432,14 +2184,20 @@
                 "full-screen": "See-through pauses in full screen.",
                 "web-view":
                     "This version of macOS cannot make the Pi Pocket page see-through. The page uses a solid background.",
-            };
+            }[state.window.effect];
 
-            note.textContent = text[state.window.effect] ?? "";
-            note.hidden = !note.textContent;
+            if (opacity !== document.activeElement && exact !== document.activeElement) {
+                opacity.value = state.preferences.appearance.opacity;
+            }
+
+            transparent.small.textContent = text ?? "Show the desktop behind Pi Pocket, with blur.";
+            transparent.small.classList.toggle("warn", Boolean(text));
+            opacityRow.row.classList.toggle("off", !on);
+            material.row.classList.toggle("off", !on);
         };
     }
 
-    const coming = () => element("p", "More options are coming soon.", { className: "hint" });
+    // ——— Dictation ———
 
     function dictationKeys() {
         const mac = state.platform === "macos";
@@ -1467,9 +2225,11 @@
             return mod ? `${mod[2]} ${names[mod[1]]}` : code.replace(/^(Key|Digit)/, "");
         };
 
-        const current = element("p", "", { role: "status" });
-        const prompt = element("p", "", { className: "hint", role: "status" });
-        const row = element("div", "", { className: "actions" });
+        const keyRow = element("div", "", { className: "row stack" });
+        const text = element("span", "", { className: "row-text" });
+        const current = element("strong", "", { role: "status" });
+        const prompt = element("small", "", { role: "status" });
+        const buttons = element("span", "", { className: "buttons" });
         const learn = action("Learn key…", () => {
             if (recording) {
                 stop();
@@ -1481,18 +2241,29 @@
                 update();
             }
         });
-        const reset = action("Default", () => save("default"));
-        const none = action("None", () => save("none"));
-        const behavior = selectField("Key behavior", "dictation", "keyMode", [
-            ["both", "Hold or tap"],
-            ["hold", "Hold"],
-            ["tap", "Tap"],
-        ]);
-        const mode = behavior.querySelector("select");
+        const reset = action("Default", () => save("default"), "ghost");
+        const none = action("None", () => save("none"), "ghost");
+        const behavior = selectRow(
+            "Key behavior",
+            "Hold to talk, or tap to start and tap again to stop.",
+            "dictation",
+            "keyMode",
+            [
+                ["both", "Hold or tap"],
+                ["hold", "Hold"],
+                ["tap", "Tap"],
+            ],
+        );
+        const mode = behavior.control;
         let recording;
         let saving = false;
         let ordinary = null;
         const parts = new Set();
+
+        learn.classList.add("key-record");
+        text.append(current, prompt);
+        buttons.append(learn, reset, none);
+        keyRow.append(text, buttons);
 
         function update() {
             const { key, keyMode } = state.preferences.dictation;
@@ -1517,9 +2288,11 @@
                 ? `Press a key or combination, then release it. Esc cancels.${conflict}`
                 : `${scope} Use a modifier, a function key, or a letter, number or Space with a modifier. System shortcuts cannot be used.`;
             learn.textContent = recording ? "Cancel learning" : "Learn key…";
+            learn.setAttribute("aria-pressed", String(Boolean(recording)));
             learn.disabled = reset.disabled = none.disabled = saving;
             mode.value = keyMode;
             mode.disabled = key === "none";
+            behavior.row.classList.toggle("off", key === "none");
         }
 
         function stop() {
@@ -1646,22 +2419,35 @@
         };
 
         leaveSection = stop;
-        row.append(learn, reset, none);
 
-        return { controls: [current, row, prompt, behavior], update };
+        return { controls: [keyRow, behavior.row], update };
     }
 
     function dictation() {
         const unavailable = state.dictation.status !== "available";
         const mac = state.platform === "macos";
         const keys = dictationKeys();
-        const models = element("div");
-        const selected = element("p", "", { className: "muted" });
-        const progress = element("p", "", { className: "muted", role: "status" });
-        const cancel = action("Cancel download", () => run("dictation.cancelDownload"));
-        const showFolder = action("Show folder", () => run("dictation.showFolder"));
+        const models = element("div", "", { className: "models" });
+        const message = note("", "error");
+        const progressRow = element("div", "", { className: "model-progress" });
+        const progressText = element("small", "", { className: "caption", role: "status" });
+        const bar = element("div", "", { className: "progress" });
+        const fill = element("div");
+        const cancel = action(
+            "Cancel download",
+            () => run("dictation.cancelDownload"),
+            "ghost small",
+        );
+        const folder = row(
+            "Model folder",
+            "Downloaded speech models are kept here.",
+            action("Show folder", () => run("dictation.showFolder")),
+        );
 
-        showFolder.disabled = unavailable;
+        folder.row.querySelector("button").disabled = unavailable;
+        bar.append(fill);
+        progressRow.append(progressText, bar, cancel);
+
         const words = element("textarea", "", {
             rows: 3,
             maxLength: 2000,
@@ -1669,30 +2455,83 @@
             placeholder: "Names or terms, one per line",
         });
 
-        const permission = element("p", "", { className: "muted", role: "status" });
+        words.setAttribute("aria-label", "Custom words (Parakeet models)");
+        words.onchange = () => patch("dictation", "words", words.value);
+
+        const permission = rowText("Permissions", "");
+        const permissionRow = element("div", "", { className: "row" });
+        const permissionButtons = element("span", "", { className: "buttons" });
         const ask = action("Ask again", () => run("dictation.anywhere.ask"));
         const system = action("Open System Settings", () =>
             run("dictation.anywhere.systemSettings"),
         );
-        const anywhereOptions = element("div");
-        const permissionActions = element("div", "", { className: "actions" });
 
-        permissionActions.append(...(mac ? [ask, system] : [system]));
-        anywhereOptions.append(
-            permission,
-            selectField("Words go", "dictation", "destination", [
+        permission.small.setAttribute("role", "status");
+        permissionButtons.append(...(mac ? [ask, system] : [system]));
+        permissionRow.append(permission.text, permissionButtons);
+
+        const anywhere = switchRow(
+            "Enable Dictate anywhere",
+            "Use the dictation key in any app, not only in Pi Pocket.",
+            "dictation",
+            "anywhere",
+            unavailable,
+        );
+        const anywhereRows = [
+            permissionRow,
+            selectRow("Words go", "Where the words go when you stop.", "dictation", "destination", [
                 ["paste", "Paste at cursor"],
                 ["copy", "Copy only"],
-            ]),
-            checkbox("Play start and stop tones", "dictation", "sound"),
-            permissionActions,
-            element(
-                "p",
+            ]).row,
+            switchRow(
+                "Play start and stop tones",
+                "A short sound when dictation starts and stops.",
+                "dictation",
+                "sound",
+            ).row,
+            note(
                 "Dictation works offline in other apps. If the original text field is not safe to use, Pi Pocket can copy the words. If you copy something else during dictation, use Copy Last Dictation in the tray or π menu.",
-                { className: "hint" },
             ),
+        ];
+        const modelBody = element("div", "", { className: "rows nested" });
+        const modelList = disclosure("Speech models", "", modelBody, { open: true });
+        const modelCount = modelList.toggle.querySelector(".card-description") ?? element("small");
+
+        if (!modelCount.parentNode) {
+            modelCount.className = "card-description";
+            modelList.toggle.firstChild.append(modelCount);
+        }
+
+        modelBody.append(message, progressRow, models, folder.row);
+
+        content.append(
+            head("Dictation", "Turn speech into text without sending audio off this computer."),
+            cardOf(
+                note(
+                    "Speech is recognized on this device. Enable Offline dictation in Pi Pocket’s Extensions menu and focus an editable composer. Dictation changes the draft; it never sends it.",
+                ),
+                modelList.wrapper,
+            ),
+            element("h3", "Dictation key", { className: "group-heading" }),
+            cardOf(
+                ...keys.controls,
+                switchRow(
+                    "Show words as you speak",
+                    "Show the words in the draft while you talk.",
+                    "dictation",
+                    "live",
+                    unavailable,
+                ).row,
+                stackRow(
+                    "Custom words (Parakeet models)",
+                    "Names and terms the model should prefer.",
+                    words,
+                ),
+            ),
+            element("h3", "Dictate anywhere", { className: "group-heading" }),
+            cardOf(anywhere.row, ...anywhereRows),
         );
-        words.onchange = () => patch("dictation", "words", words.value);
+
         let modelKey;
 
         refresh = () => {
@@ -1700,24 +2539,38 @@
 
             const speech = state.dictation;
             const task = speech.progress;
-            const current = speech.models?.find(({ id }) => id === speech.selected);
+            const installed = speech.models?.filter((model) => model.installed).length ?? 0;
+            const percent =
+                task?.kind === "download" && task.total
+                    ? Math.round((100 * task.written) / task.total)
+                    : null;
 
-            selected.textContent =
-                speech.message ||
-                (current ? `Selected: ${current.name}` : "No speech model selected.");
-            progress.textContent =
+            modelCount.textContent = unavailable
+                ? "Unavailable"
+                : `${installed} downloaded${speech.selected ? "" : " · none in use"}`;
+            message.textContent = speech.message ?? "";
+            message.hidden = !message.textContent;
+            progressText.textContent =
                 task?.kind === "download"
-                    ? `Downloading and verifying${task.total ? `… ${Math.round((100 * task.written) / task.total)}%` : "…"}`
+                    ? `Downloading and verifying${percent === null ? "…" : `… ${percent}%`}`
                     : task
                       ? "Updating speech models…"
                       : speech.busy
                         ? "Dictation is in progress…"
                         : "";
+            progressRow.hidden = !progressText.textContent;
+            bar.hidden = !task;
+            bar.classList.toggle("indeterminate", Boolean(task) && percent === null);
+            fill.style.width = percent === null ? "" : `${percent}%`;
             cancel.hidden = task?.kind !== "download";
-            anywhereOptions.hidden = !state.preferences.dictation.anywhere;
+
+            for (const item of anywhereRows) {
+                item.hidden = !state.preferences.dictation.anywhere;
+            }
+
             const access = speech.permissions;
 
-            permission.textContent =
+            permission.small.textContent =
                 access?.microphone === "blocked"
                     ? "Microphone access is off. Allow Pi Pocket to use the microphone in System Settings."
                     : access?.key === "permission"
@@ -1727,7 +2580,9 @@
                         : access?.microphone === "prompt"
                           ? "macOS may ask for microphone access when you first start dictation."
                           : "Use the dictation key or choose Dictate from the tray or π menu.";
+            permission.small.hidden = false;
             ask.hidden = access?.key !== "permission";
+
             const next = JSON.stringify([speech.models, speech.selected, speech.busy]);
 
             if (next === modelKey) {
@@ -1737,16 +2592,54 @@
             modelKey = next;
             models.replaceChildren(
                 ...(speech.models ?? []).map((model) => {
-                    const controls = element("div", "", { className: "actions" });
-                    const button = (label, kind) =>
-                        action(label, () => run(`dictation.${kind}`, { model: model.id }));
+                    const item = element("div", "", { className: "row model" });
+                    const text = element("span", "", { className: "row-text" });
+                    const name = element("strong", model.name);
+                    const controls = element("span", "", { className: "buttons" });
+                    const button = (label, kind, style) =>
+                        action(label, () => run(`dictation.${kind}`, { model: model.id }), style);
+
+                    if (model.recommended) {
+                        name.append(element("span", "Recommended", { className: "tag" }));
+                    }
+
+                    if (model.id === speech.selected) {
+                        name.append(element("span", "In use", { className: "tag in-use" }));
+                    }
+
+                    text.append(
+                        name,
+                        element(
+                            "small",
+                            `${model.languages} · ${Math.round(model.bytes / 1e6)} MB · ${model.license}`,
+                        ),
+                    );
+
+                    if (model.limitation) {
+                        text.append(element("small", model.limitation, { className: "warn" }));
+                    }
 
                     if (model.installed) {
                         const use = button(
                             model.id === speech.selected ? "Selected" : "Select",
                             "select",
                         );
-                        const remove = button("Remove", "remove");
+                        const remove = action(
+                            "Remove",
+                            async () => {
+                                if (
+                                    await confirm(
+                                        `Remove ${model.name}?`,
+                                        "It can be downloaded again.",
+                                        "Remove",
+                                        true,
+                                    )
+                                ) {
+                                    await run("dictation.remove", { model: model.id });
+                                }
+                            },
+                            "secondary danger",
+                        );
 
                         use.disabled =
                             speech.busy ||
@@ -1755,45 +2648,102 @@
                         remove.disabled = speech.busy;
                         controls.append(use, remove);
                     } else if (!model.limitation) {
-                        const download = button("Download", "download");
+                        const download = button("Download", "download", "primary");
 
                         download.disabled = speech.busy;
                         controls.append(download);
                     }
 
-                    if (model.limitation) {
-                        controls.append(element("p", model.limitation, { className: "hint" }));
-                    }
+                    item.append(text, controls);
 
-                    return panel(
-                        model.name,
-                        element(
-                            "p",
-                            `${model.languages} · ${Math.round(model.bytes / 1e6)} MB · ${model.license}${model.recommended ? " · Recommended" : ""}`,
-                            { className: "muted" },
-                        ),
-                        controls,
-                    );
+                    return item;
                 }),
             );
+
+            if (!speech.models?.length) {
+                models.replaceChildren(
+                    note(unavailable ? "Speech models are not available." : "No speech models."),
+                );
+            }
+        };
+    }
+
+    // ——— Notifications ———
+
+    function notifications() {
+        const permission = rowText("System permission", "");
+        const permissionRow = element("div", "", { className: "row" });
+        const status = pill();
+        const system = action("Open system settings", () => run("notifications.systemSettings"));
+        const controls = element("span", "", { className: "buttons" });
+        const statusText = {
+            prompt: [
+                "Your computer may ask for permission the first time Pi Pocket shows a notification.",
+                "Not asked yet",
+                "checking",
+            ],
+            allowed: ["System settings allow Pi Pocket notifications.", "Allowed", "ok"],
+            blocked: [
+                "System settings block Pi Pocket notifications. The needs-you badge still shows.",
+                "Blocked",
+                "error",
+            ],
+            unknown: [
+                "Check your system settings if notifications do not show.",
+                "Unknown",
+                "checking",
+            ],
         };
 
+        permission.small.setAttribute("role", "status");
+        controls.append(status, system);
+        permissionRow.append(permission.text, controls);
+
         content.append(
-            panel("Speech models", selected, showFolder, progress, cancel),
-            panel(
-                "Offline dictation",
-                element(
-                    "p",
-                    "Speech is recognized on this device. Enable Offline dictation in Pi Pocket’s Extensions menu and focus an editable composer. Dictation changes the draft; it never sends it.",
+            head("Notifications", "Get alerts and answer approvals from your desktop."),
+            cardOf(
+                switchRow(
+                    "Show notifications",
+                    "Works while the app runs, including in the tray.",
+                    "notifications",
+                    "enabled",
+                ).row,
+                switchRow("Play a sound", "", "notifications", "sound").row,
+                selectRow(
+                    "Approve from notifications",
+                    "Deny is available when you can answer a request from a notification. Always can show Allow even if part of the command is hidden.",
+                    "notifications",
+                    "approve",
+                    [
+                        ["full", "When the full command is shown"],
+                        ["always", "Always"],
+                        ["never", "Never"],
+                    ],
+                ).row,
+                permissionRow,
+                note("Choose which alerts the server sends in Pi Pocket → Menu → Notifications."),
+                advanced(
+                    numberRow(
+                        "Command length limit (characters)",
+                        "Control and other invisible characters show as codes, for example [U+000A]. Shortened commands are marked.",
+                        "notifications",
+                        "commandLimit",
+                        20,
+                        2000,
+                    ).row,
                 ),
-                checkbox("Enable Dictate anywhere", "dictation", "anywhere", unavailable),
-                anywhereOptions,
-                ...keys.controls,
-                checkbox("Show words as you speak", "dictation", "live", unavailable),
-                field("Custom words (Parakeet models)", words),
             ),
-            models,
         );
+
+        refresh = () => {
+            const [text, label, tone] =
+                statusText[state.notifications.permission] ?? statusText.unknown;
+
+            permission.small.textContent = text;
+            permission.small.hidden = false;
+            setPill(status, label, tone);
+            system.hidden = state.notifications.permission === "allowed";
+        };
     }
 
     const sections = {
@@ -1804,67 +2754,7 @@
         dictation,
         window: windowOptions,
         appearance: appearanceOptions,
-        notifications: () => {
-            const permission = element("p", "", { className: "muted", role: "status" });
-            const system = action("Open system settings", () =>
-                run("notifications.systemSettings"),
-            );
-            const statusText = {
-                prompt: "Your computer may ask for permission the first time Pi Pocket shows a notification.",
-                allowed: "System settings allow Pi Pocket notifications.",
-                blocked:
-                    "System settings block Pi Pocket notifications. The needs-you badge still shows.",
-                unknown: "Check your system settings if notifications do not show.",
-            };
-
-            content.append(
-                panel(
-                    "Native notifications",
-                    checkbox("Show notifications", "notifications", "enabled"),
-                    checkbox("Play a sound", "notifications", "sound"),
-                    selectField("Approve from notifications", "notifications", "approve", [
-                        ["full", "When the full command is shown"],
-                        ["always", "Always"],
-                        ["never", "Never"],
-                    ]),
-                    element(
-                        "p",
-                        "Deny is available when you can answer a request from a notification.",
-                    ),
-                    element(
-                        "p",
-                        "Always can show Allow even if part of the command is hidden. Open the session to review the whole command.",
-                    ),
-                    advanced(
-                        number(
-                            "Command length limit (characters)",
-                            "notifications",
-                            "commandLimit",
-                            20,
-                            2000,
-                        ),
-                        element(
-                            "p",
-                            "Control and other invisible characters show as codes, for example [U+000A]. Shortened commands are marked.",
-                        ),
-                    ),
-                    permission,
-                    system,
-                    element(
-                        "p",
-                        "Choose which alerts the server sends in Pi Pocket → Menu → Notifications.",
-                        { className: "hint" },
-                    ),
-                ),
-            );
-
-            refresh = () => {
-                const status = state.notifications.permission;
-
-                permission.textContent = statusText[status] || statusText.unknown;
-                system.hidden = status === "allowed" || status === "prompt";
-            };
-        },
+        notifications,
     };
 
     function render() {
@@ -1874,9 +2764,10 @@
 
         refresh = () => {};
 
-        const name = section.charAt(0).toUpperCase() + section.slice(1);
-
-        content.replaceChildren(element("h1", name));
+        content.replaceChildren();
+        content.classList.remove("view");
+        void content.offsetWidth; // Play the enter motion again for the new section.
+        content.classList.add("view");
         sections[section]();
         refresh();
     }
@@ -1884,14 +2775,18 @@
     document
         .querySelectorAll("[data-section]")
         .forEach((button) => (button.onclick = () => showSection(button.dataset.section)));
-    $("#back").onclick = () => run("settings.back");
+    $("#back").onclick = goBack;
     $("#preferences").onclick = () => run("preferences.open");
     $("#diagnostics").onclick = () => run("logs.open");
     document.addEventListener("keydown", (event) => {
-        if (event.key === "Escape" && !$("dialog[open]")) {
-            void run("settings.back");
+        // Esc goes back, as in the Electron app; not from a dialog or a key recorder. An open
+        // list closes on Esc without sending the key to the page.
+        if (event.key === "Escape" && !event.defaultPrevented && !$("dialog[open]")) {
+            goBack();
         }
     });
+    // Show the page even if the first state is slow, so the window is never blank.
+    setTimeout(() => (document.documentElement.dataset.ready = ""), 3000);
     api.getState()
         .then(applyState)
         .catch((error) => sayError(error.message));

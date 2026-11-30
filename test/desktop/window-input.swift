@@ -731,6 +731,9 @@ case "settings":
 case "escape":
     prepareInput()
     key(53)
+case "tab":
+    prepareInput()
+    key(48) // Leaves a field, so the page commits its change.
 case "selectAll":
     prepareInput()
     key(0, flags: .maskCommand) // Cmd+A
@@ -755,8 +758,9 @@ case "choose-option":
     if let option = named([popup, app], args[5], role: kAXMenuItemRole) {
         press(option)
     } else {
-        // These tests choose the next option. Some hosted desktops do not expose the open menu in AX.
-        key(125)
+        // Some hosted desktops do not expose the open menu in AX. Move to the option by its
+        // direction from the current one: the next option unless the caller says "up".
+        key(args.count > 6 && args[6] == "up" ? 126 : 125)
         Thread.sleep(forTimeInterval: 0.25)
         key(36)
     }
