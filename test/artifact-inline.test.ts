@@ -13,6 +13,7 @@ import {
     root,
     say,
     scriptedModel,
+    until,
     work,
 } from "./helpers.ts";
 import assert from "node:assert/strict";
@@ -725,12 +726,16 @@ test("one tap serves one follow-up: no other event of the same tap gives it back
     ask("key");
     fire("keydown", { repeat: true });
     ask("after a repeat");
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    // A new key press, and an allowed follow-up after it, down the same port. A port delivers in order: when this one
+    // came, each earlier follow-up that went came before it.
+    fire("keydown");
+    ask("last");
+    await until(() => heard.includes("last"), "the last follow-up");
 
     for (const channel of channels) {
         channel.port1.close();
         channel.port2.close();
     }
 
-    assert.deepEqual(heard, ["click", "tap", "key"]);
+    assert.deepEqual(heard, ["click", "tap", "key", "last"]);
 });
