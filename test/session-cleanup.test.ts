@@ -235,7 +235,8 @@ test("11: only a person in charge of a session's computer can plan, clean up, or
     assert.equal(clean.data.outcomes[0].done, true);
     assert.ok(app.sessionMeta(id) !== undefined, "cleanup keeps the session");
     assert.equal(existsSync(worktree.path), false);
-    const remove = await call("/api/x/session-cleanup/remove", { ids }, manager.token);
+    // As the browser module asks: `async` too. The background job is the owner's; a manager's remove runs at once.
+    const remove = await call("/api/x/session-cleanup/remove", { ids, async: true }, manager.token);
 
     assert.equal(remove.status, 200);
     assert.equal(remove.data.outcomes[0].done, true);
