@@ -488,7 +488,8 @@ function planOverlap(index: number): Step {
             : [
                   {
                       text: `the owner chooses ${person.name}`,
-                      run: () => app.choosePerson(THIS_SERVER, person.id, true, fresh(boss)),
+                      run: () =>
+                          app.accessChanges.choosePerson(THIS_SERVER, person.id, true, fresh(boss)),
                   },
               ];
     const share = (person: Person, session: Session): Step => ({
@@ -501,7 +502,14 @@ function planOverlap(index: number): Step {
     });
     const give = (person: Person, session: Session): Step => ({
         text: `the owner sets ${person.name}'s level of ${session.marker} to all`,
-        run: () => app.setFolderLevel(fresh(boss), THIS_SERVER, person.id, session.folder, "all"),
+        run: () =>
+            app.accessChanges.setFolderLevel(
+                fresh(boss),
+                THIS_SERVER,
+                person.id,
+                session.folder,
+                "all",
+            ),
     });
     const pairsOf = (all: boolean) =>
         losers
@@ -630,7 +638,7 @@ function planOverlap(index: number): Step {
         (traffic === "say" || traffic === "rename" || traffic === "chat" || traffic === "note");
     const startChange = (): Promise<unknown> =>
         change === "level"
-            ? app.setFolderLevel(fresh(boss), THIS_SERVER, person.id, folder!, "none")
+            ? app.accessChanges.setFolderLevel(fresh(boss), THIS_SERVER, person.id, folder!, "none")
             : change === "unshare"
               ? app.commands.shareSession(
                     idOf(session),
@@ -639,7 +647,7 @@ function planOverlap(index: number): Step {
                         (each) => each !== person.id,
                     ),
                 )
-              : app.choosePerson(THIS_SERVER, person.id, false, fresh(boss));
+              : app.accessChanges.choosePerson(THIS_SERVER, person.id, false, fresh(boss));
 
     return {
         text:
@@ -746,12 +754,15 @@ function planOverlap(index: number): Step {
                 open = resolve;
             });
             let handOvers = 0;
-            const handOver = app.handOver;
+            const handOver = app.accessChanges.handOver;
             const handOverMock = held
                 ? mock.method(
-                      app,
+                      app.accessChanges,
                       "handOver",
-                      async function (this: App, ...args: Parameters<App["handOver"]>) {
+                      async function (
+                          this: App["accessChanges"],
+                          ...args: Parameters<App["accessChanges"]["handOver"]>
+                      ) {
                           handOvers++;
                           await gate;
 
