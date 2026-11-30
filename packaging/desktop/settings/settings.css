@@ -1487,6 +1487,14 @@ dialog[open] {
         gap: 8px;
     }
 
+    /* In a column the basis is a height: let the text take only the room it needs. */
+    .row:has(> select) > .row-text,
+    .row:has(> .range) > .row-text,
+    .row:has(> .buttons) > .row-text,
+    .row:has(> button) > .row-text {
+        flex: none;
+    }
+
     .row select {
         width: 100%;
         max-width: none;
