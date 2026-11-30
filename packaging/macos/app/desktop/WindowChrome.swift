@@ -52,11 +52,17 @@ final class PocketNativeWindow: NSWindow {
         guard fullScreenExitMonitor == nil else { return }
         // The Intel installer trace showed that AppKit can receive Cmd+W before the
         // Space transition finishes without invoking any key equivalent.
+        // During the Space animation the window's own isKeyWindow flag can be false
+        // while the event and NSApp.keyWindow both name this window.
         fullScreenExitMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard isWindowCloseShortcut(event), let self = self, self.isKeyWindow,
-                event.window == nil || event.window === self, self.canCloseFromShortcut
-            else { return event }
-            traceWindowClose("exit monitor: queued Close", target: self)
+            guard isWindowCloseShortcut(event), let self = self else { return event }
+            let ownsEvent = event.window.map { $0 === self } ?? (NSApp.keyWindow === self)
+            guard ownsEvent, self.canCloseFromShortcut else {
+                let detail = "ownsEvent=\(ownsEvent), isKey=\(self.isKeyWindow), closable=\(self.canCloseFromShortcut)"
+                traceWindowClose("exit monitor: passed on (\(detail))", target: self)
+                return event
+            }
+            traceWindowClose("exit monitor: queued Close (isKey=\(self.isKeyWindow))", target: self)
             self.closeAfterFullScreenExit = true
             return nil
         }
