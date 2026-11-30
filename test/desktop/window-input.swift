@@ -128,6 +128,18 @@ func named(_ roots: [AXUIElement], _ name: String, role: String? = nil, prefix: 
     return nil
 }
 
+func firstRole(_ roots: [AXUIElement], _ role: String) -> AXUIElement? {
+    var queue = roots
+    var index = 0
+    while index < queue.count && index < 1500 {
+        let item = queue[index]
+        index += 1
+        if attribute(item, kAXRoleAttribute) as? String == role { return item }
+        queue.append(contentsOf: attribute(item, kAXChildrenAttribute) as? [AXUIElement] ?? [])
+    }
+    return nil
+}
+
 func waitForElement(_ description: String, timeout: TimeInterval, observe: () -> AXUIElement?) -> AXUIElement {
     let deadline = ProcessInfo.processInfo.systemUptime + timeout
     repeat {
@@ -652,12 +664,20 @@ case "dictation-menu":
     Thread.sleep(forTimeInterval: 2.0) // Let the menu's fixture-only dismissal finish before Quit.
 case "click":
     prepareInput()
+    // Points are in the page. Seamless draws the page from the window's top edge and a System title bar puts it
+    // below, so measure where the page's web area starts. Without Accessibility, assume the System title bar.
     let frame = NSWindow.frameRect(forContentRect: NSRect(x: 0, y: 0, width: 930, height: 710),
         styleMask: [.titled, .closable, .miniaturizable, .resizable])
-    // Points are in the 930 by 710 page. A Seamless window draws the page from its top edge; a System title bar
-    // puts the page below it.
-    let band = abs(rect.height - 710) < 1 ? 0 : frame.height - 710
-    let point = CGPoint(x: rect.minX + Double(args[4])!, y: rect.minY + band + Double(args[5])!)
+    var origin = CGPoint(x: rect.minX, y: rect.minY + frame.height - 710)
+    if AXIsProcessTrusted() {
+        let windows = attribute(AXUIElementCreateApplication(pid), kAXWindowsAttribute) as? [AXUIElement] ?? []
+        if let owner = windows.first(where: { hasName($0, title) }),
+            let page = firstRole([owner], "AXWebArea"),
+            let area = bounds(page) {
+            origin = area.origin
+        }
+    }
+    let point = CGPoint(x: origin.x + Double(args[4])!, y: origin.y + Double(args[5])!)
     pointAt(point, click: true)
 case "press", "press-button", "expect-text", "expect-prefix", "focus-field", "click-button", "toggle-check":
     prepareInput()
