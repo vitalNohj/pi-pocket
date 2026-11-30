@@ -20,6 +20,7 @@ const list = "Routing fixture · session list";
 const first = "Routing fixture · session four";
 const second = "Routing fixture · session seventeen";
 const report = "Routing fixture · server page";
+const longHistoryEntries = 5;
 const routes = new Map([
     [prefix, list],
     [`${prefix}/`, list],
@@ -81,6 +82,7 @@ function route(req, res) {
         <h1>${title}</h1>
         ${title === first || title === list ? links : ""}
         <button>Measure view</button>
+        ${windows && title === first ? '<button id="long-history">Populate long history</button>' : ""}
         <script>
             function measure(kind, detail = {}) {
                 const embedded = Boolean(window.chrome?.webview || window.webkit?.messageHandlers?.pocket);
@@ -92,6 +94,16 @@ function route(req, res) {
             addEventListener('pageshow', () => measure('show'));
             addEventListener('resize', () => measure('resize'));
             document.querySelector('button').onclick = () => measure('measure');
+            document.getElementById('long-history')?.addEventListener('click', () => {
+                const before = history.length;
+                let urlChars = 0;
+                for (let index = 0; index < ${longHistoryEntries}; index++) {
+                    // Fragments enlarge the browser snapshot without making more HTTP requests.
+                    history.pushState(history.state, '', '#' + index + '-' + 'x'.repeat(16 * 1024));
+                    urlChars += location.href.length;
+                }
+                measure('long-history', {added: history.length - before, urlChars});
+            });
             document.querySelector('nav')?.addEventListener('click', event => {
                 const link = event.target.closest('a');
                 if (link && event.isTrusted) measure('link', {label: link.textContent,
@@ -255,6 +267,35 @@ async function settingsHistory() {
     );
 }
 
+async function longSettingsHistory() {
+    const start = events.length;
+
+    await press("Populate long history");
+    const seeded = await until("the page populated large browser history", () =>
+        events.slice(start).find((event) => event.kind === "long-history" && event.title === first),
+    );
+
+    assert.equal(Number(seeded.added), longHistoryEntries);
+    assert(
+        Number(seeded.urlChars) > 65_536,
+        "browser history exceeded the controller packet limit",
+    );
+
+    await gui("settings", appTitle);
+    await press("Window", settingsTitle);
+    await front("Window options", settingsTitle);
+    await gui("back", settingsTitle);
+    await front(first);
+    await gui("forward", appTitle);
+    await front("Window options", settingsTitle);
+    await gui("back", settingsTitle);
+    await front(first);
+    await windowsShown(0, settingsTitle);
+    console.log(
+        "Settings Forward restored the Window section with more than 65,536 URL characters in history.",
+    );
+}
+
 async function modifiedSession(links) {
     const after = events.length;
 
@@ -369,6 +410,10 @@ try {
 
         if (links === "app") {
             await settingsHistory();
+
+            if (windows) {
+                await longSettingsHistory();
+            }
         }
 
         await modifiedSession(links);

@@ -199,7 +199,12 @@ namespace PiPocket
             {
                 Task<string> read = Browser.CallDevToolsProtocolMethodAsync("Page.getNavigationHistory", "{}");
                 if (await Task.WhenAny(read, Task.Delay(2000)) != read) { return new int[0]; }
-                object state = ShellWire.Serializer().DeserializeObject(await read);
+                string snapshot = await read;
+                if (string.IsNullOrEmpty(snapshot)) { return new int[0]; }
+                // DevTools has already returned the string. The URLs and titles can exceed
+                // our controller packet limit even though we only retain the entry IDs.
+                var historyJson = new JavaScriptSerializer { MaxJsonLength = snapshot.Length, RecursionLimit = 12 };
+                object state = historyJson.DeserializeObject(snapshot);
                 IList entries = ShellWire.Get(state, "entries") as IList;
                 object index = ShellWire.Get(state, "currentIndex");
                 if (entries == null || !(index is int)) { return new int[0]; }
