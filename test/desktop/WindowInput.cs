@@ -401,7 +401,26 @@ static class WindowInput
     static void ClickElement(AutomationElement item)
     {
         System.Windows.Point point;
-        if (!item.TryGetClickablePoint(out point)) { throw new InvalidOperationException("The control cannot be clicked."); }
+        bool clickable = item.TryGetClickablePoint(out point);
+        // A section's page slides in for 400 ms; its controls can have no clickable point until it settles.
+        for (int i = 0; !clickable && i < 10; i++)
+        {
+            Thread.Sleep(200);
+            clickable = item.TryGetClickablePoint(out point);
+        }
+        if (!clickable)
+        {
+            // WebView2 can publish no clickable point for a control a frame paints over without covering it, such
+            // as a switch in the see-through Settings page. Click the middle of its visible bounds, as a person does.
+            System.Windows.Rect bounds = item.Current.BoundingRectangle;
+            if (bounds.IsEmpty || bounds.Width < 1 || bounds.Height < 1)
+            {
+                throw new InvalidOperationException("The control cannot be clicked: it has no screen bounds.");
+            }
+            point = new System.Windows.Point(bounds.X + bounds.Width / 2, bounds.Y + bounds.Height / 2);
+            IntPtr owner = WindowAt(new Point { X = (int)point.X, Y = (int)point.Y });
+            Console.Error.WriteLine("No clickable point; clicking the middle of " + bounds + " over " + DescribeWindow(owner) + ".");
+        }
         if (!SetCursorPos((int)point.X, (int)point.Y)) { throw new InvalidOperationException("Cannot move the pointer to the control."); }
         mouse_event(2, 0, 0, 0, UIntPtr.Zero);
         mouse_event(4, 0, 0, 0, UIntPtr.Zero);

@@ -76,6 +76,9 @@ cleanup() {
     if [ -f "$RUNNER_TEMP/window-display-export.plist" ]; then
         defaults import com.apple.universalaccess "$RUNNER_TEMP/window-display-export.plist"
     fi
+    # macOS bash 3.2 can end the script with the trap's last status: an unbound variable in a sourced
+    # file then passed the step. Keep the failure.
+    exit "$status"
 }
 trap cleanup EXIT
 trap 'exit 124' INT TERM

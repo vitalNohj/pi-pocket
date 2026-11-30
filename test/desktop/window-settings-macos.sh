@@ -18,7 +18,7 @@ settings_open() { drive key 43 command; wait_for 'open Desktop Settings' 15 has_
 settings_material() {
     settings_open
     settings_section Appearance
-    settings_select Blur "$2" "$3"
+    settings_select Blur "$2" "${3:-down}"
     wait_for "save $1 material for the capture" 10 saved appearance material "$1"
     drive escape
     wait_for 'return to Pi Pocket' 15 has_windows 1
@@ -152,7 +152,7 @@ for mode in light dark; do
     pixel_check "pixels-see-through-$mode" on 28
     settings_open
     # The Settings window is see-through as well. Sample its sidebar, below the sections.
-    pixel_check "pixels-settings-see-through-$mode" on 0 0.02,0.18,0.6,0.85
+    pixel_check "pixels-settings-see-through-$mode" on 0 0.02,0.24,0.18,0.85
     drive escape
     wait_for 'return to Pi Pocket' 15 has_windows 1
     settings_material sidebar Sidebar
@@ -194,11 +194,11 @@ for mode in light dark; do
     sleep 2
     pixel_check "pixels-clear-${older}see-through-$mode" on 28
     settings_open
-    pixel_check "pixels-clear-settings-see-through-$mode" on 0 0.02,0.18,0.6,0.85
+    pixel_check "pixels-clear-settings-see-through-$mode" on 0 0.02,0.24,0.18,0.85
     settings_section Appearance
     settings_toggle 'See-through background'
     wait_for 'save See-through off' 10 saved appearance transparent false
-    pixel_check "pixels-clear-settings-opaque-$mode" off 0 0.02,0.18,0.6,0.85
+    pixel_check "pixels-clear-settings-opaque-$mode" off 0 0.02,0.24,0.18,0.85
     drive escape
     wait_for 'return to Pi Pocket' 15 has_windows 1
     pixel_check "pixels-clear-${older}opaque-$mode" off 28

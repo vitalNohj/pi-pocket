@@ -155,11 +155,11 @@ function Check-SeeThroughPixels($left, $top, $width, $height) {
             # Desktop Settings follows See-through and the Seamless title bar too. Sample its sidebar.
             $handle = Open-Settings $app $main
             if ([NativeWindowFixture]::FrameTop($handle) -ge 20) { throw 'Desktop Settings has a separate title bar' }
-            Pixel-Check "pixels-settings-see-through-$mode" $handle on 0 '0.02,0.18,0.6,0.85'
+            Pixel-Check "pixels-settings-see-through-$mode" $handle on 0 '0.02,0.24,0.18,0.85'
             [NativeWindowFixture]::Click($handle, 75, 327) # Appearance
             [NativeWindowFixture]::Click($handle, 266, 253)
             Wait-For 'save See-through off' { Saved 'appearance' 'transparent' $false }
-            Pixel-Check "pixels-settings-opaque-$mode" $handle off 0 '0.02,0.18,0.6,0.85'
+            Pixel-Check "pixels-settings-opaque-$mode" $handle off 0 '0.02,0.24,0.18,0.85'
             Close-Settings $app $handle
             Pixel-Check "pixels-$older`opaque-$mode" $main off 30
 

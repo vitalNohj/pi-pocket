@@ -599,9 +599,20 @@ if ["wait-full-screen", "shot-full-screen", "close-after-full-screen"].contains(
         // During a Space change, the hosted desktop can drop a globally posted key even
         // after Accessibility reports the right focused view. Send the physical key code
         // to the verified foreground process, not directly to the Close action.
-        print("Post Cmd+W to Pi Pocket at uptime \(ProcessInfo.processInfo.systemUptime).")
-        key(13, flags: .maskCommand, recipient: pid)
-        Thread.sleep(forTimeInterval: 0.25)
+        // A key posted to the process while the Space animation still runs can be dropped before AppKit sees it
+        // (the app logged no key at all). Post it again only while this view's window is still open, so a second
+        // key never closes the window behind it.
+        let app = AXUIElementCreateApplication(pid)
+        func open() -> Bool {
+            (attribute(app, kAXWindowsAttribute) as? [AXUIElement] ?? []).contains { named([$0], args[4]) != nil }
+        }
+        for attempt in 1...3 {
+            print("Post Cmd+W to Pi Pocket at uptime \(ProcessInfo.processInfo.systemUptime) (attempt \(attempt)).")
+            key(13, flags: .maskCommand, recipient: pid)
+            let deadline = ProcessInfo.processInfo.systemUptime + 2.5
+            while open() && ProcessInfo.processInfo.systemUptime < deadline { Thread.sleep(forTimeInterval: 0.1) }
+            if !open() { break }
+        }
     }
     exit(0)
 }
