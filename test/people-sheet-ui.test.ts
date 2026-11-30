@@ -1304,22 +1304,7 @@ test(
         await flip("Tasks expire with the session");
         await until(() => app.config.server.tasksExpire !== true, "the choice to be taken back");
 
-        // An approval kept on the server is listed nowhere: not here, not on a person, not under a computer.
-        await inPage(`
-            const { store } = await import("/store.js");
-
-            store.set({
-                folderApprovals: [{
-                    session: "901", title: "Some session", folder: "/home/someone/project", computer: "this-server",
-                    lastUser: store.state.me.id, name: "Owner", method: "owner", usedAt: Date.now(), expiresAt: null,
-                    ended: false,
-                }],
-            });
-            await new Promise((resolve) => setTimeout(resolve, 200));
-
-            return JSON.stringify(true);
-        `);
-
+        // No approval kept on the server is listed: put one in the page's store while each page is drawn.
         for (const [sheet, item] of [
             ["settings", "Settings"],
             ["settings", "This server"],
@@ -1328,10 +1313,28 @@ test(
         ] as const) {
             await open(sheet);
             await show(item);
+
+            const { held, text } = await inPage<{ held: boolean; text: string }>(`
+                const { store } = await import("/store.js");
+
+                store.set({
+                    folderApprovals: [{
+                        session: "901", title: "Some session", folder: "/home/someone/project", computer: "this-server",
+                        lastUser: store.state.me.id, name: "Owner", method: "owner", usedAt: Date.now(), expiresAt: null,
+                        ended: false,
+                    }],
+                });
+                await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+
+                return JSON.stringify({
+                    held: store.state.folderApprovals.some((each) => each.title === "Some session"),
+                    text: document.querySelector(".sheet").textContent,
+                });
+            `);
+
+            assert.equal(held, true, `${sheet}: ${item}: the approval is in the store`);
             assert.doesNotMatch(
-                await inPage<string>(
-                    `return JSON.stringify(document.querySelector(".sheet").textContent)`,
-                ),
+                text,
                 /Session approvals|Approvals\s*\d|allowed in the app|Some session/,
                 `${sheet}: ${item}`,
             );
@@ -1427,10 +1430,25 @@ test(
         await until(async () => (await part("input.mono")) === null, "Gina's link to go");
         assert.equal(live(), 0, "used, so nothing is left");
 
-        // The invite sheet no longer signs the owner's device in.
+        // The invite sheet no longer signs the owner's device in, even after its invite is made.
+        const inviteSheet = '.sheet[aria-label="Invite someone"]';
+
+        await inPage(`
+            const { openSheet } = await import("/store.js");
+
+            openSheet({ type: "invite" });
+            return JSON.stringify(true);
+        `);
+        await until(
+            () =>
+                inPage<boolean>(
+                    `return JSON.stringify(document.querySelector(${JSON.stringify(`${inviteSheet} .invite-code-value`)}) !== null)`,
+                ),
+            "the invite code in the Invite sheet",
+        );
         assert.ok(
             !(await inPage<boolean>(
-                `const { openSheet } = await import("/store.js"); openSheet({ type: "invite" }); await new Promise((resolve) => setTimeout(resolve, 400)); return JSON.stringify(document.querySelector(".sheet").textContent.includes("Sign in as me"))`,
+                `return JSON.stringify(document.querySelector(${JSON.stringify(inviteSheet)}).textContent.includes("Sign in as me"))`,
             )),
         );
 
@@ -2207,6 +2225,7 @@ test(
                 ["Owner", "owner"],
             ] as const) {
                 await show(name);
+                // For Lee, the loader goes only after the selected person's sharing request finishes.
                 await until(
                     () =>
                         inPage<boolean>(`
@@ -2221,8 +2240,6 @@ test(
                         `),
                     `${name}'s page, loaded`,
                 );
-                // Its parts are drawn: what the page has to say, it says now.
-                await new Promise((resolve) => setTimeout(resolve, 300));
                 assert.deepEqual((await ownLayout()).said, [], `no line of what ${name} does`);
             }
 
@@ -2372,7 +2389,7 @@ test("a viewer's own page shows only their account essentials on a phone", real,
             );
 
             if (user.temporary) {
-                // Give the sheet's authenticator request time to finish before checking that it showed nothing.
+                // A temporary status renders nothing, so this path has no completion marker.
                 await inPage(`
                     const { api } = await import("/store.js");
                     await api("me/authenticator");
@@ -2972,7 +2989,7 @@ test(
             const tias = await theirs.open(1);
 
             /** Their own page in People: what it says of an authenticator, or null when it offers none. */
-            const authenticator = async () => {
+            const authenticator = async ({ temporary }: { temporary: boolean }) => {
                 await page.navigate(`${base}/login?token=${encodeURIComponent(token)}`);
                 await ready();
                 await inPage(
@@ -2986,15 +3003,33 @@ test(
                     "their own page in People",
                 );
 
-                // Once the server has answered what the sheet itself asked.
+                if (temporary) {
+                    // A temporary status renders nothing, so this path has no completion marker.
+                    await inPage(`
+                        const { api } = await import("/store.js");
+
+                        await api("me/authenticator");
+                        await new Promise((resolve) => setTimeout(resolve, 300));
+                        return JSON.stringify(true);
+                    `);
+                } else {
+                    await until(
+                        () =>
+                            inPage<boolean>(
+                                `return JSON.stringify(document.querySelector(".my-authenticator .setting .muted.small") !== null)`,
+                            ),
+                        "the authenticator status and hint",
+                    );
+                }
+
                 return await inPage<string | null>(
-                    `const { api } = await import("/store.js"); await api("me/authenticator"); await new Promise((resolve) => setTimeout(resolve, 300)); return JSON.stringify(document.querySelector(".my-authenticator")?.textContent.replace(/\\s+/g, " ").trim() ?? null)`,
+                    `return JSON.stringify(document.querySelector(".my-authenticator")?.textContent.replace(/\\s+/g, " ").trim() ?? null)`,
                 );
             };
 
             page = tias;
             assert.equal(
-                await authenticator(),
+                await authenticator({ temporary: true }),
                 null,
                 "a temporary account is offered no authenticator",
             );
@@ -3049,7 +3084,7 @@ test(
             // Now their own sheet offers one, and says what it is for.
             page = tias;
             assert.match(
-                (await authenticator()) ?? "",
+                (await authenticator({ temporary: false })) ?? "",
                 /Not linked\s*Link an authenticator app to be made a user, who can prompt\./,
             );
         } finally {
@@ -5504,6 +5539,7 @@ test(
                 assert.equal(rows[0], "Open Home false");
                 assert.ok(rows.length > 2, "other folders before it");
                 assert.equal(rows.at(-1), "Open All folders of This server false");
+                // The collapsed row has no permitted folder read on this path until it opens.
                 await new Promise((resolve) => setTimeout(resolve, 300));
                 assert.deepEqual(await reads(), [], "nothing read before it opens");
 
@@ -5646,12 +5682,16 @@ test(
             await show("This server");
             await until(
                 () =>
-                    inPage<boolean>(
-                        `return JSON.stringify(Boolean(document.querySelector('[data-part="read-only"]')));`,
-                    ),
-                "the note for a giver",
+                    inPage<boolean>(`
+                        const detail = document.querySelector(".pages-detail");
+
+                        return JSON.stringify(
+                            detail.querySelector('[data-part="read-only"]') !== null &&
+                                detail.querySelector('[data-part="nothing-to-share"]') !== null,
+                        );
+                    `),
+                "the note for a giver and Bea's sharing answer",
             );
-            await new Promise((resolve) => setTimeout(resolve, 500));
             assert.equal(
                 await inPage<boolean>(
                     `return JSON.stringify(document.querySelector(".ag-all") !== null)`,

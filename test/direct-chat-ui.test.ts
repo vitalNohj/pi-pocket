@@ -175,7 +175,7 @@ const tapChat = () =>
  */
 async function gateChat(id: string, mode: "fail" | "hold"): Promise<void> {
     await inPage(`
-        const gate = (window.directGate ??= { held: 0, reads: 0, release: null });
+        const gate = (window.directGate ??= { held: 0, reads: [], release: null });
         const path = "/api/users/" + ${JSON.stringify(id)} + "/chat";
 
         gate.mode = ${JSON.stringify(mode)};
@@ -186,7 +186,8 @@ async function gateChat(id: string, mode: "fail" | "hold"): Promise<void> {
                 const url = typeof input === "string" ? input : input.url;
 
                 if (url.endsWith(path + "/read")) {
-                    gate.reads++;
+                    gate.reads.push([...document.querySelectorAll('[data-part="person-chat"] .chat-text')]
+                        .map((each) => each.textContent.trim()));
                 }
 
                 if ((init?.method ?? "GET") !== "GET" || !url.endsWith(path) || gate.mode === "pass") {
@@ -223,7 +224,7 @@ const releaseGate = () =>
 /** What the gate counted: the answers it held, and the reads the page sent. */
 const gateCounts = () =>
     inPage<{ held: number; reads: number }>(
-        `return JSON.stringify({ held: window.directGate.held, reads: window.directGate.reads })`,
+        `return JSON.stringify({ held: window.directGate.held, reads: window.directGate.reads.length })`,
     );
 
 /** Whether the chat shown says that it did not load. */
@@ -515,17 +516,19 @@ test(
                 await inPage<boolean>(`
                     const { store } = await import("/store.js");
 
-                    return JSON.stringify(store.state.directUnread[${JSON.stringify(guest.id)}] === 1);
+                    const row = [...document.querySelectorAll(".pages-item")]
+                        .find((each) => each.querySelector(".pages-item-title")?.textContent.trim() === ${JSON.stringify(guest.name)});
+
+                    return JSON.stringify(store.state.directUnread[${JSON.stringify(guest.id)}] === 1 &&
+                        row?.querySelector(".pages-badge")?.textContent.trim() === "1");
                 `),
-            "the count on the new connection",
+            "the count drawn on the new connection",
         );
 
         // The page has drawn with that count, and the thread it shows has not the message yet: it is not read.
         const drawn = await inPage<{ reads: number; shown: boolean }>(`
-            await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 100)));
-
             return JSON.stringify({
-                reads: window.directGate.reads,
+                reads: window.directGate.reads.length,
                 shown: [...document.querySelectorAll('[data-part="person-chat"] .chat-text')]
                     .some((each) => each.textContent.trim() === "From the gap"),
             });
@@ -542,6 +545,14 @@ test(
         await until(
             () => Object.keys(app.direct.unread(owner(app))).length === 0,
             "the chat is read once it shows",
+        );
+        // The allowed receipt is the barrier. The fetch wrapper records what was drawn at every receipt before it too.
+        const reads = await inPage<string[][]>(`return JSON.stringify(window.directGate.reads);`);
+
+        assert.ok(reads.length > 0, "the browser sent a read receipt");
+        assert.ok(
+            reads.every((shown) => shown.includes("From the gap")),
+            "no read receipt preceded the message being drawn",
         );
     },
 );
@@ -601,6 +612,7 @@ test("no page has a line about what its person may do, nor under the chat", real
         save: () => {},
     });
     const owners = page;
+    const viewerName = viewer.name;
     const says = (words: string) =>
         inPage<boolean>(`
                 return JSON.stringify(
@@ -622,12 +634,24 @@ test("no page has a line about what its person may do, nor under the chat", real
                 ),
             "a viewer's page and its role line",
         );
-        await new Promise((resolve) => setTimeout(resolve, 300));
-        assert.equal(
-            await says("They read the sessions"),
-            false,
-            "no line about what a viewer does",
+        const line = "They read the sessions";
+        const beforeRename = await says(line);
+        const renamed = "Vera renamed";
+
+        app.rename(viewer, renamed);
+        await until(
+            () =>
+                inPage<boolean>(`
+                    return JSON.stringify(
+                        document.querySelector(".pages-detail .sheet-page-title")?.textContent.trim() === ${JSON.stringify(renamed)} &&
+                        document.querySelector(".pages-detail .sheet-page-head + .muted.small")?.textContent.trim().startsWith("viewer") === true &&
+                        document.querySelector(".pages-detail .loader") === null,
+                    );
+                `),
+            "the viewer's updated page and role line",
         );
+        assert.equal(beforeRename, false, "no line about what a viewer does at first");
+        assert.equal(await says(line), false, "no line about what a viewer does");
 
         await show("Owner");
         await until(
@@ -644,6 +668,7 @@ test("no page has a line about what its person may do, nor under the chat", real
             "no line about sessions under the chat",
         );
     } finally {
+        app.rename(viewer, viewerName);
         page = owners;
         await theirs.closeAll({ final: true });
     }
@@ -861,10 +886,19 @@ test("a viewer without the chat sees only their own page", real, async () => {
         await signedIn(token, async () => {
             await openPeople();
             await until(async () => (await names()).includes("Will (you)"), "Will's own row");
-            // The list as the server's answer leaves it.
-            await new Promise((resolve) => setTimeout(resolve, 500));
+            const first = await names();
+            const renamed = "Will renamed";
+
+            // The server sends a new People list for the same viewer, without changing access.
+            app.rename(will, renamed);
+            await until(
+                async () => (await names()).includes(`${renamed} (you)`),
+                "Will's updated row in the People list",
+            );
             assert.deepEqual(
-                (await names()).filter((each) => ["Owner", "Gina", "Vera"].includes(each)),
+                [...first, ...(await names())].filter((each) =>
+                    ["Owner", "Gina", "Vera"].includes(each),
+                ),
                 [],
             );
             assert.equal(

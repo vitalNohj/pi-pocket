@@ -345,30 +345,44 @@ describe("live updates", () => {
     it("never send a session to a tab that may not see it, and send one shared later to who it is shared with", async () => {
         const watching = fakeTab(undefined, guest);
         const refused = fakeTab(undefined, stranger);
+        const ownerTab = fakeTab(undefined, owner(app));
 
         await app.attach(watching.client);
         await app.attach(refused.client);
+        // The session-list broadcast visits the owner's tab after both other tabs in the same pass.
+        await app.attach(ownerTab.client);
 
         try {
             const fresh = await newSession(app);
 
             await say(app, fresh, "news nobody else may see");
             await app.commands.updateSession(fresh, owner(app), { title: "Owner's secret" });
-            await new Promise((resolve) => setTimeout(resolve, 600));
+            const afterPrivateUpdate = await newSession(app);
+
+            await until(
+                () => everListed(ownerTab).has(String(afterPrivateUpdate)),
+                "the owner's list after the private update",
+            );
             assert.equal(everSent(watching, fresh), false);
             assert.equal(everSent(refused, fresh), false);
 
             await app.commands.shareSession(fresh, owner(app), [guest.id]);
+            const afterShare = await newSession(app);
+
             await until(
                 () => everListed(watching).has(String(fresh)),
                 "the shared session's arrival",
             );
-            await new Promise((resolve) => setTimeout(resolve, 600));
+            await until(
+                () => everListed(ownerTab).has(String(afterShare)),
+                "the owner's list after the share",
+            );
             assert.equal(everSent(refused, fresh), false);
             assert.ok(!JSON.stringify(refused.events).includes("Owner's secret"));
         } finally {
             app.detach(watching.client);
             app.detach(refused.client);
+            app.detach(ownerTab.client);
         }
     });
 
@@ -594,13 +608,35 @@ describe("opening a session by its id or link", () => {
             app.switchTo(guest, tab.client.connection, hidden, undefined, 2);
             await until(() => tab.last("missing") !== undefined, "the refusal");
             assert.equal(everSent(tab, hidden), false);
-            app.setPeeks(guest, tab.client.connection, [hidden, shared]);
-            await new Promise((resolve) => setTimeout(resolve, 300));
-            assert.ok(
-                !tab.events.some(
-                    (each) => each.event === "peek" && each.data.conversationId === Number(hidden),
-                ),
-            );
+            // With both rooms open, the second peek cannot pass the first on a faster room open.
+            const rooms = await Promise.all([app.room(hidden), app.room(shared)]);
+
+            for (const room of rooms) {
+                room.keepOpen();
+            }
+
+            try {
+                app.setPeeks(guest, tab.client.connection, [hidden, shared]);
+                await until(
+                    () =>
+                        tab.events.some(
+                            (each) =>
+                                each.event === "peek" &&
+                                each.data.conversationId === Number(shared),
+                        ),
+                    "the allowed peek after the hidden one",
+                );
+                assert.ok(
+                    !tab.events.some(
+                        (each) =>
+                            each.event === "peek" && each.data.conversationId === Number(hidden),
+                    ),
+                );
+            } finally {
+                for (const room of rooms) {
+                    app.releaseRoom(room);
+                }
+            }
         } finally {
             app.detach(tab.client);
         }
@@ -1723,11 +1759,10 @@ describe("seeing every session in a folder", () => {
             assert.equal((await call(fellow, `c/${beside}/history`)).status, 404);
 
             // One the owner starts there later arrives by itself; one started beside it never does.
-            const later = await newSession(app, seen);
             const other = await newSession(app, apart);
+            const later = await newSession(app, seen);
 
             await until(() => everListed(watching).has(String(later)), "the new session's arrival");
-            await new Promise((resolve) => setTimeout(resolve, 600));
             assert.equal(everSent(watching, other), false);
             assert.equal(everSent(watching, beside), false);
         } finally {
@@ -1948,11 +1983,10 @@ describe("a folder's level, for a viewer and a user", () => {
             await assert.rejects(app.commands.createSession(vera, { cwd: levelled }));
 
             // One someone else starts there later arrives; one beside it never does.
-            const later = await newSession(app, levelled);
             const apart = await newSession(app, nextTo);
+            const later = await newSession(app, levelled);
 
             await until(() => everListed(watching).has(String(later)), "the later session");
-            await new Promise((resolve) => setTimeout(resolve, 600));
             assert.equal(everSent(watching, apart), false);
             assert.equal(everSent(watching, besideIt), false);
         } finally {
@@ -2003,8 +2037,18 @@ describe("a folder's level, for a viewer and a user", () => {
             await pause();
 
             const after1 = await newSession(app, levelled);
+            const title = "Current session after the cutoff";
 
-            await new Promise((resolve) => setTimeout(resolve, 600));
+            await app.commands.updateSession(before1, owner(app), { title });
+            await until(() => {
+                const list = watching.last("sessions") as unknown as
+                    { id: number; title?: string }[] | undefined;
+
+                return (
+                    list?.some((each) => each.id === Number(before1) && each.title === title) ===
+                    true
+                );
+            }, "the renamed current session in the viewer's list");
             assert.ok(!listed(vera).includes(String(after1)));
             assert.equal(everSent(watching, after1), false);
             assert.equal((await call(vera, `c/${after1}/history`)).status, 404);
