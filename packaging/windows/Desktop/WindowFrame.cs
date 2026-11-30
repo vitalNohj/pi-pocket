@@ -12,17 +12,19 @@ namespace PiPocket
     {
         // DWMWA_SYSTEMBACKDROP_TYPE values, then the Windows 10 blur and a clear window for the installer test.
         internal const int None = 1, Mica = 2, Acrylic = 3, Blur = 100, Clear = 101;
+        const int Unset = 0;
         const int BackdropAttribute = 38;
         const uint FrameChanged = 0x0037; // SWP_FRAMECHANGED | NOMOVE | NOSIZE | NOZORDER | NOACTIVATE
         readonly Form form;
-        int applied = None;
+        // Nothing written yet: the first Apply always sets DWMWA_SYSTEMBACKDROP_TYPE, also to None.
+        int applied = Unset;
         int extension = int.MinValue;
 
         internal WindowFrame(Form form)
         {
             this.form = form;
             // A new HWND has no material and no frame extension.
-            form.HandleCreated += delegate { applied = None; extension = int.MinValue; };
+            form.HandleCreated += delegate { applied = Unset; extension = int.MinValue; };
         }
 
         internal bool Seamless { get; private set; }
@@ -107,7 +109,7 @@ namespace PiPocket
             if (material != applied)
             {
                 // Remove the previous material first, even if only part of it applied.
-                if (applied == Mica || applied == Acrylic)
+                if ((applied == Mica || applied == Acrylic) && material != None)
                 {
                     int none = None;
                     DwmSetWindowAttribute(hwnd, BackdropAttribute, ref none, 4);
@@ -116,7 +118,8 @@ namespace PiPocket
                 if (applied == Clear) { SetClear(hwnd, false); }
                 applied = None;
                 int kind = material;
-                bool ok = material == Mica || material == Acrylic ? DwmSetWindowAttribute(hwnd, BackdropAttribute, ref kind, 4) == 0 :
+                bool ok = material == Mica || material == Acrylic || material == None ?
+                    DwmSetWindowAttribute(hwnd, BackdropAttribute, ref kind, 4) == 0 || material == None :
                     material == Blur ? SetAccent(hwnd, 3, 0) : // ACCENT_ENABLE_BLURBEHIND
                     material == Clear && SetClear(hwnd, true);
                 if (ok) { applied = material; }

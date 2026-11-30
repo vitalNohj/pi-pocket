@@ -23,8 +23,8 @@ if args[2] == "wallpaper" {
     exit(0)
 }
 if args[2] == "backdrop" {
-    // A solid magenta window over the whole desktop, under every app window that is activated after it. With
-    // See-through on, the material and the clear page let it show through Pi Pocket. It runs until it is killed.
+    // A solid magenta window over the whole desktop, just above the desktop picture and under every app window.
+    // With See-through on, the material and the clear page let it show through Pi Pocket. It runs until it is killed.
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
     let backdrops = NSScreen.screens.map { screen -> NSWindow in
@@ -33,6 +33,7 @@ if args[2] == "backdrop" {
         window.isReleasedWhenClosed = false
         window.ignoresMouseEvents = true
         window.collectionBehavior = [.canJoinAllSpaces, .stationary]
+        window.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow)) + 1)
         window.orderFrontRegardless()
         return window
     }

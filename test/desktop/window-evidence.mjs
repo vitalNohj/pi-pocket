@@ -124,6 +124,17 @@ export function checkSeeThrough(
     );
     const result = { on, body: { share: share(body), median: median(body) } };
     const failures = [];
+    // The window itself must be on screen: the backdrop color alone, unmixed, means nothing of Pi Pocket covers it.
+    const whole = sample(left, left + width, top, top + height);
+    const pure = whole.filter((color) => color[0] > 245 && color[1] < 10 && color[2] > 245).length;
+
+    result.backdropOnly = pure / whole.length;
+
+    if (result.backdropOnly > 0.5) {
+        failures.push(
+            `the window is not on screen: ${Math.round(result.backdropOnly * 100)}% is the bare backdrop`,
+        );
+    }
 
     if (on ? result.body.share < 0.5 : result.body.share > 0.02) {
         failures.push(`magenta in ${Math.round(result.body.share * 100)}% of the page ground`);
