@@ -35,7 +35,7 @@ function latch() {
     return { wait: promise, release: resolve };
 }
 
-async function browser(app: App) {
+async function browser(app: App, saveData = false) {
     const handler = createHandler({
         app,
         listen: { host: "127.0.0.1", port: 0 },
@@ -64,6 +64,15 @@ async function browser(app: App) {
                 `
                 globalThis.cacheTest = { hidden: sessionStorage.getItem('cache-test-hidden') === '1' };
                 Object.defineProperty(document, 'visibilityState', { get: () => cacheTest.hidden ? 'hidden' : 'visible' });
+                if (${saveData}) {
+                    // The store imports before this module body, so keep the EventTarget it subscribed to.
+                    cacheTest.connection = navigator.connection;
+                    Object.defineProperties(cacheTest.connection, {
+                        saveData: { value: true, writable: true },
+                        type: { value: undefined, writable: true },
+                        effectiveType: { value: '4g', writable: true },
+                    });
+                }
             ` + appSource,
             );
 
@@ -546,6 +555,356 @@ for (const transport of ["stream", "poll"]) {
         },
     );
 }
+
+test(
+    "idle first views follow priority, with one request at a time and a bounded pass",
+    real,
+    async () => {
+        const app = await openApp(scriptedModel());
+        const tab = await browser(app);
+        const firstView = app.firstView.bind(app);
+        const hold = latch();
+        const open = latch();
+        const asked: ConversationId[] = [];
+        let childId: ConversationId | undefined;
+
+        app.firstView = async (user, id, have) => {
+            asked.push(id);
+
+            if (asked.length === 1) {
+                await hold.wait;
+            }
+
+            const reply = await firstView(user, id, have);
+
+            // This simulated child is in the parent view's subagent list, not the workspace list.
+            if (id === childId) {
+                return {
+                    ...reply,
+                    view: {
+                        ...reply.view,
+                        conversation: { ...reply.view.conversation, kind: "subagent" },
+                    },
+                };
+            }
+
+            return reply;
+        };
+
+        try {
+            const fixtures = await Promise.all(Array.from({ length: 14 }, () => newSession(app)));
+            const [shown, child, linked, unread, finished, archived, denied, ...running] = fixtures;
+
+            childId = child;
+            const guest = app.config.addUser(
+                "Idle reader",
+                "viewer",
+                fixtures.filter((id) => id !== denied).map(String),
+            );
+
+            await append(app, unread!, [
+                ...Array.from({ length: 59 }, (_, index) => `Earlier row ${index}`),
+                "A reply ready to open",
+            ]);
+            await tab.page.navigate(`${tab.base}/login?token=${encodeURIComponent(guest.token)}`);
+            await tab.ready();
+            await tab.open(shown!);
+            await until(
+                () =>
+                    tab.inPage<boolean>(`
+                const { viewSynced } = await import('/store.js');
+                return JSON.stringify(viewSynced(${Number(shown)}));
+            `),
+                "the parent view is synced",
+            );
+            // Supply the hints together, without starting any work; the reads still use real routes and access checks.
+            const list = app.sessions.bind(app);
+            const finishedAt = Date.now();
+            let runningAt: number | undefined;
+
+            app.sessions = (user) =>
+                list(user)
+                    .filter(({ id }) => id !== Number(child))
+                    .map((session) => ({
+                        ...session,
+                        ...(session.id === Number(linked)
+                            ? { linkedFrom: { id: Number(shown) } }
+                            : {}),
+                        ...(session.id === Number(finished) ? { endedAt: finishedAt } : {}),
+                        ...(session.id === Number(archived) ? { archived: true } : {}),
+                        ...(running.some((id) => Number(id) === session.id)
+                            ? { busy: true, updatedAt: runningAt ?? session.updatedAt }
+                            : {}),
+                    }));
+            const order = await tab.inPage<number[]>(`
+            const { store, setUnread } = await import('/store.js');
+            const sessions = ${JSON.stringify(app.sessions(guest.user))};
+            store.set({ sessions, view: { ...store.state.view, subagents: [{ conversationId: ${Number(child)} }] } });
+            for (const id of ${JSON.stringify([shown, unread, archived, denied])}) setUnread(id, true);
+            return JSON.stringify(sessions.map(({id}) => id));
+        `);
+
+            await until(() => asked.length > 0, "the first idle read");
+            assert.deepEqual(asked, [child]);
+            await new Promise((resolve) => setTimeout(resolve, 180));
+            assert.equal(asked.length, 1, "the next read waits for the first");
+            hold.release();
+            await until(() => asked.length >= 8, "one complete idle pass");
+            assert.deepEqual(asked.slice(0, 4), [child, linked, unread, finished]);
+            assert.ok(asked.slice(4).every((id) => running.includes(id)));
+            await new Promise((resolve) => setTimeout(resolve, 180));
+            assert.equal(asked.length, 8);
+            assert.deepEqual(
+                await tab.inPage(`
+            const { store } = await import('/store.js');
+            return JSON.stringify({ order:store.state.sessions.map(({id}) => id), unread:store.state.unread });
+        `),
+                { order, unread: [shown, unread, archived, denied] },
+            );
+            assert.ok(asked.every((id) => app.openRoom(id) === undefined));
+            assert.deepEqual(
+                [...app.clients].map((client) => client.conversationId),
+                [shown],
+            );
+            assert.equal(await tab.saved(unread!), false, "a speculative view stays in tab memory");
+            await until(
+                () =>
+                    tab.inPage<boolean>(`
+                    const reads = performance.getEntriesByType('resource').filter(({ name, responseStatus }) =>
+                        new URL(name).pathname.endsWith('/first-view') && responseStatus === 200,
+                    );
+                    return JSON.stringify(reads.length === 8);
+                `),
+                "the first eight replies complete",
+            );
+            // Do not start a pass during the short stop in the unread session: cancelled reads can be retried.
+            await tab.inPage(`
+                cacheTest.hidden = true;
+                document.dispatchEvent(new Event('visibilitychange'));
+                return 'null';
+            `);
+            const room = app.room.bind(app);
+
+            app.room = async (id) => {
+                if (id === unread) {
+                    await open.wait;
+                }
+
+                return room(id);
+            };
+
+            const firstPaint = await tab.inPage(`
+                (await import('/store.js')).navigate(${unread});
+                await new Promise(resolve => requestAnimationFrame(resolve));
+                const transcript = document.querySelector('.pane .transcript');
+                return JSON.stringify({
+                    tail: transcript?.textContent.includes('A reply ready to open'),
+                    deferred: transcript?.querySelector('.near-gap') != null,
+                    prefix: transcript?.textContent.includes('Earlier row 0'),
+                });
+            `);
+
+            assert.deepEqual(firstPaint, { tail: true, deferred: true, prefix: false });
+            await until(
+                () => tab.shown("Earlier row 0"),
+                "the rest of the kept transcript fills after the first paint",
+            );
+            open.release();
+            await until(
+                () =>
+                    tab.inPage<boolean>(`
+                return JSON.stringify((await import('/store.js')).viewSynced(${Number(unread)}));
+            `),
+                "the opened reply is synced",
+            );
+            runningAt = Date.now();
+            await tab.inPage(`
+                const { store, navigate } = await import('/store.js');
+                store.set({ sessions: ${JSON.stringify(app.sessions(guest.user))} });
+                navigate(null);
+                cacheTest.hidden = false;
+                document.dispatchEvent(new Event('visibilitychange'));
+                return 'null';
+            `);
+            await until(
+                () => running.every((id) => asked.includes(id)),
+                "the remaining running sessions",
+            );
+            assert.equal(new Set(asked).size, asked.length, `Sessions read: ${asked.join(", ")}`);
+        } finally {
+            hold.release();
+            open.release();
+            await tab.close();
+        }
+    },
+);
+
+test("a session row preempts a guess, and more reads wait for the open to draw", real, async () => {
+    const app = await openApp(scriptedModel());
+    const tab = await browser(app);
+    const firstView = app.firstView.bind(app);
+    const room = app.room.bind(app);
+    const opening = latch();
+    const opened = latch();
+    const previews = latch();
+    const hoverGuess = await newSession(app);
+    const pressGuess = await newSession(app);
+    const intent = await newSession(app);
+    const destination = await newSession(app);
+    const next = await newSession(app);
+    const words = "The open has priority";
+    const route = (id: ConversationId) => `/api/c/${id}/first-view`;
+    const saw = (urls: URL[], id: ConversationId) =>
+        urls.some(({ pathname }) => pathname === route(id));
+
+    app.firstView = async (user, id, have) => {
+        if (id === hoverGuess || id === pressGuess) {
+            await previews.wait;
+        }
+
+        return firstView(user, id, have);
+    };
+
+    app.room = async (id) => {
+        if (id === destination) {
+            opened.release();
+            await opening.wait;
+        }
+
+        return room(id);
+    };
+
+    try {
+        await append(app, destination, [words]);
+        await tab.page.navigate(
+            `${tab.base}/login?token=${encodeURIComponent(app.config.ownerToken)}`,
+        );
+        await tab.ready();
+        const hint = (id: ConversationId, old: ConversationId | null = null) =>
+            tab.inPage(`
+            const { setUnread } = await import('/store.js');
+            if (${old !== null}) setUnread(${old}, false);
+            setUnread(${id}, true);
+            return 'null';
+        `);
+
+        await hint(hoverGuess);
+        await until(() => saw(tab.requests, hoverGuess), "a guess is in flight");
+        await tab.point(intent, "mouse", "pointerenter");
+        await until(() => tab.aborted.includes(route(hoverGuess)), "hover cancels the other read");
+        await hint(pressGuess, hoverGuess);
+        await until(() => saw(tab.requests, pressGuess), "reading resumes without a click");
+        await tab.point(intent, "touch", "pointerdown");
+        await until(
+            () => tab.aborted.includes(route(pressGuess)),
+            "the press cancels the guess before opening",
+        );
+        await tab.inPage(`
+            const { navigate, setUnread } = await import('/store.js');
+            const fetchNow = window.fetch;
+            window.fetch = (path, init) => {
+                if (path === '${route(next)}') {
+                    cacheTest.drewBeforeRead = [...document.querySelectorAll('.pane [data-part="prompt-row"]')].some(row =>
+                        row.textContent.includes('${words}') && row.getClientRects().length > 0);
+                }
+                return fetchNow(path, init);
+            };
+            setUnread(${pressGuess}, false);
+            setUnread(${next}, true);
+            navigate(${destination});
+            return 'null';
+        `);
+        await opened.wait;
+        await new Promise((resolve) => setTimeout(resolve, 360));
+        assert.equal(saw(tab.requests, next), false, "no new guess during the foreground switch");
+        opening.release();
+        await until(() => tab.shown(words), "the foreground transcript");
+        await until(() => saw(tab.requests, next), "the next pass after the transcript drew");
+        assert.equal(await tab.inPage(`return JSON.stringify(cacheTest.drewBeforeRead);`), true);
+    } finally {
+        opening.release();
+        previews.release();
+        await tab.close();
+    }
+});
+
+test("idle reads respect Save-Data, the cellular budget, and a hidden page", real, async () => {
+    const app = await openApp(scriptedModel());
+    const tab = await browser(app, true);
+    const firstView = app.firstView.bind(app);
+    const hold = latch();
+    const asked: ConversationId[] = [];
+
+    app.firstView = async (user, id, have) => {
+        asked.push(id);
+
+        if (asked.length === 1) {
+            await hold.wait;
+        }
+
+        return firstView(user, id, have);
+    };
+
+    try {
+        const local = await Promise.all([newSession(app), newSession(app), newSession(app)]);
+        const remote = await newSession(app);
+        const list = app.sessions.bind(app);
+        const chatAt = Date.now();
+        const withChat = new Set([...local, remote].map(Number));
+
+        // The list's runner and chat facts are enough to test the selection; no remote computer is needed.
+        app.sessions = (user) =>
+            list(user).map((session) =>
+                withChat.has(session.id)
+                    ? {
+                          ...session,
+                          chatAt,
+                          chatBy: "someone else",
+                          ...(session.id === Number(remote) ? { runner: "runner-fixture" } : {}),
+                      }
+                    : session,
+            );
+        await tab.page.navigate(
+            `${tab.base}/login?token=${encodeURIComponent(app.config.ownerToken)}`,
+        );
+        await tab.ready();
+        await new Promise((resolve) => setTimeout(resolve, 180));
+        assert.deepEqual(asked, [], "Save-Data disables speculative reads");
+        await tab.inPage(`
+            Object.assign(cacheTest.connection, { saveData: false, type: 'cellular', effectiveType: '4g' });
+            cacheTest.connection.dispatchEvent(new Event('change'));
+            return 'null';
+        `);
+        await until(() => asked.length === 1, "the first cellular read");
+        await tab.inPage(`
+            cacheTest.hidden = true;
+            document.dispatchEvent(new Event('visibilitychange'));
+            return 'null';
+        `);
+        await until(
+            () => tab.aborted.includes(`/api/c/${asked[0]}/first-view`),
+            "the hidden tab cancels its outstanding request",
+        );
+        hold.release();
+        await new Promise((resolve) => setTimeout(resolve, 180));
+        assert.equal(asked.length, 1, "no new request while hidden");
+        await tab.inPage(`
+            cacheTest.hidden = false;
+            document.dispatchEvent(new Event('visibilitychange'));
+            return 'null';
+        `);
+        await until(() => asked.length === 2, "the remaining cellular read");
+        await new Promise((resolve) => setTimeout(resolve, 180));
+        assert.equal(asked.length, 2);
+        assert.ok(
+            asked.every((id) => local.includes(id)),
+            "cellular reads stay on this server",
+        );
+    } finally {
+        hold.release();
+        await tab.close();
+    }
+});
 
 test("synced pins are read ahead on hello and when another device changes them", real, async () => {
     const app = await openApp(scriptedModel());

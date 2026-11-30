@@ -85,12 +85,17 @@ before(async () => {
         /function renderParts\([^\n]+\) \{/,
         "$& globalThis.openProbe?.builds.push(text);",
     );
-    // Installed before the app's first render on every document. Disable idle read-ahead so the device-only switch
-    // really is device-only, not accidentally warmed into tab memory while the test waits.
+    // Installed before the app's first render on every document. Keep both types of idle reads off so that
+    // the device-only and cold switches exercise their intended paths. Read-ahead has its own suite.
     const probe = `
         const idle = requestIdleCallback;
 
         globalThis.requestIdleCallback = (callback, options) => options?.timeout === 1000 ? 0 : idle(callback, options);
+
+        if (navigator.connection !== undefined) {
+            Object.defineProperty(navigator.connection, 'saveData', { configurable: true, value: true });
+        }
+
         // Poll without importing modules while the browser is still loading a new document's import map.
         globalThis.openProbe = { boot: false, rows: false, state: () => store.state, builds: [], first: null };
         const watched = new WeakSet();

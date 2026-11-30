@@ -1103,7 +1103,50 @@ export async function api(path, body, options = {}) {
         options.onHeaders?.();
     }
 
-    const text = await response.text();
+    const text = await (options.maxLength === undefined
+        ? response.text()
+        : limitedReply(response, options.maxLength));
+
+    return options.decode === undefined
+        ? decodeApi(response, text)
+        : options.decode(() => decodeApi(response, text));
+}
+
+/** Bound the decoded body, including replies the server compresses or sends without Content-Length. */
+async function limitedReply(response, maxLength) {
+    const reader = response.body?.getReader();
+
+    if (reader === undefined) {
+        return "";
+    }
+
+    const chunks = [];
+    let length = 0;
+
+    try {
+        for (;;) {
+            const { done, value } = await reader.read();
+
+            if (done) {
+                return new Blob(chunks).text();
+            }
+
+            length += value.byteLength;
+
+            if (length > maxLength) {
+                await reader.cancel();
+
+                throw new ApiError(413, "The reply is too large to read ahead.");
+            }
+
+            chunks.push(value);
+        }
+    } finally {
+        reader.releaseLock();
+    }
+}
+
+function decodeApi(response, text) {
     let data;
 
     try {
@@ -1337,6 +1380,11 @@ const DEVICE_CHARS = 100_000_000;
  * (`transcriptPlace`), and `seen` the session as the list showed it then (`seenOf`).
  */
 const keptViews = new Map();
+const readAheadViews = new WeakSet();
+
+/** Whether this first view came from an idle guess, not a session the person pointed to or opened. */
+export const viewReadAhead = (view) => readAheadViews.has(view);
+
 /** Each entry's JSON length, measured once: an entry does not change (a new one replaces it). */
 const entrySizes = new WeakMap();
 let trimming;
@@ -1432,6 +1480,7 @@ function settleKept() {
 
     unsaved.clear();
     trimKept();
+    queuePinReads();
 }
 
 /** Drop the views kept longest without a visit until what is kept fits in `KEPT_CHARS`. */
@@ -2013,13 +2062,11 @@ function tidyDevice(me, server) {
 function seenOf(id) {
     const session = store.state.sessions.find((each) => each.id === id);
 
-    return session === undefined
-        ? null
-        : {
-              updatedAt: session.updatedAt,
-              endedAt: session.endedAt ?? null,
-              busy: session.busy === true,
-          };
+    return session === undefined ? null : seenSession(session);
+}
+
+function seenSession({ updatedAt, endedAt, busy }) {
+    return { updatedAt, endedAt: endedAt ?? null, busy: busy === true };
 }
 
 /**
@@ -2134,21 +2181,21 @@ function viewWithTabPlace(state, data) {
 }
 
 /** A whole first view, without using the current session's view or scroll position. */
-function backgroundRecord(view, previous, bookmark = false) {
+function backgroundRecord(view, previous, bookmark = false, guess = undefined) {
     const kept = newestOf(view);
     const place = previous?.place;
 
     return {
         view: kept,
         place: place && (place.from === null || kept.entries.has(place.from)) ? place : null,
-        seen: seenOf(view.conversation.id),
+        seen: guess?.seen ?? seenOf(view.conversation.id),
         ...(bookmark ? { device: true } : {}),
     };
 }
 
-function keepBackground(view, previous, save = true) {
+function keepBackground(view, previous, save = true, guess = undefined) {
     const id = view.conversation.id;
-    const record = backgroundRecord(view, previous, !save);
+    const record = backgroundRecord(view, previous, !save && guess === undefined, guess);
 
     if (!save) {
         record.size = keptSize(record.view);
@@ -2159,6 +2206,10 @@ function keepBackground(view, previous, save = true) {
         }
 
         unsaved.delete(id);
+    }
+
+    if (guess !== undefined) {
+        readAheadViews.add(record.view);
     }
 
     keptViews.delete(id);
@@ -3467,6 +3518,8 @@ export function navigate(
     opened(conversationId);
 
     if (store.state.conversationId === conversationId && source) {
+        holdGuessReads();
+
         if (route && store.state.over?.id !== over?.id) {
             store.set({ over });
         }
@@ -3575,7 +3628,7 @@ function cancelFirstView(read) {
 }
 
 /** One checked first view per id, shared by read-ahead and an open. The room will go on from what it read. */
-function readFirstView(id, allowed, pin = false) {
+function readFirstView(id, allowed, pin = false, guess = undefined) {
     const pending = firstViewReads.get(id);
 
     if (pending) {
@@ -3587,13 +3640,13 @@ function readFirstView(id, allowed, pin = false) {
     const owner = ownerOf(me);
     const revision = accessRevision;
     const controller = new AbortController();
-    const read = { id, pin, controller, receiving: false, opening: false };
+    const read = { id, pin, guess, controller, receiving: false, opening: false };
 
     read.allowed = () =>
         !controller.signal.aborted &&
         !changingAccount &&
         !signingOut &&
-        onDevice() &&
+        (guess !== undefined || onDevice()) &&
         accessRevision === revision &&
         store.state.me === me &&
         store.state.server?.build === build &&
@@ -3616,23 +3669,35 @@ function readFirstView(id, allowed, pin = false) {
 }
 
 async function loadFirstView(read, owner, build) {
-    const { id, pin, allowed, controller } = read;
+    const { id, pin, guess, allowed, controller } = read;
+    const { signal } = controller;
 
     if (!allowed()) {
         return;
     }
 
-    const found = await readDevice(id, false);
+    // The device warm-up already reads disk copies. A guess must not start a large IndexedDB copy in a tap's time.
+    const found = guess === undefined ? await readDevice(id, false) : undefined;
 
     if (!allowed()) {
         return;
     }
 
-    const previous = usable(found, id) ? found.record : undefined;
+    const diskRecord = usable(found, id) ? found.record : undefined;
+    const previous = guess === undefined ? diskRecord : keptViews.get(id);
 
-    if (!pin && previous !== undefined) {
-        // A normal open already has a fast copy and its reading place. Do not spend a request on it.
-        return;
+    if (previous !== undefined) {
+        if (guess === undefined && !pin) {
+            // A normal open already has a fast copy and its reading place. Do not spend a request on it.
+            return;
+        }
+
+        if (
+            guess !== undefined &&
+            (freshAhead(previous, guess.seen, build) || previous.size > AHEAD_LIMIT)
+        ) {
+            return;
+        }
     }
 
     const base = previous?.view ?? emptyView();
@@ -3643,32 +3708,39 @@ async function loadFirstView(read, owner, build) {
             `c/${id}/first-view${have === null ? "" : `?have=${have}`}`,
             undefined,
             {
-                signal: controller.signal,
+                signal,
                 priority: "low",
                 onHeaders: () => (read.receiving = true),
+                ...(guess === undefined
+                    ? {}
+                    : { maxLength: AHEAD_LIMIT, decode: (work) => inAheadIdle(signal, work) }),
             },
         );
         const { user, view } = reply;
 
-        if (
-            allowed() &&
-            reply.build === build &&
-            ownerOf(user) === owner &&
-            view.conversation.id === id &&
-            !unlisted(view.conversation, store.state.sessions) &&
-            (view.orderFrom === undefined || goesOn(base, view))
-        ) {
-            const merged = mergeView(base, view, false);
+        const keep = () => {
+            if (
+                allowed() &&
+                reply.build === build &&
+                ownerOf(user) === owner &&
+                view.conversation.id === id &&
+                !unlisted(view.conversation, store.state.sessions) &&
+                (view.orderFrom === undefined || goesOn(base, view))
+            ) {
+                const merged = mergeView(base, view, false);
 
-            if (keepable(merged)) {
-                if (read.opening) {
-                    // A visit can use the base even if it is too large to fit in the kept-view cache.
-                    return backgroundRecord(merged, previous, true);
+                if (keepable(merged)) {
+                    if (read.opening) {
+                        // A visit can use the base even if it is too large to fit in the kept-view cache.
+                        return backgroundRecord(merged, previous, true);
+                    }
+
+                    void keepBackground(merged, previous, pin, guess);
                 }
-
-                void keepBackground(merged, previous, pin);
             }
-        }
+        };
+
+        return guess === undefined ? keep() : await inAheadIdle(signal, keep);
     } catch (error) {
         if (allowed() && error.status === 401 && pin && !read.opening) {
             reloadAccount();
@@ -3686,6 +3758,8 @@ async function loadFirstView(read, owner, build) {
 
 /** Take the read before setting the route's store state, which otherwise cancels pin reads. */
 function claimFirstView(id) {
+    // A guess is a head start only if it is already kept. Do not make a switch wait for its idle work.
+    pauseIdleReads();
     const pending = firstViewReads.get(id);
     const first = pending?.allowed() && !keptViews.has(id) ? pending : undefined;
 
@@ -3742,6 +3816,8 @@ function canReadAhead(id, root) {
 }
 
 function pointAt(target, id, root, wait) {
+    holdGuessReads();
+
     if (id === store.state.conversationId || keptViews.has(id) || !canReadAhead(id, root)) {
         return;
     }
@@ -3786,7 +3862,13 @@ function leaveAim(target, finish) {
     clearAim();
 
     // Once the server has sent headers, draining the body costs less than another read on click.
-    if (read && !read.pin && !read.opening && !(finish && read.receiving)) {
+    if (
+        read &&
+        !read.pin &&
+        read.guess === undefined &&
+        !read.opening &&
+        !(finish && read.receiving)
+    ) {
         cancelFirstView(read);
     }
 }
@@ -3828,6 +3910,322 @@ export function sessionReadEvents(id, { root = id, onPress, enabled } = {}) {
     };
 }
 
+// ─── First views of likely next sessions ───────────────────────────────────────────────────────────────────────
+
+// Enough to cover a handful of children and replies without reading the whole list. A runner costs four local slots.
+const AHEAD_BUDGET = 8;
+const RUNNER_COST = 4;
+const JUST_FINISHED_MS = 5 * 60_000;
+// Bound each guess's reply and merge base. Normal opens and pins have no such limit.
+const AHEAD_LIMIT = 512_000;
+let aheadPass;
+let cancelAheadIdle;
+let aheadInputTimer;
+let aheadFrame;
+let drawnForAhead = -1;
+
+function idleRead() {
+    return [...firstViewReads.values()].find((read) => read.guess !== undefined);
+}
+
+function pauseIdleReads() {
+    cancelAheadIdle?.();
+    cancelAheadIdle = undefined;
+
+    if (aheadFrame !== undefined) {
+        cancelAnimationFrame(aheadFrame);
+        aheadFrame = undefined;
+    }
+
+    cancelFirstView(idleRead());
+}
+
+/** Pointing to an open button gives that button's own read priority over guesses. */
+function holdGuessReads() {
+    if (aheadBudget() === 0) {
+        return;
+    }
+
+    pauseIdleReads();
+    clearTimeout(aheadInputTimer);
+    aheadInputTimer = setTimeout(() => {
+        aheadInputTimer = undefined;
+        queuePinReads();
+    }, 250);
+}
+
+/** Give the completed switch a frame to draw before scheduling background work. */
+function waitForAheadPaint(visit) {
+    if (aheadFrame === undefined) {
+        aheadFrame = requestAnimationFrame(() => {
+            aheadFrame = requestAnimationFrame(() => {
+                aheadFrame = undefined;
+
+                if (visit === going && viewReadsReady()) {
+                    drawnForAhead = visit;
+                    queuePinReads();
+                }
+            });
+        });
+    }
+}
+
+/** Let a piece of read-ahead work start only with time left in the frame. */
+export function scheduleAheadIdle(run) {
+    if (typeof requestIdleCallback !== "function") {
+        const start = () => {
+            if (aheadInputTimer === undefined) {
+                run();
+            } else {
+                timer = setTimeout(start, 150);
+            }
+        };
+
+        let timer = setTimeout(start, 150);
+
+        return () => clearTimeout(timer);
+    }
+
+    const start = (deadline) => {
+        if (deadline.timeRemaining() >= 5 && aheadInputTimer === undefined) {
+            run();
+        } else {
+            idle = requestIdleCallback(start);
+        }
+    };
+
+    let idle = requestIdleCallback(start);
+
+    return () => cancelIdleCallback(idle);
+}
+
+/** Give separate idle slices to decoding the reply and building the kept record. */
+function inAheadIdle(signal, work) {
+    return new Promise((resolve, reject) => {
+        if (signal.aborted) {
+            reject(signal.reason);
+
+            return;
+        }
+
+        const cancel = scheduleAheadIdle(() => {
+            signal.removeEventListener("abort", abort);
+
+            try {
+                resolve(work());
+            } catch (error) {
+                reject(error);
+            }
+        });
+
+        const abort = () => {
+            cancel();
+            reject(signal.reason);
+        };
+
+        signal.addEventListener("abort", abort, { once: true });
+    });
+}
+
+function aheadBudget() {
+    const connection = navigator.connection;
+
+    if (connection?.saveData || navigator.onLine === false) {
+        return 0;
+    }
+
+    return connection?.type === "cellular" ||
+        ["slow-2g", "2g", "3g"].includes(connection?.effectiveType)
+        ? 2
+        : AHEAD_BUDGET;
+}
+
+const eligibleAhead = (session) => !session.archived && !session.offline;
+
+function aheadAgents(state, parent) {
+    return state.missing === null &&
+        state.view.conversation?.id === state.conversationId &&
+        (parent === undefined || eligibleAhead(parent))
+        ? state.view.subagents
+        : [];
+}
+
+/** Read from the server's list and the current room's subagent list, never from a saved id alone. */
+function nextAhead(state, pass, remaining, build) {
+    const open = state.conversationId;
+    const parent = state.sessions.find((session) => session.id === open);
+    const children = [];
+    const unread = [];
+    const finished = [];
+    const running = [];
+    const recent = Date.now() + serverClockOffset() - JUST_FINISHED_MS;
+
+    for (const agent of aheadAgents(state, parent)) {
+        if (!agent.hidden) {
+            const { conversationId: id, busy, askedAt, answeredAt } = agent;
+
+            children.push({
+                id,
+                child: true,
+                cost: (parent?.runner ?? state.view.conversation?.runner) ? RUNNER_COST : 1,
+                seen: seenSession({ updatedAt: askedAt, endedAt: answeredAt, busy }),
+            });
+        }
+    }
+
+    for (const session of sessionOrder(state)) {
+        if (!eligibleAhead(session)) {
+            continue;
+        }
+
+        const choice = {
+            id: session.id,
+            cost: session.runner ? RUNNER_COST : 1,
+            seen: seenSession(session),
+        };
+
+        if (open !== null && session.linkedFrom?.id === open) {
+            children.push(choice);
+        } else if (isUnread(session.id) || sessionUnread(session, state)) {
+            unread.push(choice);
+        } else if (!session.busy && session.endedAt >= recent) {
+            finished.push(choice);
+        } else if (session.busy) {
+            running.push(choice);
+        }
+    }
+
+    return [...children, ...unread, ...finished, ...running].find(
+        ({ id, cost, seen }) =>
+            id !== open &&
+            id !== openId(state) &&
+            !state.pinned.includes(id) &&
+            cost <= remaining &&
+            !requestedViews.has(id) &&
+            !pass.tried.has(id) &&
+            !freshAhead(keptViews.get(id), seen, build),
+    );
+}
+
+function freshAhead(kept, seen, build) {
+    // A kept running session catches up through the ordinary room updates when opened, not through more GETs.
+    return (
+        kept !== undefined &&
+        kept.view.build === build &&
+        (seen.busy ||
+            (kept.seen?.updatedAt === seen.updatedAt &&
+                kept.seen?.endedAt === seen.endedAt &&
+                !kept.seen?.busy))
+    );
+}
+
+/** A new list can fill unused slots in a visit, but cannot refill the budget. */
+function queueIdleReads() {
+    if (aheadPass?.visit !== going) {
+        pauseIdleReads();
+        aheadPass = { visit: going, spent: 0, tried: new Set(), emptyFor: [] };
+    }
+
+    const reading = idleRead();
+
+    if (reading !== undefined && !reading.allowed()) {
+        cancelFirstView(reading);
+
+        return;
+    }
+
+    const pass = aheadPass;
+    const state = store.state;
+    const budget = aheadBudget();
+    const inputs = [
+        state.sessions,
+        state.view.subagents,
+        state.unread,
+        state.chatReads,
+        state.pinned,
+        state.over,
+        state.missing,
+        budget,
+    ];
+
+    if (
+        aheadInputTimer !== undefined ||
+        aim?.timer !== undefined ||
+        firstViewReads.size > 0 ||
+        cancelAheadIdle !== undefined ||
+        // The normal cache sizes the view just left. A guess must only size its own bounded reply.
+        trimming !== undefined ||
+        pass.spent >= budget ||
+        inputs.every((value, i) => value === pass.emptyFor[i])
+    ) {
+        return;
+    }
+
+    if (drawnForAhead !== pass.visit) {
+        waitForAheadPaint(pass.visit);
+
+        return;
+    }
+
+    cancelAheadIdle = scheduleAheadIdle(() => {
+        cancelAheadIdle = undefined;
+
+        if (
+            !viewReadsReady() ||
+            pass !== aheadPass ||
+            pass.visit !== going ||
+            firstViewReads.size > 0
+        ) {
+            return;
+        }
+
+        const current = store.state;
+        const build = current.server.build;
+        const choice = nextAhead(current, pass, aheadBudget() - pass.spent, build);
+
+        if (choice === undefined) {
+            pass.emptyFor = inputs;
+
+            return;
+        }
+
+        const { id, cost, child } = choice;
+
+        pass.tried.add(id);
+        pass.spent += cost;
+
+        readFirstView(
+            id,
+            () => {
+                const latest = store.state;
+
+                return (
+                    viewReadsReady() &&
+                    pass === aheadPass &&
+                    pass.visit === going &&
+                    pass.spent <= aheadBudget() &&
+                    id !== openId(latest) &&
+                    id !== latest.conversationId &&
+                    !requestedViews.has(id) &&
+                    !latest.pinned.includes(id) &&
+                    (child
+                        ? aheadAgents(
+                              latest,
+                              latest.sessions.find(
+                                  (session) => session.id === latest.conversationId,
+                              ),
+                          ).some((agent) => agent.conversationId === id && !agent.hidden)
+                        : latest.sessions.some(
+                              (session) => session.id === id && eligibleAhead(session),
+                          ))
+                );
+            },
+            false,
+            choice,
+        );
+    });
+}
+
 // ─── First views of pinned sessions ────────────────────────────────────────────────────────────────────────────
 
 const PIN_READS = 2;
@@ -3848,6 +4246,10 @@ function pausePinReads() {
 
 function stopFirstViewReads() {
     pausePinReads();
+    pauseIdleReads();
+    clearTimeout(aheadInputTimer);
+    aheadInputTimer = undefined;
+    aheadPass = undefined;
     clearAim();
 
     for (const read of firstViewReads.values()) {
@@ -3855,7 +4257,7 @@ function stopFirstViewReads() {
     }
 }
 
-function pinsReady() {
+function viewReadsReady() {
     const { me, server, sessionsLoaded, pinned, connection, streamId, conversationId, missing } =
         store.state;
 
@@ -3863,9 +4265,10 @@ function pinsReady() {
         pageVisible() &&
         !changingAccount &&
         !signingOut &&
-        onDevice() &&
+        !deviceCacheStopped &&
         me != null &&
         server?.sessionPreview === true &&
+        typeof server.build === "string" &&
         sessionsLoaded &&
         Array.isArray(pinned) &&
         connection === "open" &&
@@ -3877,10 +4280,17 @@ function pinsReady() {
     );
 }
 
-/** Read pins in workspace order, including folded ones, but only once per tab for the current person and build. */
+/** Keep the two pin slots in workspace order. Only use the idle time left over from them for guesses. */
 function queuePinReads() {
-    if (!pinsReady()) {
+    if (!viewReadsReady()) {
         pausePinReads();
+        pauseIdleReads();
+
+        return;
+    }
+
+    if (!onDevice()) {
+        queueIdleReads();
 
         return;
     }
@@ -3892,6 +4302,8 @@ function queuePinReads() {
 
     if (pinOwner !== key) {
         pausePinReads();
+        pauseIdleReads();
+        aheadPass = undefined;
         pinOwner = key;
         readPins.clear();
     }
@@ -3924,7 +4336,17 @@ function queuePinReads() {
     const next = [...pins].filter(
         (id) => !readPins.has(id) && !firstViewReads.has(id) && !requestedViews.has(id),
     );
-    const pointing = () => [...firstViewReads.values()].some((read) => !read.pin);
+    const active = [...firstViewReads.values()];
+
+    if (next.length === 0 && pinReadTimer === undefined && !active.some((read) => read.pin)) {
+        queueIdleReads();
+
+        return;
+    }
+
+    pauseIdleReads();
+    const pointing = () =>
+        [...firstViewReads.values()].some((read) => !read.pin && read.guess === undefined);
 
     if (
         !pointing() &&
@@ -3945,7 +4367,8 @@ function queuePinReads() {
                     const now = store.state;
 
                     return (
-                        pinsReady() &&
+                        onDevice() &&
+                        viewReadsReady() &&
                         id !== now.conversationId &&
                         !requestedViews.has(id) &&
                         now.server.build === build &&
@@ -3964,6 +4387,7 @@ function queuePinReads() {
 }
 
 store.subscribe(queuePinReads);
+navigator.connection?.addEventListener?.("change", queuePinReads);
 onPageVisibility(() => {
     if (!pageVisible()) {
         clearAim();
