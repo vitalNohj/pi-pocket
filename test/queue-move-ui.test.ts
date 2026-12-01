@@ -826,8 +826,17 @@ test(
         await page.navigate(`${base}/s/${id}`);
         await until(async () => (await textOf(quote)) === `> ${passage}`, "the piece after reload");
         releaseBash();
-        await until(() => !app.isBusy(id), "Pi to finish");
-        await page.click({ selector: ".composer .send-button" });
+        // Pi can finish on the server before the browser removes Stop and moves Send.
+        const idleSend = ".composer:not(.busy) .send-button:enabled";
+
+        await until(
+            async () =>
+                !app.isBusy(id) &&
+                (await page.evaluate(`!!document.querySelector(${JSON.stringify(idleSend)})`)) ===
+                    "true",
+            "the browser to show the idle Send button",
+        );
+        await click(idleSend);
         await until(
             async () =>
                 (await app.transcripts.allEntries(id, true)).some(
