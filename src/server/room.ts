@@ -123,6 +123,8 @@ const PEEK_REASON = 300;
  * can be megabytes, which every open tab would download each time the queue changes.
  */
 const QUEUED_TEXT = 500;
+/** How many of the newest messages keep which submission placed them (`Room.submissionPlaced`). */
+const LINKS = 256;
 
 /** What a peek tile shows of a session: its last steps, the subagents at work there, and the calls waiting. */
 export type PeekSummary = {
@@ -476,6 +478,11 @@ export class Room {
             draft?: ReturnType<PocketApp["commands"]["queuedDraft"]>;
         }
     >();
+    /**
+     * The submission each of the newest messages was placed from, by its entry (`LINKS` of them): from the commits
+     * heard while this view is open, and, for the run under way as it opened, from Pi Durable's records.
+     */
+    readonly #submissions = new Map<number, number>();
     authors: Record<string, string> = {};
     artifacts: Record<string, ArtifactMeta> = {};
     /** The last version number of each deleted artifact: cards that name one say it was deleted. */
@@ -562,6 +569,15 @@ export class Room {
         const root = owner === undefined ? this.id : this.#app.rootOf(owner.conversationId);
         const harness = this.#app.harness;
         const run = limitParallel(8);
+        // The messages of the run under way were placed before this view opened (PiP's, asked as its panel opens): their
+        // records say which entries they are, for the tab that sent one (`submissionPlaced`). Only the newest can be
+        // kept (`LINKS`), and only a view that tabs follow has a tab waiting: a first read alone does without.
+        const inputs =
+            watch === undefined
+                ? []
+                : ((initial.docs["pi.live"] as LiveState | undefined)?.run?.inputs ?? []).slice(
+                      -LINKS,
+                  );
         const [
             transcript,
             authors,
@@ -582,6 +598,7 @@ export class Room {
             peers,
             siblings,
             parentTitle,
+            links,
         ] = await Promise.all([
             run(() => conversation.context(context)),
             run(() => harness.snapshot(AuthorsDoc, this.id, context)),
@@ -606,6 +623,15 @@ export class Room {
             owner === undefined
                 ? undefined
                 : run(() => this.#app.conversationTitle(owner.conversationId)),
+            // Side by side with the rest, under the same limit: a long run's would hold the view back one by one.
+            Promise.all(
+                inputs.map((input) =>
+                    run(async () => ({
+                        input,
+                        record: await (await harness.submission(input, context))?.status(context),
+                    })),
+                ),
+            ),
         ]);
 
         this.#view = {
@@ -632,6 +658,12 @@ export class Room {
         this.goal = goal?.goal;
         this.watch = prWatch?.watch;
         this.peers = { ...(peers?.peers ?? {}) };
+
+        for (const { input, record } of links) {
+            if (record?.entry !== undefined) {
+                this.submissionPlaced(Number(record.entry), Number(input));
+            }
+        }
 
         if (owner !== undefined && parentTitle !== undefined) {
             this.subagentName = Object.entries(siblings?.agents ?? {}).find(
@@ -920,10 +952,54 @@ export class Room {
                 projected ?? presentationOptions(this.#app.webs.presentations(), this.authors, id);
 
             projected = projectEntry(entry, false, options) ?? null;
+
+            const submission = this.#submissions.get(id);
+
+            if (projected?.kind === "user" && submission !== undefined) {
+                projected = { ...projected, submission };
+            }
+
             this.#projected.set(id, projected);
         }
 
         return projected;
+    }
+
+    /**
+     * A message was placed as `entry` from `submission`: its row carries the submission's id, so the tab that sent it
+     * knows the row is its message (`web/outbox.js`). The commit and the view's watch come in either order: a row sent
+     * already goes again, with the id. Only that row is touched, and only the newest links are kept: a tab waits for a
+     * message it just sent, and a compaction's old rows need none.
+     */
+    submissionPlaced(entry: number, submission: number): void {
+        if (this.#submissions.get(entry) === submission) {
+            return;
+        }
+
+        this.#submissions.set(entry, submission);
+
+        for (const oldest of this.#submissions.keys()) {
+            if (this.#submissions.size <= LINKS) {
+                break;
+            }
+
+            this.#submissions.delete(oldest);
+        }
+
+        const shown = this.#projected.get(entry);
+
+        // A row not projected yet (or only noted, `deferred`) gets the link as it is projected (`#entry`).
+        if (shown === undefined || shown === null || deferred(shown) || shown.kind !== "user") {
+            return;
+        }
+
+        this.#projected.set(entry, { ...shown, submission });
+
+        for (const client of this.clients) {
+            client.sentEntries.delete(entry);
+        }
+
+        this.schedule();
     }
 
     /**
@@ -1816,5 +1892,6 @@ export class Room {
         this.#index = undefined;
         this.#projected.clear();
         this.#queued.clear();
+        this.#submissions.clear();
     }
 }

@@ -232,6 +232,12 @@ test(
             [...document.querySelectorAll('.composer [role="radio"]')].find((each) => each.textContent.includes(${JSON.stringify(name)})).click();
             return "null";
         `);
+        /** The three chips, each waiting or not: they wait while a message is on its way. */
+        const waiting = () =>
+            inPage<boolean[]>(
+                `return JSON.stringify([...document.querySelectorAll('.composer [role="radio"]')].map((each) => each.disabled))`,
+            );
+        const free = () => until(async () => !(await waiting()).includes(true), "the chips, free");
 
         const sentMode = async (init: KeyboardEventInit) => {
             await typeInBox("hello");
@@ -242,7 +248,10 @@ test(
                     globalThis.modes.push(JSON.parse(init.body).mode);
                 }
 
-                return new Response("{}", { headers: { "content-type": "application/json" } });
+                // An answer that says what the send made, as the server's does.
+                return new Response(JSON.stringify({ submissionId: 1 }), {
+                    headers: { "content-type": "application/json" },
+                });
             };
             return "null";
         `);
@@ -258,6 +267,7 @@ test(
 
         await busy(true);
         assert.equal(await sentMode({ ctrlKey: true }), "followUp", "Steer: queued");
+        await free();
         await chip("Queue");
         assert.equal(await sentMode({ metaKey: true }), "steer", "Queue: steers");
         assert.equal(
@@ -267,8 +277,41 @@ test(
             "Queue",
             "the chip stays",
         );
+        await free();
         await chip("Interrupt");
         assert.equal(await sentMode({ ctrlKey: true }), "interrupt", "Interrupt: as Enter");
+
+        // While a message is on its way, the three wait with the box: it went as it was chosen.
+        await free();
+        await typeInBox("held");
+        await inPage(`
+            globalThis.fetch = (url) =>
+                new Promise((resolve) => {
+                    const answer = () =>
+                        resolve(new Response(JSON.stringify({ submissionId: 2 }), {
+                            headers: { "content-type": "application/json" },
+                        }));
+
+                    if (String(url).endsWith("/submit")) {
+                        globalThis.letGo = answer;
+                    } else {
+                        answer();
+                    }
+                });
+            return "null";
+        `);
+        await key({ key: "Enter", code: "Enter" });
+        await until(async () => !(await waiting()).includes(false), "the three wait");
+        await chip("Queue");
+        assert.equal(
+            await inPage<string>(
+                `return JSON.stringify(document.querySelector('[aria-checked="true"]').textContent)`,
+            ),
+            "Steer",
+            "not changed while it goes",
+        );
+        await inPage(`globalThis.letGo(); return "null"`);
+        await free();
         await busy(false);
         assert.equal(await sentMode({ ctrlKey: true }), "followUp", "idle: as Enter");
     },

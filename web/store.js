@@ -4876,7 +4876,11 @@ const answered = (key) => (answer) => {
 };
 
 export const actions = {
-    /** `inlineFiles`: the files the message mentions with @ go along with it. */
+    /**
+     * Send `text` to the open session at once, for a button that sends words of its own (Continue and Retry under a
+     * turn that stopped). The message box sends through `outbox.js`, which keeps its words until the server took them.
+     * `inlineFiles`: the files the message mentions with @ go along with it.
+     */
     submit: (text, attachments, mode, inlineFiles = false, requestId = uid()) =>
         api(`c/${current()}/submit`, {
             text,

@@ -35,6 +35,7 @@ import {
     type ModelRef,
     type SettledSubmissionRecord,
     type SubmissionId,
+    type SubmissionRecord,
     type Task,
     type TaskId,
     type TaskRuntime,
@@ -333,6 +334,12 @@ export interface SubmitRequest {
     mode?: "steer" | "followUp" | "interrupt";
     /** Client-generated, so a retried POST does not submit twice. */
     requestId: string;
+    /**
+     * Whose message it is, as the tab that sends it knows (the person signed in there when it was sent). Over HTTP, a
+     * message for another person than the one signed in is refused: a tab's retry after someone else signed in on
+     * its browser would be a second message, theirs.
+     */
+    person?: string;
     /** Send the files the message mentions with `@` along with it, so Pi need not read them first. */
     inlineFiles?: boolean;
     /**
@@ -2258,7 +2265,14 @@ export class Commands {
         task?: boolean,
         checkCurrent?: () => void,
         checkPolicy?: (tx: Tx) => Promise<void>,
-    ): Promise<{ submissionId: SubmissionId; requestId: string }> {
+    ): Promise<{
+        submissionId: SubmissionId;
+        requestId: string;
+        /** Where the message is now, from its durable record: a retry of one sent long ago says so too. */
+        status: SubmissionRecord["status"];
+        /** Its entry in the transcript, once it is placed there. */
+        entry?: EntryId;
+    }> {
         const app = this.#app;
 
         // First, so each is told why: who may not see the session, then a viewer (`access.ts` `requireSteer`).
@@ -2504,7 +2518,15 @@ export class Commands {
             });
         }
 
-        return { submissionId: submission.id, requestId };
+        // What the tab that sent it waits to see (`web/outbox.js`): its queue item, or this entry.
+        const record = await submission.status(context);
+
+        return {
+            submissionId: submission.id,
+            requestId,
+            status: record.status,
+            ...(record.entry === undefined ? {} : { entry: record.entry }),
+        };
     }
 
     /** A retry (`known`) asks no annotator again, and PiP's conversation gets no notes. */
