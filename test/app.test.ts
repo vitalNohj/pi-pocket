@@ -963,7 +963,8 @@ test("a message sent again for another person than the one signed in is refused"
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
     const id = await newSession();
-    const alex = app.config.addUser("Alex", "guest");
+    // Alex may send to this session: only whose message it is stands in the way.
+    const alex = app.config.addUser("Alex", "guest", [String(id)]);
     const send = (token: string, person?: string) =>
         fetch(`${base}/api/c/${id}/submit`, {
             method: "POST",

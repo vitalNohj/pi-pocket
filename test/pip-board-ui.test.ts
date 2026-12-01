@@ -625,7 +625,8 @@ test(
             ).length;
 
         await fresh("board");
-        // The first try reaches the server and its answer is lost; the second gets a 502; the third goes through.
+        // The first try reaches the server and its answer is lost (a failed connection, which `api` may name with
+        // status 0); the second gets a 502; the third goes through.
         await page.evaluate(`const real = window.fetch;
         window.ids = [];
         window.fetch = async (url, init) => {
