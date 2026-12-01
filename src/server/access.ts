@@ -35,8 +35,9 @@ export const NO_CHAT =
     "Chat with one person is for the owner, for users, and for viewers who were given it.";
 
 /** What a person who uses a blocked computer is told (`AccessPolicy.blocked`). */
-export const BLOCKED =
-    "This computer is blocked: the person who linked it is a viewer now. It works again when they are made a user.";
+function blockedText(name: string): string {
+    return `${name} is blocked: the person who linked it is a viewer now. It works again when they are made a user.`;
+}
 
 /**
  * A person as the policy needs them. `rights`: what they were given beyond their role, each declared in `rights.ts`
@@ -132,6 +133,8 @@ export interface AccessFacts {
     /** The current record of a person; undefined once removed. */
     person(id: string): Person | undefined;
     computer(id: string): Computer | undefined;
+    /** A computer's name inside a sentence (`PocketApp.computerName`). */
+    name(id: string): string;
     /** The id of every computer: `THIS_SERVER`, then each linked runner. */
     computers(): readonly string[];
     /** The facts of the top session of `id`, whichever session of its tree `id` names. */
@@ -315,6 +318,23 @@ export class AccessPolicy {
             (current.sessions === undefined &&
                 (computer.chosen.includes(current.id) || computer.linker === current.id))
         );
+    }
+
+    /**
+     * Is `person` told of computer `id`: its row in the list of computers, and so its name. This server, which everyone
+     * signed in knows; a runner they may use; and a runner they may unlink, which the owner of Pi Pocket lists without
+     * using it.
+     */
+    lists(person: Pick<Person, "id">, id: string): boolean {
+        return id === THIS_SERVER || this.mayUse(person, id) || this.mayUnlink(person, id);
+    }
+
+    /**
+     * What a refusal to `person` may call computer `id`: its name when they are told of it (`lists`), and "this
+     * computer" otherwise, so a refusal tells nobody the name of a linked computer that their list does not show.
+     */
+    called(person: Pick<Person, "id">, id: string): string {
+        return this.lists(person, id) ? this.#facts.name(id) : "this computer";
     }
 
     /**
@@ -1092,12 +1112,12 @@ export class AccessPolicy {
         if (current === undefined || !this.mayStart(current, id)) {
             return {
                 kind: "refuse",
-                reason: this.#startRefusal(current, id),
+                reason: this.#startRefusal(person, id),
             };
         }
 
         if (!this.mayUseFolder(current, id, folder)) {
-            return { kind: "refuse", reason: this.#folderRefusal(id) };
+            return { kind: "refuse", reason: this.#folderRefusal(person, id) };
         }
 
         return this.inCharge(current, id) ? { kind: "allow" } : { kind: "ask" };
@@ -1353,25 +1373,23 @@ export class AccessPolicy {
             return;
         }
 
-        throw new HttpError(403, this.#startRefusal(this.#current(person), id));
+        throw new HttpError(403, this.#startRefusal(person, id));
     }
 
-    #startRefusal(current: Person | undefined, id: string): string {
+    #startRefusal(person: Pick<Person, "id">, id: string): string {
+        const current = this.#current(person);
+
         return current?.sessions !== undefined
             ? "You were invited to one session and cannot start new ones."
             : current?.role === "viewer" && this.mayUse(current, id)
               ? "Viewers cannot start sessions. Ask to be made a user."
               : current !== undefined && this.blocked(id) && this.mayUse(current, id)
-                ? BLOCKED
-                : id === THIS_SERVER
-                  ? "You are not chosen for this server yet. Ask whoever is in charge of it."
-                  : "You are not chosen for this computer yet. Ask whoever is in charge of it.";
+                ? blockedText(this.#facts.name(id))
+                : `You are not chosen for ${this.called(person, id)} yet. Ask whoever is in charge of it.`;
     }
 
-    #folderRefusal(id: string): string {
-        return id === THIS_SERVER
-            ? "You were not given this folder. Ask whoever is in charge of this server to add it."
-            : "You were not given this folder. Ask whoever is in charge of this computer to add it.";
+    #folderRefusal(person: Pick<Person, "id">, id: string): string {
+        return `You were not given this folder. Ask whoever is in charge of ${this.called(person, id)} to add it.`;
     }
 
     /** Refuse `folder` on computer `id` to who may not work in it (`mayUseFolder`). */
@@ -1379,7 +1397,7 @@ export class AccessPolicy {
         this.requireStart(person, id);
 
         if (!this.mayUseFolder(person, id, folder)) {
-            throw new HttpError(403, this.#folderRefusal(id));
+            throw new HttpError(403, this.#folderRefusal(person, id));
         }
     }
 
@@ -1393,8 +1411,8 @@ export class AccessPolicy {
             throw new HttpError(
                 403,
                 id === THIS_SERVER
-                    ? "Only the owner, or someone who manages this server, can do this."
-                    : "Only whoever is in charge of this computer can change its settings.",
+                    ? `Only the owner, or someone who manages ${this.called(person, id)}, can do this.`
+                    : `Only whoever is in charge of ${this.called(person, id)} can change its settings.`,
             );
         }
     }
@@ -1454,7 +1472,10 @@ export class AccessPolicy {
 
     requireRelink(person: Pick<Person, "id">, id: string): void {
         if (!this.mayRelink(person, id)) {
-            throw new HttpError(403, "Only who linked this computer can link it again.");
+            throw new HttpError(
+                403,
+                `Only who linked ${this.called(person, id)} can link it again.`,
+            );
         }
     }
 
@@ -1462,7 +1483,7 @@ export class AccessPolicy {
         if (!this.mayUnlink(person, id)) {
             throw new HttpError(
                 403,
-                "Only who linked this computer or the owner of Pi Pocket can remove it.",
+                `Only who linked ${this.called(person, id)} or the owner of Pi Pocket can remove it.`,
             );
         }
     }

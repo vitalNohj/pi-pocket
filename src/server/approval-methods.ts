@@ -22,7 +22,7 @@ export interface ApprovalMethod<P extends Proof = Proof> {
     readonly id: P["method"];
     verify(approver: Person, requester: Person, proof: P, inCharge: boolean): Promise<boolean>;
     /** The error for a refused proof: why, and what to do (a lockout says when to try again). */
-    refusal(approver: Person): HttpError;
+    refusal(approver: Person, computer?: string): HttpError;
 }
 
 /** A person's linked authenticator, as stored with their account. Its secret never leaves the server. */
@@ -189,8 +189,11 @@ export class ApprovalMethods {
         this.#add({
             id: "owner",
             verify: (_approver, _requester, _proof, inCharge) => Promise.resolve(inCharge),
-            refusal: () =>
-                new HttpError(403, "Only whoever is in charge of this computer can allow this."),
+            refusal: (_approver, computer) =>
+                new HttpError(
+                    403,
+                    `Only whoever is in charge of ${computer ?? "this computer"} can allow this.`,
+                ),
         });
     }
 
@@ -207,6 +210,7 @@ export class ApprovalMethods {
         requester: Person,
         proof: Proof,
         inCharge = false,
+        computer?: string,
     ): Promise<MethodId> {
         const method = this.#methods.get(proof.method);
 
@@ -215,7 +219,7 @@ export class ApprovalMethods {
         }
 
         if (!(await method.verify(approver, requester, proof, inCharge))) {
-            throw method.refusal(approver);
+            throw method.refusal(approver, computer);
         }
 
         return method.id;

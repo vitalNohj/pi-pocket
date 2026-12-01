@@ -1158,7 +1158,10 @@ test("what was given is shared on by computer: on for one is not on for another,
         const answer = await set(by, laptop, lea, true);
 
         assert.equal(answer.status, 403, by.name);
-        assert.match(String(answer.body.error), /Only whoever is in charge of this computer/);
+        assert.equal(
+            answer.body.error,
+            "Only whoever is in charge of Each laptop can change its settings.",
+        );
     }
 
     assert.equal((await set(lin, laptop, lea, true)).status, 200);
@@ -1191,7 +1194,7 @@ test("what was given is shared on by computer: on for one is not on for another,
     // none.
     for (const [answer, said] of [
         [await set(boss, THIS_SERVER, vera, true), /A viewer cannot prompt/],
-        [await set(boss, THIS_SERVER, lin, true), /Choose them for this computer first/],
+        [await set(boss, THIS_SERVER, lin, true), /^Choose them for this server first\.$/],
         [await set(lin, laptop, lin, true), /needs no such permission there/],
     ] as const) {
         assert.equal(answer.status, 400, String(said));

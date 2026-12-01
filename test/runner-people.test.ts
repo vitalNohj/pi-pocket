@@ -1273,7 +1273,10 @@ describe("review drill fixes for people on a computer", () => {
         );
 
         assert.equal(own.status, 403);
-        assert.match(String(own.body.error), /Only whoever is in charge of this computer/);
+        assert.equal(
+            own.body.error,
+            "Only whoever is in charge of Share host's laptop can change its settings.",
+        );
         assert.equal((await request(host, `runners/${theirs}/rights`, shares)).status, 200);
         assert.deepEqual(app.config.rightHolders(theirs, "reshares"), [owner(app).id]);
         assert.equal(app.policy.reshares(owner(app), theirs), true);

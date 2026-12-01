@@ -337,14 +337,16 @@ export class Workspace {
         user: User,
         request: { name?: unknown; create?: unknown; track?: unknown },
     ): Promise<{ branch: string }> {
-        this.#app.requireSteer(user, id);
+        const app = this.#app;
+
+        app.requireSteer(user, id);
         this.requireLocal(id);
 
         // A branch changes what the whole folder holds: only who may start sessions on this computer may switch it.
-        if (!this.#app.policy.mayStartThere(user, String(id))) {
+        if (!app.policy.mayStartThere(user, String(id))) {
             throw new HttpError(
                 403,
-                "Only people who may start sessions on this computer can switch its branch.",
+                `Only people who may start sessions on ${app.policy.called(user, app.runnerOf(id) ?? THIS_SERVER)} can switch its branch.`,
             );
         }
 

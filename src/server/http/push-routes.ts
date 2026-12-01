@@ -98,12 +98,13 @@ export async function pushRoutes(api: ApiRequest, action: string | undefined): P
     }
 
     if (action === "test") {
-        const test = {
+        // Titled as every other notification is, so the test shows what the real ones look like.
+        const test = app.alerts.named({
             title: "Pi Pocket",
             body: `Notifications work on this device, ${user.name}.`,
             url: "/",
             tag: "test",
-        };
+        });
         const sent =
             (await store.notify(user.id, test)) +
             app.notifyEmbedders(user.id, { ...test, urgency: "normal" });

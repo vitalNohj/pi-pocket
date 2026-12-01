@@ -248,6 +248,7 @@ export class FolderRequests {
             requester,
             proof,
             this.#options.inCharge(current, view.computer),
+            view.computerName,
         );
 
         // Answered by someone else while the code was checked: nothing more to do (`#settle`).

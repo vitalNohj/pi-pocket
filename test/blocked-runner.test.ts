@@ -236,7 +236,10 @@ describe("a computer whose linker was made a viewer", () => {
         });
 
         assert.equal(refused.status, 403);
-        assert.match(refused.body.error, /This computer is blocked/);
+        assert.equal(
+            refused.body.error,
+            "Lina's laptop is blocked: the person who linked it is a viewer now. It works again when they are made a user.",
+        );
 
         const hers = await request<{ error: string }>(current(lina), "sessions", {
             runner: runnerId,
