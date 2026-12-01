@@ -14,7 +14,56 @@ namespace PiPocket
     {
         Task<CoreWebView2Environment> webEnvironment;
         string webDataFolder;
+        string previewIdentityScript;
         ShellWebProfile SessionWebProfile { get { return localPage ? ShellWebProfile.Local : ShellWebProfile.Remote; } }
+        internal bool PagePreview { get { return ShellWire.Text(ShellWire.Get(ShellWire.Get(snapshot, "home"), "active"), "kind") == "preview"; } }
+
+        internal async Task<int?> PreviewIdentity(CoreWebView2 browser, string address, Func<bool> current)
+        {
+            if (previewIdentityScript == null)
+            {
+                try { previewIdentityScript = File.ReadAllText(Path.Combine(appDir, @"desktop-assets\controller\connection\preview-identity.js")); }
+                catch (IOException) { previewIdentityScript = ""; }
+                catch (UnauthorizedAccessException) { previewIdentityScript = ""; }
+            }
+            if (previewIdentityScript.Length == 0 || !current()) { return null; }
+
+            // WebView2's ExecuteScriptAsync cannot await a fetch and runs in the page world.
+            // Use the browser's top frame and a separate world, with no page message channel.
+            var json = ShellWire.Serializer();
+            var tree = json.DeserializeObject(await browser.CallDevToolsProtocolMethodAsync("Page.getFrameTree", "{}"));
+            string frame = ShellWire.Text(ShellWire.Get(ShellWire.Get(tree, "frameTree"), "frame"), "id");
+            if (frame == null || !current()) { return null; }
+
+            var world = json.DeserializeObject(await browser.CallDevToolsProtocolMethodAsync("Page.createIsolatedWorld",
+                json.Serialize(new { frameId = frame, worldName = "PiPocketPreview" })));
+            int context = ShellWire.Number(world, "executionContextId");
+            if (context == 0 || !current()) { return null; }
+
+            var result = json.DeserializeObject(await browser.CallDevToolsProtocolMethodAsync("Runtime.evaluate", json.Serialize(new {
+                expression = "(async () => {\n" + previewIdentityScript + "\nreturn previewIdentity(" + json.Serialize(address) + "); })()",
+                contextId = context,
+                awaitPromise = true,
+                returnByValue = true,
+            })));
+            object bridge = ShellWire.Get(ShellWire.Get(result, "result"), "value");
+            return bridge is int && (int)bridge >= 0 && (int)bridge <= 1000 ? (int?)bridge : null;
+        }
+
+        async void OpenVerifiedPreview(PocketWindow previous)
+        {
+            bool shown = previous.Visible;
+            bool focused = previous.IsForeground;
+            PocketWindow made = MakePageWindow(pageAddress, Path.Combine(appDir, "window-bounds.txt"), previous.Profile);
+            made.CopyWindowState(previous);
+            // Keep the previous controller alive until the replacement is ready. Closing the
+            // last controller first can lose the gateway's session-only cookie.
+            if (made.TakeProfileFrom(previous)) { previous.Hide(); }
+            if (focused) { made.ShowWindow(); }
+            else if (shown) { made.ShowInBackground(); }
+            else { GC.KeepAlive(made.Handle); }
+            await LoadPage(made, pageAddress);
+        }
 
         // All windows share one browser environment. Keep the local owner's old Default profile and give remote
         // servers their own cookie store. Settings only loads bundled assets and uses a separate private profile.

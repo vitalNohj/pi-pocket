@@ -120,6 +120,9 @@ namespace PiPocket
 
             if (generation != pageGeneration)
             {
+                PocketWindow preview = ShellWire.Flag(active, "verifiedInView") && window != null && window.IsPreview &&
+                    pageAddress == ShellWire.Text(active, "address") ? window : null;
+                if (preview != null) { window = null; } // Keep its cookie store alive across promotion.
                 try { CloseWindows(keepUnboundNewSession: pageGeneration == 0); }
                 catch (InvalidOperationException) { }
                 pageGeneration = generation;
@@ -138,7 +141,8 @@ namespace PiPocket
                     if (origin is string) { origins.Add((string)origin); }
                 }
                 otherOrigins = origins.ToArray();
-                if (ready && (openWhenReady || settings != null && settings.Visible)) { BackToPage(); }
+                if (preview != null) { OpenVerifiedPreview(preview); }
+                else if (ready && (openWhenReady || settings != null && settings.Visible)) { BackToPage(); }
                 else if (!ready && openWhenReady) { OpenSettings("home"); }
             }
             else if (previousStatus != status)
