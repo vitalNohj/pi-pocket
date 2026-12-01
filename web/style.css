@@ -8815,6 +8815,16 @@ div.group-head {
     flex: none;
 }
 
+/* The title is "Access" or "Settings" (`AccessSheet`): it keeps the width of the longer word, so the switch after it
+   does not move under the pointer that pressed it. */
+.access-sheet .sheet-head > h2::after {
+    content: "Settings";
+    display: block;
+    height: 0;
+    overflow: hidden;
+    visibility: hidden;
+}
+
 .access-sheet .ac-views {
     align-self: center;
     flex-wrap: nowrap;

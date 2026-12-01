@@ -978,8 +978,9 @@ export function AccessSheet() {
         )}
     </div>`;
 
+    // The head names what is on screen: Settings holds more than access (notifications, tasks, the project chat).
     return html`<${Sheet}
-        title="Access"
+        title=${shown === "settings" ? "Settings" : "Access"}
         onClose=${closeSheet}
         className=${`pages-sheet access-sheet view-${shown}`}
         style=${`--columns:${columns}`}

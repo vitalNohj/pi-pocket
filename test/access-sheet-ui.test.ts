@@ -265,6 +265,65 @@ test("the sheet opens from each opener at the right view", real, async () => {
     }
 });
 
+test("the head says Settings at the Settings view, and Access at the others", real, async () => {
+    /** The head's word, and the name the sheet has for a screen reader. */
+    const head = () =>
+        inPage<{ word: string | null; label: string | null }>(`
+            const sheet = document.querySelector(".access-sheet");
+
+            return JSON.stringify({
+                word: sheet?.querySelector(".sheet-head h2")?.textContent.trim() ?? null,
+                label: sheet?.getAttribute("aria-label") ?? null,
+            });
+        `);
+
+    /** Where the switch of views starts, from the sheet's left edge, once the sheet's opening has ended. */
+    const switchAt = () =>
+        inPage<number>(`
+            const sheet = document.querySelector(".access-sheet");
+
+            // An opening sheet is drawn scaled, which scales what is measured.
+            await Promise.all(
+                document.getAnimations().filter((each) => each.effect?.getComputedTiming().iterations !== Infinity).map((each) => each.finished.catch(() => {})),
+            );
+
+            return JSON.stringify(
+                sheet.querySelector(".ac-views").getBoundingClientRect().left - sheet.getBoundingClientRect().left,
+            );
+        `);
+
+    const press = async (view: string) => {
+        await inPage(`
+            [...document.querySelectorAll(".access-sheet .ac-views button")]
+                .find((each) => each.textContent.trim() === ${JSON.stringify(view)})
+                .click();
+
+            return JSON.stringify(true);
+        `);
+        await until(async () => (await shown()).view === view, `the ${view} view`);
+    };
+
+    await load();
+    await openAt("person");
+    assert.deepEqual(await head(), { word: "Access", label: "Access" });
+
+    const at = await switchAt();
+
+    await press("Settings");
+    assert.deepEqual(await head(), { word: "Settings", label: "Settings" });
+    // The longer word does not push the switch away from under the pointer that pressed it.
+    assert.equal(await switchAt(), at, "the switch stays where it was at Settings");
+
+    await press("Computer");
+    assert.deepEqual(await head(), { word: "Access", label: "Access" });
+    assert.equal(await switchAt(), at, "the switch stays where it was at Computer");
+
+    // Opened at Settings from outside (a notice, the rail's Notifications row): the same word.
+    await load();
+    await openSettings();
+    assert.deepEqual(await head(), { word: "Settings", label: "Settings" });
+});
+
 test("a viewer has People and Settings, and no Computer", real, async () => {
     const laptop = app.config.runners.find((each) => each.name === "Laptop")!.id;
     const theirs = new Browsers({
