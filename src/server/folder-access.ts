@@ -38,7 +38,10 @@ export type Peek =
     | { kind: "directory" | "other"; size: number }
     | { kind: "file"; size: number; mtimeMs: number; bytes: Buffer };
 
-export type FolderEntries = { entries: { name: string; dir: boolean }[]; more: boolean };
+export type FolderEntries = {
+    entries: { name: string; dir: boolean; symlink?: true }[];
+    more: boolean;
+};
 
 export type FolderAccess = {
     /** Which disk: the same for every folder on one machine. Empty for this machine. */
@@ -181,7 +184,7 @@ export const localAccess: FolderAccess = {
     },
 
     async list(path, limit, deadline = Number.POSITIVE_INFINITY) {
-        const entries: { name: string; dir: boolean }[] = [];
+        const entries: FolderEntries["entries"] = [];
         const dir = await opendir(path, { bufferSize: 256 });
 
         // One directory cursor advances in order. Leaving the loop early closes the folder.
@@ -193,7 +196,11 @@ export const localAccess: FolderAccess = {
                 return { entries, more: true };
             }
 
-            entries.push({ name: entry.name, dir: entry.isDirectory() });
+            entries.push({
+                name: entry.name,
+                dir: entry.isDirectory(),
+                ...(entry.isSymbolicLink() ? { symlink: true } : {}),
+            });
         }
 
         return { entries, more: false };
@@ -383,7 +390,7 @@ export function remoteAccess(env: ExecutionEnv, info: Pick<RemoteInfo, "os">): F
             }
 
             const reader = opened.value;
-            const entries: { name: string; dir: boolean }[] = [];
+            const entries: FolderEntries["entries"] = [];
 
             try {
                 while (true) {
@@ -395,7 +402,11 @@ export function remoteAccess(env: ExecutionEnv, info: Pick<RemoteInfo, "os">): F
                     }
 
                     for (const entry of page.value.entries) {
-                        entries.push({ name: entry.name, dir: entry.kind === "directory" });
+                        entries.push({
+                            name: entry.name,
+                            dir: entry.kind === "directory",
+                            ...(entry.kind === "symlink" ? { symlink: true } : {}),
+                        });
                     }
 
                     if (entries.length > limit) {

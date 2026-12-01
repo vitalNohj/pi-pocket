@@ -20,10 +20,13 @@ import {
     isPiece,
     lineUnder,
     messageText,
+    movePieces,
+    moveStrips,
     movedPieces,
     outsideQuotes,
     piecesIn,
     quoteStep,
+    restoreBack,
     withoutQuote,
     withQuotes,
 } from "./quote-text.js";
@@ -63,10 +66,12 @@ import {
     submitMessage,
 } from "./outbox.js";
 import { defineItem, slotItems } from "./slots.js";
+import { linkedSender, receiverName, subagentSender, wayText } from "./report-names.js";
 import { SubagentsBar } from "./subagents.js";
 import { TrustBar } from "./trust.js";
 import { closeSheet } from "./store.js";
 import { openUsage, serverNow, sessionUsage, UsageMeter } from "./sheets/usage.js";
+import { fingerprint } from "./text-hash.js";
 import { prefs } from "./theme.js";
 import { hoursMinutes, percent, summary, usedShare, USAGE_ICONS } from "./usage.js";
 import { says } from "./turns.js";
@@ -146,7 +151,7 @@ function loadPastes(id) {
 }
 
 /**
- * Each conversation's quotes that Reply put in its box, where each one is in the draft (`{ start, end, text }`): kept
+ * Each conversation's quotes put in its box, where each one is in the draft (`{ start, end, text }`): kept
  * with it, so that a reload still draws them and keeps each one a piece. A quote typed by hand is plain text.
  */
 function loadPieces(id) {
@@ -174,7 +179,7 @@ const savePieces = (id, pieces) =>
 
 /**
  * Each conversation's quote strips (Appearance → Separate), in order, kept with its draft. Old strips
- * were strings: those still read as quotes without a source. The strips go first in the next message.
+ * were strings: those still read as quotes without a source. Returned strips also keep their place and Markdown.
  */
 function loadStrips(id) {
     try {
@@ -190,11 +195,14 @@ function loadStrips(id) {
                       return [];
                   }
 
-                  const { text, source } = each;
+                  const { text, source, at, block } = each;
                   const sourced =
                       typeof source?.label === "string" && typeof source?.line === "string";
+                  const placed = Number.isInteger(at) && at >= 0 && typeof block === "string";
 
-                  return [sourced ? { text, source } : { text }];
+                  return [
+                      { text, ...(sourced ? { source } : {}), ...(placed ? { at, block } : {}) },
+                  ];
               })
             : [];
     } catch {
@@ -209,7 +217,11 @@ const saveStrips = (id, strips) =>
     );
 
 const sameStrip = (a, b) =>
-    a?.text === b.text && a.source?.line === b.source?.line && a.source?.label === b.source?.label;
+    a?.text === b.text &&
+    a.source?.line === b.source?.line &&
+    a.source?.label === b.source?.label &&
+    a.at === b.at &&
+    a.block === b.block;
 
 const attachedKey = (id) => `attached.${id ?? "home"}`;
 let attachmentsStopped = false;
@@ -285,8 +297,15 @@ const takingBack = new Set();
 /** A provisional edit for each box, even if the tab shows another session meanwhile. Never saved before success. */
 const queueEdits = new Map();
 
-const prependBack = (text, draft) => (draft.trim() === "" ? text : `${text}\n${draft}`);
-/** How many queued messages were taken back (`keepBack`): a box looks for one when it grows. */
+/** The provisional draft after an edit made before the server confirms the take-back. */
+const moveBack = (draft, text, at) => ({
+    text,
+    at,
+    pieces: movePieces(draft.text, text, at, draft.pieces),
+    strips: moveStrips(draft.text, text, at, draft.strips),
+});
+
+/** How many messages were taken back (`keepBack`): a box looks for one when it grows. */
 let takenBack = 0;
 /** The request ids of the sends that ended in this page (`endSend`). */
 const ended = new Set();
@@ -294,7 +313,7 @@ const ended = new Set();
 const requestKey = (id) => `sendRequest.${id}`;
 const backKey = (id) => `takenBack.${id}`;
 
-/** The queued messages of conversation `id` taken back that no box took yet, oldest first. */
+/** The messages of conversation `id` taken back that no box took yet, oldest first. */
 function keptBack(id) {
     try {
         const list = JSON.parse(personStorage.get(backKey(id)) ?? "[]");
@@ -306,15 +325,22 @@ function keptBack(id) {
 }
 
 /**
- * Keep `back`, a queued message of conversation `id` taken back (`{ text, attachments }`), in the
- * person's storage until a box of `id` with no send on its way takes it: the box that asked can
- * go meanwhile (another route, a session switch), or the page reload. Taken back during a send
+ * Keep `back`, a message taken back (`{ text, attachments, preserveText? }`), in the person's storage until a box of
+ * `id` with no send on its way takes it. The box that asked can go meanwhile (another route, a session switch),
+ * or the page reload. `preserveText` keeps a failed send card's text exact so an unchanged resend can reuse its id.
+ * Taken back during a send
  * (`after`, its request id), it waits until that send ended: in this page, or elsewhere (another
  * tab, before a reload) once its request id is gone. Before, the words of the box may go again.
  */
-function keepBack(id, back, edited) {
+export function keepBack(id, back, edited) {
     const after = onTheWay.get(id)?.requestId ?? null;
-    const kept = { text: back.text, attachments: back.attachments, after, edited };
+    const kept = {
+        text: back.text,
+        attachments: back.attachments,
+        preserveText: back.preserveText,
+        after,
+        edited,
+    };
 
     personStorage.set(backKey(id), JSON.stringify([...keptBack(id), kept]));
     takenBack += 1;
@@ -348,34 +374,214 @@ function endSend(id, record, went) {
     onTheWay.delete(id);
     ended.add(record.requestId);
 
-    // It went: its request id is done with.
     if (went) {
-        forgetRequest(requestKey(id), record.requestId);
-    }
-
-    if (went) {
-        // The draft held only what went, unless another tab wrote it since: that stays.
-        if (drafts.get(id) === record.text) {
-            drafts.set(id, "");
-            savePastes(id, {});
-        }
-
-        // Its quote strips leave too; one put there meanwhile stays.
-        const strips = loadStrips(id);
-        const sentStrips = record.strips ?? [];
-
-        if (sentStrips.every((strip, index) => sameStrip(strips[index], strip))) {
-            saveStrips(id, strips.slice(sentStrips.length));
-        }
-
-        saveAttached(
-            id,
-            loadAttached(id).filter((file) => !record.files.includes(file.attachment.path)),
-        );
-        sentListeners.forEach((listener) => listener(id, record));
+        leaveBox(id, record);
     }
 
     store.set({});
+}
+
+/** What `record` holds leaves the box of conversation `id`: it went, or its card holds it (`sendCards`). */
+function leaveBox(id, record) {
+    // Its request id is done with in the box. A card keeps its own copy for retries.
+    if (record.requestId !== undefined) {
+        forgetRequest(requestKey(id), record.requestId);
+    }
+
+    // The draft held only what went, unless another tab wrote it since: that stays.
+    if (drafts.get(id) === record.text) {
+        drafts.set(id, "");
+        savePastes(id, {});
+    }
+
+    // Its quote strips leave too; one put there meanwhile stays.
+    const strips = loadStrips(id);
+    const sentStrips = record.strips ?? [];
+
+    if (sentStrips.every((strip, index) => sameStrip(strips[index], strip))) {
+        saveStrips(id, strips.slice(sentStrips.length));
+    }
+
+    saveAttached(
+        id,
+        loadAttached(id).filter((file) => !record.files.includes(file.attachment.path)),
+    );
+    sentListeners.forEach((listener) => listener(id, record));
+}
+
+/**
+ * The messages sent from here while Pi works, by conversation id, each a card in the queue from the tap until the
+ * server's row for it is drawn (`handedOver`): `{ key, mode, text, attachments, inlineFiles, state }`. `key` is the
+ * send's request id, which the server gives back on its sender's row (`request`) and, once the message left the queue,
+ * in the view's `taken`. `state` is "sending", "slow" (no answer after `SLOW_SEND_MS`), "answered" (the server has it;
+ * its row is on its way), or "failed". The ones the server may not have yet are kept in the person's storage too, each
+ * under its own key (`saveCard`), so tabs that send in the same conversation do not write over each other's: a reload
+ * sends them again with the same request id, which the server takes once.
+ */
+const sendCards = new Map();
+const SLOW_SEND_MS = 3_000;
+const cardsPrefix = (id) => `sendCard.${id}.`;
+/** A request id as the server keeps it in a person's own one (`clientKey` in `src/server/requests.ts`). */
+const serverKey = (requestId) => requestId.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 64);
+
+/** Keep `card` of conversation `id` in the person's storage while the server may not have it; else drop it there. */
+function saveCard(id, card, open = card.state !== "answered") {
+    const { key, mode, text, attachments, inlineFiles, state, error, person } = card;
+
+    personStorage.set(
+        `${cardsPrefix(id)}${key}`,
+        open
+            ? JSON.stringify({
+                  key,
+                  mode,
+                  text,
+                  attachments,
+                  inlineFiles,
+                  ...(state === "failed" ? { state, error } : {}),
+              })
+            : null,
+        person,
+    );
+}
+
+/**
+ * The cards conversation `id` kept in the person's storage, read once. One whose send was still open is sent again, as it
+ * may not have gone; one that failed stays failed, for the person to Retry or Edit.
+ */
+function restoreCards(id) {
+    // The person's storage is theirs only once they are known.
+    const person = store.state.me?.id;
+
+    if (sendCards.has(id) || person === undefined) {
+        return;
+    }
+
+    const cards = personStorage.keys(cardsPrefix(id), person).flatMap((key) => {
+        try {
+            const card = JSON.parse(
+                personStorage.get(`${cardsPrefix(id)}${key}`, person) ?? "null",
+            );
+
+            return typeof card?.key === "string" && typeof card.text === "string"
+                ? [{ ...card, person }]
+                : [];
+        } catch {
+            return [];
+        }
+    });
+
+    sendCards.set(id, cards);
+    // Read as a box draws: the sends start after it.
+    queueMicrotask(() =>
+        cards.filter((card) => card.state !== "failed").forEach((card) => void sendCard(id, card)),
+    );
+}
+
+/** Send `card`'s message from conversation `id`, or again with the same request id: the server takes it once. */
+async function sendCard(id, card) {
+    clearTimeout(card.slow);
+    card.state = "sending";
+    card.error = undefined;
+    // No answer for a while: the card says so, and stays.
+    card.slow = setTimeout(() => {
+        if (card.state === "sending") {
+            card.state = "slow";
+            store.set({});
+        }
+    }, SLOW_SEND_MS);
+    saveCard(id, card);
+    store.set({});
+
+    try {
+        const answer = await actions.submitTo(
+            id,
+            card.text,
+            card.attachments ?? [],
+            card.mode,
+            card.inlineFiles === true,
+            card.key,
+            card.person,
+        );
+
+        card.state = "answered";
+        card.submissionId = Number(answer.submissionId);
+        // A view newer than this one that has no row for it shows where it went (`handedOver`).
+        card.answeredView = store.state.view;
+    } catch (error) {
+        card.state = "failed";
+        card.error = error?.message ?? String(error);
+        notify("error", `Not sent: ${card.error}`);
+    } finally {
+        clearTimeout(card.slow);
+        // One the view handed over meanwhile is the server's: it is not kept again.
+        saveCard(id, card, card.state !== "answered" && sendCards.get(id)?.includes(card) === true);
+        store.set({});
+    }
+}
+
+/**
+ * Whether the server's view of conversation `view` shows `card`'s message: its row in the queue, or, once it left the
+ * queue, its key in `taken`, or for an answered send a newer view where Pi rests and no row is left for it (a restart
+ * forgets `taken`). The card then gives way in the same render.
+ */
+function handedOver(card, view) {
+    const key = serverKey(card.key);
+
+    return (
+        view.inbox.some(
+            (item) =>
+                item.request === key ||
+                (card.submissionId !== undefined && item.id === card.submissionId),
+        ) ||
+        (view.taken ?? []).includes(key) ||
+        (card.state === "answered" && card.answeredView !== view && !view.live.busy)
+    );
+}
+
+/** The cards of conversation `id` to draw over `view`; the ones it handed over leave. */
+function shownCards(id, view) {
+    restoreCards(id);
+    const cards = sendCards.get(id) ?? [];
+
+    if (view.conversation?.id !== id) {
+        return cards;
+    }
+
+    const shown = cards.filter((card) => !handedOver(card, view));
+
+    if (shown.length !== cards.length) {
+        for (const card of cards.filter((each) => !shown.includes(each))) {
+            clearTimeout(card.slow);
+            saveCard(id, card, false);
+        }
+
+        sendCards.set(id, shown);
+    }
+
+    return shown;
+}
+
+/**
+ * Take a card that did not send back into the box (`keepBack`), as Edit does for a queued message. The server may have
+ * it all the same (its answer was lost): the box keeps its request id for it (`requestFor`), so sent again unchanged it
+ * goes once; changed, it is a new message.
+ */
+function editCard(id, card) {
+    sendCards.set(
+        id,
+        (sendCards.get(id) ?? []).filter((each) => each !== card),
+    );
+    saveCard(id, card, false);
+    const paths = (card.attachments ?? []).map((attachment) => attachment.path);
+
+    personStorage.set(
+        requestKey(id),
+        JSON.stringify({
+            what: fingerprint(JSON.stringify(["message", card.text, paths])),
+            requestId: card.key,
+        }),
+    );
+    keepBack(id, { text: card.text, attachments: card.attachments ?? [], preserveText: true });
 }
 
 /**
@@ -383,6 +589,25 @@ function endSend(id, record, went) {
  * whole text: the queue gets only the start. Null for any other message, such as a person's, which has who sent it.
  */
 const queuedReports = (item) => item.reports ?? null;
+
+/**
+ * Who a waiting report is from, by the names the session list shows: a subagent's session title, else its name; a linked
+ * session's title (`linkedPeers`). Null for any other message, and for a linked session this person cannot name.
+ */
+function queuedSenders(item) {
+    const { sessions, view } = store.state;
+    const names = queuedReports(item);
+
+    if (names) {
+        return names.map((name) => subagentSender(sessions, view.subagents, name));
+    }
+
+    const linked = item.linked?.report
+        ? linkedSender(sessions, view.linkedPeers, item.linked.address)
+        : undefined;
+
+    return linked === undefined ? null : [linked];
+}
 
 /** How a message can go while Pi works: the value the server takes, its label, and what it does. */
 const SEND_MODES = [
@@ -553,7 +778,7 @@ const CONFIRM_INTERRUPT = true;
 
 /** What kind of message waits for Pi: a steer, one queued for after its answer, a note, or subagents' reports. */
 function queuedMode(item, mode) {
-    const names = queuedReports(item);
+    const names = queuedSenders(item);
 
     if (names) {
         return names.length === 1 ? "Report" : "Reports";
@@ -576,13 +801,15 @@ function queuedText(item) {
         }`;
     }
 
-    const names = queuedReports(item);
+    const names = queuedSenders(item);
 
     if (!names) {
         return (item.text ?? "").replace(FROM, "");
     }
 
-    return `from ${names.join(", ")}, on ${names.length === 1 ? "its" : "their"} way to Pi`;
+    const { sessions, view } = store.state;
+
+    return wayText(names, receiverName(sessions, view.conversation?.id));
 }
 
 /** Take turns: who drives, who asked, and the buttons to hand over, ask, or take the wheel. */
@@ -898,8 +1125,9 @@ export function Composer() {
     const piecesNow = useRef(pieces);
     const removed = useRef([]);
     const [marked, setMarked] = useState(null);
-    // The passages Reply put in strips over the box instead (`loadStrips`).
+    // The passages in strips over the box instead (`loadStrips`).
     const [strips, setStrips] = useState(() => loadStrips(conversationId));
+    const stripsNow = useRef(strips);
     // ↑ through what was sent before: where in that list, and the draft ↓ comes back to, with its pieces. Ctrl+R
     // searches it.
     const [browsing, setBrowsing] = useState(null);
@@ -952,12 +1180,16 @@ export function Composer() {
     const going = onTheWay.get(conversationId);
     const sending = going !== undefined;
     const inbox = view.inbox.filter((item) => !queuedChange(item)?.hidden);
+    // This tab's messages on their way while Pi works, each a card until the server's row takes its place.
+    const cards = shownCards(conversationId, view);
+    const waitingCount = inbox.length + cards.length;
     const queuedEdit = queueEdits.get(conversationId);
     const boxWaiting = sending || queuedEdit !== undefined;
     // If the view shows the message as a card again, do not show it in the box too.
     const shownEdit =
         queuedEdit && !inbox.some((item) => item.id === queuedEdit.id) ? queuedEdit : undefined;
     const shownText = shownEdit?.text ?? text;
+    const shownStrips = shownEdit?.strips ?? strips;
     const shownFiles = shownEdit ? [...shownEdit.chips, ...files] : files;
     // How Reply's quotes show (Appearance): in the box's text, drawn as Fade, Tint, or Ghost; or in strips over it.
     const quoteStyle = quoteStyleOf(prefs());
@@ -995,10 +1227,10 @@ export function Composer() {
             }
 
             setBrowsing(null);
+            keepStrips(loadStrips(id), false);
             update(drafts.get(id));
             setPastes(loadPastes(id));
             keepPieces(loadPieces(id), id);
-            setStrips(loadStrips(id));
             setFiles((current) => {
                 const gone = current.filter((file) => record.files.includes(file.attachment?.path));
 
@@ -1024,11 +1256,10 @@ export function Composer() {
 
     sinceDrawn.current = { text, files };
 
-    // The queued messages of this conversation taken back (`keepBack`) go before the box's words, once no send or
-    // provisional edit is on its way. Confirmed edits go before the box's words too: one is applied before paint, so the
-    // provisional text does not flash away. When the person becomes known, what the device keeps for the box (draft,
-    // files, pasted text, quotes) is read first, in this one pass, unless something was typed or attached meanwhile, and
-    // the taken-back messages go on top of it.
+    // Messages taken back into this conversation (`keepBack`) go before the box's words, once no send or provisional
+    // edit is on its way. A confirmed edit is applied before paint, so the provisional text does not flash away.
+    // When the person becomes known, read their draft, files, pastes, and quotes first, in the same pass, unless they
+    // typed or attached something meanwhile.
     useLayoutEffect(() => {
         const late = personId !== null && drawnUnknown.current;
         const fresh =
@@ -1046,7 +1277,7 @@ export function Composer() {
             chips = loadAttached(conversationId);
             setPastes(loadPastes(conversationId));
             keepPieces(loadPieces(conversationId), conversationId, words);
-            setStrips(loadStrips(conversationId));
+            keepStrips(loadStrips(conversationId), false);
         }
 
         // Read now, not at the render: a send can begin between the two.
@@ -1074,20 +1305,37 @@ export function Composer() {
             backKey(conversationId),
             waiting.length === 0 ? null : JSON.stringify(waiting),
         );
-        words = fresh ? words : drafts.get(conversationId);
-        let at = words.length;
+        let draft = {
+            text: fresh ? words : drafts.get(conversationId),
+            pieces: piecesNow.current,
+            strips: loadStrips(conversationId),
+        };
 
         for (const back of list) {
             // Keep what was typed into the provisional edit, but do not overwrite another tab's newer draft.
-            const edited = back.edited?.before === words ? back.edited : undefined;
+            const edited = back.edited?.before === draft.text ? back.edited : undefined;
 
-            words = edited?.text ?? prependBack(back.text, words);
-            at = edited?.at ?? back.text.length;
+            if (edited?.pieces) {
+                draft = edited;
+            } else {
+                // Older provisional edits were made in plain text, even in Separate.
+                const restored = restoreBack(
+                    back.text,
+                    draft,
+                    !edited && quoteStyle === "separate",
+                    back.preserveText,
+                );
+
+                draft = edited ? moveBack(restored, edited.text, edited.at) : restored;
+            }
+
             chips = [...back.attachments.map(chipOf), ...chips];
         }
 
+        const { text: value, at } = draft;
+
         setReading(null);
-        update(words, at);
+        update(value, at, draft);
         setFiles((current) => [...chips, ...current]);
         requestAnimationFrame(() => {
             box.current?.focus();
@@ -1104,7 +1352,7 @@ export function Composer() {
         keepPieces(loadPieces(conversationId), conversationId, draft);
         removed.current = [];
         setMarked(null);
-        setStrips(loadStrips(conversationId));
+        keepStrips(loadStrips(conversationId), false);
         setBrowsing(null);
         setSearching(false);
     }, [conversationId]);
@@ -1175,10 +1423,7 @@ export function Composer() {
         replying.forEach(dropQuote);
 
         if (quoteStyle === "separate") {
-            const next = [...loadStrips(conversationId), ...replying];
-
-            setStrips(next);
-            saveStrips(conversationId, next);
+            keepStrips([...loadStrips(conversationId), ...replying]);
 
             return;
         }
@@ -1232,12 +1477,28 @@ export function Composer() {
         savePieces(id, kept);
     };
 
-    const update = (value, at = value.length) => {
+    const keepStrips = (next, save = true) => {
+        stripsNow.current = next;
+        setStrips(next);
+
+        if (save) {
+            saveStrips(conversationId, next);
+        }
+    };
+
+    const update = (value, at = value.length, restored = null) => {
         const before = drafts.get(conversationId);
+        const nextStrips = restored?.strips ?? moveStrips(before, value, at, stripsNow.current);
+
+        if (nextStrips !== stripsNow.current) {
+            keepStrips(nextStrips);
+        }
 
         // Each piece moves with the edit, by where it was; one the edit changed is plain text from now on, and kept as it
         // was (`removed`), so that undo, which puts its words back there, makes it a piece again.
-        if (piecesNow.current.length > 0) {
+        if (restored) {
+            keepPieces(restored.pieces, conversationId, value);
+        } else if (piecesNow.current.length > 0) {
             const { kept, lost } = movedPieces(before, value, at, piecesNow.current);
 
             removed.current = [...removed.current, ...lost].slice(-20);
@@ -1284,13 +1545,18 @@ export function Composer() {
     // Ctrl+R: what was sent before that has the words in the box.
     const recalled = searching ? searchHistory(text, historyScope) : [];
     const chosenRecall = recalled[Math.min(pick, recalled.length - 1)];
-    const suggestions = queuedEdit || hideCommands || searching ? [] : suggestCommands(text);
+    // In Separate the words may start with a command, but not the message if a restored quote goes first.
+    const quoteFirst = strips.some(
+        (strip) => strip.at !== undefined && text.slice(0, strip.at).trim() === "",
+    );
+    const mayCommand = !queuedEdit && !quoteFirst;
+    const suggestions = !mayCommand || hideCommands || searching ? [] : suggestCommands(text);
     const chosen = suggestions[Math.min(pick, suggestions.length - 1)];
-    const parsed = queuedEdit ? null : parseCommand(text);
-    const template = queuedEdit || parsed ? null : parseTemplate(text);
+    const parsed = mayCommand ? parseCommand(text) : null;
+    const template = mayCommand && !parsed ? parseTemplate(text) : null;
     // `!command` runs in the session's folder and Pi sees it; `!!command`, only the people here.
     const shell =
-        !queuedEdit && text.startsWith("!")
+        mayCommand && text.startsWith("!")
             ? { context: !text.startsWith("!!"), command: text.replace(/^!!?/, "").trim() }
             : null;
     // A file named in a quote is the passage's: only one in the person's own words goes along.
@@ -1301,7 +1567,7 @@ export function Composer() {
     PASTED.lastIndex = 0;
     // The @path being typed at the caret, and the files that match it. Slash command names come first.
     // The quotes of the box that are pieces: drawn under its text, and each kept whole. An @ in one is the passage's.
-    const quoted = queuedEdit ? [] : piecesIn(text, pieces);
+    const quoted = shownEdit?.pieces ?? piecesIn(text, pieces);
     const inQuote = quoted.some((block) => caret > block.start && caret <= block.end);
     const typed =
         !queuedEdit && suggestions.length === 0 && !searching && !shell && !inQuote
@@ -1409,7 +1675,7 @@ export function Composer() {
     };
 
     // Something in the box: on a phone while Pi works, Send takes the mic's place (style.css).
-    const filled = shownText.trim() !== "" || strips.length > 0 || shownFiles.length > 0;
+    const filled = shownText.trim() !== "" || shownStrips.length > 0 || shownFiles.length > 0;
     const uploading = files.some((file) => file.state === "uploading");
     // A message still on its way to the server: its spinner cancels it, and the words stay in the box (`outbox.js`).
     const cancellable =
@@ -1422,10 +1688,7 @@ export function Composer() {
 
     /** Take strip `index` away, or all of them. */
     const dropStrips = (index = null) => {
-        const next = index === null ? [] : strips.filter((_, each) => each !== index);
-
-        setStrips(next);
-        saveStrips(conversationId, next);
+        keepStrips(index === null ? [] : strips.filter((_, each) => each !== index));
     };
 
     /** What went out stays for ↑. */
@@ -1490,7 +1753,7 @@ export function Composer() {
 
         if (
             (strips.length > 0 || quoted.length > 0 || quoteIn) &&
-            (parsed || shell || template || text.trimStart().startsWith("/skill:"))
+            (parsed || shell || template || (mayCommand && text.trimStart().startsWith("/skill:")))
         ) {
             return notify("info", "A quote cannot go with a command. Remove the quotes to run it.");
         }
@@ -1498,7 +1761,8 @@ export function Composer() {
         // What shows is what goes: words still coming would land in the emptied box.
         dictation.stop(true);
         // Each quote goes as a paragraph of its own, as written: a placeholder in one is the passage's words.
-        const full = messageText(text, quoted, (words) => expandPastes(words, pastes));
+        const expand = (words) => expandPastes(words, pastes);
+        const full = messageText(text, quoted, expand);
 
         if (parsed) {
             if (full.length <= REMEMBER_CHARS) {
@@ -1524,7 +1788,50 @@ export function Composer() {
             .map((file) => file.attachment);
         const paths = attachments.map((attachment) => attachment.path);
         // The message is its quote strips, its words (its quotes in them), and files, which a reload keeps.
-        const message = withQuotes(strips, full);
+        const restored = strips.filter((strip) => strip.at !== undefined);
+        const message = withQuotes(
+            strips.filter((strip) => strip.at === undefined),
+            restored.length > 0 ? messageText(text, quoted, expand, restored) : full,
+        );
+        const mode = busy
+            ? other === true && sendMode !== "interrupt"
+                ? sendMode === "steer"
+                    ? "followUp"
+                    : "steer"
+                : sendMode
+            : "followUp";
+
+        // While Pi works, a Steer or Queue is a card in the queue from the tap: the box is free at once, and the card
+        // stays, the same, until the server's row for it is drawn in its place (`sendCards`).
+        if (busy && mode !== "interrupt" && !onTheWay.has(conversationId)) {
+            const record = {
+                text,
+                strips,
+                files: paths,
+                requestId: requestFor(requestKey(conversationId), ["message", message, paths]),
+            };
+            const card = {
+                key: record.requestId,
+                person: store.state.me.id,
+                mode,
+                text: message,
+                attachments,
+                inlineFiles: inlineFiles && mentionsFiles,
+            };
+
+            restoreCards(conversationId);
+            sendCards.set(conversationId, [...(sendCards.get(conversationId) ?? []), card]);
+            leaveBox(conversationId, record);
+            void sendCard(conversationId, card);
+            sent(full);
+
+            if (!coarse) {
+                box.current?.focus();
+            }
+
+            return;
+        }
+
         const record = beginSend(conversationId, { text, strips, files: paths }, [
             "message",
             message,
@@ -1539,13 +1846,7 @@ export function Composer() {
             submitMessage(conversationId, {
                 text: message,
                 attachments,
-                mode: busy
-                    ? other === true && sendMode !== "interrupt"
-                        ? sendMode === "steer"
-                            ? "followUp"
-                            : "steer"
-                        : sendMode
-                    : "followUp",
+                mode,
                 requestId: record.requestId,
                 ...(inlineFiles && mentionsFiles ? { inlineFiles: true } : {}),
             }),
@@ -1578,9 +1879,19 @@ export function Composer() {
         const before = drafts.get(conversationId);
         const person = store.state.me?.id;
         const draft = onTheWay.has(conversationId) ? undefined : item.draft;
+        const first =
+            draft &&
+            restoreBack(
+                draft.text,
+                {
+                    text: before,
+                    pieces: piecesNow.current,
+                    strips: stripsNow.current,
+                },
+                quoteStyle === "separate",
+            );
         const preview = {
-            text: draft && prependBack(draft.text, before),
-            at: draft?.text.length,
+            ...first,
             typed: false,
             chips: draft?.attachments.map(chipOf) ?? [],
             id: item.id,
@@ -1609,7 +1920,13 @@ export function Composer() {
         if (back && !attachmentsStopped && store.state.me?.id === person) {
             const edited =
                 preview.typed && draft?.text === back.text
-                    ? { before, text: preview.text, at: preview.at }
+                    ? {
+                          before,
+                          text: preview.text,
+                          at: preview.at,
+                          pieces: preview.pieces,
+                          strips: preview.strips,
+                      }
                     : undefined;
 
             keepBack(conversationId, back, edited);
@@ -2252,13 +2569,13 @@ export function Composer() {
             <${HeldBar} blocked=${blocked} onEdit=${editHeld} />
             ${
                 // How many wait: shown when the queue does not show them all (`dock.js`).
-                inbox.length > 0 &&
+                waitingCount > 0 &&
                 html`<div class="inbox-count">
-                    ${inbox.length} ${inbox.length === 1 ? "message" : "messages"} waiting for Pi
+                    ${waitingCount} ${waitingCount === 1 ? "message" : "messages"} waiting for Pi
                 </div>`
             }
             ${
-                inbox.length > 0 &&
+                waitingCount > 0 &&
                 html`<div class="inbox">
                     ${inbox.map((item) => {
                         const change = queuedChange(item);
@@ -2365,6 +2682,45 @@ export function Composer() {
                             }
                         </div>`;
                     })}
+                    ${cards.map(
+                        (card) => html`<div
+                            class=${`queued sending-card ${card.state === "failed" ? "failed" : ""}`}
+                            key=${`send-${card.key}`}
+                            data-state=${card.state}
+                        >
+                            <span class="queued-mode" aria-live="polite">
+                                <span class="queued-kind">
+                                    ${card.mode === "steer" ? "Steer" : "Queue"}
+                                </span>
+                                <span class="muted"> · you</span>
+                            </span>
+                            <button class="queued-text" disabled>
+                                ${card.text.replace(FROM, "")}
+                            </button>
+                            ${
+                                card.state === "slow" &&
+                                html`<span class="queued-note muted">Waiting for the server…</span>`
+                            }
+                            ${
+                                card.state === "failed" &&
+                                html`<span class="queued-note" title=${card.error}>Not sent</span>
+                                    <button
+                                        class="button small"
+                                        title="Send it again: the server takes it only once"
+                                        onClick=${() => void sendCard(conversationId, card)}
+                                    >
+                                        Retry
+                                    </button>
+                                    <button
+                                        class="button small"
+                                        title="Put it back in the message box"
+                                        onClick=${() => editCard(conversationId, card)}
+                                    >
+                                        Edit
+                                    </button>`
+                            }
+                        </div>`,
+                    )}
                 </div>`
             }
             ${collab() && html`<${DriverBar} />`}
@@ -2641,9 +2997,9 @@ export function Composer() {
                         </div>`
                     }
                     ${
-                        strips.length > 0 &&
+                        shownStrips.length > 0 &&
                         html`<div class="quote-strips">
-                            ${strips.map(
+                            ${shownStrips.map(
                                 (strip, index) =>
                                     html`<div class="quote-strip" data-part="quote-strip">
                                         <${Icon} name="reply" size=${13} />
@@ -2660,7 +3016,7 @@ export function Composer() {
                                     </div>`,
                             )}
                             ${
-                                strips.length > 1 &&
+                                shownStrips.length > 1 &&
                                 html`<button
                                     type="button"
                                     class="link quote-strips-clear"
@@ -2684,7 +3040,7 @@ export function Composer() {
                             <button
                                 type="button"
                                 class="link"
-                                disabled=${sending}
+                                disabled=${boxWaiting}
                                 onPointerDown=${(event) => event.preventDefault()}
                                 onClick=${() => removeQuotes(quoted)}
                             >
@@ -2696,10 +3052,10 @@ export function Composer() {
                         quoted.length > 0 &&
                         html`<${QuoteLayer}
                             box=${box}
-                            text=${text}
+                            text=${shownText}
                             blocks=${quoted}
-                            marked=${marked}
-                            locked=${sending}
+                            marked=${queuedEdit ? null : marked}
+                            locked=${boxWaiting}
                             onRemove=${(block) => removeQuotes([block])}
                         />`
                     }
@@ -2716,9 +3072,11 @@ export function Composer() {
                             const preview = queueEdits.get(conversationId);
 
                             if (preview) {
-                                preview.text = element.value;
-                                preview.at = element.selectionStart;
-                                preview.typed = true;
+                                Object.assign(
+                                    preview,
+                                    moveBack(preview, element.value, element.selectionStart),
+                                    { typed: true },
+                                );
                                 setQueueEditVersion((current) => current + 1);
 
                                 return;

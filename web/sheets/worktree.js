@@ -35,12 +35,12 @@ export function WorktreeSheet() {
     };
 
     if (!worktree) {
-        return html`<${Sheet} title="Worktree" onClose=${closeSheet}>
+        return html`<${Sheet} title="Worktree" size="dialog" onClose=${closeSheet}>
             <p class="muted">This session works in its folder, not in a worktree.</p>
         <//>`;
     }
 
-    return html`<${Sheet} title="Worktree" onClose=${closeSheet}>
+    return html`<${Sheet} title="Worktree" size="dialog" onClose=${closeSheet}>
         <p>
             This session works on the branch <span class="mono">${worktree.branch}</span>, in a checkout of its own: its changes stay apart from <span class="mono">${shortPath(worktree.source, server?.home)}</span>.
         </p>

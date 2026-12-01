@@ -246,6 +246,11 @@ async function startQueued(
     }
 
     await until(async () => (await textOf(mode)).startsWith(label), `a ${label} card`);
+    // The server's row, which took the place of this tab's card for the message on its way.
+    await until(
+        async () => (await page.evaluate(`!!document.querySelector(".sending-card")`)) === "false",
+        "the server's row",
+    );
     await click(`${card} .queued-text`);
     await until(async () => (await textOf(edit)) === "Edit", "the queued actions");
 
@@ -458,17 +463,21 @@ for (const sent of [true, false]) {
             const refusal = "The other message could not go.";
             const sendReply = holdReply(t, id, "submit", sent ? undefined : { error: refusal });
 
+            // While Pi works, the message on its way is a card of its own, and the box is free at once.
             await send(outgoing);
             await until(sendReply.ready, "the held send reply");
-            await act(actions[2]);
-            assert.equal(await textOf(card), "", "the card leaves before the reply or view");
-            assert.equal(await boxText(), outgoing, "the box still holds what is on its way");
-            assert.equal(
-                await page.evaluate(
-                    `!!document.querySelector('.send-button .spinner[aria-label="Taking back queued message"]')`,
-                ),
-                "true",
+            await until(
+                async () => (await textOf(".sending-card .queued-text")) === outgoing,
+                "the card of the message on its way",
             );
+            assert.equal(await boxText(), "", "the box gave its words to the card");
+            await act(actions[2]);
+            assert.equal(
+                await textOf(card),
+                `Steer · you${outgoing}`,
+                "the taken-back card leaves before the reply or view, the one on its way stays",
+            );
+            assert.equal(await boxText(), queuedText, "the box shows the Edit at once");
             await page.evaluate('window.queueButton.click(); "repeated"');
             await until(editReply.ready, "the held Edit reply");
             assert.equal(editReply.received(), 1);
@@ -477,27 +486,35 @@ for (const sent of [true, false]) {
                 editReply.release();
                 await posted(id, "edit-queued", 200);
                 await until(
-                    async () =>
-                        (await page.evaluate(
-                            `!!document.querySelector('.send-button .spinner[aria-label="Sending"]')`,
-                        )) === "true",
+                    async () => (await boxText()) === queuedText,
                     "Edit to confirm while the send still waits",
                 );
-                assert.equal(await boxText(), outgoing);
+                assert.equal(await textOf(".sending-card .queued-text"), outgoing);
                 sendReply.release();
                 await posted(id, "submit", 200);
             } else {
                 sendReply.release();
                 await posted(id, "submit", 409);
-                await until(async () => (await textOf(errorNotice)) === refusal, "the send error");
-                assert.equal(await boxText(), outgoing);
+                await until(
+                    async () => (await textOf(errorNotice)) === `Not sent: ${refusal}`,
+                    "the send error",
+                );
+                // The message that did not go stays a card, with Retry and Edit, not mixed into the box.
+                await until(
+                    async () =>
+                        (await page.evaluate(
+                            `document.querySelector(".sending-card")?.dataset.state`,
+                        )) === "failed",
+                    "the card to show it did not send",
+                );
                 editReply.release();
                 await posted(id, "edit-queued", 200);
             }
 
-            const draft = sent ? queuedText : `${queuedText}\n${outgoing}`;
-
-            await until(async () => (await boxText()) === draft, "the confirmed draft in the box");
+            await until(
+                async () => (await boxText()) === queuedText,
+                "the confirmed draft in the box",
+            );
             releaseViews();
             releaseBash();
             await until(() => !app.isBusy(id), "Pi to finish");
@@ -777,6 +794,133 @@ test(
         assert.equal((await inbox(id)).length, 0);
         releaseBash();
         await until(() => !app.isBusy(id), "Pi to finish");
+    },
+);
+
+test(
+    "Edit restores a queued Reply quote as a piece and sends it again unchanged",
+    real,
+    async (t) => {
+        const passage = "The draft is ready for review.";
+        const words = "Can you check the second paragraph?";
+        const message = `> ${passage}\n\n${words}`;
+        const quote = '.composer [data-part="quote-block"]';
+        const { id, releaseBash } = await startQueued(t, "Queue", async () => {
+            await page.evaluate(
+                `(await import('/store.js')).quoteReply(${JSON.stringify(passage)})`,
+            );
+            await until(async () => (await textOf(quote)) === `> ${passage}`, "the Reply piece");
+            await page.type(undefined, words, { append: true });
+            await page.press("Control+Enter");
+        });
+        const reply = holdReply(t, id, "edit-queued");
+
+        await click(edit);
+        await until(reply.ready, "the held Edit reply");
+        assert.equal(await boxText(), message);
+        const preview = await textOf(quote);
+
+        reply.release();
+        await until(
+            async () =>
+                (await boxText()) === message &&
+                (await page.evaluate(
+                    `!!document.querySelector('.composer .send-button:enabled')`,
+                )) === "true",
+            "the message back in the box",
+        );
+        const screenshot = process.env.POCKET_EDIT_QUOTE_SCREENSHOT;
+
+        if (screenshot) {
+            await page.setViewport({ width: 390, height: 844, scale: 1, mobile: true });
+            const { file } = await page.screenshot({
+                target: { selector: ".composer" },
+                format: "png",
+            });
+
+            assert.ok(file);
+            writeFileSync(screenshot, file.bytes);
+            await page.setViewport({ width: 808, height: 555, scale: 1, mobile: false });
+        }
+
+        assert.equal(await textOf(quote), `> ${passage}`, "the restored quote is a piece");
+        assert.equal(preview, `> ${passage}`, "the quote is also drawn while Edit is pending");
+        await page.navigate(`${base}/s/${id}`);
+        await until(async () => (await textOf(quote)) === `> ${passage}`, "the piece after reload");
+        releaseBash();
+        // Pi can finish on the server before the browser removes Stop and moves Send.
+        const idleSend = ".composer:not(.busy) .send-button:enabled";
+
+        await until(
+            async () =>
+                !app.isBusy(id) &&
+                (await page.evaluate(`!!document.querySelector(${JSON.stringify(idleSend)})`)) ===
+                    "true",
+            "the browser to show the idle Send button",
+        );
+        await click(idleSend);
+        await until(
+            async () =>
+                (await app.transcripts.allEntries(id, true)).some(
+                    (entry) => entry.kind === "user" && entry.text === message,
+                ),
+            "Pi to get exactly the original message",
+        );
+    },
+);
+
+test(
+    "Edit on a held message restores Separate strips without moving the quote in the message",
+    real,
+    async (t) => {
+        const intro = "About the draft:";
+        const passage = "The draft is ready for review.";
+        const source = { label: "The draft", line: 'From the artifact "The draft" (draft, v1):' };
+        const words = "Can you check the second paragraph?";
+        const message = `${intro}\n\n${source.line}\n> ${passage}\n\n${words}`;
+        const { id } = await startQueued(t, "Queue", async () => {
+            await page.type({ selector: box }, intro);
+            await page.evaluate(
+                `(await import('/store.js')).quoteReply(${JSON.stringify(passage)}, ${JSON.stringify(source)})`,
+            );
+            await until(
+                async () => (await boxText()).endsWith(`> ${passage}\n`),
+                "the Reply quote",
+            );
+            await page.type(undefined, words, { append: true });
+            await page.press("Control+Enter");
+        });
+
+        await click('.composer button[aria-label="Stop"]');
+        await until(
+            async () => (await textOf(".held-bar button[aria-expanded]")) === "Show",
+            "the held message",
+        );
+        await page.evaluate(`(await import('/theme.js')).setPrefs({ quoteStyle: 'separate' })`);
+        t.after(async () => {
+            await page.evaluate(`(await import('/theme.js')).setPrefs({ quoteStyle: 'fade' })`);
+        });
+        await click(".held-bar button[aria-expanded]");
+        await click(".held-list button.link");
+        await until(
+            async () => (await textOf(".quote-strip-text strong")) === source.label,
+            "the restored strip and source",
+        );
+        assert.equal(await boxText(), `${intro}\n\n${words}`);
+        assert.ok((await textOf(".quote-strip-text")).endsWith(passage));
+        await page.navigate(`${base}/s/${id}`);
+        await until(
+            async () => (await textOf(".quote-strip-text strong")) === source.label,
+            "the strip after reload",
+        );
+        await click(".composer .send-button");
+        await until(
+            async () =>
+                (await app.transcripts.allEntries(id, true)).some(
+                    (entry) => entry.kind === "user" && entry.text === message,
+                ),
+            "Pi to get the quote in its original place",
+        );
     },
 );
 

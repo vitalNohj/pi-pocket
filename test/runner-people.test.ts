@@ -427,6 +427,7 @@ describe("people granted a computer", () => {
 
         // An ordinary file there, which the runner lets no session read by itself (`request-gate.ts` `piReads`): the
         // guest reads it by the folder given to them; who was invited to the session alone does not.
+        assert.equal((await app.envFor(id).readTextFile(notes, context)).ok, false);
         const plain = await app.workspace.viewFile(id, guest, notes);
 
         assert.equal(plain.kind === "text" && plain.text, "Notes beside the session folder.\n");

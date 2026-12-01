@@ -61,7 +61,7 @@ export function ArtifactsSheet() {
         (a, b) => (b.versions.at(-1)?.createdAt ?? 0) - (a.versions.at(-1)?.createdAt ?? 0),
     );
 
-    return html`<${Sheet} title="Artifacts" onClose=${closeSheet} wide=${true}>
+    return html`<${Sheet} title="Artifacts" onClose=${closeSheet}>
         ${
             items.length === 0 &&
             html`<p class="muted">
@@ -344,7 +344,7 @@ export function ArtifactShareSheet({ id, version }) {
     return html`<${Sheet}
         title=${`Share ${artifact?.title ?? id}`}
         onClose=${() => (fromDesign ? closeSheet() : openSheet({ type: "viewer", id, version }))}
-        wide=${true}
+
     >
         <p class="muted small">
             A published page needs no sign-in: anyone with its address can open it. It is the artifact's own sandboxed

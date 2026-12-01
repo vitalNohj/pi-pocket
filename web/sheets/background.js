@@ -297,7 +297,6 @@ export function BackgroundSheet({ task: opened }) {
 
     return html`<${Sheet}
         title="Background"
-        wide=${true}
         onClose=${closeSheet}
         actions=${live && steer ? html`<button class="button small" onClick=${stop}>Stop</button>` : null}
     >

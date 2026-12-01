@@ -232,7 +232,7 @@ test(
             [...document.querySelectorAll('.composer [role="radio"]')].find((each) => each.textContent.includes(${JSON.stringify(name)})).click();
             return "null";
         `);
-        /** The three chips, each waiting or not: they wait while a message is on its way. */
+        /** The three send modes wait while an Interrupt still owns the box. */
         const waiting = () =>
             inPage<boolean[]>(
                 `return JSON.stringify([...document.querySelectorAll('.composer [role="radio"]')].map((each) => each.disabled))`,
@@ -281,8 +281,9 @@ test(
         await chip("Interrupt");
         assert.equal(await sentMode({ ctrlKey: true }), "interrupt", "Interrupt: as Enter");
 
-        // While a message is on its way, the three wait with the box: it went as it was chosen.
+        // An Interrupt still owns the box while it goes. Steer and Queue move to a card instead.
         await free();
+        await chip("Interrupt");
         await typeInBox("held");
         await inPage(`
             globalThis.fetch = (url) =>
@@ -301,13 +302,20 @@ test(
             return "null";
         `);
         await key({ key: "Enter", code: "Enter" });
-        await until(async () => !(await waiting()).includes(false), "the three wait");
+        await until(
+            async () =>
+                (await waiting()).filter(Boolean).length === 3 &&
+                (await inPage<boolean>(
+                    `return JSON.stringify(typeof globalThis.letGo === 'function')`,
+                )),
+            "all three modes wait for the Interrupt",
+        );
         await chip("Queue");
         assert.equal(
             await inPage<string>(
                 `return JSON.stringify(document.querySelector('[aria-checked="true"]').textContent)`,
             ),
-            "Steer",
+            "Interrupt",
             "not changed while it goes",
         );
         await inPage(`globalThis.letGo(); return "null"`);

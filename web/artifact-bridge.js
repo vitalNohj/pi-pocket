@@ -110,6 +110,7 @@ export const LIMITS = {
     tweakValues: 100,
     pins: 100,
     slides: 1000,
+    scroll: 20_000,
 };
 const STYLE_KEYS = [
     "color",
@@ -305,6 +306,17 @@ export function checkPageMessage(data) {
             // 0: the page was too big to measure.
             return isCount(data.height, 100_000) ? { type: data.type, height: data.height } : null;
 
+        case "pocket-scroll":
+            // A move of the canvas around the frame, in pixels: a wheel the page cannot use, or a drag.
+            return [data.dx, data.dy].every(
+                (value) => Number.isInteger(value) && Math.abs(value) <= LIMITS.scroll,
+            )
+                ? { type: data.type, dx: data.dx, dy: data.dy }
+                : null;
+
+        case "pocket-space":
+            return typeof data.down === "boolean" ? { type: data.type, down: data.down } : null;
+
         case "pocket-deck":
             return isCount(data.slides, LIMITS.slides) &&
                 isCount(data.current, Math.max(data.slides - 1, 0))
@@ -406,6 +418,11 @@ export function checkAppMessage(raw) {
 
             return { message: { type: raw.type, targets } };
         }
+
+        case "pocket-pan":
+            return typeof raw.wheel === "boolean" && typeof raw.drag === "boolean"
+                ? { message: { type: raw.type, wheel: raw.wheel, drag: raw.drag } }
+                : { error: "`wheel` and `drag` are true or false" };
 
         case "pocket-goto":
             return isCount(raw.slide, LIMITS.slides)
@@ -509,6 +526,41 @@ addEventListener("message", (event) => {
 
 /** How many messages from one page the app hears in a second: the inspector sends when a person acts, so this is plenty. */
 const RATE = 60;
+/**
+ * The canvas's own messages have budgets apart from the reports, so one cannot crowd out another: a pan sends a move once a
+ * frame (up to a 240 Hz screen), and Space only when it goes down or up.
+ */
+const BUDGETS = { "pocket-scroll": 250, "pocket-space": RATE };
+
+/**
+ * A page's message budget: `hear(data, now)` says whether the app hears a message of the page now. Reports share one
+ * budget of `RATE` a second; a pan's moves and Space each have their own; Space coming up is always heard, as it only
+ * takes the canvas's layer away (a layer left up would take the page's clicks).
+ */
+export function messageBudget() {
+    const budgets = new Map();
+
+    return {
+        hear: (data, now = Date.now()) => {
+            if (data?.type === "pocket-space" && data.down === false) {
+                return true;
+            }
+
+            const kind = Object.hasOwn(BUDGETS, data?.type) ? data.type : "report";
+            const budget = budgets.get(kind) ?? { start: -Infinity, heard: 0 };
+
+            if (now - budget.start > 1000) {
+                budget.start = now;
+                budget.heard = 0;
+            }
+
+            budget.heard += 1;
+            budgets.set(kind, budget);
+
+            return budget.heard <= (BUDGETS[kind] ?? RATE);
+        },
+    };
+}
 
 /**
  * Hear the first page of the frame `ref`: follow-ups always, saved state only for an artifact (`artifact`, its id).
@@ -529,8 +581,7 @@ export function attachBridge(ref, settings = {}) {
     const { artifact = null, source = "the page", selectionOnly = false } = settings;
     const conversationId = store.state.conversationId;
     let lastFollowUp = 0;
-    let windowStart = 0;
-    let heard = 0;
+    const budget = messageBudget();
 
     const reply = (frame, fields) => ports.get(frame)?.postMessage(fields);
 
@@ -612,16 +663,7 @@ export function attachBridge(ref, settings = {}) {
     };
 
     const design = (frame, data) => {
-        const now = Date.now();
-
-        if (now - windowStart > 1000) {
-            windowStart = now;
-            heard = 0;
-        }
-
-        heard += 1;
-
-        const message = heard <= RATE ? checkPageMessage(data) : null;
+        const message = budget.hear(data) ? checkPageMessage(data) : null;
 
         if (
             message &&

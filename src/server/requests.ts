@@ -16,6 +16,14 @@ export const ownRequest = (userId: string, key: string) => `u:${userId}:${key}`;
 /** A message Pi Pocket sends for a person: they did not write it, but Pi works for them on it. */
 export const requestFor = (userId: string, key: string) => `p:${userId}:${key}`;
 
+/**
+ * The key a browser gave a person's own message (`ownRequest`), or undefined for any other. It names the message to the
+ * tab that sent it: the tab's card for it on its way gives way to the server's when this key comes back.
+ */
+export function ownKey(requestId: string | undefined): string | undefined {
+    return /^u:[^:]+:(.+)$/s.exec(requestId ?? "")?.[1];
+}
+
 /** Whose a message is, from its request id, and whether they wrote it. Undefined for messages that are nobody's. */
 export function requestPerson(
     requestId: string | undefined,

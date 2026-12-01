@@ -43,7 +43,7 @@ import {
     type UserInput,
 } from "@earendil-works/pi-durable";
 import { realFolder } from "./runner-link/folders.ts";
-import type { SessionScope } from "./runner-link/protocol.ts";
+import { type ExtraPath, MAX_EXTRA_PATHS, type SessionScope } from "./runner-link/protocol.ts";
 import { checkedContext } from "./admission.ts";
 import type { Approved, PocketApp } from "./app.ts";
 import { FOLDER_LEVELS, type FolderLevel, type User } from "./config.ts";
@@ -764,6 +764,7 @@ export class Commands {
         runner: string,
         request: { cwd?: string; worktree?: unknown },
         title: string | undefined,
+        extraFolders: unknown,
         signal?: AbortSignal,
     ): Promise<{ id: ConversationId }> {
         const app = this.#app;
@@ -775,6 +776,7 @@ export class Commands {
         const cwd = await app.runners.checkFolder(runner, optionalText(request.cwd, "cwd") ?? "~");
 
         // The server decides (`access.ts` `folder`): a folder given to them, approved by their code or who is in charge.
+        const extras = await app.approveExtraFolders(user, runner, extraFolders, signal);
         const approved = await app.approveStart(user, cwd, signal, runner);
 
         const runnerPermission = randomUUID();
@@ -813,6 +815,9 @@ export class Commands {
                                 runner,
                                 runnerPermission,
                                 title: label,
+                                ...(extras.folders.length === 0
+                                    ? {}
+                                    : { extraFolders: extras.folders }),
                                 ...(place.worktree === undefined
                                     ? {}
                                     : { worktree: place.worktree }),
@@ -820,7 +825,10 @@ export class Commands {
                         },
                     },
                     // Unchosen, or the folder taken back, while the worktree was made: no session is saved.
-                    checkedContext(context, approved.check),
+                    checkedContext(context, () => {
+                        approved.check();
+                        extras.check();
+                    }),
                 );
 
                 approved.keep(conversation.id, cwd);
@@ -841,9 +849,12 @@ export class Commands {
             model,
             thinkingLevel,
             init,
+            extraFolders,
             signal,
         }: {
             projectDefaults?: boolean;
+            /** Folder grants supplied by a person in New session, never by a tool. */
+            extraFolders?: unknown;
             /** A model the caller already checked: it replaces the default, in the commit that makes the session. */
             model?: ModelRef;
             thinkingLevel?: ModelThinkingLevel;
@@ -860,7 +871,7 @@ export class Commands {
         const runner = optionalText(request.runner, "runner");
 
         if (runner !== undefined) {
-            return this.#createRemote(user, runner, request, title, signal);
+            return this.#createRemote(user, runner, request, title, extraFolders, signal);
         }
 
         // Starting a session here: whoever the owner chose for this server, and steers.
@@ -875,6 +886,7 @@ export class Commands {
         }
 
         const folder = await app.resolveCwd(requested);
+        const extras = await app.approveExtraFolders(user, undefined, extraFolders, signal);
 
         // A folder here needs an approval unless the policy says it does not (`access.ts` `folder`). A workspace URI is
         // the owner's alone, who needs none.
@@ -918,6 +930,9 @@ export class Commands {
                                 createdAt: now,
                                 updatedAt: now,
                                 createdBy: user.id,
+                                ...(extras.folders.length === 0
+                                    ? {}
+                                    : { extraFolders: extras.folders }),
                                 ...(title === undefined ? {} : { title }),
                                 ...(worktree === undefined ? {} : { worktree }),
                             };
@@ -925,7 +940,10 @@ export class Commands {
                         },
                     },
                     // Unchosen, or the folder taken back, while the approval or the worktree waited: nothing is saved.
-                    approved === undefined ? context : checkedContext(context, approved.check),
+                    checkedContext(context, () => {
+                        approved?.check();
+                        extras.check();
+                    }),
                 );
 
                 approved?.keep(conversation.id, folder);
@@ -3870,6 +3888,88 @@ export class Commands {
         }, admissionContext);
     }
 
+    /** Moving a session or changing its extra folders needs the right to start sessions on its computer. */
+    #requireFolderChange(id: ConversationId, user: User, moving = false): void {
+        const app = this.#app;
+
+        if (!app.policy.mayStartThere(user, String(id))) {
+            const action = moving
+                ? "move a session to another folder"
+                : "change a session's folders";
+            const computer = moving
+                ? app.policy.called(user, app.runnerOf(id) ?? THIS_SERVER)
+                : "this computer";
+
+            throw new HttpError(
+                403,
+                app.config.userById(user.id)?.sessions === undefined
+                    ? `Only people who may start sessions on ${computer} can ${action}.`
+                    : `You were invited to one session and cannot ${moving ? "move it to another folder" : "change its folders"}.`,
+            );
+        }
+    }
+
+    async extraFolders(
+        id: ConversationId,
+        user: User,
+        change?: { add: unknown } | { remove: string },
+        signal?: AbortSignal,
+    ): Promise<{ extraFolders: ExtraPath[] }> {
+        const app = this.#app;
+
+        app.requireSee(user, id);
+        this.#requireFolderChange(id, user);
+        await app.requireDriver(id, user);
+
+        if (change === undefined) {
+            return { extraFolders: app.sessionMeta(id)?.extraFolders ?? [] };
+        }
+
+        const added =
+            "add" in change
+                ? await app.approveExtraFolders(user, app.runnerOf(id), [change.add], signal)
+                : undefined;
+        const saving = app.admission(id, user, {
+            also: () => {
+                signal?.throwIfAborted();
+                this.#requireFolderChange(id, user);
+                added?.check();
+            },
+        });
+
+        await app.commit(async (tx) => {
+            const meta = (await app.sessionsIn(tx)).items[String(id)];
+
+            if (meta === undefined) {
+                throw new HttpError(404, "This session is not available.");
+            }
+
+            const current = meta.extraFolders ?? [];
+            const entry = added?.folders[0];
+
+            if (entry !== undefined) {
+                if (current.length >= MAX_EXTRA_PATHS) {
+                    throw new HttpError(
+                        400,
+                        `A session can have up to ${MAX_EXTRA_PATHS} extra folders.`,
+                    );
+                }
+
+                if (current.some((each) => each.path === entry.path)) {
+                    throw new HttpError(409, "This extra folder is already added.");
+                }
+
+                meta.extraFolders = [...current, entry];
+            } else if ("remove" in change) {
+                meta.extraFolders = current.filter((each) => each.path !== change.remove);
+            }
+        }, saving);
+
+        app.refreshViews();
+
+        return { extraFolders: app.sessionMeta(id)?.extraFolders ?? [] };
+    }
+
     async configure(
         id: ConversationId,
         user: User,
@@ -3902,18 +4002,9 @@ export class Commands {
 
         optionalText(request.cwd, "cwd");
 
-        // A move picks another folder of the session's computer: only who may start sessions there may, as for a new
-        // one. Anyone else sees files in its folder only: moving it would move what they see.
-        if (request.cwd !== undefined && !app.policy.mayStartThere(user, String(id))) {
-            throw new HttpError(
-                403,
-                app.config.userById(user.id)?.sessions === undefined
-                    ? `Only people who may start sessions on ${app.policy.called(user, app.runnerOf(id) ?? THIS_SERVER)} can move a session to another folder.`
-                    : "You were invited to one session and cannot move it to another folder.",
-            );
-        }
-
+        // Anyone else sees files in its folder only: moving it would move what they see.
         if (request.cwd !== undefined) {
+            this.#requireFolderChange(id, user, true);
             app.requireWorkspaceOwner(user, request.cwd);
         }
 

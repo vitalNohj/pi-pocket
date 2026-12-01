@@ -315,7 +315,7 @@ export function HooksSheet() {
         }).finally(load);
     };
 
-    return html`<${Sheet} title="Webhooks and watches" onClose=${closeSheet} wide=${true}>
+    return html`<${Sheet} title="Webhooks and watches" onClose=${closeSheet}>
         <p class="muted small">
             Other services (GitHub, a deploy, a monitor) post to a webhook's address, and each post becomes a message to Pi in a session, or to PiP: your instructions, then what came.
         </p>

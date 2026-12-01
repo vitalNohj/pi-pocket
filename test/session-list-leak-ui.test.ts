@@ -44,9 +44,10 @@ for (const [at, start] of ["a session", "the list"].entries()) {
         const alive = await page.evaluate(`
             const { navigate, store } = await import("/store.js");
             const ids = ${JSON.stringify(ids)};
-            const refs = [], wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+            const refs = [];
             const until = async (check, what) => {
                 const end = performance.now() + 10_000;
+
                 for (;;) {
                     const state = check();
                     if (state) { return state; }
@@ -54,19 +55,37 @@ for (const [at, start] of ["a session", "the list"].entries()) {
                     await new Promise((resolve) => requestAnimationFrame(resolve));
                 }
             };
-            const scroller = (index) => store.state.view?.conversation?.id === ids[index] &&
-                [...document.querySelectorAll("main.scroller")].find((node) => node.textContent.includes("hello " + index));
+            const scroller = (index) => {
+                const transcript = document.querySelector('main.scroller [data-part="transcript"]');
+
+                return store.state.view?.conversation?.id === ids[index] &&
+                    transcript?.textContent.includes('hello ' + index) &&
+                    transcript.closest('main.scroller');
+            };
             const list = () => store.state.conversationId === null &&
                 document.querySelector(':is(.sidebar, .home-list) .session-row[data-id="${ids[0]}"]');
-            await until(() => store.state.connection === "open" && ${at === 0 ? "scroller(0)" : "list()"},
-                "the initial ${start}");
+
+            await until(() => store.state.connection === "open" && store.state.sessionsLoaded &&
+                ${at === 0 ? "scroller(0)" : "list()"}, "the initial ${start}");
+
             for (let at = 0; at <= 50; at++) {
                 const index = at % ids.length;
-                navigate(ids[index]);
-                refs.push(new WeakRef(await until(() => scroller(index), "the transcript for session " + ids[index])));
+                const id = ids[index];
+
+                navigate(id);
+                const node = await until(() => scroller(index), "the transcript for session " + id);
+
+                if (refs.at(-1)?.deref()?.isConnected) {
+                    throw new Error('The previous transcript has not detached');
+                }
+
+                refs.push(new WeakRef(node));
             }
-            for (const ms of [500, 300, 300]) (await wait(ms), gc());
+
+            // Collect in its own task so the stack of the running script does not keep DOM wrappers alive.
+            await gc({ type: 'major', execution: 'async', flavor: 'last-resort' });
             const old = refs.map((ref) => ref.deref()).filter((each) => each?.isConnected === false);
+
             return JSON.stringify(new Set(old).size);
         `);
 

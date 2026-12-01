@@ -1,11 +1,12 @@
 // The subagents bar, above the message box: this session's subagents at a glance. It shows while one works or has a
-// report on its way to Pi, and after they finish until it is put away. Folded, one line: how many work and how many
+// report on its way to its session, and after they finish until it is put away. Folded, one line: how many work and how many
 // are done, and what the newest one does. Unfolded, a row each: what it was asked, what it does this moment (its peek,
 // as tiles have), for how long, whether its report is on its way, Stop, a tap to open it, and × to hide a finished one
 // for everyone until it does something new or someone opens it.
 import { useEffect, useRef, useState } from "preact/hooks";
 import { nowDoing } from "./agent-now.js";
 import { useOnScreen } from "./peeks.js";
+import { receiverName } from "./report-names.js";
 import { fromServer } from "./seen.js";
 import {
     api,
@@ -210,7 +211,12 @@ function AgentRow({ agent, session }) {
                         status === "waiting" &&
                         html`<span class="agent-chip waiting">needs approval</span>`
                     }
-                    ${agent.reporting && html`<span class="agent-chip">report on its way to Pi</span>`}
+                    ${
+                        agent.reporting &&
+                        html`<span class="agent-chip agent-way">
+                            report on its way to ${receiverName(store.state.sessions, session)}
+                        </span>`
+                    }
                 </span>
                 ${
                     live &&

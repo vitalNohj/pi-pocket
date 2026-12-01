@@ -14,7 +14,7 @@ A linked session is an ordinary session. The session list shows it under the ses
 
 ## Start a session
 
-`start(source, { title?, message, model?, thinking?, cwd?, report? }, key)` makes the session, and sends `message` to it as its first message. It returns `{ session, address }`: the id of the new session, and the source's address for it.
+`start(source, { title?, message, model?, thinking?, cwd?, extraFolders?, extraFiles?, report? }, key)` makes the session, and sends `message` to it as its first message. It returns `{ session, address }`: the id of the new session, and the source's address for it.
 
 - `cwd` selects an existing working folder using the same path rules as the folder picker (including `~`). Prefer an absolute path. A blank `cwd` counts as no `cwd`. A relative `cwd` resolves against the folder of the server process, not the folder of the source. The child loads that folder's project context and tools; the source stays in its own folder. A missing path or a file is rejected before a session is created. Since 0.19.0: an older Pi Pocket ignores `cwd` and uses the source's folder, so a gallery entry that needs it sets `minPocket` to `0.19.0`.
 - Without `title`, the title is the first line of the message.
@@ -23,6 +23,19 @@ A linked session is an ordinary session. The session list shows it under the ses
 - `thinking` can be any level, also one above the source's. Without it, the session uses the source's level. Pi Pocket lowers it to the highest level that the model has, or uses the lowest level of the model when it has none that low.
 - When a model cannot be used now, Pi Pocket refuses the call before it makes anything.
 - `report` selects automatic end-of-run reports: `"all"` (the default) or `"none"`. With `"none"`, no done, failed, or aborted run sends a report or a fallback notice to the source. The setting stays with the linked session across server restarts and applies to later runs too. A repeated start keeps the first call's setting. The session stays visible and can be opened as before; explicit `send` messages still work. Since 0.29.0: older versions ignore this option, so an extension that needs suppression must check `host.pocketVersion` and set gallery `minPocket` to `0.29.0`.
+
+### Extra folders and files
+
+Check `host.linkedSessions.extraFoldersVersion === 1` before supplying `extraFolders` and `host.linkedSessions.extraFilesVersion === 1` before supplying `extraFiles`. An older server can ignore an option it does not know. The owner must turn on **May give extra folders and files to sessions it starts** in the extension's settings. It is off by default for every extension, including built-ins. A start with either option and no permission fails. Turning the switch off blocks new grants, not grants from earlier starts.
+
+Each list accepts up to 16 entries of the form `{ path: string, access: "read" | "read-write" }`. Each path must be absolute and exist on the child's computer when the extension calls `start`. Pi Pocket saves the real path, after following links, and refuses paths in its data folder.
+
+- `extraFolders` names directories where the same person could start a session. The session's settings show the folder grants and let an authorized person remove them.
+- `extraFiles` names regular files. The same person must be able to start a session in each file's real parent folder. The grant includes only the file, not the parent or its other files. The runner checks each request against that exact path and access mode.
+
+Linked sessions do not inherit extra paths from their source. Replaying a start preserves the original grants, not the paths on the repeated request. A runner that does not support a requested grant must be updated before the start can succeed. For sessions on **This server**, grants are saved but do not change what the session can reach.
+
+Set these grants in the extension's own code or owner settings, not from a model tool argument or a chat message. These options belong to `host.linkedSessions.start`, not the human-bound route or any other session start API. See [the runner's file check](../runners.md#what-a-session-can-reach-on-the-computer) for how the runner checks file requests.
 
 ## Starts from a human page
 

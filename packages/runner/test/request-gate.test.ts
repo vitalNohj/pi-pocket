@@ -89,7 +89,7 @@ async function fixture(
         return outcome.promise;
     }
 
-    return { gate, request, a, b, folder, outside, shared, sent, replies, outcomes };
+    return { gate, request, a, b, folder, outside, shared, temporary, sent, replies, outcomes };
 }
 
 function refused(outcome: Outcome, message: RegExp): void {
@@ -100,6 +100,157 @@ function refused(outcome: Outcome, message: RegExp): void {
 }
 
 describe("runner RequestGate", () => {
+    it("grants only the named file, with its own access mode", async (t) => {
+        const { a, gate, request, folder, outside } = await fixture(t);
+        const path = join(outside, "file.txt");
+        const sibling = join(outside, "sibling.txt");
+        const read: SessionScope = { ...a, extraFiles: [{ path, access: "read" }] };
+        const write: SessionScope = { ...a, extraFiles: [{ path, access: "read-write" }] };
+
+        writeFileSync(sibling, "not granted");
+        const opened = await request({ op: "open", path }, read);
+
+        assert.equal(opened.route, "send");
+        gate.output(frame(FRAME.result, opened.id, { handle: 123 }));
+        assert.equal((await request({ op: "pread", handle: 123 }, read)).route, "send");
+        refused(await request({ op: "writeChunk", handle: 123 }, write), /read-only/);
+        refused(await request({ op: "write", path }, read), /read-only/);
+        const append = await request({ op: "write", path, append: true, parents: true }, write);
+        const remove = await request({ op: "rm", path, recursive: true }, write);
+
+        assert.equal(append.route, "send");
+        assert.equal(append.json.parents, false);
+        assert.equal(remove.route, "send");
+        assert.equal(remove.json.recursive, false);
+        assert.equal(
+            (await request({ op: "rename", path, to: join(folder, "moved.txt") }, write)).route,
+            "send",
+        );
+        refused(await request({ op: "open", path: sibling }, read), /outside/);
+        refused(await request({ op: "opendir", path: outside }, read), /outside/);
+        refused(await request({ op: "rename", path, to: sibling }, write), /outside/);
+        refused(await request({ op: "rename", path: folder, to: path }, write), /outside/);
+    });
+
+    it("does not follow an extra file after it becomes a symlink or directory", async (t) => {
+        const { a, request, outside } = await fixture(t);
+        const path = join(outside, "file.txt");
+        const sibling = join(outside, "neighbor.txt");
+        const scope: SessionScope = { ...a, extraFiles: [{ path, access: "read-write" }] };
+
+        renameSync(path, sibling);
+        symlinkSync(sibling, path);
+        refused(await request({ op: "open", path }, scope), /outside/);
+        refused(await request({ op: "write", path }, scope), /outside/);
+        rmSync(path);
+        mkdirSync(path);
+        refused(await request({ op: "opendir", path }, scope), /outside/);
+        refused(await request({ op: "rm", path, recursive: true }, scope), /outside/);
+    });
+
+    it("opens files in a read-only extra folder but refuses writes and write use of readers", async (t) => {
+        const { a, gate, request, outside } = await fixture(t);
+        const scope: SessionScope = { ...a, extra: [{ path: outside, access: "read" }] };
+        const path = join(outside, "file.txt");
+        const opened = await request({ op: "open", path }, scope);
+
+        assert.equal(opened.route, "send");
+        gate.output(frame(FRAME.result, opened.id, { handle: 123 }));
+        assert.equal((await request({ op: "pread", handle: 123 }, scope)).route, "send");
+        refused(await request({ op: "pread", handle: 123 }, a), /outside/);
+        refused(await request({ op: "write", path }, scope), /read-only/);
+        refused(await request({ op: "truncate", handle: 123 }, scope), /read-only/);
+        assert.equal((await request({ op: "close", handle: 123 }, a)).route, "send");
+    });
+
+    it("grants read-write file operations and checks both ends of a rename", async (t) => {
+        const { a, request, folder, outside } = await fixture(t);
+        const scope: SessionScope = { ...a, extra: [{ path: outside, access: "read-write" }] };
+        const path = join(outside, "file.txt");
+        const made = join(outside, "made");
+        const other = join(dirname(folder), "not-granted");
+
+        for (const json of [
+            { op: "write", path },
+            { op: "mkdir", path: made },
+            { op: "rename", path, to: made },
+            { op: "rm", path },
+        ]) {
+            assert.equal((await request(json, scope)).route, "send", json.op);
+        }
+
+        refused(await request({ op: "rename", path, to: other }, scope), /outside/);
+        refused(await request({ op: "rename", path: other, to: path }, scope), /outside/);
+        refused(await request({ op: "open", path: other }, scope), /outside/);
+        refused(await request({ op: "opendir", path: other }, scope), /outside/);
+        refused(await request({ op: "exec", cwd: outside }, scope), /outside/);
+    });
+
+    it("temporary directories created in an extra folder still need its grant", async (t) => {
+        const { a, gate, request, outside, temporary } = await fixture(t);
+        const scope: SessionScope = { ...a, extra: [{ path: outside, access: "read-write" }] };
+
+        for (const [parent, requiresGrant] of [
+            [outside, true],
+            [temporary, false],
+        ] as const) {
+            const prefix = join(parent, "scratch-");
+            const made = mkdtempSync(prefix);
+            const created = await request({ op: "mkdtemp", path: prefix }, scope);
+            const write = { op: "write", path: join(made, "file.txt") };
+
+            assert.equal(created.route, "send");
+            gate.output(frame(FRAME.result, created.id, { path: made }));
+            assert.equal((await request(write, scope)).route, "send");
+
+            if (requiresGrant) {
+                refused(await request(write, a), /outside/);
+            } else {
+                assert.equal((await request(write, a)).route, "send");
+            }
+        }
+    });
+
+    it("refuses to remove or rename a link in a read-only extra folder", async (t) => {
+        const { a, request, folder, outside } = await fixture(t);
+        const link = join(outside, "read-only-link");
+        const file = join(folder, "file.txt");
+        const scope: SessionScope = { ...a, extra: [{ path: outside, access: "read" }] };
+
+        writeFileSync(file, "in the session folder");
+        symlinkSync(file, link);
+        refused(await request({ op: "rm", path: link }, scope), /read-only/);
+        refused(await request({ op: "rename", path: file, to: link }, scope), /read-only/);
+    });
+
+    it("allows entry checks and changes to a dangling link without following it", async (t) => {
+        const { a, request, folder } = await fixture(t);
+        const link = join(folder, "stale-link");
+        const moved = join(folder, "stale-moved");
+
+        symlinkSync(join(folder, "missing"), link);
+        assert.equal((await request({ op: "lstat", path: link }, a)).route, "send");
+        assert.equal((await request({ op: "rm", path: link }, a)).route, "send");
+        assert.equal((await request({ op: "rename", path: link, to: moved }, a)).route, "send");
+        refused(await request({ op: "open", path: link }, a), /link/);
+        refused(await request({ op: "rm", path: join(link, "child") }, a), /link/);
+    });
+
+    it("does not follow a link from an extra folder outside the allowed roots", async (t) => {
+        const { a, request, folder, outside } = await fixture(t);
+        const other = join(dirname(folder), "not-granted");
+        const link = join(outside, "link");
+        const missing = join(outside, "missing-link");
+        const scope: SessionScope = { ...a, extra: [{ path: outside, access: "read-write" }] };
+
+        mkdirSync(other);
+        writeFileSync(join(other, "file.txt"), "not granted");
+        symlinkSync(other, link, "dir");
+        symlinkSync(join(other, "missing.txt"), missing);
+        refused(await request({ op: "open", path: join(link, "file.txt") }, scope), /outside/);
+        refused(await request({ op: "write", path: missing }, scope), /link/);
+    });
+
     it("refuses a request without its session field", async (t) => {
         const { request, folder, sent } = await fixture(t);
         const outcome = await request({ op: "open", path: join(folder, "file.txt") }, null);

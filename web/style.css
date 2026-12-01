@@ -1174,6 +1174,31 @@ kbd {
     right: 0;
 }
 
+/*
+ * The status bar's place, filled. iOS 27 blurs the top of a Home Screen web app well below the status bar, over the
+ * top bar's title and buttons, unless a fixed element with a solid background lies along the screen's top edge: then
+ * it paints the status bar in that element's color and blurs nothing (WebKit's fixed container edge sampling, bug
+ * 301994). This one is as tall as the safe area, where the bars only pad, in the bars' color, and takes no taps. Wide
+ * screens tile their windows over the desktop, which it would cover: it stays on phones.
+ */
+.status-edge {
+    display: none;
+}
+
+@media (max-width: 959px) {
+    .status-edge {
+        display: block;
+        position: fixed;
+        top: 0;
+        right: 0;
+        left: 0;
+        z-index: 10;
+        height: env(safe-area-inset-top);
+        background: var(--bg);
+        pointer-events: none;
+    }
+}
+
 /* Something over the app (a sheet's scrim, the launcher, a viewer, PiP) takes clicks under the strip too. */
 :is(.overlay, .launcher-overlay, .viewer, .lightbox, .pip-panel, .notices, .sheet-host > *) {
     app-region: no-drag;
@@ -4168,6 +4193,20 @@ pre.diff .del {
     opacity: 0.5;
 }
 
+/* A message sent from here that the server's row has not replaced yet (`sendCards`): quietly so, unless it failed. */
+.queued-note {
+    flex: none;
+    font-size: 12px;
+}
+
+.queued.failed {
+    border-color: var(--err-line);
+}
+
+.queued.failed > .queued-note {
+    color: var(--err);
+}
+
 .queued-text {
     flex: 1;
     min-width: 0;
@@ -5400,15 +5439,23 @@ pre.diff .del {
     }
 }
 
-/* The model sheet's first row: the session's provider and what is left, with the way to all of them. */
+/*
+ * The model sheet's first row: the session's provider and the way to all of them on one line, what is left under them.
+ * A long provider name ends in an ellipsis (its title has it whole); All providers and the usage never meet.
+ */
 .model-usage {
-    display: flex;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+        "name all"
+        "what what";
     align-items: center;
-    gap: 8px;
+    flex: none;
+    gap: 2px 8px;
     width: calc(100% - 12px);
     min-height: 36px;
     margin: 0 6px 4px;
-    padding: 4px 10px;
+    padding: 6px 10px;
     border-radius: var(--r-row);
     background: var(--card-2);
     box-shadow: inset 0 0 0 1px var(--hair);
@@ -5424,6 +5471,7 @@ pre.diff .del {
 }
 
 .model-usage-name {
+    grid-area: name;
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -5432,6 +5480,7 @@ pre.diff .del {
 }
 
 .model-usage-what {
+    grid-area: what;
     display: inline-flex;
     align-items: center;
     gap: 6px;
@@ -5448,10 +5497,10 @@ pre.diff .del {
 }
 
 .model-usage-all {
+    grid-area: all;
     display: inline-flex;
     align-items: center;
     gap: 2px;
-    margin-left: auto;
     white-space: nowrap;
     color: var(--accent);
 }
@@ -6735,13 +6784,16 @@ pre.diff .del {
     contain-intrinsic-size: auto calc(44px + 12px * var(--space-y));
 }
 
-/* Linked-session tree connectors: vertical rails and elbows anchored to each row's status-mark centerline. */
+/*
+ * Linked-session branches are decorative; each row keeps its own button and actions. Each line runs down from the middle
+ * of its parent's mark, and turns with a soft corner to the row's own.
+ */
 .session-branches {
     position: absolute;
-    inset: 0 auto 0 14px;
+    inset: 0 auto 0 15px;
     display: flex;
     pointer-events: none;
-    color: var(--line-strong, var(--muted));
+    color: color-mix(in srgb, var(--muted) 60%, transparent);
 }
 
 .session-branches > span {
@@ -6756,21 +6808,24 @@ pre.diff .del {
     left: 0;
     top: -1px;
     bottom: -1px;
-    border-left: 1px solid currentColor;
-}
-
-.session-branches > .elbow:not(.continues)::before {
-    height: calc(var(--row-line) / 2 + 2px);
-    bottom: auto;
+    border-left: 1.5px solid currentColor;
 }
 
 .session-branches > .elbow::after {
     content: "";
     position: absolute;
     left: 0;
-    top: calc(var(--row-line) / 2 + 1px);
+    top: -1px;
+    bottom: 50%;
     width: 8px;
-    border-top: 1px solid currentColor;
+    border-bottom: 1.5px solid currentColor;
+    border-left: 1.5px solid currentColor;
+    border-bottom-left-radius: calc(var(--r-tag) + 1px);
+}
+
+/* The last child: only the corner, no line on down. */
+.session-branches > .elbow:not(.continues)::before {
+    display: none;
 }
 
 /* A row new to this page rises in, the rows in turn. Back to the list builds it again: those rows show as they were,
@@ -6876,6 +6931,19 @@ pre.diff .del {
 .session-title.with-crumb {
     display: flex;
     gap: 8px;
+}
+
+/*
+ * Their titles are bold in the text color, whatever their state, so they read on a see-through window too (the desktop
+ * app's Transparency lets the desktop show through the list's ground). The branch lines, the time, and the marks stay quiet.
+ */
+.session-row[data-linked-depth] .session-title {
+    font-weight: 600;
+    color: var(--text);
+}
+
+.session-row[data-linked-depth] .session-hit {
+    font-weight: 400;
 }
 
 .family-more {
@@ -7444,6 +7512,12 @@ button.session-chip {
 /* While taps select rows (after Select), a tap on a chip selects its row too. */
 .sessions.tap-selecting button.session-chip {
     pointer-events: none;
+}
+
+/* A linked row's branch turns into its title's line, not the middle of the taller row. */
+.session-row.with-chips .session-branches > .elbow::after {
+    bottom: auto;
+    height: calc(14px + 6px * var(--space-y));
 }
 
 /* Extensions' filters beside the search (`pocket.sessionFilter`): lit while one narrows the list. */
@@ -9895,9 +9969,6 @@ div.group-head {
         box-shadow: var(--pop);
         animation: pop 0.28s var(--ease-out);
     }
-    .sheet.wide {
-        max-width: 760px;
-    }
     /* Pending memories (PiP's strip): as tall as a full Memory sheet (its 86dvh, inside the overlay's 7vh and 16px), not
        a short card high on the screen. */
     .sheet.pending-memories {
@@ -9905,6 +9976,37 @@ div.group-head {
     }
     .leaving .sheet {
         animation: pop-out var(--t-out) linear forwards;
+    }
+}
+
+/*
+ * Sheet sizes (`Sheet`'s `size`, as `data-size`): two for every sheet. Standard, 860 by 720 px on a desktop, is the
+ * least a sheet takes: one whose content needs more (`.pages-sheet`, Access, Providers, Extensions) keeps its own wider
+ * or taller rule, which wins over these. Dialog, 440 px wide and as tall as what it holds, is for a short form or a
+ * question. On a phone a standard sheet is 92% of the screen's height, and a dialog as tall as it needs. `:where` keeps
+ * them at one class's weight, so a sheet's own rule wins wherever it stands.
+ */
+:root {
+    --sheet-standard-w: 860px;
+    --sheet-standard-h: 720px;
+    --sheet-dialog-w: 440px;
+    --sheet-phone-h: 92dvh;
+}
+
+@media (max-width: 699px) {
+    .sheet:where([data-size="standard"]) {
+        height: var(--sheet-phone-h);
+        max-height: var(--sheet-phone-h);
+    }
+}
+
+@media (min-width: 700px) {
+    .sheet:where([data-size="standard"]) {
+        max-width: var(--sheet-standard-w);
+        height: min(var(--sheet-standard-h), 86dvh);
+    }
+    .sheet:where([data-size="dialog"]) {
+        max-width: var(--sheet-dialog-w);
     }
 }
 
@@ -10564,8 +10666,25 @@ div.group-head {
     line-height: 1.35;
 }
 
+/* A long name wraps rather than ending in an ellipsis; the check and the star stay beside its first line. */
+.model-menu .pop-menu-row {
+    align-items: flex-start;
+}
+
+.model-menu .pop-menu-row > .icon,
+.model-menu .pop-menu-row > .spinner {
+    margin-top: 2px;
+}
+
+.model-menu .model-row-star {
+    align-self: flex-start;
+    margin-top: 3px;
+}
+
 .model-menu .pop-menu-row-name {
     font-size: 13.5px;
+    white-space: normal;
+    overflow-wrap: anywhere;
 }
 
 .model-menu .pop-menu-row.current .pop-menu-row-name {
@@ -10575,6 +10694,7 @@ div.group-head {
 .model-menu .pop-menu-row-sub {
     font: 11px var(--mono);
     color: var(--faint);
+    overflow-wrap: anywhere;
 }
 
 .model-menu .pop-menu-foot {
@@ -10627,11 +10747,14 @@ div.group-head {
     }
 }
 
-/* Thinking: the levels in one track, the chosen one raised. Past the general segmented rules, which come later. */
+/*
+ * Thinking: the levels in one track, the chosen one raised, each word whole: each level as wide as its word, the spare
+ * room shared, and on a screen too narrow for all of them, a second row. Past the general segmented rules, which come
+ * later.
+ */
 .segmented.model-levels {
-    display: grid;
-    grid-auto-flow: column;
-    grid-auto-columns: 1fr;
+    display: flex;
+    flex-wrap: wrap;
     gap: 0;
     padding: 3px;
     border: 0;
@@ -10640,11 +10763,11 @@ div.group-head {
 }
 
 .segmented.model-levels button {
+    flex: 1 1 auto;
     height: 26px;
     min-width: 0;
-    padding: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    padding: 0 5px;
+    white-space: nowrap;
     border: 0;
     border-radius: var(--r-seg);
     background: none;
@@ -11373,7 +11496,7 @@ div.group-head {
 /* Where a new session runs, under the places: it does not scroll with them, and scrolls by itself past many computers. */
 .fp-runs {
     flex: none;
-    max-height: 45%;
+    max-height: clamp(4.75rem, 45%, 100%);
     display: flex;
     flex-direction: column;
     gap: 1px;
@@ -11566,6 +11689,57 @@ div.group-head {
     padding: 0.8rem;
     font-size: 0.82rem;
     color: var(--muted);
+}
+
+.extra-folders {
+    flex: none;
+    display: grid;
+    gap: 0.4rem;
+}
+
+.folder-sheet .extra-folders {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    border-top: 1px solid var(--line);
+    padding-top: 0.3rem;
+}
+
+.folder-sheet .extra-folder-list {
+    order: 1;
+    flex-basis: 100%;
+}
+
+.folder-sheet .extra-folder-controls {
+    margin-left: auto;
+}
+
+.extra-folders h3 {
+    margin: 0;
+    font-size: 0.85rem;
+}
+
+.extra-folder-controls,
+.extra-folder-list li {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.25rem 0.6rem;
+}
+
+.extra-folder-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    max-height: 8rem;
+    overflow: auto;
+}
+
+.extra-folder-list .mono {
+    flex: 1 1 8rem;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    font-size: 0.82rem;
 }
 
 /* The bottom: the folder Open takes, the options, then Cancel and Open, as a file dialog's. */
@@ -11788,12 +11962,6 @@ div.group-head {
  * Wide screens: provider controls on the left, a full-height model library on the right.
  * Each side scrolls on its own. Narrower: the model library comes first, as on a phone.
  */
-@media (min-width: 700px) {
-    .sheet.providers-sheet.with-side {
-        max-width: 760px;
-    }
-}
-
 @media (min-width: 1000px) {
     .sheet.providers-sheet.with-side {
         max-width: 1280px;
@@ -12522,6 +12690,57 @@ div.group-head {
     color: var(--body);
     font-size: 13.5px;
     font-weight: 500;
+}
+
+/*
+ * Show raw (`RawSheet`): the whole text as Pi received it, in a box that takes the sheet's height and scrolls on its
+ * own, every space and line break kept and long lines wrapped. Its length sits in the head, after the title.
+ */
+.raw-sheet .sheet-body {
+    overflow: hidden;
+}
+
+.raw-sheet .raw-text {
+    flex: 1 1 auto;
+    min-height: 0;
+    margin: 0;
+    overflow: auto;
+    overscroll-behavior: contain;
+    border-radius: var(--r-card);
+    background: var(--card);
+    padding: calc(10px * var(--space-y)) calc(14px * var(--space-x));
+    color: var(--body);
+    font: 12.5px / 1.55 var(--mono);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    tab-size: 4;
+}
+
+.raw-sheet .raw-text:focus-visible {
+    outline: 2px solid var(--accent-line);
+    outline-offset: -2px;
+}
+
+.raw-sheet .sheet-head h2 {
+    flex: none;
+}
+
+.raw-failed {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.raw-size {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--muted);
+    font-size: 12px;
+    white-space: nowrap;
+    text-overflow: ellipsis;
 }
 
 /* Two lines of a reply, clipped by a clear border: the clamp cuts at the padding's edge. */
@@ -16989,8 +17208,10 @@ textarea.notes {
     overflow: hidden;
 }
 
-.people-sheet {
-    height: 86dvh;
+@media (min-width: 700px) {
+    .people-sheet {
+        height: 86dvh;
+    }
 }
 
 .people-sheet .sheet-head h2 {
@@ -21186,6 +21407,14 @@ textarea.notes {
     white-space: nowrap;
 }
 
+/* "report on its way to <session>": a long title ends in "…", on one line. */
+.agent-way {
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
 .agent-now,
 .agent-asked {
     white-space: nowrap;
@@ -22570,16 +22799,14 @@ textarea.notes {
 
 /*
  * Keep warm: three tabs (When, Limits, Models) above one scrolling panel each. The sheet is a container: at 700px and
- * wider (the 760px sheet of wide screens) When and Limits take two columns.
+ * wider (the standard sheet of wide screens) When and Limits take two columns.
  */
 .sheet.keep-warm-sheet {
     container: keep-warm / inline-size;
-    height: 88dvh;
 }
 
 @media (min-width: 1000px) {
     .sheet.keep-warm-sheet {
-        max-width: 760px;
         height: 86dvh;
     }
 }
@@ -26269,79 +26496,6 @@ pre.gallery-code {
 .authenticator-secret {
     overflow-wrap: anywhere;
     user-select: all;
-}
-
-/* All artifacts: a row for each, in the session's own group (it shares `.running`'s frame), with its current version. */
-.overview-group {
-    border: 1px solid var(--hair);
-    border-radius: var(--r-card);
-    overflow: hidden;
-}
-
-.overview-head {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    padding: 10px 12px 10px 14px;
-    background: var(--card);
-}
-
-.overview-head > .folder-mark {
-    width: 8px;
-    height: 8px;
-    border-radius: calc(var(--r-mark) - 0.5px);
-}
-
-.overview-session {
-    min-width: 0;
-    color: var(--text);
-    font-size: 14px;
-    font-weight: 500;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-}
-
-.overview-row {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    width: 100%;
-    padding: 10px 14px;
-    border-top: 1px solid var(--hair);
-    text-align: left;
-    color: var(--faint);
-}
-
-@media (hover: hover) {
-    .overview-row:hover {
-        background: var(--card);
-    }
-}
-
-.overview-main {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    flex: 1;
-    min-width: 0;
-}
-
-.overview-title {
-    color: var(--text);
-    font-size: 13.5px;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-}
-
-.overview-version {
-    flex: none;
-    padding: 2px 9px;
-    border-radius: var(--r-pill);
-    background: var(--accent-soft, var(--card));
-    color: var(--accent);
-    font: 12px var(--mono);
 }
 
 /* Computers (`sheets/computers.js`): other computers that run sessions' tools. */

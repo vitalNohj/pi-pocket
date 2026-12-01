@@ -341,6 +341,63 @@ test(
 );
 
 test(
+    "a waiting report names who sent it and the session it goes to, or Pi when that session has no title",
+    real,
+    async () => {
+        // The parent works on long after "quick" answers: its report waits in the queue.
+        const id = await started(20);
+        const way = /^from quick, on its way to orchestrate$/;
+
+        await says(".queued-mode", /^Report/);
+        await says(".queued-text", way);
+        // Each report line stays one line on a phone: a long name ends in "…".
+        assert.equal(
+            await inPage<boolean>(
+                `const text = document.querySelector(".queued-text"); return JSON.stringify(getComputedStyle(text).whiteSpace === "nowrap" && getComputedStyle(text).textOverflow === "ellipsis")`,
+            ),
+            true,
+        );
+        // The subagent's row says where its report goes too.
+        await settled();
+        await page.click({ selector: ".agents-summary" });
+        await says(".agent-row .agent-way", /^report on its way to orchestrate$/);
+        await shot("report-named");
+        // A session with no title: Pi, as before.
+        await app.commands.updateSession(id, owner(app), { title: "" });
+        await says(".queued-text", /^from quick, on its way to Pi$/);
+        await says(".agent-row .agent-way", /^report on its way to Pi$/);
+
+        // A linked session's report: named by its title, from the address the view knows it by.
+        const lead = await newSession(app);
+        const linked = await newSession(app);
+
+        await app.commands.updateSession(lead, owner(app), { title: "Car viewer" });
+        await app.commands.updateSession(linked, owner(app), { title: "car-demo" });
+        await page.navigate(`${base}/s/${lead}`);
+        await see(
+            `return JSON.stringify((await import("/store.js")).store.state.sessions.some((each) => each.id === ${Number(linked)} && each.title === "car-demo") && document.querySelector(".composer textarea") !== null)`,
+            "the lead session, and the list",
+        );
+        await page.evaluate(`
+            const { store } = await import("/store.js");
+            store.set((state) => ({
+                view: {
+                    ...state.view,
+                    linkedPeers: { "session-car": ${Number(linked)} },
+                    inbox: [{ id: "1", mode: "followUp", text: "[via linked session session-car] Linked session session-car finished its run.", linked: { address: "session-car", report: true } }],
+                },
+            }));
+            return "true";
+        `);
+        await says(".queued-mode", /^Report/);
+        await says(".queued-text", /^from car-demo, on its way to Car viewer$/);
+        await shot("linked-named");
+        await page.navigate(`${base}/s/${id}`);
+        await app.commands.abort(id, owner(app));
+    },
+);
+
+test(
     "Back to main session goes up: back from the main session does not open the subagent again",
     real,
     async () => {

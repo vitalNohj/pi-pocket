@@ -254,12 +254,6 @@ function actionItems() {
             icon: "artifact",
             run: () => openSheet({ type: "artifacts" }),
         },
-        {
-            label: "All artifacts",
-            detail: "every session, with its current version",
-            icon: "artifact",
-            run: () => openSheet({ type: "all-artifacts" }),
-        },
         conversation &&
             filesAvailable() && {
                 label:
@@ -384,6 +378,13 @@ function actionItems() {
                   icon: "folder",
                   run: () => openSheet({ type: "cwd", mode: "change" }),
               },
+        session && {
+            label: "Extra folders",
+            detail: `${conversation.extraFolders?.length ?? 0} added`,
+            keywords: "folder access read write",
+            icon: "folder",
+            run: () => openSheet({ type: "extra-folders", id: conversation.id }),
+        },
         conversation &&
             trustAvailable() && {
                 label: "Project trust",

@@ -20,9 +20,15 @@ import {
     Spinner,
 } from "../ui.js";
 
-/** Over the message box the picker is 330px wide; on a phone, the width `popAnchor` gives. */
+/**
+ * Over the message box the picker is 310px wide: a little more than the least (300px) at which every thinking level,
+ * off to max, shows in one row. Longer model names wrap and a long provider name ends in an ellipsis, rather than
+ * widening it. On a phone, the width `popAnchor` gives.
+ */
+const MENU_WIDTH = 310;
+
 const widthOf = (anchor) =>
-    matchMedia("(min-width: 700px)").matches ? Math.min(anchor.width, 330) : anchor.width;
+    matchMedia("(min-width: 700px)").matches ? Math.min(anchor.width, MENU_WIDTH) : anchor.width;
 
 const coarsePointer = matchMedia("(pointer: coarse)").matches;
 
@@ -97,7 +103,7 @@ function UsageRow() {
         data-state=${state}
         onClick=${() => openUsage("model")}
     >
-        <span class="model-usage-name">${view.provider.name}</span>
+        <span class="model-usage-name" title=${view.provider.name}>${view.provider.name}</span>
         <span class="model-usage-what">
             ${state === "limited" && html`<${Icon} name="clock" size=${12} />`}
             ${state === "low" && html`<${Icon} path=${USAGE_ICONS.warn} size=${12} />`}

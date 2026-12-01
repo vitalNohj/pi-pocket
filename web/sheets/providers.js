@@ -843,7 +843,7 @@ function AuthFrame({ title, onClose, inline, focusKey, children }) {
             </div>
             ${content}
         </section>`
-        : html`<${Sheet} title=${title} onClose=${onClose}>${content}<//>`;
+        : html`<${Sheet} title=${title} size="dialog" onClose=${onClose}>${content}<//>`;
 }
 
 export function AuthDialog({ inline = false }) {

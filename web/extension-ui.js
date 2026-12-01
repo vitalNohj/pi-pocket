@@ -861,7 +861,8 @@ function check(kind, spec, module) {
         throw new Error(`${name} ${spec.id}: tone is "warn", "error", or "muted"`);
     }
 
-    // A page can keep Esc and sideways swipes for itself; a sheet and a panel can be wide.
+    // A page can keep Esc and sideways swipes for itself; a panel can be wide. A sheet's `wide` is still accepted: every
+    // sheet is the standard size now.
     const flags = { page: ["escape", "swipe"], sheet: ["wide"], panel: ["wide"] }[kind] ?? [];
 
     for (const field of flags) {
@@ -3115,7 +3116,7 @@ export function ExtensionSheet({ sheet }) {
     const title = spec?.title ?? record?.title ?? "Extension";
     const close = useMemo(() => sheetCloser(record, sheet.sheetId), [record, sheet.sheetId]);
 
-    return html`<${Sheet} title=${title} onClose=${closeSheet} wide=${spec?.wide === true}>
+    return html`<${Sheet} title=${title} onClose=${closeSheet}>
         <${Body}
             record=${record}
             spec=${spec}

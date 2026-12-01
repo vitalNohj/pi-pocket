@@ -290,41 +290,82 @@ test("back closes the open file, then the Files tile, then leaves the session", 
 });
 
 test(
-    "Places navigation: desktop menu docks beside the session and keeps its draft",
+    "Places navigation: the desktop menu is a dropdown over the session that keeps the chat's width and its draft",
     real,
     async () => {
         await fresh();
-        await page.setViewport({ ...VIEWPORTS.desktop, width: 1920, height: 1080 });
+        await page.setViewport({ ...VIEWPORTS.desktop, width: 1440, height: 900 });
         await goTo(first);
         const box = ".pane .composer textarea";
         const menu = '.topbar [aria-label="Menu"]';
+        const paneWidth = () =>
+            inPage<number>(
+                `return JSON.stringify(document.querySelector(".pane").getBoundingClientRect().width)`,
+            );
 
         assert.ok(await page.waitFor({ selector: box }));
         await page.type({ selector: box }, "Navigation draft");
+        // The sidebar's width eases in after a resize: measure once the pane holds still.
+        let closed = 0;
+
+        await until(async () => {
+            const last = closed;
+
+            closed = await paneWidth();
+            await new Promise((resolve) => setTimeout(resolve, 100));
+
+            return closed === last && closed === (await paneWidth());
+        }, "the pane's width settled");
+        const button = await inPage<{ width: number; height: number; label: string }>(`
+            const button = document.querySelector('${menu}');
+            const rect = button.getBoundingClientRect();
+            return JSON.stringify({ width: Math.round(rect.width), height: Math.round(rect.height), label: button.innerText.trim() });
+        `);
+
+        assert.deepEqual(
+            button,
+            { width: 36, height: 36, label: "" },
+            "the menu button is an icon",
+        );
         await page.click({ selector: menu });
         await reach({ sheet: "menu" }, "the session menu");
-        const layout = await inPage<{ nav: string[]; quick: string[]; adjacent: boolean }>(`
-        const tile = document.querySelector('.place[data-place="files"]');
-        const panel = tile.closest('.sheet, [role="region"]');
-        const area = panel.getBoundingClientRect();
-        const pane = document.querySelector('.pane').getBoundingClientRect();
-        const list = document.querySelector('.sidebar').getBoundingClientRect();
-        return JSON.stringify({
-            nav: [...document.querySelectorAll('.desktop-rail [data-nav]')].map(el => el.dataset.nav),
-            quick: [...panel.querySelectorAll('.place')].map(el => el.dataset.place),
-            adjacent: list.width > 0 && pane.left >= list.right - 2 &&
-                area.left >= pane.right - 2 && Math.abs(area.right - innerWidth) <= 24,
-        });
-    `);
+        const layout = await inPage<{
+            nav: string[];
+            quick: string[];
+            menu: { left: number; top: number; width: number; right: number };
+            button: { bottom: number; right: number };
+            modal: boolean;
+        }>(`
+            const tile = document.querySelector('.place[data-place="files"]');
+            const panel = tile.closest('.sheet');
+            // It pops in from 98% of its size: measured once it is whole.
+            await Promise.all(panel.getAnimations().map((each) => each.finished.catch(() => {})));
+            const area = panel.getBoundingClientRect();
+            const button = document.querySelector('${menu}').getBoundingClientRect();
+            return JSON.stringify({
+                nav: [...document.querySelectorAll('.desktop-rail [data-nav]')].map(el => el.dataset.nav),
+                quick: [...panel.querySelectorAll('.place')].map(el => el.dataset.place),
+                menu: { left: area.left, top: area.top, width: area.width, right: area.right },
+                button: { bottom: button.bottom, right: button.right },
+                modal: panel.matches('[role="dialog"][aria-modal="true"]'),
+            });
+        `);
 
         assert.deepEqual(layout.nav, ["sessions", "activity", "tools", "account"]);
         assert.deepEqual(layout.quick, ["files", "changes", "find"]);
-        assert.ok(layout.adjacent, "the drawer does not cover the list or conversation");
-        assert.ok(await page.waitFor({ selector: '.nav-menu[role="region"]' }));
-        await page.setViewport({ ...VIEWPORTS.desktop, width: 1024 });
-        assert.ok(await page.waitFor({ selector: '.nav-menu[role="dialog"][aria-modal="true"]' }));
-        await page.setViewport({ ...VIEWPORTS.desktop, width: 1920, height: 1080 });
-        assert.ok(await page.waitFor({ selector: '.nav-menu[role="region"]' }));
+        assert.equal(Math.round(layout.menu.width), 360, "a 360 px dropdown");
+        assert.equal(
+            Math.round(layout.menu.top),
+            Math.round(layout.button.bottom + 6),
+            "under its button",
+        );
+        assert.equal(
+            Math.round(layout.menu.right),
+            Math.round(layout.button.right),
+            "lined up with it",
+        );
+        assert.ok(layout.modal);
+        assert.equal(await paneWidth(), closed, "the open menu takes no width from the chat");
         await clickNavigation(page, { selector: ".nav-menu .menu-all" });
         assert.ok(await page.waitFor({ selector: '.place[data-place="artifacts"]' }));
         await page.press("Escape");
@@ -347,7 +388,87 @@ test(
             await inPage(`return JSON.stringify(document.querySelector('${box}').value)`),
             "Navigation draft",
         );
+
+        // A click outside the dropdown, on the conversation, closes it, and the button has the focus again. The menu
+        // first finishes closing: a click that lands on a layer as it moves is let go (`back.js`, 280 ms).
+        await until(
+            () => inPage<boolean>(`return JSON.stringify(!document.querySelector(".sheet-host"))`),
+            "the menu closed",
+        );
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        await page.click({ selector: menu });
+        await reach({ sheet: "menu" }, "the session menu again");
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        await page.click({ x: 700, y: 450 });
+        await reach({ sheet: null }, "the conversation after a click outside");
+        await until(
+            () =>
+                inPage<boolean>(`return JSON.stringify(document.activeElement.matches('${menu}'))`),
+            "focus returns to Menu after a click outside",
+        );
+        assert.equal(await paneWidth(), closed);
         await page.type({ selector: box }, "");
+    },
+);
+
+test(
+    "Places navigation: a 390x844 phone has the bottom rail on the list and a full-height session with its menu",
+    real,
+    async () => {
+        // Keep the list and menu's phone layout to the pixel. Inside a session the rail has no space of its own.
+        await fresh();
+        await page.setViewport({ ...VIEWPORTS.mobile, width: 390, height: 844 });
+        // Measured at rest: once the fonts are in, and a row that just arrived has risen into its place (a pulse that never
+        // ends is not waited for).
+        const boxes = (selector: string) =>
+            inPage<number[][]>(`
+                await document.fonts.ready;
+                await Promise.all(
+                    document
+                        .getAnimations()
+                        .filter((each) => each.effect?.getComputedTiming().endTime !== Infinity)
+                        .map((each) => each.finished.catch(() => {})),
+                );
+                return JSON.stringify([...document.querySelectorAll(${JSON.stringify(selector)})]
+                    .filter((el) => el.getClientRects().length)
+                    .map((el) => {
+                        const rect = el.getBoundingClientRect();
+                        return [rect.x, rect.y, rect.width, rect.height].map(Math.round);
+                    }));
+            `);
+
+        assert.deepEqual(
+            (await boxes(".home-list .session-row > .session"))[0],
+            [12, 187, 366, 40],
+        );
+        assert.deepEqual(await boxes(".mobile-rail .rail-place"), [
+            [8, 796, 91, 44],
+            [103, 796, 91, 44],
+            [197, 796, 91, 44],
+            [292, 796, 91, 44],
+        ]);
+        await goTo(first);
+        await reach({ path: `/s/${first}` }, "the session");
+        assert.ok(await page.waitFor({ selector: '.topbar [aria-label="Menu"]' }));
+        assert.deepEqual(await boxes('.topbar [aria-label="Menu"]'), [[340, 7, 44, 44]]);
+        assert.equal(
+            await inPage<string>(
+                `return JSON.stringify(document.querySelector('.topbar [aria-label="Menu"]').innerText.trim())`,
+            ),
+            "",
+        );
+        assert.deepEqual(await boxes(".mobile-rail"), []);
+        assert.deepEqual(await boxes(".pane"), [[0, 0, 390, 844]]);
+        await tap('.topbar [aria-label="Menu"]');
+        await reach({ sheet: "menu" }, "the menu");
+        // A bottom sheet over the whole width, once it has risen.
+        await until(
+            async () => JSON.stringify(await boxes(".sheet-host .sheet")) === "[[0,118,390,726]]",
+            "the menu's bottom sheet in place",
+        );
+        assert.deepEqual(await boxes(".mobile-rail"), []);
+        assert.deepEqual(await boxes(".pane"), [[0, 0, 390, 844]]);
+        await page.evaluate(`(await import("/store.js")).closeSheet()`);
     },
 );
 
@@ -369,7 +490,7 @@ async function withoutTheme(t: { after: (hook: () => Promise<void>) => void }): 
 }
 
 test(
-    "Places navigation: with no theme, rail and menu use the app's row scale at every density",
+    "Places navigation: with no theme, rail and menu keep their scale at every density",
     real,
     async (t) => {
         await fresh();
@@ -382,10 +503,12 @@ test(
         await reach({ sheet: "menu" }, "the menu");
 
         try {
-            for (const [density, height] of [
-                ["comfortable", "44px"],
-                ["compact", "40.4px"],
-                ["tight", "37.4px"],
+            // The desktop rail's buttons are as compact as 0.30's 36 px ones, and at least 32 px at every density; the
+            // menu's rows keep their 44 px scale.
+            for (const [density, height, menuRow] of [
+                ["comfortable", "36px", 44],
+                ["compact", "34.2px", 40.4],
+                ["tight", "32.7px", 37.4],
             ] as const) {
                 await page.evaluate(`
                     (await import("/theme.js")).setPrefs({ density: ${JSON.stringify(density)} });
@@ -420,12 +543,12 @@ test(
                     });
                 `);
 
-                assert.ok(Math.abs(scale.rail - 64) < 0.1);
-                assert.ok(Math.abs(scale.drawer - 320) < 0.1);
+                assert.ok(Math.abs(scale.rail - 56) < 0.1);
+                assert.ok(Math.abs(scale.drawer - 360) < 0.1, "the session menu's dropdown");
                 assert.ok(Math.abs(scale.brand - 32) < 0.1);
-                assert.equal(scale.row, parseFloat(height));
+                assert.equal(scale.row, menuRow);
                 assert.equal(scale.title, 16);
-                assert.equal(scale.label, 11);
+                assert.equal(scale.label, 10);
             }
         } finally {
             await page.evaluate(
@@ -433,7 +556,11 @@ test(
             );
         }
 
+        // The phone's bottom bar is on the lists, not in a session.
+        await page.evaluate(`(await import("/store.js")).navigate(null)`);
+        await reach({ path: "/" }, "the session list");
         await page.setViewport({ ...VIEWPORTS.mobile, width: 844, height: 390 });
+        assert.ok(await page.waitFor({ selector: ".mobile-rail .rail-place" }));
         const landscape = await inPage<{ visible: number; height: number }>(`
             const buttons = [...document.querySelectorAll(".mobile-rail .rail-place")]
                 .filter((el) => el.getClientRects().length);
@@ -446,6 +573,11 @@ test(
         assert.equal(landscape.visible, 4, "all destinations remain available on a short screen");
         assert.ok(landscape.height >= 44);
 
+        // Back in the session, with its menu: its places are measured next.
+        await goTo(first);
+        await reach({ path: `/s/${first}` }, "the session again");
+        await page.evaluate(`(await import("/store.js")).openSheet({ type: "menu" })`);
+        await reach({ sheet: "menu" }, "the menu again");
         await page.evaluate(`(await import("/theme.js")).setPrefs({ density: "tight" });`);
         await page.setViewport({ ...VIEWPORTS.tablet, width: 1024, height: 768 });
         assert.ok(await page.waitFor({ selector: ".desktop-rail .rail-brand" }));
@@ -517,7 +649,7 @@ test(
 );
 
 test(
-    "Places navigation: Pocket's own look has a 72 px side rail of 52 px buttons, and 44 px buttons on a phone",
+    "Places navigation: Pocket's own look has a 56 px side rail of 44 px buttons, and 44 px buttons on a phone",
     real,
     async () => {
         await fresh();
@@ -541,9 +673,12 @@ test(
             });
         `);
 
-        assert.equal(side.rail, 72);
-        assert.equal(side.button, 52);
+        assert.equal(side.rail, 56);
+        assert.equal(side.button, 44);
         assert.ok(side.brand >= 32);
+        // The phone's bottom bar is on the lists, not in a session.
+        await page.evaluate(`(await import("/store.js")).navigate(null)`);
+        await reach({ path: "/" }, "the session list");
 
         for (const [width, height] of [
             [390, 844],
@@ -567,12 +702,10 @@ test(
 );
 
 test(
-    "Places navigation: phone rail opens a modal and Sessions returns to the list",
+    "Places navigation: the phone's bottom bar opens a modal over the list, and Back closes only it",
     real,
     async () => {
         await fresh();
-        await tap(row(first));
-        await reach({ path: `/s/${first}` }, "the conversation");
         const rail = ".mobile-rail";
         const buttons = await inPage<{ name: string; x: number; y: number; height: number }[]>(`
         return JSON.stringify([...document.querySelectorAll('${rail} [data-nav]')]
@@ -602,7 +735,7 @@ test(
             const opener = `${rail} [data-nav="${id}"]`;
 
             await page.click({ selector: opener });
-            await reach({ sheet: id, path: `/s/${first}` }, `the ${id} drawer`);
+            await reach({ sheet: id, path: "/" }, `the ${id} drawer`);
             assert.ok(await page.waitFor({ selector: '[role="dialog"][aria-modal="true"]' }));
             await page.press("Tab");
             assert.ok(
@@ -612,15 +745,73 @@ test(
                 "Tab stays in the dialog",
             );
             await back();
-            await reach(
-                { sheet: null, layers: 0, path: `/s/${first}` },
-                "Back closes only the drawer",
-            );
+            await reach({ sheet: null, layers: 0, path: "/" }, "Back closes only the drawer");
         }
 
         await page.click({ selector: `${rail} [data-nav="sessions"]` });
         await reach({ path: "/" }, "the session list");
         assert.ok(await page.waitFor({ selector: row(first) }));
+    },
+);
+
+/** Whether the phone's bottom bar shows. */
+const railShown = () =>
+    inPage<boolean>(`return JSON.stringify(!!document.querySelector(".mobile-rail"))`);
+
+test(
+    "on a phone a session has the whole screen: no bottom bar, and the top bar's back arrow brings it back",
+    real,
+    async () => {
+        await fresh();
+        assert.equal(await railShown(), true, "the list has the bottom bar");
+
+        // Opened from the list.
+        await tap(row(first));
+        await reach({ path: `/s/${first}` }, "the conversation");
+        assert.ok(await page.waitFor({ selector: ".composer-wrap .composer" }));
+        await until(async () => !(await railShown()), "the bottom bar gone");
+        assert.equal(
+            await inPage<number>(
+                `return JSON.stringify(Math.round(innerHeight - document.querySelector(".composer-wrap").getBoundingClientRect().bottom))`,
+            ),
+            0,
+            "the message box reaches the bottom of the screen",
+        );
+        await tap(".topbar .topbar-back");
+        await reach({ path: "/" }, "the session list");
+        await until(railShown, "the bottom bar back");
+
+        // Opened from Activity: Back still leads to the list.
+        await page.evaluate(`(await import("/store.js")).openSheet({ type: "activity" })`);
+        await reach({ sheet: "activity" }, "Activity");
+        await page.evaluate(`(await import("/store.js")).navigate(${Number(first)})`);
+        await reach({ path: `/s/${first}`, sheet: null }, "the conversation from Activity");
+        await until(async () => !(await railShown()), "no bottom bar");
+        await tap(".topbar .topbar-back");
+        await reach({ path: "/" }, "the session list from Activity's session");
+        await until(railShown, "the bottom bar back after Activity");
+
+        // A subagents board in the session's place has the whole screen too.
+        await goTo(first);
+        await reach({ path: `/s/${first}` }, "the conversation again");
+        await page.evaluate(`(await import("/store.js")).openRunning()`);
+        assert.ok(await page.waitFor({ selector: ".running-board" }));
+        assert.equal(await railShown(), false, "no bottom bar over a board in a session");
+
+        // A fresh load straight into the session's address: no bar, and Back reaches the list.
+        await page.navigate(`${base}/s/${first}`);
+        assert.ok(await page.waitFor({ selector: ".composer-wrap .composer" }));
+        assert.equal(await railShown(), false, "no bottom bar on a direct load");
+        await tap(".topbar .topbar-back");
+        await reach({ path: "/" }, "the session list from a direct load");
+        assert.ok(await page.waitFor({ selector: row(first) }));
+        await until(railShown, "the bottom bar on the list after a direct load");
+
+        // A wide screen keeps its rail beside the session.
+        await page.setViewport({ ...VIEWPORTS.desktop, width: 1280, height: 800 });
+        await goTo(first);
+        assert.ok(await page.waitFor({ selector: ".desktop-rail [data-nav]" }));
+        assert.equal(await railShown(), false, "no bottom bar on a desktop");
     },
 );
 
@@ -2796,10 +2987,231 @@ test(
     },
 );
 
-// Issue #432: on a phone with a home indicator, the mobile rail already holds the bottom safe area; the message box
-// and home list above it must not reserve it a second time.
+// iOS 27 blurs the top of a Home Screen web app, past the status bar and over the top bar's title, unless a fixed
+// element with a solid background lies along the screen's top edge (WebKit bug 301994). Each phone screen has one, in
+// the bars' color and no taller than the safe area, so it covers none of the bar; a wide screen has none.
 test(
-    "with a bottom safe-area inset, the mobile rail absorbs it and the message box adds no second gap",
+    "on a phone the status bar's place is a solid fixed edge in the bars' color, and the title stays clear of it",
+    real,
+    async (t) => {
+        const TOP = 47;
+        const chrome = await Chromium.launch(chromium!, mkdtempSync(join(root, "top-edge-")), []);
+
+        t.after(() => chrome.kill());
+
+        const { connection } = chrome;
+        const { targetId } = await connection.send("Target.createTarget", { url: "about:blank" });
+        const { sessionId } = await connection.send("Target.attachToTarget", {
+            targetId,
+            flatten: true,
+        });
+        const send = (method: string, params: Record<string, unknown> = {}) =>
+            connection.send(method, params, sessionId);
+
+        const run = async <T>(body: string): Promise<T> => {
+            const answer = await send("Runtime.evaluate", {
+                expression: `(async () => { ${body} })().then((value) => JSON.stringify(value ?? null))`,
+                awaitPromise: true,
+                returnByValue: true,
+            });
+
+            return JSON.parse(answer.result.value as string) as T;
+        };
+
+        type Edge =
+            | {
+                  fixed: boolean;
+                  top: number;
+                  bottom: number;
+                  width: number;
+                  color: string;
+                  taps: string;
+              }
+            | string[]
+            | null;
+
+        /**
+         * The fixed element at the middle of the screen's top edge, as WebKit's sampling finds it: its hit test sees
+         * through `pointer-events: none`, which `elementFromPoint` does not, so this looks at the boxes.
+         */
+        const edge = () =>
+            run<Edge>(`
+                const found = [...document.querySelectorAll("body *")].filter((each) => {
+                    const box = each.getBoundingClientRect();
+
+                    return getComputedStyle(each).position === "fixed" && box.width > 0 && box.height > 0
+                        && box.top <= 2 && box.bottom > 2 && box.left <= innerWidth / 2 && box.right > innerWidth / 2;
+                });
+
+                if (found.length !== 1) {
+                    return found.length === 0 ? null : found.map((each) => each.className);
+                }
+
+                const style = getComputedStyle(found[0]);
+                const box = found[0].getBoundingClientRect();
+
+                return {
+                    fixed: true,
+                    top: box.top,
+                    bottom: box.bottom,
+                    width: box.width,
+                    color: style.backgroundColor,
+                    taps: style.pointerEvents,
+                };
+            `);
+
+        /** The color the bar is drawn on (its own, or the nearest painted one under it), and whether its title is drawn
+         * sharp and on top where it is. */
+        const bar = (selector: string, title: string) =>
+            run<{ color: string; top: number; blurred: string[]; hit: boolean }>(`
+                const bar = document.querySelector(${JSON.stringify(selector)});
+                const title = bar.querySelector(${JSON.stringify(title)});
+                const box = title.getBoundingClientRect();
+                const blurred = [];
+
+                for (let each = title; each; each = each.parentElement) {
+                    const style = getComputedStyle(each);
+
+                    if (style.filter !== "none" || style.backdropFilter !== "none") {
+                        blurred.push(each.className);
+                    }
+                }
+
+                const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+                let ground = bar;
+
+                while (ground.parentElement && getComputedStyle(ground).backgroundColor === "rgba(0, 0, 0, 0)") {
+                    ground = ground.parentElement;
+                }
+
+                return {
+                    color: getComputedStyle(ground).backgroundColor,
+                    top: box.top,
+                    blurred,
+                    hit: bar.contains(hit),
+                };
+            `);
+
+        try {
+            await send("Emulation.setDeviceMetricsOverride", {
+                width: 390,
+                height: 844,
+                deviceScaleFactor: 3,
+                mobile: true,
+            });
+            await send("Emulation.setSafeAreaInsetsOverride", {
+                insets: { top: TOP, left: 0, bottom: 34, right: 0 },
+            });
+            await send("Page.navigate", {
+                url: `${base}/login?token=${encodeURIComponent(app.config.ownerToken)}`,
+            });
+            await until(
+                () =>
+                    run<boolean>(`return !!document.querySelector(".mobile-rail")`).catch(
+                        () => false,
+                    ),
+                "the session list",
+                20_000,
+            );
+
+            for (const theme of ["pocket-neutral", "pocket-neutral-light"]) {
+                await run(
+                    `(await import("/theme.js")).setPrefs({ theme: ${JSON.stringify(theme)} })`,
+                );
+                await run(`(await import("/store.js")).navigate(null)`);
+                await until(
+                    () =>
+                        run<boolean>(
+                            `return !!document.querySelector(".home-list .sessions-head")`,
+                        ),
+                    "the session list",
+                );
+
+                const listed = await edge();
+                const list = await bar(".home-list > .sessions", ".sessions-name");
+
+                assert.deepEqual(
+                    listed,
+                    {
+                        fixed: true,
+                        top: 0,
+                        bottom: TOP,
+                        width: 390,
+                        color: list.color,
+                        taps: "none",
+                    },
+                    `${theme}: the session list's top edge`,
+                );
+                assert.ok(list.top >= TOP, `${theme}: the list's name is under the status bar`);
+
+                await run(`(await import("/store.js")).navigate(${Number(first)})`);
+                await until(
+                    () =>
+                        run<boolean>(`
+                        return !!document.querySelector(".topbar .title-main") && !document.querySelector(".mobile-rail")
+                            && document.getAnimations().every((each) => each.effect?.getComputedTiming().iterations === Infinity);
+                    `),
+                    "the conversation",
+                );
+
+                const top = await edge();
+                const session = await bar(".topbar", ".title-main");
+
+                assert.deepEqual(
+                    top,
+                    {
+                        fixed: true,
+                        top: 0,
+                        bottom: TOP,
+                        width: 390,
+                        color: session.color,
+                        taps: "none",
+                    },
+                    `${theme}: the session's top edge`,
+                );
+                assert.ok(
+                    session.top >= TOP,
+                    `${theme}: the title is under the edge: ${session.top}`,
+                );
+                assert.deepEqual(session.blurred, [], `${theme}: nothing blurs the title`);
+                assert.ok(session.hit, `${theme}: nothing lies over the title`);
+            }
+
+            // A wide screen tiles its windows over the desktop: nothing covers its top.
+            await send("Emulation.setSafeAreaInsetsOverride", {
+                insets: { top: 0, left: 0, bottom: 0, right: 0 },
+            });
+            await send("Emulation.setDeviceMetricsOverride", {
+                width: 1440,
+                height: 900,
+                deviceScaleFactor: 1,
+                mobile: false,
+            });
+            await until(
+                () => run<boolean>(`return !!document.querySelector(".sidebar .sessions")`),
+                "the sidebar",
+            );
+            assert.equal(await edge(), null, "a wide screen has no top edge");
+        } catch (error) {
+            if (error instanceof BrowserError) {
+                t.skip("this Chromium cannot fake safe-area insets");
+
+                return;
+            }
+
+            throw error;
+        } finally {
+            await run(`(await import("/theme.js")).setPrefs({ theme: "pocket-neutral" })`).catch(
+                () => undefined,
+            );
+        }
+    },
+);
+
+// Issue #432: on a phone with a home indicator, the mobile rail already holds the bottom safe area; the home list
+// above it must not reserve it a second time. A session has no rail: its message box holds the safe area itself.
+test(
+    "with a bottom safe-area inset, the mobile rail absorbs it on the list, and a session's message box holds it",
     real,
     async (t) => {
         const BOTTOM = 34;
@@ -2858,28 +3270,30 @@ test(
                 `return parseFloat(getComputedStyle(document.querySelector(".home-list > .sessions")).paddingBottom);`,
             );
 
+            const railPad = await run<number>(
+                `return parseFloat(getComputedStyle(document.querySelector(".mobile-rail")).paddingBottom);`,
+            );
+
             await run(`(await import("/store.js")).navigate(${Number(first)})`);
             await until(
                 () =>
                     run<boolean>(`
-                        return [".composer-wrap .composer", ".mobile-rail"].every((each) => document.querySelector(each))
+                        return !!document.querySelector(".composer-wrap .composer") && !document.querySelector(".mobile-rail")
                             && document.getAnimations().every((each) => each.effect?.getComputedTiming().iterations === Infinity);
                     `),
-                "the conversation with mobile rail",
+                "the conversation without the mobile rail",
             );
 
-            const conv = await run<{ railPad: number; composerPad: number; gap: number }>(`
-                const rail = document.querySelector(".mobile-rail");
+            const conv = await run<{ composerPad: number; gap: number }>(`
                 const wrap = document.querySelector(".composer-wrap");
 
                 return {
-                    railPad: parseFloat(getComputedStyle(rail).paddingBottom),
                     composerPad: parseFloat(getComputedStyle(wrap).paddingBottom),
-                    gap: Math.round(rail.getBoundingClientRect().top - wrap.getBoundingClientRect().bottom),
+                    gap: Math.round(innerHeight - wrap.getBoundingClientRect().bottom),
                 };
             `);
 
-            return { homeSessionsPad, ...conv };
+            return { homeSessionsPad, railPad, ...conv };
         }
 
         try {
@@ -2889,15 +3303,16 @@ test(
             assert.equal(inset.railPad, BOTTOM, "mobile rail absorbs the bottom safe-area inset");
             assert.equal(
                 inset.composerPad,
-                plain.composerPad,
-                "composer bottom padding does not grow by the bottom safe-area inset",
+                plain.composerPad + BOTTOM,
+                "with no rail under it, the message box holds the bottom safe-area inset once",
             );
             assert.equal(
                 inset.homeSessionsPad,
                 plain.homeSessionsPad,
                 "home session list does not reserve a second bottom safe-area inset",
             );
-            assert.equal(inset.gap, 0, "composer sits directly above the mobile rail");
+            assert.equal(inset.gap, 0, "the message box reaches the bottom of the screen");
+            assert.equal(plain.gap, 0, "the message box reaches the bottom of the screen");
         } catch (error) {
             if (error instanceof BrowserError) {
                 t.skip("this Chromium cannot fake safe-area insets");

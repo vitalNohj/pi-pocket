@@ -342,6 +342,25 @@ function reportNames(text: string): string[] | undefined {
     ];
 }
 
+/**
+ * The linked session a message came from (`linked-sessions.ts`), by the address this session knows it by, and whether it
+ * is that session's report (its final answer, or why it failed or stopped), or undefined for any other message.
+ */
+function linkedSender(text: string): { address: string; report: boolean } | undefined {
+    const match = /^(?:\[from: [^\]\n]{1,60}\] )?\[via linked session (\S+)\] /.exec(text);
+
+    if (match === null) {
+        return undefined;
+    }
+
+    const rest = text.slice(match[0].length);
+
+    return {
+        address: match[1]!,
+        report: /^Linked session \S+ (?:finished its run|failed:|was stopped)/.test(rest),
+    };
+}
+
 /** Whether a subagent failed (not stopped), and a person dealt with that failure: the one it has now. */
 function failureDealtWith(record: SubagentRecord): boolean {
     return (
@@ -475,6 +494,7 @@ export class Room {
         {
             text: string;
             reports: string[] | undefined;
+            linked: { address: string; report: boolean } | undefined;
             draft?: ReturnType<PocketApp["commands"]["queuedDraft"]>;
         }
     >();
@@ -1128,6 +1148,12 @@ export class Room {
         const fields: Record<string, unknown> = {
             // A turn's updates would repeat it, and a waiting paste or batch of reports can be large.
             inbox: queue,
+            // The keys of this person's newest messages that are no longer queued: a card on its way gives way to
+            // the transcript (`web/composer.js` `pendingSends`).
+            taken:
+                (client.protocol ?? 1) >= 7
+                    ? this.#app.attribution.takenBy(this.id, client.user.id)
+                    : undefined,
             artifacts: Object.entries(this.artifacts).map(([id, meta]) => ({
                 id,
                 title: meta.title,
@@ -1589,7 +1615,11 @@ export class Room {
             if (queued === undefined) {
                 const text = queuedText(item.content);
 
-                queued = { text: cutQueued(text), reports: reportNames(text) };
+                queued = {
+                    text: cutQueued(text),
+                    reports: reportNames(text),
+                    linked: linkedSender(text),
+                };
                 this.#queued.set(id, queued);
             }
 
@@ -1600,6 +1630,11 @@ export class Room {
                 submitter.by === draftsFor.id &&
                 this.#app.policy.prompts(draftsFor)
                     ? (queued.draft ??= this.#app.commands.queuedDraft(item.content, item.entry))
+                    : undefined;
+            // Its sender's tab hands its own card for the message over to this row by the key it gave it.
+            const request =
+                draftsFor !== undefined && submitter.by === draftsFor.id
+                    ? this.#app.attribution.keyOf(id)
                     : undefined;
             const presented = queuePresentation(
                 item.entry?.kind,
@@ -1613,6 +1648,7 @@ export class Room {
                 id,
                 mode: item.mode,
                 ...submitter,
+                ...(request === undefined ? {} : { request }),
                 ...(draft === undefined ? {} : { draft }),
                 ...(presented === undefined
                     ? {
@@ -1620,6 +1656,10 @@ export class Room {
                           // A person's message is not one of reports, whatever it starts with.
                           ...(submitter.by === undefined && queued.reports !== undefined
                               ? { reports: queued.reports }
+                              : {}),
+                          // Nor one from a linked session: the queue names that session by its title.
+                          ...(submitter.by === undefined && queued.linked !== undefined
+                              ? { linked: queued.linked }
                               : {}),
                       }
                     : {

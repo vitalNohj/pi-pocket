@@ -89,6 +89,8 @@ const emptyView = () => ({
     order: [],
     live: { busy: false },
     inbox: [],
+    /** The keys of this person's newest messages that left the queue (`web/composer.js` `handedOver`). */
+    taken: [],
     agent: null,
     stats: { cost: 0 },
     clients: 0,
@@ -2435,6 +2437,7 @@ function mergeView(current, data, repairLive = true) {
         approvals: data.approvals,
         // The server sends these again only when they change: a missing one keeps its last value.
         inbox: data.inbox ?? base.inbox,
+        taken: data.taken ?? base.taken,
         artifacts: data.artifacts ?? base.artifacts,
         artifactsEnded: data.artifactsEnded ?? base.artifactsEnded,
         surfaces: mergeSurfaces(base.surfaces, data),
@@ -4897,15 +4900,19 @@ const answered = (key) => (answer) => {
 export const actions = {
     /**
      * Send `text` to the open session at once, for a button that sends words of its own (Continue and Retry under a
-     * turn that stopped). The message box sends through `outbox.js`, which keeps its words until the server took them.
+     * turn that stopped). The message box keeps its words until its send goes through `outbox.js` or moves to a card.
      * `inlineFiles`: the files the message mentions with @ go along with it.
      */
     submit: (text, attachments, mode, inlineFiles = false, requestId = uid()) =>
-        api(`c/${current()}/submit`, {
+        actions.submitTo(current(), text, attachments, mode, inlineFiles, requestId),
+    /** `submit` to conversation `id`. A send card names its person on every try, as the outbox does. */
+    submitTo: (id, text, attachments, mode, inlineFiles, requestId, person) =>
+        api(`c/${id}/submit`, {
             text,
             attachments,
             mode,
             requestId,
+            ...(person === undefined ? {} : { person }),
             ...(inlineFiles ? { inlineFiles } : {}),
         }).then(answered("submissionId")),
     /** Run a command in the session's folder (`!`); `context: false` keeps it from Pi (`!!`). */
@@ -5133,10 +5140,15 @@ export const actions = {
             ...(values ? { values } : {}),
         }),
     /** `worktree`: the session works in a git worktree of its own, made from the folder. */
-    createSession: (cwd, { worktree = false, runner } = {}, signal) =>
+    createSession: (cwd, { worktree = false, runner, extraFolders = [] } = {}, signal) =>
         api(
             "sessions",
-            { cwd, ...(worktree ? { worktree } : {}), ...(runner ? { runner } : {}) },
+            {
+                cwd,
+                ...(worktree ? { worktree } : {}),
+                ...(runner ? { runner } : {}),
+                ...(extraFolders.length ? { extraFolders } : {}),
+            },
             { signal },
         ),
     updateSession: (id, patch) => api(`sessions/${id}`, patch),

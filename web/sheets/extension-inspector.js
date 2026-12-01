@@ -405,7 +405,10 @@ function Inspector({ module, data, onChanged, installed, galleryManaged = false 
     const here = browserModuleState(slug);
     const note = guard && data?.guard ? guardNote(module, data.guard) : null;
     const profileNote = !dropIn && NEW_PROFILE_NOTES[module.file];
-    const settings = canManage && module.enabled && (guard || pip || module.web?.settings);
+    const extraFolders = owner ? module.extraFolders : undefined;
+    const settings =
+        extraFolders !== undefined ||
+        (canManage && module.enabled && (guard || pip || module.web?.settings));
     const showConfirm =
         confirm &&
         !galleryManaged &&
@@ -428,10 +431,10 @@ function Inspector({ module, data, onChanged, installed, galleryManaged = false 
         }
     }, [showConfirm, busy]);
 
-    const mutate = (path, body) => {
+    const mutate = (path, body, method) => {
         setBusy(true);
         setConfirm(false);
-        attempt(() => api(path, body))
+        attempt(() => api(path, body, { method }))
             .finally(onChanged)
             .finally(() => setBusy(false));
     };
@@ -602,10 +605,26 @@ function Inspector({ module, data, onChanged, installed, galleryManaged = false 
             settings &&
             html`<details class="ext-inspector-details" open>
             <summary><${Icon} name="sliders" size=${15} /> Settings</summary>
-            ${guard && html`<${ApprovalRule} owner=${canManage} onChanged=${onChanged} />`}
-            ${pip && html`<${PipCompactAt} owner=${canManage} onChanged=${onChanged} />`}
+            ${
+                extraFolders !== undefined &&
+                html`<div class="setting">
+                <div class="grow">
+                    <div class="small">May give extra folders and files to sessions it starts</div>
+                    <div class="muted small">The person must be able to start a session in the folder on that computer.</div>
+                </div>
+                <${Switch}
+                    on=${extraFolders}
+                    disabled=${busy}
+                    label="May give extra folders and files to sessions it starts"
+                    onChange=${() => mutate(`${path}/extra-folders`, { enabled: !extraFolders }, "PUT")}
+                />
+            </div>`
+            }
+            ${guard && module.enabled && html`<${ApprovalRule} owner=${canManage} onChanged=${onChanged} />`}
+            ${pip && module.enabled && html`<${PipCompactAt} owner=${canManage} onChanged=${onChanged} />`}
             ${
                 canManage &&
+                module.enabled &&
                 module.web?.settings &&
                 html`<${ModuleSettings} module=${slug} onChanged=${onChanged} />`
             }
