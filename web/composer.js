@@ -55,6 +55,7 @@ import { fromServer } from "./seen.js";
 import { keepWarmOn } from "./sheets/keep-warm.js";
 import { ComposerRow } from "./composer-more.js";
 import { defineItem, slotItems } from "./slots.js";
+import { linkedSender, receiverName, subagentSender, wayText } from "./report-names.js";
 import { SubagentsBar } from "./subagents.js";
 import { TrustBar } from "./trust.js";
 import { closeSheet } from "./store.js";
@@ -408,6 +409,25 @@ function endSend(id, record, went) {
  */
 const queuedReports = (item) => item.reports ?? null;
 
+/**
+ * Who a waiting report is from, by the names the session list shows: a subagent's session title, else its name; a linked
+ * session's title (`linkedPeers`). Null for any other message, and for a linked session this person cannot name.
+ */
+function queuedSenders(item) {
+    const { sessions, view } = store.state;
+    const names = queuedReports(item);
+
+    if (names) {
+        return names.map((name) => subagentSender(sessions, view.subagents, name));
+    }
+
+    const linked = item.linked?.report
+        ? linkedSender(sessions, view.linkedPeers, item.linked.address)
+        : undefined;
+
+    return linked === undefined ? null : [linked];
+}
+
 /** How a message can go while Pi works: the value the server takes, its label, and what it does. */
 const SEND_MODES = [
     ["steer", "Steer", "Pi reads it now, between steps"],
@@ -570,7 +590,7 @@ const CONFIRM_INTERRUPT = true;
 
 /** What kind of message waits for Pi: a steer, one queued for after its answer, a note, or subagents' reports. */
 function queuedMode(item, mode) {
-    const names = queuedReports(item);
+    const names = queuedSenders(item);
 
     if (names) {
         return names.length === 1 ? "Report" : "Reports";
@@ -593,13 +613,15 @@ function queuedText(item) {
         }`;
     }
 
-    const names = queuedReports(item);
+    const names = queuedSenders(item);
 
     if (!names) {
         return (item.text ?? "").replace(FROM, "");
     }
 
-    return `from ${names.join(", ")}, on ${names.length === 1 ? "its" : "their"} way to Pi`;
+    const { sessions, view } = store.state;
+
+    return wayText(names, receiverName(sessions, view.conversation?.id));
 }
 
 /** Take turns: who drives, who asked, and the buttons to hand over, ask, or take the wheel. */

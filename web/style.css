@@ -21353,6 +21353,14 @@ textarea.notes {
     white-space: nowrap;
 }
 
+/* "report on its way to <session>": a long title ends in "…", on one line. */
+.agent-way {
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
 .agent-now,
 .agent-asked {
     white-space: nowrap;
