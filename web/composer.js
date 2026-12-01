@@ -20,10 +20,13 @@ import {
     isPiece,
     lineUnder,
     messageText,
+    movePieces,
+    moveStrips,
     movedPieces,
     outsideQuotes,
     piecesIn,
     quoteStep,
+    restoreBack,
     withoutQuote,
     withQuotes,
 } from "./quote-text.js";
@@ -140,7 +143,7 @@ function loadPastes(id) {
 }
 
 /**
- * Each conversation's quotes that Reply put in its box, where each one is in the draft (`{ start, end, text }`): kept
+ * Each conversation's quotes put in its box, where each one is in the draft (`{ start, end, text }`): kept
  * with it, so that a reload still draws them and keeps each one a piece. A quote typed by hand is plain text.
  */
 function loadPieces(id) {
@@ -168,7 +171,7 @@ const savePieces = (id, pieces) =>
 
 /**
  * Each conversation's quote strips (Appearance → Separate), in order, kept with its draft. Old strips
- * were strings: those still read as quotes without a source. The strips go first in the next message.
+ * were strings: those still read as quotes without a source. Returned strips also keep their place and Markdown.
  */
 function loadStrips(id) {
     try {
@@ -184,11 +187,14 @@ function loadStrips(id) {
                       return [];
                   }
 
-                  const { text, source } = each;
+                  const { text, source, at, block } = each;
                   const sourced =
                       typeof source?.label === "string" && typeof source?.line === "string";
+                  const placed = Number.isInteger(at) && at >= 0 && typeof block === "string";
 
-                  return [sourced ? { text, source } : { text }];
+                  return [
+                      { text, ...(sourced ? { source } : {}), ...(placed ? { at, block } : {}) },
+                  ];
               })
             : [];
     } catch {
@@ -203,7 +209,11 @@ const saveStrips = (id, strips) =>
     );
 
 const sameStrip = (a, b) =>
-    a?.text === b.text && a.source?.line === b.source?.line && a.source?.label === b.source?.label;
+    a?.text === b.text &&
+    a.source?.line === b.source?.line &&
+    a.source?.label === b.source?.label &&
+    a.at === b.at &&
+    a.block === b.block;
 
 const attachedKey = (id) => `attached.${id ?? "home"}`;
 let attachmentsStopped = false;
@@ -279,8 +289,15 @@ const takingBack = new Set();
 /** A provisional edit for each box, even if the tab shows another session meanwhile. Never saved before success. */
 const queueEdits = new Map();
 
-const prependBack = (text, draft) => (draft.trim() === "" ? text : `${text}\n${draft}`);
-/** How many queued messages were taken back (`keepBack`): a box looks for one when it grows. */
+/** The provisional draft after an edit made before the server confirms the take-back. */
+const moveBack = (draft, text, at) => ({
+    text,
+    at,
+    pieces: movePieces(draft.text, text, at, draft.pieces),
+    strips: moveStrips(draft.text, text, at, draft.strips),
+});
+
+/** How many messages were taken back (`keepBack`): a box looks for one when it grows. */
 let takenBack = 0;
 /** The request ids of the sends that ended in this page (`endSend`). */
 const ended = new Set();
@@ -288,7 +305,7 @@ const ended = new Set();
 const requestKey = (id) => `sendRequest.${id}`;
 const backKey = (id) => `takenBack.${id}`;
 
-/** The queued messages of conversation `id` taken back that no box took yet, oldest first. */
+/** The messages of conversation `id` taken back that no box took yet, oldest first. */
 function keptBack(id) {
     try {
         const list = JSON.parse(personStorage.get(backKey(id)) ?? "[]");
@@ -300,13 +317,13 @@ function keptBack(id) {
 }
 
 /**
- * Keep `back`, a queued message of conversation `id` taken back (`{ text, attachments }`), in the
- * person's storage until a box of `id` with no send on its way takes it: the box that asked can
- * go meanwhile (another route, a session switch), or the page reload. Taken back during a send
+ * Keep `back`, a message taken back (`{ text, attachments }`), in the person's storage until a box of
+ * `id` with no send on its way takes it. The box that asked can go meanwhile (another route, a session switch),
+ * or the page reload. Taken back during a send
  * (`after`, its request id), it waits until that send ended: in this page, or elsewhere (another
  * tab, before a reload) once its request id is gone. Before, the words of the box may go again.
  */
-function keepBack(id, back, edited) {
+export function keepBack(id, back, edited) {
     const after = onTheWay.get(id)?.requestId ?? null;
     const kept = { text: back.text, attachments: back.attachments, after, edited };
 
@@ -1109,8 +1126,9 @@ export function Composer() {
     const piecesNow = useRef(pieces);
     const removed = useRef([]);
     const [marked, setMarked] = useState(null);
-    // The passages Reply put in strips over the box instead (`loadStrips`).
+    // The passages in strips over the box instead (`loadStrips`).
     const [strips, setStrips] = useState(() => loadStrips(conversationId));
+    const stripsNow = useRef(strips);
     // ↑ through what was sent before: where in that list, and the draft ↓ comes back to, with its pieces. Ctrl+R
     // searches it.
     const [browsing, setBrowsing] = useState(null);
@@ -1172,6 +1190,7 @@ export function Composer() {
     const shownEdit =
         queuedEdit && !inbox.some((item) => item.id === queuedEdit.id) ? queuedEdit : undefined;
     const shownText = shownEdit?.text ?? text;
+    const shownStrips = shownEdit?.strips ?? strips;
     const shownFiles = shownEdit ? [...shownEdit.chips, ...files] : files;
     // How Reply's quotes show (Appearance): in the box's text, drawn as Fade, Tint, or Ghost; or in strips over it.
     const quoteStyle = quoteStyleOf(prefs());
@@ -1209,10 +1228,10 @@ export function Composer() {
             }
 
             setBrowsing(null);
+            keepStrips(loadStrips(id), false);
             update(drafts.get(id));
             setPastes(loadPastes(id));
             keepPieces(loadPieces(id), id);
-            setStrips(loadStrips(id));
             setFiles((current) => {
                 const gone = current.filter((file) => record.files.includes(file.attachment?.path));
 
@@ -1238,7 +1257,7 @@ export function Composer() {
 
     sinceDrawn.current = { text, files };
 
-    // The queued messages of this conversation taken back (`keepBack`) go before the box's words,
+    // Messages taken back into this conversation (`keepBack`) go before the box's words,
     // once no send is on its way. When the person becomes known, what the device keeps for the box (draft, files, pasted
     // text, quotes) is read first, in this one pass, unless something was typed or attached meanwhile, and the taken-back
     // messages go on top of it.
@@ -1259,7 +1278,7 @@ export function Composer() {
             chips = loadAttached(conversationId);
             setPastes(loadPastes(conversationId));
             keepPieces(loadPieces(conversationId), conversationId, words);
-            setStrips(loadStrips(conversationId));
+            keepStrips(loadStrips(conversationId), false);
         }
 
         // Read now, not at the render: a send can begin between the two.
@@ -1287,20 +1306,36 @@ export function Composer() {
             backKey(conversationId),
             waiting.length === 0 ? null : JSON.stringify(waiting),
         );
-        words = fresh ? words : drafts.get(conversationId);
-        let at = words.length;
+        let draft = {
+            text: fresh ? words : drafts.get(conversationId),
+            pieces: piecesNow.current,
+            strips: loadStrips(conversationId),
+        };
 
         for (const back of list) {
             // Keep what was typed into the provisional edit, but do not overwrite another tab's newer draft.
-            const edited = back.edited?.before === words ? back.edited : undefined;
+            const edited = back.edited?.before === draft.text ? back.edited : undefined;
 
-            words = edited?.text ?? prependBack(back.text, words);
-            at = edited?.at ?? back.text.length;
+            if (edited?.pieces) {
+                draft = edited;
+            } else {
+                // Older provisional edits were made in plain text, even in Separate.
+                const restored = restoreBack(
+                    back.text,
+                    draft,
+                    !edited && quoteStyle === "separate",
+                );
+
+                draft = edited ? moveBack(restored, edited.text, edited.at) : restored;
+            }
+
             chips = [...back.attachments.map(chipOf), ...chips];
         }
 
+        const { text: value, at } = draft;
+
         setReading(null);
-        update(words, at);
+        update(value, at, draft);
         setFiles((current) => [...chips, ...current]);
         requestAnimationFrame(() => {
             box.current?.focus();
@@ -1317,7 +1352,7 @@ export function Composer() {
         keepPieces(loadPieces(conversationId), conversationId, draft);
         removed.current = [];
         setMarked(null);
-        setStrips(loadStrips(conversationId));
+        keepStrips(loadStrips(conversationId), false);
         setBrowsing(null);
         setSearching(false);
     }, [conversationId]);
@@ -1388,10 +1423,7 @@ export function Composer() {
         replying.forEach(dropQuote);
 
         if (quoteStyle === "separate") {
-            const next = [...loadStrips(conversationId), ...replying];
-
-            setStrips(next);
-            saveStrips(conversationId, next);
+            keepStrips([...loadStrips(conversationId), ...replying]);
 
             return;
         }
@@ -1445,12 +1477,28 @@ export function Composer() {
         savePieces(id, kept);
     };
 
-    const update = (value, at = value.length) => {
+    const keepStrips = (next, save = true) => {
+        stripsNow.current = next;
+        setStrips(next);
+
+        if (save) {
+            saveStrips(conversationId, next);
+        }
+    };
+
+    const update = (value, at = value.length, restored = null) => {
         const before = drafts.get(conversationId);
+        const nextStrips = restored?.strips ?? moveStrips(before, value, at, stripsNow.current);
+
+        if (nextStrips !== stripsNow.current) {
+            keepStrips(nextStrips);
+        }
 
         // Each piece moves with the edit, by where it was; one the edit changed is plain text from now on, and kept as it
         // was (`removed`), so that undo, which puts its words back there, makes it a piece again.
-        if (piecesNow.current.length > 0) {
+        if (restored) {
+            keepPieces(restored.pieces, conversationId, value);
+        } else if (piecesNow.current.length > 0) {
             const { kept, lost } = movedPieces(before, value, at, piecesNow.current);
 
             removed.current = [...removed.current, ...lost].slice(-20);
@@ -1497,13 +1545,18 @@ export function Composer() {
     // Ctrl+R: what was sent before that has the words in the box.
     const recalled = searching ? searchHistory(text, historyScope) : [];
     const chosenRecall = recalled[Math.min(pick, recalled.length - 1)];
-    const suggestions = queuedEdit || hideCommands || searching ? [] : suggestCommands(text);
+    // In Separate the words may start with a command, but not the message if a restored quote goes first.
+    const quoteFirst = strips.some(
+        (strip) => strip.at !== undefined && text.slice(0, strip.at).trim() === "",
+    );
+    const mayCommand = !queuedEdit && !quoteFirst;
+    const suggestions = !mayCommand || hideCommands || searching ? [] : suggestCommands(text);
     const chosen = suggestions[Math.min(pick, suggestions.length - 1)];
-    const parsed = queuedEdit ? null : parseCommand(text);
-    const template = queuedEdit || parsed ? null : parseTemplate(text);
+    const parsed = mayCommand ? parseCommand(text) : null;
+    const template = mayCommand && !parsed ? parseTemplate(text) : null;
     // `!command` runs in the session's folder and Pi sees it; `!!command`, only the people here.
     const shell =
-        !queuedEdit && text.startsWith("!")
+        mayCommand && text.startsWith("!")
             ? { context: !text.startsWith("!!"), command: text.replace(/^!!?/, "").trim() }
             : null;
     // A file named in a quote is the passage's: only one in the person's own words goes along.
@@ -1514,7 +1567,7 @@ export function Composer() {
     PASTED.lastIndex = 0;
     // The @path being typed at the caret, and the files that match it. Slash command names come first.
     // The quotes of the box that are pieces: drawn under its text, and each kept whole. An @ in one is the passage's.
-    const quoted = queuedEdit ? [] : piecesIn(text, pieces);
+    const quoted = shownEdit?.pieces ?? piecesIn(text, pieces);
     const inQuote = quoted.some((block) => caret > block.start && caret <= block.end);
     const typed =
         !queuedEdit && suggestions.length === 0 && !searching && !shell && !inQuote
@@ -1622,7 +1675,7 @@ export function Composer() {
     };
 
     // Something in the box: on a phone while Pi works, Send takes the mic's place (style.css).
-    const filled = shownText.trim() !== "" || strips.length > 0 || shownFiles.length > 0;
+    const filled = shownText.trim() !== "" || shownStrips.length > 0 || shownFiles.length > 0;
     const uploading = files.some((file) => file.state === "uploading");
     const canSend =
         store.state.me != null &&
@@ -1632,10 +1685,7 @@ export function Composer() {
 
     /** Take strip `index` away, or all of them. */
     const dropStrips = (index = null) => {
-        const next = index === null ? [] : strips.filter((_, each) => each !== index);
-
-        setStrips(next);
-        saveStrips(conversationId, next);
+        keepStrips(index === null ? [] : strips.filter((_, each) => each !== index));
     };
 
     /** What went out stays for ↑. */
@@ -1700,7 +1750,7 @@ export function Composer() {
 
         if (
             (strips.length > 0 || quoted.length > 0 || quoteIn) &&
-            (parsed || shell || template || text.trimStart().startsWith("/skill:"))
+            (parsed || shell || template || (mayCommand && text.trimStart().startsWith("/skill:")))
         ) {
             return notify("info", "A quote cannot go with a command. Remove the quotes to run it.");
         }
@@ -1708,7 +1758,8 @@ export function Composer() {
         // What shows is what goes: words still coming would land in the emptied box.
         dictation.stop(true);
         // Each quote goes as a paragraph of its own, as written: a placeholder in one is the passage's words.
-        const full = messageText(text, quoted, (words) => expandPastes(words, pastes));
+        const expand = (words) => expandPastes(words, pastes);
+        const full = messageText(text, quoted, expand);
 
         if (parsed) {
             if (full.length <= REMEMBER_CHARS) {
@@ -1734,7 +1785,11 @@ export function Composer() {
             .map((file) => file.attachment);
         const paths = attachments.map((attachment) => attachment.path);
         // The message is its quote strips, its words (its quotes in them), and files, which a reload keeps.
-        const message = withQuotes(strips, full);
+        const restored = strips.filter((strip) => strip.at !== undefined);
+        const message = withQuotes(
+            strips.filter((strip) => strip.at === undefined),
+            restored.length > 0 ? messageText(text, quoted, expand, restored) : full,
+        );
         const mode = busy
             ? other === true && sendMode !== "interrupt"
                 ? sendMode === "steer"
@@ -1820,9 +1875,19 @@ export function Composer() {
         const before = drafts.get(conversationId);
         const person = store.state.me?.id;
         const draft = onTheWay.has(conversationId) ? undefined : item.draft;
+        const first =
+            draft &&
+            restoreBack(
+                draft.text,
+                {
+                    text: before,
+                    pieces: piecesNow.current,
+                    strips: stripsNow.current,
+                },
+                quoteStyle === "separate",
+            );
         const preview = {
-            text: draft && prependBack(draft.text, before),
-            at: draft?.text.length,
+            ...first,
             typed: false,
             chips: draft?.attachments.map(chipOf) ?? [],
             id: item.id,
@@ -1851,7 +1916,13 @@ export function Composer() {
         if (back && !attachmentsStopped && store.state.me?.id === person) {
             const edited =
                 preview.typed && draft?.text === back.text
-                    ? { before, text: preview.text, at: preview.at }
+                    ? {
+                          before,
+                          text: preview.text,
+                          at: preview.at,
+                          pieces: preview.pieces,
+                          strips: preview.strips,
+                      }
                     : undefined;
 
             keepBack(conversationId, back, edited);
@@ -2919,9 +2990,9 @@ export function Composer() {
                         </div>`
                     }
                     ${
-                        strips.length > 0 &&
+                        shownStrips.length > 0 &&
                         html`<div class="quote-strips">
-                            ${strips.map(
+                            ${shownStrips.map(
                                 (strip, index) =>
                                     html`<div class="quote-strip" data-part="quote-strip">
                                         <${Icon} name="reply" size=${13} />
@@ -2938,7 +3009,7 @@ export function Composer() {
                                     </div>`,
                             )}
                             ${
-                                strips.length > 1 &&
+                                shownStrips.length > 1 &&
                                 html`<button
                                     type="button"
                                     class="link quote-strips-clear"
@@ -2962,7 +3033,7 @@ export function Composer() {
                             <button
                                 type="button"
                                 class="link"
-                                disabled=${sending}
+                                disabled=${boxWaiting}
                                 onPointerDown=${(event) => event.preventDefault()}
                                 onClick=${() => removeQuotes(quoted)}
                             >
@@ -2974,10 +3045,10 @@ export function Composer() {
                         quoted.length > 0 &&
                         html`<${QuoteLayer}
                             box=${box}
-                            text=${text}
+                            text=${shownText}
                             blocks=${quoted}
-                            marked=${marked}
-                            locked=${sending}
+                            marked=${queuedEdit ? null : marked}
+                            locked=${boxWaiting}
                             onRemove=${(block) => removeQuotes([block])}
                         />`
                     }
@@ -2994,9 +3065,11 @@ export function Composer() {
                             const preview = queueEdits.get(conversationId);
 
                             if (preview) {
-                                preview.text = element.value;
-                                preview.at = element.selectionStart;
-                                preview.typed = true;
+                                Object.assign(
+                                    preview,
+                                    moveBack(preview, element.value, element.selectionStart),
+                                    { typed: true },
+                                );
                                 setQueueEditVersion((current) => current + 1);
 
                                 return;

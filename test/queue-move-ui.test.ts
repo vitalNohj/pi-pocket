@@ -775,6 +775,124 @@ test(
     },
 );
 
+test(
+    "Edit restores a queued Reply quote as a piece and sends it again unchanged",
+    real,
+    async (t) => {
+        const passage = "The draft is ready for review.";
+        const words = "Can you check the second paragraph?";
+        const message = `> ${passage}\n\n${words}`;
+        const quote = '.composer [data-part="quote-block"]';
+        const { id, releaseBash } = await startQueued(t, "Queue", async () => {
+            await page.evaluate(
+                `(await import('/store.js')).quoteReply(${JSON.stringify(passage)})`,
+            );
+            await until(async () => (await textOf(quote)) === `> ${passage}`, "the Reply piece");
+            await page.type(undefined, words, { append: true });
+            await page.press("Control+Enter");
+        });
+        const reply = holdReply(t, id, "edit-queued");
+
+        await click(edit);
+        await until(reply.ready, "the held Edit reply");
+        assert.equal(await boxText(), message);
+        const preview = await textOf(quote);
+
+        reply.release();
+        await until(
+            async () =>
+                (await boxText()) === message &&
+                (await page.evaluate(
+                    `!!document.querySelector('.composer .send-button:enabled')`,
+                )) === "true",
+            "the message back in the box",
+        );
+        const screenshot = process.env.POCKET_EDIT_QUOTE_SCREENSHOT;
+
+        if (screenshot) {
+            await page.setViewport({ width: 390, height: 844, scale: 1, mobile: true });
+            const { file } = await page.screenshot({
+                target: { selector: ".composer" },
+                format: "png",
+            });
+
+            assert.ok(file);
+            writeFileSync(screenshot, file.bytes);
+            await page.setViewport({ width: 808, height: 555, scale: 1, mobile: false });
+        }
+
+        assert.equal(await textOf(quote), `> ${passage}`, "the restored quote is a piece");
+        assert.equal(preview, `> ${passage}`, "the quote is also drawn while Edit is pending");
+        await page.navigate(`${base}/s/${id}`);
+        await until(async () => (await textOf(quote)) === `> ${passage}`, "the piece after reload");
+        releaseBash();
+        await until(() => !app.isBusy(id), "Pi to finish");
+        await page.click({ selector: ".composer .send-button" });
+        await until(
+            async () =>
+                (await app.transcripts.allEntries(id, true)).some(
+                    (entry) => entry.kind === "user" && entry.text === message,
+                ),
+            "Pi to get exactly the original message",
+        );
+    },
+);
+
+test(
+    "Edit on a held message restores Separate strips without moving the quote in the message",
+    real,
+    async (t) => {
+        const intro = "About the draft:";
+        const passage = "The draft is ready for review.";
+        const source = { label: "The draft", line: 'From the artifact "The draft" (draft, v1):' };
+        const words = "Can you check the second paragraph?";
+        const message = `${intro}\n\n${source.line}\n> ${passage}\n\n${words}`;
+        const { id } = await startQueued(t, "Queue", async () => {
+            await page.type({ selector: box }, intro);
+            await page.evaluate(
+                `(await import('/store.js')).quoteReply(${JSON.stringify(passage)}, ${JSON.stringify(source)})`,
+            );
+            await until(
+                async () => (await boxText()).endsWith(`> ${passage}\n`),
+                "the Reply quote",
+            );
+            await page.type(undefined, words, { append: true });
+            await page.press("Control+Enter");
+        });
+
+        await click('.composer button[aria-label="Stop"]');
+        await until(
+            async () => (await textOf(".held-bar button[aria-expanded]")) === "Show",
+            "the held message",
+        );
+        await page.evaluate(`(await import('/theme.js')).setPrefs({ quoteStyle: 'separate' })`);
+        t.after(async () => {
+            await page.evaluate(`(await import('/theme.js')).setPrefs({ quoteStyle: 'fade' })`);
+        });
+        await click(".held-bar button[aria-expanded]");
+        await click(".held-list button.link");
+        await until(
+            async () => (await textOf(".quote-strip-text strong")) === source.label,
+            "the restored strip and source",
+        );
+        assert.equal(await boxText(), `${intro}\n\n${words}`);
+        assert.ok((await textOf(".quote-strip-text")).endsWith(passage));
+        await page.navigate(`${base}/s/${id}`);
+        await until(
+            async () => (await textOf(".quote-strip-text strong")) === source.label,
+            "the strip after reload",
+        );
+        await click(".composer .send-button");
+        await until(
+            async () =>
+                (await app.transcripts.allEntries(id, true)).some(
+                    (entry) => entry.kind === "user" && entry.text === message,
+                ),
+            "Pi to get the quote in its original place",
+        );
+    },
+);
+
 test("reordered snapshots keep an Edit on its unchanged card", real, async (t) => {
     const second = "Second waiting message";
     const third = "Third waiting message";
