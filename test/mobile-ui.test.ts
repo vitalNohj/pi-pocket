@@ -416,8 +416,17 @@ test(
         // The boxes 0.31.2 drew, to the pixel, measured before the desktop's spacing went back to 0.30's: a phone keeps every one.
         await fresh();
         await page.setViewport({ ...VIEWPORTS.mobile, width: 390, height: 844 });
+        // Measured at rest: once the fonts are in, and a row that just arrived has risen into its place (a pulse that never
+        // ends is not waited for).
         const boxes = (selector: string) =>
             inPage<number[][]>(`
+                await document.fonts.ready;
+                await Promise.all(
+                    document
+                        .getAnimations()
+                        .filter((each) => each.effect?.getComputedTiming().endTime !== Infinity)
+                        .map((each) => each.finished.catch(() => {})),
+                );
                 return JSON.stringify([...document.querySelectorAll(${JSON.stringify(selector)})]
                     .filter((el) => el.getClientRects().length)
                     .map((el) => {
