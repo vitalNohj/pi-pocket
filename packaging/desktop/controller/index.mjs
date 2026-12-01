@@ -286,14 +286,19 @@ export class DesktopController {
 
         const upgrade = saved.windowPreferencesVersion < WINDOW_PREFERENCES_VERSION;
 
+        // Version 1 imported the old Window Options file already: read it again only to learn whether
+        // the person chose a title bar there, without importing its fields a second time.
         const chosenTitleBar =
-            saved.windowPreferencesVersion < 1 &&
-            (await importWindowPreferences(this.#legacyWindowFile, saved.preferences, this.#rules));
+            upgrade &&
+            (await importWindowPreferences(this.#legacyWindowFile, saved.preferences, this.#rules, {
+                apply: saved.windowPreferencesVersion < 1,
+            }));
 
         if (upgrade) {
             // Before version 2, an upgraded install defaulted to the System title bar, and version 1
-            // stored that default like a choice. Move those installs to Seamless once; a System choice
-            // made in the old Window Options menu, or in Desktop Settings after this, is kept.
+            // stored that default like a choice. Move those installs to Seamless once. A title bar chosen
+            // in the old Window Options menu means the default never applied, so a System title bar
+            // then is that choice or a later one in Desktop Settings, and it is kept.
             migrateWindowPreferences(saved.preferences, chosenTitleBar);
         }
 

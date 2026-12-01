@@ -192,6 +192,40 @@ test("a System title bar chosen in the old Window Options menu survives the migr
     }
 });
 
+test("a version 1 file keeps a System title bar it imported from the old Window Options menu", async (t) => {
+    for (const [legacy, expected] of [
+        [{ titleBar: "system", startHidden: true }, "seamless"],
+        [{ titleBar: "system", closeToTray: true, opacity: 82, material: "acrylic" }, "system"],
+    ]) {
+        const folder = await profile(t);
+        const file = join(folder, "desktop.json");
+
+        await writeFile(join(folder, "window.json"), JSON.stringify(legacy));
+        // Version 1 imported window.json already; a later Desktop Settings change must not be undone.
+        await writeFile(
+            file,
+            JSON.stringify({
+                schemaVersion: 1,
+                windowPreferencesVersion: 1,
+                preferences: {
+                    window: { titleBar: "system", closeToTray: false },
+                    appearance: { opacity: 60 },
+                },
+            }),
+        );
+        const app = await open(t, { folder, existingInstall: true });
+        const { preferences } = await app.state();
+
+        assert.equal(preferences.window.titleBar, expected);
+        assert.equal(preferences.window.closeToTray, false);
+        assert.equal(preferences.appearance.opacity, 60);
+        const stored = JSON.parse(await readFile(file, "utf8"));
+
+        assert.equal(stored.windowPreferencesVersion, 2);
+        assert.equal(stored.preferences.window.titleBar, expected);
+    }
+});
+
 test("invalid window edits never save and a shortcut collision leaves the existing binding intact", async (t) => {
     let registered;
     const folder = await profile(t);

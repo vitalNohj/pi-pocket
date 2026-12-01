@@ -2,11 +2,12 @@ import { open } from "node:fs/promises";
 import { isRecord, onlyKeys } from "../protocol/index.mjs";
 import { boolean, effects, shortcut } from "../protocol/state.mjs";
 
-// Import the previous native Window Options file once, before the first app snapshot.
-// Only its explicit fields override desktop.json; other sections are left alone.
+// Read the previous native Window Options file. With apply, import it once, before the first app snapshot:
+// only its explicit fields override desktop.json, and other sections are left alone. Without apply (a
+// desktop.json that already imported it), only read it.
 // Returns whether the person chose the title bar there: Setup wrote only titleBar and startHidden,
 // and the old app's Window Options menu saved every field.
-export async function importWindowPreferences(file, preferences, rules) {
+export async function importWindowPreferences(file, preferences, rules, { apply = true } = {}) {
     let old;
 
     try {
@@ -54,7 +55,7 @@ export async function importWindowPreferences(file, preferences, rules) {
 
     for (const [section, values] of Object.entries(fields)) {
         for (const [key, value] of Object.entries(values)) {
-            if (rules[section][key](value)) {
+            if (apply && rules[section][key](value)) {
                 preferences[section][key] = value;
             }
         }
