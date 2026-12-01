@@ -653,7 +653,8 @@ test("Text put in the box during a send waits for its own session, all of it", r
 });
 
 test("A queued message's Edit during a send: kept through a reload or a move", real, async () => {
-    const queued = `[...document.querySelectorAll('.pane .queued-text')]
+    // Only a server row can be opened for Edit, not the card that shows while a send is pending.
+    const queued = `[...document.querySelectorAll('.pane .queued-text[aria-expanded]')]
         .find((each) => each.textContent.includes('tell him'))`;
     const EDIT = "document.querySelector('.pane .queued-actions .button')";
     const back = (words: string, what: string) =>
@@ -666,35 +667,53 @@ test("A queued message's Edit during a send: kept through a reload or a move", r
         await see(`!${queued}`, "taken back");
     };
 
+    await fresh("board");
+    await see(
+        `${STORE}.store.state.view.conversation?.id === ${Number(background)} &&
+            !${STORE}.store.state.view.live.busy`,
+        "idle before sending",
+    );
+
     let answer = () => {};
 
     thinking = new Promise((resolve) => (answer = resolve));
-    await fresh("board");
 
     try {
-        for (const words of ["start", "tell him hello from me"]) {
-            await type(BOX, words);
-            await page.press("Enter");
-            await back("", `"${words}" went`);
-        }
-
-        // Edit while "hello" reaches the server, its answer lost; then a reload. The message waits
-        // until "hello", sent again, is known to have gone: it goes once.
+        // Send from idle so "hello" holds the box. Start a run before the request arrives so the
+        // server queues "hello", then lose its answer. Steer or Queue from a busy box would make
+        // a card and free the box immediately.
         await type(BOX, "hello");
         await page.evaluate(`const real = window.fetch;
             window.fetch = async (url, init) => {
-                if (!String(url).includes('/submit')) {
+                if (!String(url).endsWith('/submit')) {
                     return real(url, init);
                 }
 
                 window.fetch = real;
+                await new Promise((resolve) => { window.deliverHello = resolve; });
                 await real(url, init);
                 window.reached = true;
 
                 return new Promise(() => {});
             };`);
         await page.press("Enter");
+        await see(`window.deliverHello`, "sent from idle, its request held");
+
+        for (const text of ["start", "tell him hello from me"]) {
+            await app.commands.submit(background, owner(app), {
+                text,
+                requestId: crypto.randomUUID(),
+            });
+        }
+
+        await page.evaluate(`window.deliverHello()`);
         await see(`window.reached`, "on the server, its answer lost");
+        await see(
+            `${queued} && ${STORE}.store.state.view.inbox.some((item) => item.text === 'hello')`,
+            "both server rows before Edit",
+        );
+
+        // The edited message waits until "hello" is sent again with the same request id.
         await edit(true);
         await see(`Object.keys(localStorage).some((key) => key.includes(':takenBack.'))`, "kept");
         await page.reload();
@@ -708,10 +727,12 @@ test("A queued message's Edit during a send: kept through a reload or a move", r
         await page.press("Enter");
         await see(queued, "queued again");
 
-        // Edit, tapped twice, while "hello" goes and fails; the box shown again meanwhile.
+        // Interrupt still holds the box while busy. Fail it before it reaches the server,
+        // and tap Edit twice while the answer waits. Show the box again before the failure arrives.
         await type(BOX, "hello");
+        await page.click({ selector: ".pane .mode-switch .interrupt" });
         await holdingSends(async () => {
-            await page.press("Enter");
+            await page.click({ selector: '.pane .send-button[aria-label="Interrupt and send"]' });
             await see(`window.sends === 1`, "on its way");
             await edit(true);
             await page.press("Alt+a");
