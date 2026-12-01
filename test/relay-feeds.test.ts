@@ -329,7 +329,8 @@ describe("rss connector", () => {
     });
 
     test("an unterminated <item> list parses in linear time", () => {
-        const started = Date.now();
+        // The parser is synchronous. Time its thread, so a CI worker waiting for a CPU does not count as parsing.
+        const started = process.threadCpuUsage();
 
         assert.throws(() => parseFeed("<item>".repeat(40_000)));
 
@@ -339,7 +340,10 @@ describe("rss connector", () => {
             );
         }
 
-        assert.ok(Date.now() - started < 200, `took ${Date.now() - started} ms`);
+        const { user, system } = process.threadCpuUsage(started);
+        const elapsed = (user + system) / 1000;
+
+        assert.ok(elapsed < 200, `took ${elapsed} ms of CPU time`);
     });
 
     test("the seen ids stay under the 64 KB the relay keeps, and no old item comes twice", async () => {

@@ -256,11 +256,11 @@ test(
             globalThis.placeBeforePress = store.state.transcriptPlace;
             return 'null';
         `);
-            await tab.point(target, "touch", "pointerdown");
             await until(
                 () => tab.requests.some((url) => url.pathname === path),
-                "touch-down read at the server",
+                "idle read for the unread session",
             );
+            await tab.point(target, "touch", "pointerdown");
             assert.equal(app.openRoom(target), undefined, "the read does not join the room");
             assert.equal(await tab.shown(words), false);
             assert.equal(
@@ -1088,14 +1088,23 @@ test(
                 "the refreshed pin is written back",
             );
 
-            // Sign out with two reads still pending. Even if their server responses finish, nothing saves again.
-            await tab.inPage(`void (await import('/store.js')).signOut(); return 'null';`);
+            // Sign out with two reads still pending and the service worker unable to answer. Neither may hold
+            // the sign-out open. Even if the server responses finish, nothing saves again.
+            await tab.inPage(`
+                ServiceWorkerContainer.prototype.getRegistration = () => new Promise(() => {});
+                void (await import('/store.js')).signOut();
+
+                return 'null';
+            `);
+            // Wait for the new app to start before importing its store. Importing during HTML parsing can fail
+            // before the new document has an import map, leaving the app unable to load that module later.
             await until(
                 () =>
                     tab
                         .inPage<boolean>(
                             `
-            return JSON.stringify(location.pathname === '/' && (await import('/store.js')).store.state.me === null);
+            return JSON.stringify(location.pathname === '/' && globalThis.cacheTest !== undefined &&
+                (await import('/store.js')).store.state.me === null);
         `,
                         )
                         .catch(() => false),

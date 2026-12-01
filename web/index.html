@@ -23,6 +23,10 @@
         <style>
             @layer pocket, palette, theme;
             @import url("/style.css") layer(pocket);
+            @import url("/places-rail.css") layer(pocket);
+            @import url("/session-family.css") layer(pocket);
+            @import url("/places-menu.css") layer(pocket);
+            @import url("/navigation-layout.css") layer(pocket);
         </style>
         <!--
             The last look this browser used (theme.js keeps it), before the first paint: no flash of another theme. The
@@ -104,7 +108,8 @@
                     "preact/hooks": "/vendor/preact-hooks.mjs",
                     "htm": "/vendor/htm.mjs",
                     "marked": "/vendor/marked.mjs",
-                    "dompurify": "/vendor/purify.mjs"
+                    "dompurify": "/vendor/purify.mjs",
+                    "re2js": "/vendor/re2js.mjs"
                 }
             }
         </script>

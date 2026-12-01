@@ -88,7 +88,7 @@ function DirectThread({ person, messages, current }) {
     const [sending, setSending] = useState(false);
     const box = useRef(null);
     const count = directUnread[person.id] ?? 0;
-    const log = useFollowLog(messages.at(-1)?.id);
+    const { log } = useFollowLog(messages.at(-1)?.id);
 
     useEffect(() => directShown(person.id), []);
     // Shown on a page in view, it is read: its count goes on every device, and the notices of it here. Not while the

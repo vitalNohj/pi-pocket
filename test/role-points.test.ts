@@ -206,6 +206,7 @@ describe("who prompts", () => {
             subject: "ls",
             reason: "test",
             createdAt: app.now(),
+            requestedBy: guest.id,
         };
 
         assert.equal(app.cannotAllow(owner(app), request), undefined);

@@ -14,6 +14,7 @@ import {
     type FromPiData,
     NOTE_ENTRY,
     TURN_NOTE_ENTRY,
+    UPLOAD_INPUT,
     type TurnNoteData,
     SHELL_ENTRY,
     type ShellData,
@@ -589,7 +590,7 @@ export function projectEntry(
     const id = entry.id as unknown as number;
     const presentations = options?.presentations;
 
-    switch (projectedKind(entry, presentations)) {
+    switch (entry.kind === UPLOAD_INPUT ? "user" : projectedKind(entry, presentations)) {
         case "user": {
             const pieces = userPieces(message);
             const user = entry.kind === "pi.user";

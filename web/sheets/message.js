@@ -2,6 +2,7 @@
 // and model of your choice; remember it; copy it. Your message: edit it at once and send it again in a new session,
 // placed the same way; undo it when it is the last one; copy it. Each sheet offers only the action of what was tapped.
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
+import { parseAgentMessage } from "../agent-messages.js";
 import { updateDraft } from "../copy-draft.js";
 import {
     actions,
@@ -231,7 +232,7 @@ export function MessageSheet({ entryId }) {
         actions.fullEntry(entryId).then(
             (full) => {
                 if (!gone && full?.kind === "user") {
-                    setWhole(writtenText(full));
+                    setWhole({ written: writtenText(full), raw: full.text });
                 }
             },
             () => {},
@@ -255,10 +256,19 @@ export function MessageSheet({ entryId }) {
         return html`<${ReplySheet} entry=${entry} canBranch=${canBranch} />`;
     }
 
+    const fromAgent =
+        parseAgentMessage({
+            text: entry.text,
+            written: writtenText(entry),
+            named: entry.from !== undefined,
+            authored: view.authors?.[entry.id] !== undefined,
+        }) !== null;
+
     return html`<${OwnMessageSheet}
         entry=${entry}
         canBranch=${canBranch}
-        text=${whole ?? writtenText(entry)}
+        fromAgent=${fromAgent}
+        text=${fromAgent ? (whole?.raw ?? entry.text) : (whole?.written ?? writtenText(entry))}
         waiting=${clipped && whole === undefined}
     />`;
 }
@@ -324,11 +334,11 @@ function ReplySheet({ entry, canBranch }) {
  * A message to Pi: its text, editable at once, send it again in a new session with its place rows, then Copy. An input
  * a module stored as its own kind is shown and copied, never sent again.
  */
-function OwnMessageSheet({ entry, canBranch, text, waiting }) {
+function OwnMessageSheet({ entry, canBranch, fromAgent, text, waiting }) {
     const { view } = store.state;
     const sessionId = view.conversation.id;
-    const again = canBranch && resendable(entry) && !waiting;
-    const offer = undoOffer(view, entry);
+    const again = canBranch && !fromAgent && resendable(entry) && !waiting;
+    const offer = fromAgent ? null : undoOffer(view, entry);
     // A message of files alone has no words: there is nothing to copy.
     const filesAlone = text.trim() === "";
     const { draft, choices } = usePlace(sessionId, `message:${sessionId}:${entry.id}`, {
@@ -365,7 +375,7 @@ function OwnMessageSheet({ entry, canBranch, text, waiting }) {
 
     useMainKey("message", go);
 
-    return html`<${Sheet} title="Your message" onClose=${closeSheet} className="copy-sheet">
+    return html`<${Sheet} title=${fromAgent ? "As Pi received it" : "Your message"} onClose=${closeSheet} className="copy-sheet">
         ${
             again && choices.length > 0
                 ? html`<textarea
