@@ -434,6 +434,14 @@ static class WindowInput
             Thread.Sleep(300);
             if (!item.TryGetClickablePoint(out point)) { break; }
         }
+        // The page can still move: a bar above it can appear after load. Click where the control has stopped.
+        for (int i = 0; i < 10; i++)
+        {
+            Thread.Sleep(150);
+            System.Windows.Point next;
+            if (!item.TryGetClickablePoint(out next) || next == point) { break; }
+            point = next;
+        }
         if (!SetCursorPos((int)point.X, (int)point.Y)) { throw new InvalidOperationException("Cannot move the pointer to the control."); }
         Point at = new Point { X = (int)point.X, Y = (int)point.Y };
         Console.Error.WriteLine("Click '" + LogValue(item.Current.Name) + "' at " + at.X + "," + at.Y + " over " + DescribeWindow(WindowAt(at)) + ".");
@@ -499,6 +507,17 @@ static class WindowInput
             return item;
         }, name);
         if (blocked != null) { Console.WriteLine("Waited before '{0}': {1}", name, blocked); }
+        // A bar can open above the page after it loads and move the control: click where it has stopped.
+        AutomationElement target = Named(AutomationElement.FromHandle(window), name);
+        for (int i = 0; target != null && i < 10; i++)
+        {
+            Thread.Sleep(150);
+            System.Windows.Point next;
+            if (!target.TryGetClickablePoint(out next) || ((int)next.X == at.X && (int)next.Y == at.Y)) { break; }
+            Console.WriteLine("'{0}' moved from {1},{2} to {3},{4}.", name, at.X, at.Y, (int)next.X, (int)next.Y);
+            at.X = (int)next.X;
+            at.Y = (int)next.Y;
+        }
         if (!SetCursorPos(at.X, at.Y) || GetForegroundWindow() != window || WindowAt(at) != window)
         {
             throw new InvalidOperationException("The target changed before clicking '" + name + "'. No click sent.");
