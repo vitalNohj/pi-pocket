@@ -425,7 +425,7 @@ export function ModelPicker() {
                     <${Icon} name="key" size=${13} /> Providers
                 </button>
             </header>
-            ${pipId === undefined && !forDefault && html`<${UsageRow} />`}
+            ${pipId === undefined && !forDefault && !choosing && html`<${UsageRow} />`}
             ${
                 searchable &&
                 html`<label class="search pop-menu-search">

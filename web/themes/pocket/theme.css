@@ -611,7 +611,10 @@
     font-weight: 500;
 }
 
-/* The local square: 10px, the state's own color, and quiet when read. Remote triangles keep the computer's color. */
+/*
+ * The state mark: 10px, the shapes the app draws, the state's own color, and quiet when read. A runner's triangle
+ * (`.state-mark.remote`) keeps the app's own size and shapes: this layer wins over the app's whatever the selector.
+ */
 .state-mark:not(.remote) {
     --q: 4px;
     width: 10px;

@@ -27312,7 +27312,8 @@ button.live-why.open {
     border-bottom: 1px solid var(--hair);
 }
 
-.branch-picker .pop-menu-list.blocked .pop-menu-row.blocked {
+/* The branch rows of the work board (`branch-board.js`), for who cannot switch here. */
+.work-own .blocked > .pop-menu-row.blocked {
     opacity: 0.5;
 }
 

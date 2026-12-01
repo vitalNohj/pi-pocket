@@ -462,12 +462,18 @@ function sync(list, known = true) {
 
     const before = order.filter(hasRenderer);
     const after = nextOrder.filter(hasRenderer);
+    const orderChanged =
+        order.length !== nextOrder.length ||
+        order.some((module, index) => module !== nextOrder[index]);
 
     order = nextOrder;
 
     // Order only matters to Markdown when it changes the precedence of already registered renderers.
     if (before.length !== after.length || before.some((module, index) => module !== after[index])) {
         markdownChanged();
+    }
+
+    if (orderChanged) {
         chipsRev++;
         wordsRev++;
     }

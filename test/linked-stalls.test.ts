@@ -81,6 +81,32 @@ async function told(id: ConversationId): Promise<string> {
     return JSON.stringify(messages.filter((message) => message.role === "user"));
 }
 
+/** The second matching look starts only after the watch has committed the first. */
+async function sampled(
+    lead: ConversationId,
+    check: (activity: Awaited<ReturnType<typeof app.linkedSessions.activity>>) => boolean,
+    what: string,
+): Promise<void> {
+    const original = app.linkedSessions.activity;
+    let matches = 0;
+
+    app.linkedSessions.activity = async (source) => {
+        const activity = await original.call(app.linkedSessions, source);
+
+        if (source === lead && check(activity)) {
+            matches++;
+        }
+
+        return activity;
+    };
+
+    try {
+        await until(() => matches >= 2, what);
+    } finally {
+        app.linkedSessions.activity = original;
+    }
+}
+
 /** A new lead and the linked session it started, at its first answer. */
 async function team(): Promise<[ConversationId, ConversationId]> {
     const id = await newSession(app);
@@ -95,7 +121,13 @@ test("a lead hears once of a stalled linked session, and the hard limit stops it
     const [id, target] = await team();
 
     await until(async () => (await running(target)) !== undefined, "the stuck call");
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    const call = (await running(target))!;
+
+    await sampled(
+        id,
+        (activity) => activity.some((each) => each.callId === call),
+        "the watch to sample the stuck call",
+    );
     offset += 61 * 60_000;
     await until(async () => (await told(id)).includes("stalled: no progress for 1 h"), "the stall");
     await until(async () => (await running(target)) === undefined, "the call stopped");
@@ -108,13 +140,19 @@ test("a linked session that another wakes after its lead's watch ended is watche
     const [id, target] = await team();
 
     await until(() => !app.isBusy(target), "its first answer");
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    await sampled(id, (activity) => activity.length === 0, "the watch to sample the idle session");
     offset += 4 * 60_000;
     // None at work for 3 min: the watch ends. A person wakes it, not its lead.
     await new Promise((resolve) => setTimeout(resolve, 600));
     await app.commands.submit(target, owner(app), { text: "WAKE_AND_HANG", requestId: "w3" });
     await until(async () => (await running(target)) !== undefined, "the stuck call");
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    const call = (await running(target))!;
+
+    await sampled(
+        id,
+        (activity) => activity.some((each) => each.callId === call),
+        "the restarted watch to sample the stuck call",
+    );
     offset += 61 * 60_000;
     await until(async () => (await told(id)).includes("stalled: no progress"), "the lead told");
 });
@@ -129,12 +167,22 @@ test("a linked session that waits long for an approval stays watched, and its qu
         asking && conversation === target ? [{} as never] : forConversation(conversation);
     await app.commands.submit(target, owner(app), { text: "WAKE_AND_HANG", requestId: "wait" });
     await until(async () => (await running(target)) !== undefined, "the stuck call");
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    const call = (await running(target))!;
+
+    await sampled(
+        id,
+        (activity) => activity.some((each) => each.paused === true),
+        "the watch to sample the pending approval",
+    );
     // The wait outlasts the 3 min a watch keeps with none at work.
     offset += 4 * 60_000;
     await new Promise((resolve) => setTimeout(resolve, 600));
     asking = false;
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    await sampled(
+        id,
+        (activity) => activity.some((each) => each.callId === call),
+        "the watch to sample the call after approval",
+    );
     offset += 61 * 60_000;
     await until(async () => (await told(id)).includes("stalled: no progress"), "the lead told");
     app.approvals.forConversation = forConversation;

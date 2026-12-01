@@ -28,7 +28,7 @@ import {
 import { type Changes, changesIn, diffOf, editFacts, revertFile } from "./changes.ts";
 import type { User } from "./config.ts";
 import { describe, HttpError } from "./errors.ts";
-import type { ReadableFile, UploadContent } from "./upload-content.ts";
+import { matchesUpload, type ReadableFile, type UploadContent } from "./upload-content.ts";
 import { uploadDirectory } from "./upload-references.ts";
 import { filePolicy } from "./file-policy.ts";
 import { FileLists, type FileListing, type FileView, viewFile } from "./files.ts";
@@ -108,6 +108,21 @@ function remoteDisplay(path: string, cwd: string, home: string, access: FolderAc
     }
 
     return path === home || path.startsWith(home + sep) ? `~${path.slice(home.length)}` : path;
+}
+
+/** Resolve the exact name from the file list using the linked computer's path rules. */
+function remotePath(paths: PathKit, cwd: string, home: string | undefined, path: string): string {
+    if (home !== undefined) {
+        if (path === "~") {
+            return home;
+        }
+
+        if (path.startsWith("~/") || path.startsWith("~\\")) {
+            return paths.resolve(cwd, paths.join(home, path.slice(2)));
+        }
+    }
+
+    return paths.resolve(cwd, path);
 }
 
 export class Workspace {
@@ -441,7 +456,7 @@ export class Workspace {
             throw new HttpError(400, `${absolute} is a file, not a folder.`);
         }
 
-        // The resolver the folders given are saved with (`app.ts` `giveFolders`), so the two compare.
+        // The resolver the folders given are saved with (`access-changes.ts` `giveFolders`), so the two compare.
         try {
             return realpathSync.native(absolute);
         } catch {
@@ -512,7 +527,15 @@ export class Workspace {
         const runner = this.#app.runnerOf(id);
 
         if (runner === undefined) {
-            await reveal(this.conversationPath(id, path));
+            // The same bound as every file read through a session (`conversationFile`): today only the owner comes
+            // here, who reads what Pi can, so it refuses nothing; it is asked so that this path has no rule of its own.
+            const file = this.conversationFile(user, id, path);
+
+            if (typeof file !== "string" && !(await matchesUpload(file))) {
+                throw new HttpError(404, "File not found");
+            }
+
+            await reveal(typeof file === "string" ? file : file.path);
 
             return;
         }
@@ -562,11 +585,7 @@ export class Workspace {
         return resolve(this.#app.cwdOf(id), expandHome(path.trim()));
     }
 
-    #policy(
-        id: ConversationId,
-        unrestrictedWorkspace: boolean,
-        workspaceRoots: readonly string[] = [],
-    ) {
+    #policy(id: ConversationId, unrestrictedWorkspace: boolean, given: readonly string[] = []) {
         const inherited = this.#app.sessionMeta(id)?.inheritedUploads;
 
         return filePolicy({
@@ -576,7 +595,8 @@ export class Workspace {
             agentDir: getAgentDir(),
             cwd: this.#app.cwdOf(id),
             unrestrictedWorkspace,
-            workspaceRoots,
+            // The folders given to the person on this computer: they read there as in the session's own folder.
+            workspaceRoots: given,
             session: String(id),
             inherited,
             content: this.#app.sessionMeta(id)?.inheritedUploadContent,
@@ -597,39 +617,58 @@ export class Workspace {
             : this.#policy(id, false).grant;
     }
 
-    #requestPolicy(user: User, id: ConversationId) {
+    #requireFileSession(user: User, id: ConversationId): void {
         this.#app.requireSee(user, id);
         this.requireLocal(id);
 
         if (this.#app.sessionMeta(this.#app.rootOf(id)) === undefined) {
             throw new HttpError(404, "No such session");
         }
+    }
 
-        if (this.#app.policy.reachesMachine(user) && this.#app.runnerOf(id) === undefined) {
+    #requestPolicy(user: User, id: ConversationId) {
+        const policy = this.#app.policy;
+
+        if (policy.isOwner(user) && user.sessions === undefined) {
             return undefined;
         }
 
-        const given = this.#app.policy.readableFolders(user, String(id));
+        const given =
+            policy.isUser(user) && user.sessions === undefined
+                ? policy.readableFolders(user, String(id))
+                : [];
 
         return this.#policy(id, given === undefined, given);
     }
 
-    /** The same path boundary applies to previews, downloads, the viewer and file mentions. Routes check their roles. */
+    /** The same server path boundary applies to previews, downloads, the viewer and file mentions. */
     conversationFile(user: User, id: ConversationId, path: string): ReadableFile {
-        return this.#file(id, path, this.#requestPolicy(user, id));
+        this.#requireFileSession(user, id);
+
+        if (this.#app.runnerOf(id) !== undefined) {
+            // A runner's files are there. Only its server uploads go through this entry point.
+            const upload = this.#uploadPath(path);
+
+            if (upload === undefined) {
+                throw new HttpError(404, "Image not found");
+            }
+
+            return this.#file(upload, this.#policy(id, false));
+        }
+
+        return this.#file(this.#localFilePath(id, path), this.#requestPolicy(user, id));
     }
 
-    #file(
-        id: ConversationId,
-        path: string,
-        policy: ReturnType<typeof filePolicy> | undefined,
-    ): ReadableFile {
+    #localFilePath(id: ConversationId, path: string): string {
         // A listing returns literal names, including spaces. Read the same name that was authorized and displayed.
-        const file = resolve(this.#app.cwdOf(id), expandHome(path));
+        return resolve(this.#app.cwdOf(id), expandHome(path));
+    }
+
+    #file(file: string, policy: ReturnType<typeof filePolicy> | undefined): ReadableFile {
         const result = policy === undefined ? file : policy.file(file);
 
         if (result === undefined) {
-            throw new HttpError(404, "File not found");
+            throw new HttpError(404, "Image not found");
         }
 
         return result;
@@ -655,15 +694,8 @@ export class Workspace {
         const { home, os } = info;
         const access = this.#accessOn(id, runner, info);
         const paths = access.path;
-        const trimmed = path.trim();
-        const expanded =
-            trimmed === "~"
-                ? home
-                : trimmed.startsWith("~/") || trimmed.startsWith("~\\")
-                  ? paths.join(home, trimmed.slice(2))
-                  : trimmed;
         const cwd = this.#app.cwdOf(id);
-        const file = paths.resolve(cwd, expanded);
+        const file = remotePath(paths, cwd, home, path);
 
         const given = this.#app.policy.readableFolders(user, String(id));
 
@@ -718,19 +750,9 @@ export class Workspace {
         const runner = this.#app.runnerOf(id)!;
         const info = this.#app.runners.stored(runner)?.platform;
         const paths = info?.os === "windows" ? win32 : posix;
-        const trimmed = path.trim();
-        const home = info?.home;
-        const expanded =
-            home === undefined
-                ? trimmed
-                : trimmed === "~"
-                  ? home
-                  : trimmed.startsWith("~/") || trimmed.startsWith("~\\")
-                    ? paths.join(home, trimmed.slice(2))
-                    : trimmed;
         const cwd = this.#app.cwdOf(id);
 
-        return { runner, cwd, file: paths.resolve(cwd, expanded) };
+        return { runner, cwd, file: remotePath(paths, cwd, info?.home, path) };
     }
 
     async #keptImage(
@@ -790,16 +812,15 @@ export class Workspace {
 
     /** The image route always serves this disk: a local file, an upload, or a checked copy from the session's computer. */
     async imageFile(user: User, id: ConversationId, path: string): Promise<{ file: ReadableFile }> {
-        this.#app.requireSee(user, id);
-
         if (this.#app.runnerOf(id) === undefined) {
             return { file: this.conversationFile(user, id, path) };
         }
 
-        const uploaded = this.#uploadedOrUndefined(id, path);
+        this.#requireFileSession(user, id);
+        const upload = this.#uploadPath(path);
 
-        if (uploaded !== undefined) {
-            return { file: uploaded };
+        if (upload !== undefined) {
+            return { file: this.#file(upload, this.#policy(id, false)) };
         }
 
         const source = this.#imageSource(id, path);
@@ -817,20 +838,22 @@ export class Workspace {
         return { file: await this.#copyImage(id, source, access, file) };
     }
 
-    /** Runner uploads are stored here. Inherited uploads still need an exact grant. */
-    #uploadedOrUndefined(id: ConversationId, path: string): ReadableFile | undefined {
-        const file = resolve(expandHome(path));
-        const app = this.#app;
+    /** Recognize server upload paths before looking at a runner's disk. The file policy must still approve the read. */
+    #uploadPath(path: string): string | undefined {
+        const expanded = expandHome(path);
 
-        if (
-            ![app.dataDir, app.canonicalDataDir].some((root) =>
-                file.startsWith(join(root, "uploads") + sep),
-            )
-        ) {
+        if (!isAbsolute(expanded)) {
             return undefined;
         }
 
-        return this.#policy(id, false).file(file);
+        const file = resolve(expanded);
+        const { dataDir, canonicalDataDir } = this.#app;
+
+        return [dataDir, canonicalDataDir].some((root) =>
+            file.startsWith(resolve(root, "uploads") + sep),
+        )
+            ? file
+            : undefined;
     }
 
     /** This session and the sessions it was forked from, nearest first. */
@@ -876,14 +899,12 @@ export class Workspace {
             throw platform.reason;
         }
 
-        if (runner === undefined) {
-            return this.#files.get(this.#app.cwdOf(id), localAccess, this.#requestPolicy(user, id));
-        }
+        this.#requireFileSession(user, id);
+        const cwd = this.#app.cwdOf(id);
 
-        const access =
-            runner === undefined ? localAccess : this.#accessOn(id, runner, platform.value!);
-
-        return this.#files.get(this.#app.cwdOf(id), access).catch(unreachable);
+        return runner === undefined
+            ? this.#files.get(cwd, localAccess, this.#requestPolicy(user, id))
+            : this.#files.get(cwd, this.#accessOn(id, runner, platform.value!)).catch(unreachable);
     }
 
     /**
@@ -899,13 +920,12 @@ export class Workspace {
         await this.#app.conversation(id);
 
         try {
+            this.#requireFileSession(user, id);
             // A session on another computer: its files are there, but for its uploads, kept here.
-            const uploaded =
-                this.#app.runnerOf(id) === undefined
-                    ? undefined
-                    : this.#uploadedOrUndefined(id, path);
+            const runner = this.#app.runnerOf(id);
+            const upload = runner === undefined ? undefined : this.#uploadPath(path);
 
-            if (this.#app.runnerOf(id) !== undefined && uploaded === undefined) {
+            if (runner !== undefined && upload === undefined) {
                 const source = this.#imageSource(id, path);
 
                 if (!this.#app.runners.link(source.runner).online) {
@@ -935,8 +955,9 @@ export class Workspace {
                 };
             }
 
-            const policy = this.#requestPolicy(user, id);
-            const file = uploaded ?? this.#file(id, path, policy);
+            const policy =
+                runner === undefined ? this.#requestPolicy(user, id) : this.#policy(id, false);
+            const file = this.#file(upload ?? this.#localFilePath(id, path), policy);
             const name = typeof file === "string" ? file : file.path;
 
             return {
@@ -945,6 +966,10 @@ export class Workspace {
                 ...(await viewFile(file, localAccess, policy?.allow)),
             };
         } catch (error) {
+            if (error instanceof Unreachable) {
+                throw new HttpError(409, describe(error));
+            }
+
             if (error instanceof HttpError && error.status !== 404) {
                 throw error;
             }

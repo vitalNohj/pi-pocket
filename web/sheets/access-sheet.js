@@ -433,7 +433,7 @@ function ComputerNotes({ computer }) {
             computer.relink &&
             html`<div class="runner-relink small" role="alert">
                 ${
-                    mine
+                    computer.mayRelink
                         ? "Linked by an older runner: link it again in Settings to connect. It keeps its sessions and people."
                         : "Linked by an older runner: who linked it links it again to connect."
                 }
@@ -560,7 +560,11 @@ function ComputerView({ computer, only }) {
         : answerSource(computer, {
               people: answer?.people.filter((each) => !hidden.has(each.id)) ?? [],
           });
-    const grid = gridOf(source, { group, projects: projects?.projects });
+    const grid = gridOf(source, {
+        group,
+        projects: projects?.projects,
+        folders: projects?.folders,
+    });
     const starters = new Set(grid.rows.map((each) => each.starter));
     const by = ordered(store.state.users.filter((each) => starters.has(each.id)));
     const words = wordsOf(state.query);
@@ -716,7 +720,9 @@ function ComputerView({ computer, only }) {
                     ...${
                         mine
                             ? {
-                                  trustColumn: group !== "sessions" && projects !== undefined,
+                                  // Only with something in it: a computer with no project and no folder to decide
+                                  // about has no empty column.
+                                  trustColumn: group !== "sessions" && grid.trusts,
                                   fallback: projects?.defaultProjectTrust,
                                   after: html`<${UseSwitches} computer=${computer} people=${everyone} />`,
                                   allFolders: true,
@@ -878,9 +884,9 @@ function ComputerSettings({ computer }) {
             <h3 class="sheet-page-title">${computer.name}</h3>
             ${
                 !server &&
-                (computer.relink || computer.mayUnlink) &&
+                ((computer.relink && computer.mayRelink) || computer.mayUnlink) &&
                 html`<div class="sheet-page-actions">
-                    ${computer.relink && html`<button class="button small" onClick=${relink}>Link again</button>`}
+                    ${computer.relink && computer.mayRelink && html`<button class="button small" onClick=${relink}>Link again</button>`}
                     ${computer.mayUnlink && html`<button class="button small ghost danger" onClick=${remove}>Unlink</button>`}
                 </div>`
             }
@@ -891,7 +897,11 @@ function ComputerSettings({ computer }) {
         ${
             computer.relink &&
             html`<div class="runner-relink small" role="alert">
-                Linked by an older runner: link it again to connect. It keeps its sessions and people.
+                ${
+                    computer.mayRelink
+                        ? "Linked by an older runner: link it again to connect. It keeps its sessions and people."
+                        : "Linked by an older runner: who linked it links it again to connect."
+                }
             </div>`
         }
         <div class="group-title">Approvals last</div>

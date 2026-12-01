@@ -48,7 +48,7 @@ import {
     TurnsDoc,
     WatchDoc,
 } from "./docs.ts";
-import { COMMAND_ENTRY, SHELL_ENTRY } from "./entry-format.ts";
+import { COMMAND_ENTRY, SHELL_ENTRY, UPLOAD_INPUT } from "./entry-format.ts";
 import {
     type ProjectOptions,
     presentationOptions,
@@ -566,6 +566,7 @@ export class Room {
             transcript,
             authors,
             artifacts,
+            surfaces,
             subagents,
             chat,
             reactions,
@@ -585,6 +586,7 @@ export class Room {
             run(() => conversation.context(context)),
             run(() => harness.snapshot(AuthorsDoc, this.id, context)),
             run(() => harness.snapshot(ArtifactsDoc, this.id, context)),
+            run(() => harness.snapshot(SurfacesDoc, this.id, context)),
             run(() => harness.snapshot(SubagentsDoc, this.id, context)),
             run(() => harness.snapshot(ChatDoc, this.id, context)),
             run(() => harness.snapshot(ReactionsDoc, this.id, context)),
@@ -614,9 +616,7 @@ export class Room {
         this.authors = { ...(authors?.entries ?? {}) };
         this.artifacts = { ...(artifacts?.items ?? {}) } as Record<string, ArtifactMeta>;
         this.artifactsEnded = { ...(artifacts?.ended ?? {}) };
-        this.surfaces = {
-            ...((await harness.snapshot(SurfacesDoc, this.id, context))?.items ?? {}),
-        };
+        this.surfaces = { ...(surfaces?.items ?? {}) };
         this.subagents = { ...(subagents?.agents ?? {}) } as Record<string, SubagentRecord>;
         this.#reporting = reportingOf(subagents);
         this.#held = subagents?.held;
@@ -878,7 +878,7 @@ export class Room {
                 // A skipped entry can already be in the tab (from a scroll or `have`). Compare both versions just
                 // as for a cached body, but only a registered kind or a prefix match could have changed it.
                 const canChange =
-                    record.kind === "pi.user"
+                    record.kind === "pi.user" || record.kind === UPLOAD_INPUT
                         ? (!before.authored && before.presentations.prefixes.length > 0) ||
                           (this.authors[id] === undefined && presentations.prefixes.length > 0)
                         : before.presentations.byKind.has(record.kind) ||

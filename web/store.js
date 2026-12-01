@@ -1557,7 +1557,7 @@ function newestOf(view) {
  * null). This person's access changed (a role, the sessions shared with them), another person signed in, or a session
  * left the list. Until the server answers again, a kept view could show what they may no longer see.
  */
-function forgetKept() {
+function forgetKept(lost = () => true) {
     accessRevision++;
     requestedViews.clear();
 
@@ -1577,6 +1577,7 @@ function forgetKept() {
     // A read ahead from the device that is under way keeps nothing it read before this.
     warmedFor = null;
     void disk.clear().catch(() => {});
+    sessionForgotten(lost);
 
     const { view } = store.state;
 
@@ -2040,6 +2041,24 @@ async function warmFromDevice() {
     }
 
     trimKept();
+}
+
+const sessionForgottenListeners = new Set();
+
+/**
+ * A tab keeps nothing of a session its person may no longer see: a module that keeps something per session outside
+ * the store drops it here. The listener gets `lost(id)`, which says whether the session with that id (as text) is one
+ * to forget: one session the server calls missing, every session that left the list, or all of them when the person
+ * or their rights changed. A session that stays keeps what it has.
+ */
+export function onSessionForgotten(listener) {
+    sessionForgottenListeners.add(listener);
+}
+
+function sessionForgotten(lost) {
+    for (const listener of sessionForgottenListeners) {
+        listener(lost);
+    }
 }
 
 /** Drop what the device kept of one session (the server says it is missing, or it did not go on from what it had). */
@@ -2655,10 +2674,13 @@ const handlers = {
         // included, and the view shown is not kept when the tab leaves it, though the list may come before the server
         // says it is missing (a reconnect). Rare: only a person's access takes a session out of their list.
         if (sessions !== state.sessions) {
-            const listed = new Set(sessions.map((session) => session.id));
+            const listed = new Set(sessions.map((session) => String(session.id)));
 
-            if (state.sessions.some((each) => !listed.has(each.id))) {
-                forgetKept();
+            if (state.sessions.some((each) => !listed.has(String(each.id)))) {
+                // The views go for every session: a subagent's is not in the list. What a module keeps beside them
+                // (`onSessionForgotten`) goes only for the sessions that are not listed, so a session deleted
+                // elsewhere does not empty the Files and Changes of the one on screen.
+                forgetKept((id) => !listed.has(id));
             }
         }
 
@@ -2768,17 +2790,23 @@ const handlers = {
             return;
         }
 
+        const gone = String(id);
+
         keptViews.delete(id);
         dropFromDevice(id);
+        sessionForgotten((each) => each === gone);
 
         if (selected) {
             projectLoad?.controller.abort();
+            // A sheet opened over the session (an image, a file) and its older entries are the session's too.
             store.set({
                 missing: message,
                 holding: null,
                 view: emptyView(),
-                projectChat: null,
-                projectChatRead: 0,
+                ...peopleFor(id),
+                browser: null,
+                history: null,
+                sheet: null,
             });
         }
 
@@ -4196,6 +4224,8 @@ function nextAhead(state, pass, remaining, build) {
         }
     }
 
+    // Not `workspaceOrder` alone, which holds only the sidebar's shortcuts, pins, and roots: a quiet linked session
+    // would never be a guess.
     for (const session of sessionOrder(state)) {
         if (!eligibleAhead(session)) {
             continue;
@@ -4403,7 +4433,10 @@ function viewReadsReady() {
     );
 }
 
-/** Keep the two pin slots in workspace order. Only use the idle time left over from them for guesses. */
+/**
+ * Read active pins in pin order, including linked sessions outside the shortcuts, once per person and build: two at
+ * a time. Only the idle time left over from them goes to guesses.
+ */
 function queuePinReads() {
     if (!viewReadsReady()) {
         pausePinReads();
@@ -4816,7 +4849,10 @@ async function actOnQueued(item, change, request) {
         // A conflict can mean the row is out of date. An unclear reply does not say whether the server acted.
         if (
             !signal.aborted &&
-            (error.status === undefined || error.status === 409 || error.status >= 500)
+            (error.status === undefined ||
+                error.status === 0 ||
+                error.status === 409 ||
+                error.status >= 500)
         ) {
             refreshQueue(action);
         }
@@ -4933,8 +4969,9 @@ export const actions = {
                 const answer = await api(`c/${id}/withdraw`, { submissionId }, { signal });
                 const result = answer?.result;
 
+                // True: the server withdrew it. Nothing comes back when the card was busy or no longer there.
                 if (result === "aborted") {
-                    return;
+                    return true;
                 }
 
                 if (result === "already_placed" || result === "settled" || result === "not_found") {
@@ -4948,9 +4985,11 @@ export const actions = {
             },
         ),
     /** Move one's own queued message to "steer" or "followUp", or send it now with "interrupt". */
-    move: (item, mode) =>
+    move: (itemOrId, mode) =>
         actOnQueued(
-            item,
+            typeof itemOrId === "object"
+                ? itemOrId
+                : store.state.view.inbox.find((item) => item.id === itemOrId),
             mode === "interrupt" ? { sending: true } : { mode },
             async (id, submissionId, signal) => {
                 const result = await api(`c/${id}/move`, { submissionId, mode }, { signal });
@@ -4961,6 +5000,8 @@ export const actions = {
                         "The server did not confirm the move. Check the queue.",
                     );
                 }
+
+                return result;
             },
         ),
     editQueued: (item) =>

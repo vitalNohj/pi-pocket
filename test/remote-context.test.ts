@@ -4,7 +4,6 @@
  * pi-env daemon on this machine, with its own home folder, so nothing comes from the server's.
  */
 import assert from "node:assert/strict";
-import { issueUpload } from "../src/server/upload-references.ts";
 import { linkInProcess } from "../src/server/runner-link/secure-link.ts";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -25,6 +24,7 @@ import { err, ExecutionError, FileError, type FileInfo, ok } from "@earendil-wor
 import { Runner, type RunnerOptions } from "../packages/runner/src/runner.ts";
 import { attachmentsHeading, splitAttachments } from "../src/server/entry-format.ts";
 import { SessionsDoc } from "../src/server/docs.ts";
+import { issueUpload } from "../src/server/upload-references.ts";
 import {
     parseScan,
     powershellScanCommand,
@@ -542,6 +542,17 @@ describe("a session on another computer", () => {
         assert.ok(!names.includes("team-skill"));
     });
 
+    it("the Access grid is told the folder there waits for a decision, from the session's reading of it", async () => {
+        const answer = await app.projectsOn(owner(app), runnerId);
+
+        // `repo` has a `.git` folder and is no repository git can read: the folder is in no project, and its own row
+        // has the trust control.
+        assert.deepEqual(answer.projects, []);
+        assert.deepEqual(answer.folders, [
+            { folder, trust: { folder, parent: repo, trusted: false, saved: null } },
+        ]);
+    });
+
     it("tells someone chosen there only that the project waits for its linker, who hears of it once and whose answer ends it", async () => {
         // Chosen for the laptop, with the owner's session shared: they prompt in it, and are not in charge of it.
         const fellow = app.config.addUser("Fellow", "guest").user;
@@ -588,7 +599,7 @@ describe("a session on another computer", () => {
             });
         } finally {
             // As it was for the tests after this one: nobody chosen, nothing shared, and no decision saved.
-            await app.removeUser(owner(app), fellow.id);
+            await app.accessChanges.removeUser(owner(app), fellow.id);
             rmSync(join(app.dataDir, TRUST_FILE), { force: true });
         }
     });
@@ -687,10 +698,10 @@ describe("a session on another computer", () => {
         const uploads = app.workspace.uploadDirectory(id as never);
         const stored = join(uploads, "abc-12345678-plan.txt");
 
+        const plan = { path: stored, name: "plan.txt", mime: "text/plain", size: 9 };
+
         writeFileSync(stored, "the plan\n");
-        await say(app, id as never, "read the plan", [
-            { path: stored, name: "plan.txt", mime: "text/plain", size: 9 },
-        ]);
+        await say(app, id as never, "read the plan", [plan]);
 
         const copy = join(
             tmpdir(),
@@ -718,10 +729,10 @@ describe("a session on another computer", () => {
         const image = join(uploads, "def-12345678-shot.png");
         const folder = join(tmpdir(), "pi-pocket-uploads", app.runnerScope(id as never).id);
 
+        const shot = { path: image, name: "shot.png", mime: "image/png", size: 16 };
+
         writeFileSync(image, "not really a png");
-        await say(app, id as never, "look at this", [
-            { path: image, name: "shot.png", mime: "image/png", size: 16 },
-        ]);
+        await say(app, id as never, "look at this", [shot]);
 
         assert.equal(
             readFileSync(join(folder, "def-12345678-shot.png"), "utf8"),
@@ -749,7 +760,7 @@ describe("a session on another computer", () => {
         assert.match(sent, /a note on the laptop/);
     });
 
-    it("a message sent while the computer is offline waits, and goes on when it is back, its files copied there", async () => {
+    it("a message sent while the computer is offline waits, and goes on when it is back, its files copied there", async (t) => {
         await runner.stop();
         await until(() => app.runners.list()[0]?.online === false, "the runner to go");
 
@@ -763,22 +774,44 @@ describe("a session on another computer", () => {
         );
         const before = (await modelTexts(app, id as never)).length;
 
-        writeFileSync(stored, "later\n");
-        const attachment = { path: stored, name: "later.txt", mime: "text/plain", size: 6 };
+        const later = { path: stored, name: "later.txt", mime: "text/plain", size: 6 };
 
-        await issueUpload(app, id as never, attachment);
+        writeFileSync(stored, "later\n");
+        await issueUpload(app, id as never, later);
+        const link = app.runners.link(runnerId);
+        const online = t.mock.method(link, "whenOnline");
+        const env = app.runners.env(runnerId, app.cwdOf(id as never), app.runnerScope(id as never));
+        const write = t.mock.method(env, "writeFile");
 
         // Sent at once, with the path there; Pi does not start until the computer is back.
         const { submissionId } = await app.commands.submit(id as never, owner(app), {
             text: "read this",
             requestId: crypto.randomUUID(),
-            attachments: [attachment],
+            attachments: [later],
         });
         const done = (await app.harness.submission(submissionId, context))!.wait(context);
         let answered = false;
 
         void done.then(() => (answered = true));
-        await new Promise((resolve) => setTimeout(resolve, 500));
+        await until(
+            () =>
+                write.mock.calls.some((call) => call.arguments[0] === copy) &&
+                online.mock.calls.some((call) => call.arguments[0] === undefined) &&
+                online.mock.calls.some((call) => call.arguments[0] !== undefined),
+            "the copy and the turn to reach the offline runner",
+        );
+        // Pi starts, and the file is written, only once their waits for the computer end: neither has ended. A turn or
+        // a copy that went on would show much later, so `answered` and the missing file alone say nothing here.
+        let waitsEnded = 0;
+        const end = () => waitsEnded++;
+
+        for (const call of online.mock.calls) {
+            void (call.result as Promise<void>).then(end, end);
+        }
+
+        // An ended wait tells it before this: no time passes here.
+        await setImmediate();
+        assert.equal(waitsEnded, 0, "the turn and the copy still wait for the computer");
         assert.equal(answered, false);
         assert.equal(existsSync(copy), false);
 

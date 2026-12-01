@@ -2044,11 +2044,8 @@ function savedAsk(form, approval) {
 function AskCard({ approval }) {
     const { me, users } = store.state;
     const form = approval.form;
-    // With nobody known, who is in charge of this computer answers it: the server says whether that is me.
-    const mine =
-        approval.requestedBy === undefined
-            ? store.state.view.conversation?.inCharge === true
-            : approval.requestedBy === me?.id;
+    // With nobody known to have asked, nobody answers it: it can only be declined (`App.cannotAllow`).
+    const mine = approval.requestedBy === me?.id;
     const [values, setValues] = useState(() => {
         const saved = mine ? savedAsk(form, approval) : null;
 
@@ -2176,7 +2173,9 @@ function AskCard({ approval }) {
                           What you type goes to the page or tool that asked. Pi does not see it.
                       </div>`
                   }`
-                : html`<div class="muted small">Waiting for ${who} to answer.</div>`
+                : html`<div class="muted small">
+                      ${approval.requestedBy === undefined ? "Nobody is known to have asked for this. It can only be declined." : `Waiting for ${who} to answer.`}
+                  </div>`
         }
         ${
             canSteer() &&
@@ -2251,6 +2250,8 @@ function ApprovalCard({ approval }) {
         server?.approvalRule === "others" &&
         !allowsOwn(store.state.view.conversation) &&
         approval.requestedBy === me?.id;
+    // Nobody is known to have asked for it: nobody allows it, whoever they are and whatever the rule.
+    const unknown = approval.requestedBy === undefined;
 
     return html`<div class="approval" data-part="approval">
         <div class="approval-head">
@@ -2273,6 +2274,12 @@ function ApprovalCard({ approval }) {
                       </div>`
                   }
                   ${
+                      unknown &&
+                      html`<div class="muted small">
+                          Nobody is known to have asked for this call. It can only be denied.
+                      </div>`
+                  }
+                  ${
                       notMine &&
                       html`<div class="muted small">
                           ${`Only whoever is in charge of this computer can allow ${mine ? "your command" : "someone else's command"}. You can deny it.`}
@@ -2285,6 +2292,7 @@ function ApprovalCard({ approval }) {
                     ${
                         !ownCall &&
                         !notMine &&
+                        !unknown &&
                         html`<button
                             class="button primary"
                             disabled=${busy}
@@ -2554,7 +2562,7 @@ function AnswerEnd({ entry, latest = false, busy = false }) {
             : null;
 
     return html`${
-        entry.stopReason === "error" &&
+        failed &&
         html`<div class="error-box">
             <div>${errorText}</div>
             ${latest && !busy && html`<${TurnRecovery} kind="error" errorText=${errorText} />`}
@@ -3279,19 +3287,19 @@ function canAnswer(approvals) {
     return (
         canSteer() &&
         approvals.some((approval) =>
-            // An ask (`host.ask`) is for the person Pi works for, or who is in charge of this computer when nobody is known.
-            approval.form
-                ? approval.requestedBy === undefined
-                    ? inCharge
-                    : approval.requestedBy === me?.id
-                : approval.typedBy !== undefined
-                  ? // A command someone typed: who is in charge of this computer allows it, and its person where let.
-                    inCharge || (approval.typedBy === me?.id && allowsOwn(view.conversation))
-                  : !(
-                        server?.approvalRule === "others" &&
-                        !allowsOwn(view.conversation) &&
-                        approval.requestedBy === me?.id
-                    ),
+            // Nobody known to have asked: nobody answers it. An ask (`host.ask`) is for the person Pi works for.
+            approval.requestedBy === undefined
+                ? false
+                : approval.form
+                  ? approval.requestedBy === me?.id
+                  : approval.typedBy !== undefined
+                    ? // A command someone typed: who is in charge of this computer allows it, and its person where let.
+                      inCharge || (approval.typedBy === me?.id && allowsOwn(view.conversation))
+                    : !(
+                          server?.approvalRule === "others" &&
+                          !allowsOwn(view.conversation) &&
+                          approval.requestedBy === me?.id
+                      ),
         )
     );
 }

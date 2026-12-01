@@ -1,13 +1,15 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { after, test } from "node:test";
 import { inflateSync } from "node:zlib";
 import { APP_ICON, renderIcon } from "../src/server/icon-render.ts";
 
 // The owner's stored colors live in the data folder: a folder of this test's own, not the real one.
 const dataDir = mkdtempSync(join(tmpdir(), "icon-store-"));
+
+after(() => rmSync(dataDir, { recursive: true, force: true }));
 
 /** An 8-bit RGB PNG with no interlacing, as pixels. */
 function decode(png: Buffer): { size: number; pixels: Buffer } {

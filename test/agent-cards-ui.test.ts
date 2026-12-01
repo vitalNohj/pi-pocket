@@ -254,15 +254,25 @@ test("a long message folds, and Show all opens it", real, async () => {
 
 test("Show raw opens the exact text Pi received", real, async () => {
     const row = `.acard[data-kind=relay] .acard-raw`;
-    const preview = `document.querySelector('[data-sheet="message"] .copy-preview')`;
+    // The message sheet is in the copy sheet's layout (`web/sheets/message.js`): the text is in its field when it can be
+    // sent again, else in its preview.
+    const shown = `[data-sheet="message"] :is(.copy-text, .copy-preview)`;
 
     await page.click({ selector: row });
-    await see(`return JSON.stringify(${preview} !== null)`, "the message sheet");
-    const raw = await inPage<string>(`return JSON.stringify(${preview}.textContent)`);
+    await see(
+        `return JSON.stringify(document.querySelector(${JSON.stringify(shown)}) !== null)`,
+        "the message sheet",
+    );
+    const raw = await inPage<string>(
+        `const el = document.querySelector(${JSON.stringify(shown)}); return JSON.stringify(el.matches("textarea") ? el.value : el.textContent)`,
+    );
 
     assert.equal(raw.replace(/\r/g, ""), sent().relay);
     await page.evaluate(`(await import("/store.js")).closeSheet(); return "true"`);
-    await see(`return JSON.stringify(${preview} === null)`, "the sheet closed");
+    await see(
+        `return JSON.stringify(document.querySelector(${JSON.stringify(shown)}) === null)`,
+        "the sheet closed",
+    );
 });
 
 test("Open goes to the linked session that sent the message", real, async () => {

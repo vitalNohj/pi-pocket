@@ -98,6 +98,7 @@ type EntryKind = ClientEntry["kind"];
 
 const BUILTIN_KINDS = new Map<string, EntryKind>([
     ["pi.user", "user"],
+    [UPLOAD_INPUT, "user"],
     ["pi.assistant", "assistant"],
     ["pi.tool-result", "toolResult"],
     ["pi.compaction", "compaction"],
@@ -590,10 +591,10 @@ export function projectEntry(
     const id = entry.id as unknown as number;
     const presentations = options?.presentations;
 
-    switch (entry.kind === UPLOAD_INPUT ? "user" : projectedKind(entry, presentations)) {
+    switch (projectedKind(entry, presentations)) {
         case "user": {
             const pieces = userPieces(message);
-            const user = entry.kind === "pi.user";
+            const user = entry.kind === "pi.user" || entry.kind === UPLOAD_INPUT;
             const spec = user
                 ? options?.authored === true
                     ? undefined

@@ -1,8 +1,7 @@
-import { isOwner } from "../roles.js";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { browserModuleState, leaveSafeMode, moduleEntryPoints, safeMode } from "../extension-ui.js";
 import { useBack } from "../back.js";
-import { api, attempt, openSheet, store } from "../store.js";
+import { api, attempt, managesServer, openSheet, store } from "../store.js";
 import { html, Icon, Loader, shortPath, Switch } from "../ui.js";
 import { ACCESS_WORDS, galleryAvailable } from "./gallery.js";
 import { iconOf, stateOf, summaryOf } from "./extension-library-model.js";
@@ -66,7 +65,10 @@ function GuardModel({ owner, model, onStart }) {
     </div>`;
 }
 
-/** Who may allow a risky call: anyone who can steer, or (for guests) someone other than whoever asked for it. */
+/**
+ * Who may allow a risky call: anyone who can steer, or someone other than whoever asked for it (who is in charge of the
+ * session's computer always may: `App.cannotAllow`).
+ */
 function ApprovalRule({ owner, onChanged }) {
     const others = store.state.server?.approvalRule === "others";
     const change = () =>
@@ -79,7 +81,8 @@ function ApprovalRule({ owner, onChanged }) {
         <div class="grow">
             <div class="small">Approvals need someone else</div>
             <div class="muted small">
-                A guest cannot allow a call that their own message led to. You always can.
+                Nobody can allow a call that their own message led to, except who is in charge of the
+                session's computer.
             </div>
         </div>
         <${Switch}
@@ -375,7 +378,9 @@ export function ModuleInspector(props) {
 }
 
 function Inspector({ module, data, onChanged, installed, galleryManaged = false }) {
-    const owner = isOwner(store.state.me);
+    // Who manages this server changes its extensions (`access.ts` `managesServer`): the owner, and the users they let.
+    const owner = managesServer();
+    // Some modules stay the owner's alone (`app.ts` `OWNER_MANAGED_EXTENSIONS`): the server says so for each.
     const canManage = module.canManage ?? owner;
     const [busy, setBusy] = useState(false);
     const [confirm, setConfirm] = useState(false);
@@ -490,7 +495,7 @@ function Inspector({ module, data, onChanged, installed, galleryManaged = false 
             html`<div class="ext-inspector-toggle setting">
             <div class="grow">
                 <div>${module.required ? "Always enabled" : "Enable extension"}</div>
-                <div class="small muted">Every session · saved after restart.${canManage ? "" : " You cannot change this."}</div>
+                <div class="small muted">Every session · saved after restart.${canManage ? "" : owner ? " Only the owner can change this." : " Only someone who manages Pi Pocket can change this."}</div>
             </div>
             <span class="small">${state}</span>
             ${
@@ -627,7 +632,7 @@ function Inspector({ module, data, onChanged, installed, galleryManaged = false 
             )}
             <div class="ext-step-actions">
                 ${
-                    owner &&
+                    canManage &&
                     module.enabled &&
                     html`<button
                         class="button small"

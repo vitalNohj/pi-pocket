@@ -236,8 +236,16 @@ export async function issueUpload(
     app: PocketApp,
     id: ConversationId,
     file: Attachment,
+    /** The content the file must have (a verified upload copied from another session): anything else is refused. */
+    expected?: { size: number; sha256: string },
 ): Promise<void> {
-    await recordUpload(app, id, file, await digest(app, id, file.path, file.size));
+    const sha256 = await digest(app, id, file.path, file.size);
+
+    if (expected !== undefined && (expected.size !== file.size || expected.sha256 !== sha256)) {
+        throw notIssued();
+    }
+
+    await recordUpload(app, id, file, sha256);
 }
 
 async function recordUpload(

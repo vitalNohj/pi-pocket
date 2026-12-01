@@ -188,10 +188,10 @@ export class Auth {
 
     constructor(
         config: ConfigStore,
+        push?: PushStore,
         mayInvite: MayInvite = byRole,
         codes?: Codes,
         maySignInAs: MaySignInAs = ownerOnly,
-        push?: PushStore,
     ) {
         this.#config = config;
         this.#mayInvite = mayInvite;
@@ -485,7 +485,7 @@ export class Auth {
 
         const clean = name.replace(/\s+/g, " ").trim().slice(0, 40) || "Guest";
         // Every invite starts its person as a viewer, also one saved before this rule with another role: steering
-        // takes their own authenticator and the owner's Let steer (`app.ts` `setAccess`).
+        // takes their own authenticator and the owner's Let steer (`access-changes.ts` `setAccess`).
         const added = this.#config.addUser(
             clean,
             STARTS_AS,
@@ -501,7 +501,7 @@ export class Auth {
         }
 
         // An invite to every session, to a folder's, or to the sessions its maker chose: the app shares the inviter's
-        // sessions with them (`app.ts` `welcome`).
+        // sessions with them (`access-changes.ts` `welcome`).
         return {
             ...added,
             invitedBy: creator.id,

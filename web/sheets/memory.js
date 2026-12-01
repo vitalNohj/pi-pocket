@@ -103,7 +103,7 @@ function useMemoryState(conversationId, pendingOnly = false) {
                     return;
                 }
 
-                if (failure?.status === undefined && retry < 3) {
+                if ((failure?.status === undefined || failure.status === 0) && retry < 3) {
                     timer = setTimeout(() => setRetry(retry + 1), 2000 * (retry + 1));
                 } else {
                     setError(failure?.message || "Could not load memories.");

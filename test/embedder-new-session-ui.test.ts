@@ -1,6 +1,6 @@
 // The desktop host bridge's page side, in a real Chromium: a page in a embedder names the host events it handles as
 // it subscribes, and a `newSession` event opens the New session sheet, as Alt+N does.
-import { type App, cleanUp, openApp, root, scriptedModel, until } from "./helpers.ts";
+import { type App, cleanUp, newSession, openApp, root, scriptedModel, until } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { createServer, type Server } from "node:http";
@@ -153,11 +153,26 @@ test(
 );
 
 test("without the newSession capability, the event opens nothing", real, async () => {
+    const id = await newSession(app);
     const page = await openPage(["open"]);
 
     try {
+        assert.equal(await page.sheet(), null);
+        await page.evaluate(`import("/store.js").then(({ store }) => {
+            window.sawSheet = false;
+            store.subscribe((state) => { if (state.sheet !== null) window.sawSheet = true; });
+        })`);
         await page.evaluate(`window.hostListener({ type: "newSession" })`);
-        await new Promise((resolve) => setTimeout(resolve, 300));
+        // An allowed host event follows through the same listener and opens a real session.
+        await page.evaluate(`window.hostListener({ type: "open", url: "/s/${id}" })`);
+        await until(
+            () =>
+                page.evaluate<boolean>(
+                    `import("/store.js").then(({ store }) => store.state.view.conversation?.id === ${id})`,
+                ),
+            "the host's later open event",
+        );
+        assert.equal(await page.evaluate<boolean>("window.sawSheet"), false);
         assert.equal(await page.sheet(), null);
     } finally {
         await page.close();

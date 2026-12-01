@@ -79,7 +79,7 @@ test("hello starts independent reads together, with favorites and pins still aft
         assert.equal((await app.hello(viewer)).pinnedSessions, undefined);
         assert.equal(pins.mock.callCount(), 1);
     } finally {
-        await app.removeUser(owner(app), viewer.id);
+        await app.accessChanges.removeUser(owner(app), viewer.id);
     }
 });
 

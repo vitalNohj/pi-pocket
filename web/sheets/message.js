@@ -16,7 +16,7 @@ import {
     openSheet,
     store,
 } from "../store.js";
-import { copyText, html, replyText, Sheet, writtenText } from "../ui.js";
+import { copyText, html, replyText, Sheet, Spinner, writtenText } from "../ui.js";
 import {
     choosePresentationMode,
     onPresentationMode,
@@ -256,6 +256,7 @@ export function MessageSheet({ entryId }) {
         return html`<${ReplySheet} entry=${entry} canBranch=${canBranch} />`;
     }
 
+    // What an agent or the app sent shows as a card; here is the exact text Pi received.
     const fromAgent =
         parseAgentMessage({
             text: entry.text,
@@ -268,7 +269,11 @@ export function MessageSheet({ entryId }) {
         entry=${entry}
         canBranch=${canBranch}
         fromAgent=${fromAgent}
-        text=${fromAgent ? (whole?.raw ?? entry.text) : (whole?.written ?? writtenText(entry))}
+        text=${
+            // The exact text for a card's Show raw: nothing cut, not even after a heading that looks like an
+            // attachment list.
+            fromAgent ? (whole?.raw ?? entry.text) : (whole?.written ?? writtenText(entry))
+        }
         waiting=${clipped && whole === undefined}
     />`;
 }
@@ -305,7 +310,7 @@ function ReplySheet({ entry, canBranch }) {
             canBranch &&
             html`<${PlaceRows} sessionId=${sessionId} draft=${draft} choices=${choices} verb="Fork" />
                 <${CopyAction}
-                    label="Fork from here"
+                    label=${busy ? html`<${Spinner} hidden /> Opening the fork…` : "Fork from here"}
                     choices=${choices}
                     disabled=${busy || !copyReady(draft)}
                     onClick=${go}
@@ -375,7 +380,11 @@ function OwnMessageSheet({ entry, canBranch, fromAgent, text, waiting }) {
 
     useMainKey("message", go);
 
-    return html`<${Sheet} title=${fromAgent ? "As Pi received it" : "Your message"} onClose=${closeSheet} className="copy-sheet">
+    return html`<${Sheet}
+        title=${fromAgent ? "As Pi received it" : "Your message"}
+        onClose=${closeSheet}
+        className="copy-sheet"
+    >
         ${
             again && choices.length > 0
                 ? html`<textarea
@@ -385,6 +394,7 @@ function OwnMessageSheet({ entry, canBranch, fromAgent, text, waiting }) {
                       aria-label="Your message"
                       placeholder=${filesAlone ? "(attachments only)" : ""}
                       value=${written}
+                      disabled=${busy}
                       onInput=${(event) => updateDraft({ text: event.currentTarget.value })}
                   ></textarea>`
                 : html`<div class="copy-what copy-preview">
@@ -396,7 +406,13 @@ function OwnMessageSheet({ entry, canBranch, fromAgent, text, waiting }) {
             again &&
             html`<${PlaceRows} sessionId=${sessionId} draft=${draft} choices=${choices} verb="Send again" />
                 <${CopyAction}
-                    label=${edited ? "Send edited in a new session" : "Send again in a new session"}
+                    label=${
+                        busy
+                            ? html`<${Spinner} hidden /> Opening new session…`
+                            : edited
+                              ? "Send edited in a new session"
+                              : "Send again in a new session"
+                    }
                     choices=${choices}
                     disabled=${busy || !copyReady(draft) || written.trim() === ""}
                     onClick=${go}

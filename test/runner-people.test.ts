@@ -407,7 +407,7 @@ describe("people granted a computer", () => {
     it("lets a guest read outside the session folder in the folders given to them, but not someone invited to it", async () => {
         // The guest was given the test folder there, above the session's folder. Invited to this one session: they steer
         // it, but are given no folder there, so they read only its folder.
-        app.setAccess(owner(app), stranger.id, { sessions: [String(id)] });
+        app.accessChanges.setAccess(owner(app), stranger.id, { sessions: [String(id)] });
         assert.equal(app.canSee(stranger, id), true);
         const file = await app.workspace.viewFile(id, guest, outside);
 
@@ -438,7 +438,7 @@ describe("people granted a computer", () => {
             (await request(stranger, `c/${id}/view?path=${encodeURIComponent(notes)}`)).status,
             404,
         );
-        app.setAccess(owner(app), stranger.id, { sessions: null });
+        app.accessChanges.setAccess(owner(app), stranger.id, { sessions: null });
         assert.equal(app.canSee(stranger, id), false);
     });
 
@@ -453,7 +453,7 @@ describe("people granted a computer", () => {
     });
 
     it("ends access when the guest becomes a viewer, without cleaning the saved grant", async () => {
-        app.setAccess(owner(app), guest.id, { role: "viewer" });
+        app.accessChanges.setAccess(owner(app), guest.id, { role: "viewer" });
         assert.deepEqual(app.runners.stored(runnerId)?.users, [guest.id]);
         assert.equal(
             app.policy.mayStart(guest, runnerId),
@@ -489,7 +489,7 @@ describe("people granted a computer", () => {
                 /can no longer use/.test(error.message),
         );
         linkAuthenticator(app, guest);
-        app.setAccess(owner(app), guest.id, { role: "guest" });
+        app.accessChanges.setAccess(owner(app), guest.id, { role: "guest" });
         assert.equal(app.policy.mayStart(guest, runnerId), true);
     });
 
@@ -502,7 +502,7 @@ describe("people granted a computer", () => {
 
         assert.ok((await shell()).ok, "runs while granted");
         await request(owner(app), `runners/${runnerId}/users`, { users: [] });
-        // Now the linker's (`app.ts` `handOver`): it runs on, and the guest no longer reaches it.
+        // Now the linker's (`access-changes.ts` `handOver`): it runs on, and the guest no longer reaches it.
         assert.equal(app.sessionMeta(theirs)?.createdBy, owner(app).id);
         assert.ok((await shell()).ok, "runs on for who is in charge");
         assert.equal(
@@ -554,7 +554,7 @@ describe("people granted a computer", () => {
         assert.deepEqual(tab.last("runners"), []);
         assert.equal((await request(guest, `runners/${runnerId}/fs`)).status, 403);
         await request(owner(app), `runners/${runnerId}/users`, { users: [guest.id] });
-        await app.removeUser(owner(app), guest.id);
+        await app.accessChanges.removeUser(owner(app), guest.id);
         assert.equal(app.policy.mayStart(guest, runnerId), false);
         assert.deepEqual(app.runners.stored(runnerId)?.users, [guest.id]);
         assert.equal((await request(guest, "runners")).status, 401);
@@ -590,13 +590,16 @@ describe("people granted a computer", () => {
                 runner: linked.id,
             });
             const open = fakeTab(spareSession, owner(app));
+            const view = () =>
+                open.field("conversation") as
+                    { runnerOnline?: boolean; archived?: boolean } | undefined;
 
             await app.attach(open.client);
-            await until(() => open.events.some((event) => event.event === "view"), "the view");
+            await until(() => view()?.runnerOnline === true, "the view of the online spare");
             app.runners.remove(linked.id);
-            // The view is pushed again on a timer (\`room.ts\`): give it time to run.
-            await new Promise((resolve) => setTimeout(resolve, 500));
+            await until(() => view()?.runnerOnline === false, "the view after removal");
             await app.commands.updateSession(spareSession, owner(app), { archived: true });
+            await until(() => view()?.archived === true, "the later archive view in the same tab");
             assert.deepEqual(thrown, []);
             await assert.rejects(
                 Promise.resolve().then(() => app.runnerScope(spareSession)),
@@ -982,7 +985,7 @@ describe("review drill fixes for people on a computer", () => {
         app.config.setUsers(theirs, [other.id]);
         app.accessChanged();
         assert.equal(app.canSee(fellow, inside), false);
-        await app.removeUser(owner(app), fellow.id);
+        await app.accessChanges.removeUser(owner(app), fellow.id);
         assert.deepEqual(app.config.seenFolders(theirs, fellow.id), []);
         assert.equal(app.config.runnerById(theirs)?.sees, undefined);
     });
@@ -1039,23 +1042,32 @@ describe("review drill fixes for people on a computer", () => {
             assert.equal(app.cannotAllow(fellow, call(there, host.id)), undefined);
             assert.equal(app.cannotAllow(owner(app), call(there, fellow.id)), undefined);
 
-            // Revalidation does not let anyone allow an unattributed call, even if they are in charge.
+            // A call nobody is known to have asked for is nobody's to allow, in charge or not, there or here.
             const nobody = "Nobody is known to have asked for this call. It can only be declined.";
 
-            assert.equal(app.cannotAllow(host, call(there)), nobody);
-            assert.equal(app.cannotAllow(fellow, call(there)), nobody);
-            assert.equal(app.cannotAllow(owner(app), call(there)), nobody);
-            assert.equal(app.cannotAllow(owner(app), call(here)), nobody);
-            assert.equal(app.cannotAllow(host, call(here)), nobody);
+            for (const each of [host, fellow, owner(app)]) {
+                assert.equal(app.cannotAllow(each, call(there)), nobody);
+            }
+
+            for (const each of [owner(app), host]) {
+                assert.equal(app.cannotAllow(each, call(here)), nobody);
+            }
+
             // On this server the host is no one special: their own call waits for someone else.
             assert.match(app.cannotAllow(host, call(here, host.id)) ?? "", own);
             assert.equal(app.cannotAllow(owner(app), call(here, owner(app).id)), undefined);
 
-            // An ask with nobody known can also only be declined.
-            assert.equal(app.cannotAllow(host, call(there, undefined, true)), nobody);
-            assert.equal(app.cannotAllow(owner(app), call(there, undefined, true)), nobody);
-            assert.equal(app.cannotAllow(owner(app), call(here, undefined, true)), nobody);
-            assert.equal(app.cannotAllow(host, call(here, undefined, true)), nobody);
+            // An ask with nobody known is nobody's to answer either; one of a known person is theirs alone.
+            for (const each of [host, owner(app)]) {
+                assert.equal(app.cannotAllow(each, call(there, undefined, true)), nobody);
+                assert.equal(app.cannotAllow(each, call(here, undefined, true)), nobody);
+            }
+
+            assert.equal(app.cannotAllow(fellow, call(there, fellow.id, true)), undefined);
+            assert.equal(
+                app.cannotAllow(host, call(there, fellow.id, true)),
+                "Only the person Pi works for here can answer this.",
+            );
 
             // The page learns it from the server: on the session's row, and in its view.
             const row = (user: User, id: ConversationId) =>
@@ -1136,11 +1148,21 @@ describe("review drill fixes for people on a computer", () => {
             assert.equal(app.cannotAllow(owner(app), first), onlyHost("someone else"));
             await app.setApprovalRule(owner(app), "others");
             // The host lets the fellow allow their own there (Allow their own calls): theirs alone, not the owner's.
-            app.setRight(host, { computer: theirs, person: fellow.id, right: "allows", on: true });
+            app.accessChanges.setRight(host, {
+                computer: theirs,
+                person: fellow.id,
+                right: "allows",
+                on: true,
+            });
             assert.equal(app.cannotAllow(fellow, first), undefined);
             assert.equal(app.cannotAllow(fellow, second), onlyHost("someone else"));
             assert.equal(app.cannotAllow(owner(app), second), onlyHost("you"));
-            app.setRight(host, { computer: theirs, person: fellow.id, right: "allows", on: false });
+            app.accessChanges.setRight(host, {
+                computer: theirs,
+                person: fellow.id,
+                right: "allows",
+                on: false,
+            });
             assert.equal(app.cannotAllow(fellow, first), onlyHost("you"));
             await assert.rejects(app.answerApproval(first.id, true, owner(app)), { status: 403 });
             assert.notEqual(waiting(first.task), undefined, "refused: it still waits");
@@ -1341,7 +1363,11 @@ describe("review drill fixes for people on a computer", () => {
             (await request<{ code: string }>(linker, "runners/code", { name })).body.code;
         const link = (with_: string) => linkInProcess((each) => app.runners.redeem(each), with_);
 
-        app.setRight(owner(app), { person: linker.id, right: "linksRunners", on: true });
+        app.accessChanges.setRight(owner(app), {
+            person: linker.id,
+            right: "linksRunners",
+            on: true,
+        });
 
         // Allowed: their code links a computer of their own.
         const first = link(await code("Linker's laptop"));
@@ -1351,11 +1377,19 @@ describe("review drill fixes for people on a computer", () => {
         // The owner takes the right back while a code waits: it links nothing.
         const waiting = await code("Linker's desktop");
 
-        app.setRight(owner(app), { person: linker.id, right: "linksRunners", on: false });
+        app.accessChanges.setRight(owner(app), {
+            person: linker.id,
+            right: "linksRunners",
+            on: false,
+        });
         assert.throws(() => link(waiting), /wrong, already used, or expired/);
         assert.deepEqual(named("Linker's desktop"), []);
         // Used up: giving the right back does not bring the code back.
-        app.setRight(owner(app), { person: linker.id, right: "linksRunners", on: true });
+        app.accessChanges.setRight(owner(app), {
+            person: linker.id,
+            right: "linksRunners",
+            on: true,
+        });
         assert.throws(() => link(waiting), /wrong, already used, or expired/);
 
         // A code to link their computer again is worth no more.
@@ -1364,15 +1398,23 @@ describe("review drill fixes for people on a computer", () => {
         ).body.code;
         const key = app.config.runnerById(first.id)?.publicKey;
 
-        app.setRight(owner(app), { person: linker.id, right: "linksRunners", on: false });
+        app.accessChanges.setRight(owner(app), {
+            person: linker.id,
+            right: "linksRunners",
+            on: false,
+        });
         assert.throws(() => link(again), /wrong, already used, or expired/);
         assert.equal(app.config.runnerById(first.id)?.publicKey, key, "its key stays");
 
         // Removed while a code waits: no computer of nobody appears.
-        app.setRight(owner(app), { person: linker.id, right: "linksRunners", on: true });
+        app.accessChanges.setRight(owner(app), {
+            person: linker.id,
+            right: "linksRunners",
+            on: true,
+        });
         const last = await code("Linker's phone");
 
-        await app.removeUser(owner(app), linker.id);
+        await app.accessChanges.removeUser(owner(app), linker.id);
         assert.throws(() => link(last), /wrong, already used, or expired/);
         assert.deepEqual(named("Linker's phone"), []);
     });

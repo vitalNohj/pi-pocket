@@ -243,6 +243,7 @@ function Topbar() {
     const conversation = view.conversation;
     const cwd = view.agent?.cwd ?? conversation?.cwd;
     const sandboxMatch = String(cwd ?? "").match(/^gondolin:\/\/([^/]+)(?:\/(.*))?$/);
+    // A session on another computer (`runners.ts`) can have a Windows folder.
     const folder = sandboxMatch
         ? `sandbox · ${sandboxMatch[1]}`
         : String(cwd ?? "")

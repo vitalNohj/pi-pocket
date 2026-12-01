@@ -448,6 +448,13 @@ function quickRows() {
             steer &&
             menuRow("Rename", () => openSheet({ type: "rename" }), { icon: "rename" }),
         session &&
+            collab() &&
+            canShare(store.state.sessions.find((each) => each.id === conversation.id)) &&
+            menuRow("Share", () => openSheet({ type: "session-share", id: conversation.id }), {
+                icon: "users",
+                hint: sharedHint(conversation.id),
+            }),
+        session &&
             menuRow(
                 isPinned(conversation.id) ? "Unpin from the top" : "Pin to the top",
                 () => {
@@ -691,12 +698,6 @@ function settings() {
                     () => openSheet({ type: "model", id: "default", forDefault: true }),
                     defaultLabel(server?.defaultModel, store.state.models) ||
                         "project, last picked, then Pi global",
-                ),
-            collab() &&
-                item(
-                    "Notifications",
-                    () => openSheet({ type: "access", view: "settings", page: "notifications" }),
-                    "Pi finished, approvals, chat",
                 ),
         ]),
         menuGroup("Administration", [

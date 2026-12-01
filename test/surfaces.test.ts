@@ -347,12 +347,20 @@ test("who may act: a viewer and a guest are refused on an owner card; steer open
     const { id, card } = await show(cleanup);
     const steer = await show({ ...cleanup, title: "Steer", who: "steer" });
     const anyone = await show({ ...cleanup, title: "Anyone", who: "anyone" });
+    // Sessions are private: the guest and the viewer are chosen for this server, and both sessions are shared with
+    // them, so each refusal below is about the card, not about a session they may not see.
     const guest = await addPerson(app, "Riley", "guest");
     const viewer = await addPerson(app, "Vera", "viewer");
     const invited = app.config.addUser("Ines", "guest", [String(steer.id)]);
     const elsewhere = app.config.addUser("Sam", "guest", [String(id)]);
     const set = (token: string, on: { id: ConversationId; card: Surface }) =>
         act(token, on.id, on.card.id, { pv: on.card.pv, set: { "/note": "hi" } });
+
+    await Promise.all(
+        [id, steer.id].map((each) =>
+            app.commands.shareSession(each, owner(app), [guest.user.id, viewer.user.id]),
+        ),
+    );
 
     assert.equal((await set(viewer.token, { id, card })).status, 403);
     assert.equal(
@@ -528,6 +536,7 @@ test("expressions: sum, pick, bytes, formatString, and the limit on depth", () =
 
 test("a tab gets each surface projected for its person, with no task or wait key", async () => {
     const { id, card } = await show({ ...cleanup, title: "Projected", who: "steer" });
+    // Sessions are private in ours: a guest chosen for the server and given the session (`addPerson`) gets its view.
     const guest = await addPerson(app, "Gil", "guest");
     const tabs = [fakeTab(id, owner(app)), fakeTab(id, guest.user)];
 

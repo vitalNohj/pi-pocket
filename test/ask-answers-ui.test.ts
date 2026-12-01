@@ -118,8 +118,17 @@ test("answers outlive a switch, a reload, and a refused send, but not the card",
 
     await page.evaluate(`${store}.navigate(${other})`);
     await sees(`${card} === null`);
-    // Preact runs the card's clean-up after the next paint: the answers outlast it.
-    await page.evaluate(`await new Promise((done) => setTimeout(done, 200))`);
+    // Preact runs the card's clean-up after the next paint, in the flush of passive effects, where the clean-ups of
+    // components that went come first. An effect of a new component, with the app's Preact, runs in that flush or a
+    // later one: once it ran, so did the card's clean-up. The answers outlast it.
+    await page.evaluate(`
+        const { h, render } = await import("preact");
+        const { useEffect } = await import("preact/hooks");
+        const host = document.createElement("div");
+        await new Promise((done) => render(h(() => { useEffect(() => done(), []); return null; }), host));
+        render(null, host);
+        return "null";
+    `);
     assert.notEqual(await saved(), null);
     await page.evaluate(`${store}.navigate(${id})`);
     await sees(`${card} !== null`);

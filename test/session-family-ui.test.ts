@@ -340,6 +340,8 @@ for (const mobile of [false, true]) {
 }
 
 test("waiting is not unread for an unrestricted viewer", real, async () => {
+    // Sessions are private in ours: an unrestricted viewer is one chosen for the server and given every session
+    // (`addPerson`); `config.addUser` alone reaches none.
     const guest = await addPerson(app, "Team reader", "viewer");
     const p = await browsers.open(4);
 

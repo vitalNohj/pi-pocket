@@ -1271,8 +1271,10 @@ export function watchTree(
 
     const pending = new Set<string>();
     let timer: NodeJS.Timeout | undefined;
+    let watcher: FSWatcher;
 
     const settle = () => {
+        let replaced = false;
         const changed = [...pending].filter((name) => {
             // An event with no name: something changed, and it does not say what.
             if (name === "") {
@@ -1284,21 +1286,41 @@ export function watchTree(
 
             keep(name, now);
 
+            // On Linux, Node's recursive watcher does not reattach a file watch to its replacement inode.
+            if (
+                process.platform === "linux" &&
+                was !== undefined &&
+                now !== undefined &&
+                was.split(":", 1)[0] !== now.split(":", 1)[0]
+            ) {
+                replaced = true;
+            }
+
             return now !== was;
         });
 
         pending.clear();
+
+        if (replaced) {
+            const previous = watcher;
+
+            watcher = start();
+            previous.close();
+        }
 
         if (changed.length > 0) {
             onChange(changed[0]!);
         }
     };
 
-    const watcher = watch(directory, { recursive: true }, (_event, name) => {
-        pending.add(name === null ? "" : normalize(name.toString()));
-        clearTimeout(timer);
-        timer = setTimeout(settle, 200);
-    });
+    const start = () =>
+        watch(directory, { recursive: true }, (_event, name) => {
+            pending.add(name === null ? "" : normalize(name.toString()));
+            clearTimeout(timer);
+            timer = setTimeout(settle, 200);
+        });
+
+    watcher = start();
 
     watcher.on("error", (error) =>
         warn(`Changes under ${directory} will not reload: ${describe(error)}`),

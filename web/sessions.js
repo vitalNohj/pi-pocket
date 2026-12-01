@@ -1036,8 +1036,8 @@ const LeadRow = memo(function LeadRow({ session, kids, trouble, onLead }) {
         >
             <span class="session-mark">
                 <span
-                    class="state-mark seen"
-                    style=${`--folder:${folderColor(session.cwd)}`}
+                    class=${`state-mark ${session.runner ? "remote " : ""}seen`}
+                    style=${`--folder:${folderColor(session.cwd, session.runner)}`}
                     aria-hidden="true"
                 ></span>
             </span>
@@ -2731,17 +2731,17 @@ function AllSessions({ compact = false, explorer = null }) {
             glow=${moved === session.id && group.slot !== "needs"}
             ownCall=${
                 session.approval !== undefined &&
-                session.inCharge !== true &&
-                // A command someone typed (`!`) is allowed by who is in charge of the session's computer, and by its own
-                // person where they are let (`store.js` `allowsOwn`), whatever the rule.
-                (session.approval.typedBy !== undefined
-                    ? !(session.approval.typedBy === me?.id && allowsOwn(session))
-                    : server?.approvalRule === "others" &&
-                      // Nobody known to have asked is not someone else: the server leaves that one to who is in
-                      // charge of the session's computer.
-                      // Their own call is theirs to allow where who is in charge lets them.
-                      (session.approval.requestedBy === undefined ||
-                          (session.approval.requestedBy === me?.id && !allowsOwn(session))))
+                // Nobody known to have asked: nobody allows it, whoever they are and whatever the rule.
+                (session.approval.requestedBy === undefined ||
+                    (session.inCharge !== true &&
+                        // A command someone typed (`!`) is allowed by who is in charge of the session's computer, and by
+                        // its own person where they are let (`store.js` `allowsOwn`), whatever the rule.
+                        (session.approval.typedBy !== undefined
+                            ? !(session.approval.typedBy === me?.id && allowsOwn(session))
+                            : server?.approvalRule === "others" &&
+                              // Their own call is theirs to allow where who is in charge lets them.
+                              session.approval.requestedBy === me?.id &&
+                              !allowsOwn(session))))
             }
             onReview=${onReview}
             onAnswer=${onAnswer}

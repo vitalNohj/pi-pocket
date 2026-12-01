@@ -180,6 +180,8 @@ export type RunnerView = {
     gives?: ComputerRight[];
     /** The reader may unlink this runner. */
     mayUnlink?: true;
+    /** The reader may link it again (`access.ts` `mayRelink`). */
+    mayRelink?: true;
     /**
      * False when this person may not start sessions there: a viewer, anyone while it is blocked, and the owner on a
      * runner someone else linked that they are not chosen for.
@@ -1243,8 +1245,9 @@ export class Runners {
     readonly #mayUnlink: (id: string, user: User) => boolean;
     readonly #mayStart: (id: string, user: User) => boolean;
     readonly #mayUse: (id: string, user: User) => boolean;
-    /** May the person with this id still link a computer, or link `runner` again (`access.ts` `mayLink`, `mayManage`). */
+    /** May the person with this id still link a computer, or link `runner` again (`access.ts` `mayLink`, `mayRelink`). */
     readonly #mayLink: (by: string, runner?: string) => boolean;
+    readonly #mayRelink: (id: string, user: User) => boolean;
     /** Is computer `id` blocked: its linker was made a viewer (`access.ts` `blocked`). */
     readonly #blocked: (id: string) => boolean;
     readonly #managers: (id: string) => string[];
@@ -1278,6 +1281,7 @@ export class Runners {
          * code does not outlive its maker's right. Absent (tests of the link alone): yes.
          */
         mayLink?: (by: string, runner?: string) => boolean;
+        mayRelink?: (id: string, user: User) => boolean;
         /** The access policy's "is blocked" (its linker is a viewer now); absent: never. */
         blocked?: (id: string) => boolean;
         /** The ids of the people in charge of `id` by Manage this computer; absent: none. */
@@ -1300,6 +1304,9 @@ export class Runners {
         this.#mayStart = options.mayStart ?? this.#mayList;
         this.#mayUse = options.mayUse ?? this.#mayList;
         this.#mayLink = options.mayLink ?? (() => true);
+        // Without a policy (a test of this class alone): its linker.
+        this.#mayRelink =
+            options.mayRelink ?? ((id, user) => this.#config.runnerById(id)?.createdBy === user.id);
         this.#blocked = options.blocked ?? (() => false);
         this.#managers = options.managers ?? (() => []);
 
@@ -1591,6 +1598,10 @@ export class Runners {
                     createdBy: runner.createdBy,
                     ...(user !== undefined && this.#mayUnlink(runner.id, user)
                         ? { mayUnlink: true as const }
+                        : {}),
+                    // Who may link it again (`access.ts` `mayRelink`): the page draws Link again for them alone.
+                    ...(user !== undefined && this.#mayRelink(runner.id, user)
+                        ? { mayRelink: true as const }
                         : {}),
                     ...(runner.publicKey === undefined
                         ? { relink: true as const }

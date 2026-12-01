@@ -18,6 +18,7 @@ import {
     hitsOf,
     keeps,
     keepsFolder,
+    rowFolder,
     seenBy,
 } from "./access-tree.js";
 import {
@@ -355,8 +356,9 @@ const DEFAULT_TRUST = {
 };
 
 /**
- * The trust menu of a project's row in Computer (or of one of its other folders, `entry` alone: a worktree folder
- * outside it, or a folder in it with a decision of its own): the
+ * The trust menu of a project's row in Computer (or of one folder, `entry` alone: one of the project's other folders,
+ * a worktree folder outside it or a folder in it with a decision of its own; or a folder in no project, on its own
+ * row): the
  * same menu button as the Access menu (`PopMenu`), with the three choices of the Project trust sheet (`trust.js`
  * `TrustSheet`) and its words. Its button says what holds now: Trusted, Not trusted, Not decided (with Pi's setting
  * for that under it), or Mixed where the project's folders differ; "through" a folder above when that one's decision
@@ -597,10 +599,29 @@ export function answerSource(computer, answer) {
 
 /**
  * The source's folders and sessions as rows. A session counts as held when one of the people shown has it.
+ *
+ * `folders`: the folders with a trust control of their own (`src/server/projects.ts` `FolderView`), for who is in
+ * charge: such a folder's row has it as `trust`. Grouped by folder, a project's top folder is a folder row like the
+ * others, and has the control its project's row has when grouped by project, for that folder alone. `trusts`: whether
+ * any row has a trust control, a project's or a folder's, searched for or not: the Project trust column is drawn only
+ * then.
  */
-export function gridOf(source, { group, projects }) {
+export function gridOf(source, { group, projects, folders: trusted }) {
     const { home, people, sessions, worktrees, folders: given } = source;
     const homeKey = home === undefined ? undefined : foldersOf(home, [], [], [])[0]?.folder;
+    // Grouped by project, a project's row has the control of its root: a folder row at the same place (Home in a
+    // repository) does not say it twice.
+    const projectRoots = new Set(
+        group === "projects" ? (projects ?? []).map((each) => rowFolder(each.root)) : [],
+    );
+    const trustOf = new Map([
+        ...(group === "folders" ? (projects ?? []) : []).flatMap((each) =>
+            each.trust?.[0] ? [[rowFolder(each.root), each.trust[0]]] : [],
+        ),
+        ...(trusted ?? [])
+            .map((each) => [rowFolder(each.folder), each.trust])
+            .filter(([folder]) => !projectRoots.has(folder)),
+    ]);
 
     const row = (session, folder) => {
         const cells = new Map(people.map((person) => [person.id, source.session(person, session)]));
@@ -628,6 +649,9 @@ export function gridOf(source, { group, projects }) {
             key: node.project ? `project:${node.folder}` : node.folder,
             folder: node.folder,
             ...(node.project ? { project: node.project } : {}),
+            ...(!node.project && trustOf.has(node.folder)
+                ? { trust: trustOf.get(node.folder) }
+                : {}),
             home: node.folder === homeKey && !node.project,
             rows,
             children,
@@ -653,6 +677,7 @@ export function gridOf(source, { group, projects }) {
         roots,
         flat,
         rows: [...folders.flatMap((each) => each.rows), ...flat],
+        trusts: folders.some((each) => each.project !== undefined || each.trust !== undefined),
     };
 }
 
@@ -979,7 +1004,10 @@ export function ComputerGrid({
     const folderRow = (node, depth, parent) => {
         const open = groups.isOpen(node.key);
         const project = node.project;
-        const trust = project ? trustOfProject(project) : undefined;
+        // A folder in no project has a control only with something to say or to decide (`gridOf`).
+        const trust = project
+            ? trustOfProject(project)
+            : node.trust && { entries: [node.trust], root: node.trust, mixed: false };
         const name = project
             ? project.name
             : node.home
@@ -1033,11 +1061,15 @@ export function ComputerGrid({
                 </div>
                 ${
                     trustColumn &&
-                    html`<div class=${`ag-trust-cell ${project ? "" : "empty"}`}>
+                    html`<div class=${`ag-trust-cell ${project || node.trust ? "" : "empty"}`}>
                         ${
-                            project &&
+                            (project || node.trust) &&
                             html`<span class="ag-trust-label" aria-hidden="true">Project trust</span>
-                                <${TrustMenu} computer=${source} project=${project} fallback=${fallback} />`
+                                <${TrustMenu}
+                                    computer=${source}
+                                    ...${project ? { project } : { entry: node.trust }}
+                                    fallback=${fallback}
+                                />`
                         }
                     </div>`
                 }

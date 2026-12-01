@@ -616,13 +616,19 @@ export function InviteSheet({ session = null }) {
                     ? html`<${Loader} label="Making an invite" />`
                     : null
         }
-        ${!custom && html`<button class="button wide" onClick=${create}>New invite</button>`}
+        ${
+            !custom &&
+            html`<button class="button wide" disabled=${!invite && !failed} onClick=${() => create()}>
+                New invite
+            </button>`
+        }
         ${
             collab() &&
             html`<p class="muted small">
                 Your own device? Use Sign in another device on your page in People.
             </p>`
         }
+
     <//>`;
 }
 
@@ -668,6 +674,7 @@ function InviteShown({ invite, code = "Invite code", again = "invite" }) {
             <input
                 class="mono"
                 readonly
+                aria-label=${again === "invite" ? "Invite link" : "Sign-in link"}
                 value=${invite.url}
                 onFocus=${(event) => event.currentTarget.select()}
             />
@@ -1263,8 +1270,7 @@ function ComputerPermissions({ computer, person }) {
 
 /**
  * What the server says of one person and me (`GET /api/users/:id/sharing`): my sessions with how they have each, the
- * folders I can give them, the computers they are in charge of, and where I can share my new sessions with them. Asked
- * while `on`, and again when what the answer stands on changes: my sessions and whom each is shared with, who they are, and
+ * folders I can give them, and the computers they are in charge of. Asked while `on`, and again when what the answer stands on changes: my sessions and whom each is shared with, who they are, and
  * where they are chosen. `ready`: the server has answered, refused, or is not asked.
  */
 function useSharing(person, on) {
@@ -1317,54 +1323,6 @@ function useSharing(person, on) {
     }, [path, stamp, on]);
 
     return { told, setTold, ready: !on || ready };
-}
-
-/** Share the sessions I start from now on with this person, on each computer where I can. */
-function NewSessions({ person, sharing }) {
-    const [saving, setSaving] = useState(false);
-    const rows = sharing.told?.shareNew ?? [];
-
-    if (rows.length === 0) {
-        return null;
-    }
-
-    const change = async (computer, on) => {
-        setSaving(true);
-        await attempt(async () => {
-            const answer = await api(`users/${encodeURIComponent(person.id)}/share-new`, {
-                computer,
-                on,
-            });
-
-            sharing.setTold(answer);
-        });
-        setSaving(false);
-    };
-
-    return html`<div class="group">
-        <div class="group-title">New sessions</div>
-        ${rows.map(({ id, name, on }) => {
-            const label = `Share my new sessions on ${name}`;
-            const hint = on
-                ? `Each session you start there from now on is shared with ${person.name}.`
-                : "Your new sessions there start private.";
-
-            return html`<${Setting}
-                key=${id}
-                label=${label}
-                hint=${hint}
-                data-part="share-new"
-                data-computer=${id}
-            >
-                <${Switch}
-                    on=${on}
-                    disabled=${saving}
-                    label=${`${label} with ${person.name}: ${on ? "on" : "off"}`}
-                    onChange=${() => change(id, !on)}
-                />
-            <//>`;
-        })}
-    </div>`;
 }
 
 /** A count with its word: "1 session", "2 sessions". */
@@ -1560,7 +1518,7 @@ export function PersonPage({ person, part, onPart }) {
           })
         : [];
     const known = rows.some((row) => inCharge(row.computer)) || sharing.ready;
-    const access = rows.length > 0 || (sharing.told?.shareNew.length ?? 0) > 0;
+    const access = rows.length > 0;
     // A sign-in link: one's own (`access.ts` `mayAddDevice`: no viewer's, but a paused user's, who links an
     // authenticator again on that device), the owner's for anyone, and for a viewer whoever manages them
     // (`maySignInAs`).
@@ -1670,7 +1628,6 @@ export function PersonPage({ person, part, onPart }) {
                     )}
                 </div>`
                 }
-                <${NewSessions} person=${person} sharing=${sharing} />
             </div>`
         }
         ${

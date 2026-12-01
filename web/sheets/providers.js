@@ -1,7 +1,7 @@
 // Model providers: signing in and out, the models subagents may use, and the dialog a
 // sign-in uses to ask for a code or a key.
-import { isOwner } from "../roles.js";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { isOwner } from "../roles.js";
 import {
     api,
     attempt,

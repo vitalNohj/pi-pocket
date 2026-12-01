@@ -119,26 +119,15 @@ export class LinkedSessions implements LinkedSessionsApi {
         const app = this.#app;
         const meta = app.sessionMeta(source);
         const requester = by ?? app.attribution.requesterOf(source);
-        const person = requester === undefined ? undefined : app.config.userById(requester);
+        const user = app.steeringUser(source, requester);
 
-        if (meta !== undefined && meta.pip === undefined && person !== undefined) {
-            app.requireSee(person, source);
-            const user = app.steeringUser(source, person.id);
-
-            if (user !== undefined) {
-                return user;
-            }
+        if (meta === undefined || meta.pip !== undefined || user === undefined) {
+            throw new HttpError(403, "Linked sessions need a session where Pi works for someone.");
         }
 
-        throw new HttpError(403, "Linked sessions need a session where Pi works for someone.");
-    }
+        app.requireSee(user, source);
 
-    #caller(source: ConversationId, previous?: { by?: string }): User {
-        if (previous !== undefined && previous.by === undefined) {
-            throw new HttpError(403, "This saved linked-session request has no requester.");
-        }
-
-        return this.#person(source, previous?.by);
+        return user;
     }
 
     /** The session's approval, as `how` the call acts needs it (`Acting`), and the turn while take turns is on. */
@@ -148,6 +137,14 @@ export class LinkedSessions implements LinkedSessionsApi {
         } else {
             await this.#app.requireDriver(id, user, how === "report");
         }
+    }
+
+    #caller(source: ConversationId, previous?: { by?: string }): User {
+        if (previous !== undefined && previous.by === undefined) {
+            throw new HttpError(403, "This saved linked-session request has no requester.");
+        }
+
+        return this.#person(source, previous?.by);
     }
 
     async #maySend(
@@ -164,13 +161,36 @@ export class LinkedSessions implements LinkedSessionsApi {
             return;
         }
 
+        await this.#requireAgentTurn(source, user, how);
+        app.spend.check(user, source);
+    }
+
+    /** `source` is `user`'s to drive as `how` needs (`#mayDrive`), and is not in plan mode. */
+    async #requireAgentTurn(source: ConversationId, user: User, how: Acting): Promise<void> {
         await this.#mayDrive(source, user, how);
 
-        if ((await app.harness.snapshot(PlanDoc, source, context))?.on) {
+        if ((await this.#app.harness.snapshot(PlanDoc, source, context))?.on) {
             throw new HttpError(409, "This session is in plan mode.");
         }
+    }
 
-        app.spend.check(user, source);
+    /**
+     * `#requireAgentTurn` inside the save `tx`: nobody waits or is asked there (`app.ts` `requireDriver` with `tx`). First that
+     * Pi still works for `user` in `source` (`#person`): this refusal is told to Pi, which is nobody a session can be
+     * "not shared with".
+     */
+    async #requireAgentTurnIn(
+        tx: Tx,
+        source: ConversationId,
+        user: User,
+        task: boolean,
+    ): Promise<void> {
+        this.#person(source, user.id);
+        await this.#app.requireDriver(source, user, task, tx);
+
+        if ((await tx.doc(PlanDoc, source)).on) {
+            throw new HttpError(409, "This session is in plan mode.");
+        }
     }
 
     /** Re-read policy on the mutation line, and re-resolve the person after every wait. */
@@ -1088,8 +1108,7 @@ export class LinkedSessions implements LinkedSessionsApi {
                         createdAt: now,
                         updatedAt: now,
                         createdBy: user.id,
-                        // Linking does not share: the new session starts shared as its computer says.
-                        ...app.initialShares(runner, user),
+                        // Linking does not share: the new session starts private.
                         linkedFrom: {
                             id: Number(source),
                             ...(request.report === undefined ? {} : { report: request.report }),
@@ -1633,17 +1652,11 @@ export class LinkedSessions implements LinkedSessionsApi {
 
                     app.spend.check(current, source);
                 },
+                // Where the message is saved: both sessions are still theirs to drive, read in that save.
                 actor === undefined
                     ? async (tx) => {
-                          const task = how === "report";
-
-                          await app.requireDriver(source, user, task, tx);
-
-                          if ((await tx.doc(PlanDoc, source)).on) {
-                              throw new HttpError(409, "This session is in plan mode.");
-                          }
-
-                          await app.requireDriver(target, user, task, tx);
+                          await this.#requireAgentTurnIn(tx, source, user, how === "report");
+                          await app.requireDriver(target, user, how === "report", tx);
                       }
                     : undefined,
             );

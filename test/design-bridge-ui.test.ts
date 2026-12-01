@@ -102,12 +102,26 @@ const LONG = `<!doctype html><html><head><meta charset="utf-8"><title>Long</titl
 window.hits = 0;
 const hitTest = document.elementsFromPoint.bind(document);
 document.elementsFromPoint = (x, y) => { window.hits += 1; return hitTest(x, y); };
+// The overlay's root is closed: keep it, to count the pins drawn.
+const shadows = [];
+const attach = Element.prototype.attachShadow;
+Element.prototype.attachShadow = function (init) { const made = attach.call(this, init); shadows.push(made); return made; };
+// The pins near the view (as the overlay judges it), and the badges it draws: a badge shows once its pin has a place.
+const pinsNear = () => [...document.querySelectorAll("[data-pid]")].filter((el) => {
+    const box = el.getBoundingClientRect();
+    return Number(el.dataset.pid.slice(1)) < 100 && box.bottom > -40 && box.top < innerHeight + 40;
+}).length;
+const badges = () => shadows.flatMap((root) => [...root.querySelectorAll("div")]).filter((el) => el.style.display === "flex").length;
 addEventListener("message", (event) => {
     const data = event.data;
     if (!data || data.type !== "pinwork" || typeof data.id !== "string") return;
     if (data.reset) { window.hits = 0; }
     if (data.scroll) { scrollBy(0, data.scroll); }
-    parent.postMessage({ id: data.id, hits: window.hits, scrollY: scrollY }, "*");
+    // With frames, the answer waits for that many of the page's frames first.
+    const answer = (left) => left > 0
+        ? requestAnimationFrame(() => answer(left - 1))
+        : parent.postMessage({ id: data.id, hits: window.hits, scrollY: scrollY, near: pinsNear(), badges: badges() }, "*");
+    answer(data.frames ?? 0);
 });
 </script></body></html>`;
 
@@ -629,7 +643,10 @@ test(
         await openDesign("long");
 
         const work = (extra: object = {}) =>
-            ask<{ hits: number; scrollY: number }>({ type: "pinwork", ...extra });
+            ask<{ hits: number; scrollY: number; near: number; badges: number }>({
+                type: "pinwork",
+                ...extra,
+            });
 
         assert.equal(
             await send({
@@ -641,8 +658,18 @@ test(
             }),
             true,
         );
-        await settle();
-        await settle();
+        // Pins are given a place a few at a time, in a time budget per frame: under load that takes many frames. Wait
+        // until each pin near the view shows its badge, and two whole frames look at the page no more (the page's first
+        // resize, after the pins came, places them all again).
+        await until(
+            async () => {
+                const { hits, near, badges } = await work();
+
+                return near > 0 && badges === near && (await work({ frames: 2 })).hits === hits;
+            },
+            "a place for each pin in view",
+            SLOW,
+        );
         assert.ok((await work()).hits > 0, "the pins in view were given a place");
 
         const quiet = await work({ reset: true });

@@ -320,17 +320,13 @@ function actionItems() {
                 run: () => openSheet({ type: "rename" }),
             },
         session &&
-            canStart && {
+            // As the session menu's Fork…: its sheet picks the computer and folder the copy runs in (`copy.js`).
+            steer &&
+            !scoped() && {
                 label: "Fork session",
                 detail: "up to the last reply",
                 icon: "fork",
-                run: () =>
-                    attempt(async () => {
-                        const created = await actions.forkSession(conversation.id);
-
-                        navigate(created.id);
-                        notify("info", "Opened the fork. The original is unchanged.");
-                    }),
+                run: () => openSheet({ type: "fork", id: conversation.id }),
             },
         session &&
             collab() &&

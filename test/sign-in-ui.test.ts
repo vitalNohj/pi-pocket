@@ -263,7 +263,12 @@ test(
             `return JSON.stringify(document.querySelector(".subagent-models-list") !== null && document.querySelector(".providers-main") !== null)`,
             "the Providers model selector",
         );
-        await settled();
+        await see(
+            `const sheet = document.querySelector(".sheet-host");
+            return JSON.stringify(sheet !== null && sheet.getAnimations({ subtree: true }).every((animation) =>
+                animation.effect?.getComputedTiming().endTime === Infinity || animation.playState !== "running"))`,
+            "the Providers sheet's finite animations to finish",
+        );
 
         const desktop = await inPage<{ width: number; height: number; overflow: boolean }>(`
         const list = document.querySelector(".subagent-models-list").getBoundingClientRect();
@@ -333,9 +338,21 @@ test(
         assert.ok(mobile.minRow >= 44, `mobile model row height was ${mobile.minRow}px`);
 
         await page.setViewport(VIEWPORTS.desktop);
-        await settled();
+        await see(
+            `const sheet = document.querySelector(".sheet-host");
+            const input = document.querySelector('.subagent-model input[value="faux/faux-1"]');
+            return JSON.stringify(innerWidth === ${VIEWPORTS.desktop.width} && input !== null && sheet !== null &&
+                sheet.getAnimations({ subtree: true }).every((animation) =>
+                    animation.effect?.getComputedTiming().endTime === Infinity || animation.playState !== "running"))`,
+            "the desktop viewport and model checkbox to be ready",
+        );
         await page.click({ selector: '.subagent-model input[value="faux/faux-1"]' });
-        await new Promise((resolve) => setTimeout(resolve, 500));
+        await see(
+            `const { store } = await import("/store.js");
+            const input = document.querySelector('.subagent-model input[value="faux/faux-1"]');
+            return JSON.stringify(input?.checked === true && JSON.stringify(store.state.server.subagentModels) === JSON.stringify(["faux/faux-1"]))`,
+            "the model selection to persist",
+        );
         const toggleState = await inPage<{
             checked: boolean;
             allowed: string[];
@@ -352,7 +369,14 @@ test(
 
         assert.deepEqual(toggleState, { checked: true, allowed: ["faux/faux-1"], errors: [] });
         await page.evaluate(
-            `const { closeSheet, openSheet } = await import("/store.js"); closeSheet(); await new Promise((resolve) => setTimeout(resolve, 450)); openSheet({ type: "providers" }); return "true"`,
+            `const { closeSheet } = await import("/store.js"); closeSheet(); return "true"`,
+        );
+        await see(
+            `return JSON.stringify(document.querySelector(".sheet-host") === null)`,
+            "the Providers sheet to leave",
+        );
+        await page.evaluate(
+            `const { openSheet } = await import("/store.js"); openSheet({ type: "providers" }); return "true"`,
         );
         await see(
             `return JSON.stringify(document.querySelector('.subagent-model input[value="faux/faux-1"]')?.checked === true)`,
@@ -426,7 +450,14 @@ test(
             "the favorite persisted after reload",
         );
         await page.evaluate(
-            `const { closeSheet, openSheet } = await import("/store.js"); closeSheet(); await new Promise((resolve) => setTimeout(resolve, 450)); openSheet({ type: "model" }); return "true"`,
+            `const { closeSheet } = await import("/store.js"); closeSheet(); return "true"`,
+        );
+        await see(
+            `return JSON.stringify(document.querySelector(".sheet-host") === null)`,
+            "the prior sheet to leave",
+        );
+        await page.evaluate(
+            `const { openSheet } = await import("/store.js"); openSheet({ type: "model" }); return "true"`,
         );
         await see(
             `return JSON.stringify(document.querySelector('.model-filters button') !== null)`,

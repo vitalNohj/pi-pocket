@@ -93,14 +93,18 @@ function selected() {
         label: path.split("/").at(-1),
         line: `From ${mentionText(path.replaceAll("\r", "\\r").replaceAll("\n", "\\n"))}:`,
     };
-    const selectionTop = Math.min(...rects.map((rect) => rect.top));
-    const selectionBottom = Math.max(...rects.map((rect) => rect.bottom));
 
-    if (view && (selectionBottom <= view.top || selectionTop >= view.bottom)) {
-        return null;
+    const first = rects[0];
+    const last = rects.at(-1);
+    let selectionTop = first.top;
+    let selectionBottom = first.bottom;
+
+    for (const rect of rects) {
+        selectionTop = Math.min(selectionTop, rect.top);
+        selectionBottom = Math.max(selectionBottom, rect.bottom);
     }
 
-    return { from, file, text, source, first: rects[0], last: rects.at(-1), view };
+    return { from, file, text, source, first, last, view, selectionTop, selectionBottom };
 }
 
 /** A frame's rectangle is relative to its own viewport, not the app's. */
@@ -124,6 +128,12 @@ function place(passage, shown, session) {
     const { first, last, view, file, frame } = passage;
     const topEdge = Math.max(0, view?.top ?? 0);
     const bottomEdge = Math.min(view?.bottom ?? innerHeight, visualViewport?.height ?? innerHeight);
+    const { selectionTop = first.top, selectionBottom = last.bottom } = passage;
+
+    if (selectionBottom <= topEdge || selectionTop >= bottomEdge) {
+        return null;
+    }
+
     // The button stays inside the scroll box, not over its top bar or the message box.
     const above = first.top - HEIGHT - 8;
     // On a touch screen the system's selection handle hangs under the last line: sit below it.
@@ -134,10 +144,6 @@ function place(passage, shown, session) {
     if (below && top + HEIGHT > bottomEdge) {
         below = false;
         top = above;
-    }
-
-    if (last.bottom < topEdge || first.top > bottomEdge) {
-        return null;
     }
 
     if (top < topEdge || top + HEIGHT > bottomEdge) {

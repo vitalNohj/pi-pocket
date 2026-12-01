@@ -128,6 +128,7 @@ export async function deleteArtifact(
     artifact: string,
 ): Promise<{ versions: number }> {
     app.requireSteer(user, conversation);
+
     const versions = await app.harness.commit(
         (tx) => retireArtifacts(tx, conversation, artifact),
         context,

@@ -218,15 +218,14 @@ test(
 
         // Past the opening tap guard: the lift's mousedown must not close the sheet before its click is caught.
         await finger(active, { ms: 1000 });
-        await settled(
-            {
-                sheet: "session",
-                path: "/",
-            },
-            "the row's actions, open",
+        const lifted = await touched();
+
+        assert.deepEqual(
+            { sheet: lifted.sheet, path: lifted.path },
+            { sheet: "session", path: "/" },
+            "still open after the lift",
         );
-        await new Promise((resolve) => setTimeout(resolve, 300));
-        await settled({ sheet: "session", path: "/", layers: 1 }, "still open after the lift");
+        await settled({ sheet: "session", path: "/", layers: 1 }, "one layer after the lift");
         await choose("Pin to the top");
         await settled({ sheet: null, pinned: [Number(active)] }, "pinned, and the sheet closed");
         await finger(active, { ms: 600 });
@@ -236,8 +235,13 @@ test(
 
         // A finger that moves is scrolling or dragging: no press, no actions.
         await finger(active, { ms: 600, dy: 30 });
-        await new Promise((resolve) => setTimeout(resolve, 200));
-        await settled({ sheet: null, path: "/" }, "no actions after a scroll");
+        const moved = await touched();
+
+        assert.deepEqual(
+            { sheet: moved.sheet, path: moved.path },
+            { sheet: null, path: "/" },
+            "no actions after a scroll",
+        );
 
         // A quick tap opens the session, as it always has.
         await finger(active, { ms: 80 });
@@ -245,13 +249,23 @@ test(
     },
 );
 
+// A selection starting on the sheet's own text, as Android's long press starts one.
+const selectionStart = `
+    const word = document.querySelector(".sheet-host:not(.leaving) .sheet-head h2");
+    const start = () => {
+        const each = new Event("selectstart", { bubbles: true, cancelable: true });
+        word.dispatchEvent(each);
+        return each.defaultPrevented;
+    };
+`;
+
 /**
  * A finger held on a row, and what the page there lets be selected meanwhile: the actions sheet rises under the
  * finger, and its own text is what Android's long press would otherwise take. Back is the sheet text's `user-select`
  * and whether its `selectstart` is stopped, while the finger is held and again after the lift.
  */
-const heldSelection = (id: ConversationId) =>
-    inPage<{ held: string; stopped: boolean; after: string; free: boolean }>(`
+async function heldSelection(id: ConversationId) {
+    const held = await inPage<{ held: string; stopped: boolean }>(`
         const button = document.querySelector(${JSON.stringify(`${row(id)} > .session`)});
         const box = button.getBoundingClientRect();
         const at = {
@@ -264,22 +278,26 @@ const heldSelection = (id: ConversationId) =>
         };
         const fire = (type) =>
             button.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, ...at }));
-        const wait = (time) => new Promise((resolve) => setTimeout(resolve, time));
-        // A selection starting on the sheet's own text, the way Android's long press makes one: true when stopped.
-        const start = (word) => {
-            const each = new Event("selectstart", { bubbles: true, cancelable: true });
-            word.dispatchEvent(each);
-            return each.defaultPrevented;
-        };
-
         fire("pointerdown");
-        await wait(600);
-        const word = document.querySelector(".sheet-host:not(.leaving) .sheet-head h2");
-        const held = { held: getComputedStyle(word).userSelect, stopped: start(word) };
+        await new Promise((resolve) => setTimeout(resolve, 600));
+        ${selectionStart}
+        const held = { held: getComputedStyle(word).userSelect, stopped: start() };
         fire("pointerup");
-        await wait(600);
-        return JSON.stringify({ ...held, after: getComputedStyle(word).userSelect, free: !start(word) });
+        return JSON.stringify(held);
     `);
+    let lifted: { after: string; free: boolean } | undefined;
+
+    await until(async () => {
+        lifted = await inPage<{ after: string; free: boolean }>(`
+            ${selectionStart}
+            return JSON.stringify({ after: getComputedStyle(word).userSelect, free: !start() });
+        `);
+
+        return lifted.after !== "none" && lifted.free;
+    }, "the text is selectable after the lift");
+
+    return { ...held, ...lifted! };
+}
 
 test(
     "a finger held on a row selects nothing, and the lift gives selection back",
@@ -474,8 +492,7 @@ test(
             true,
             "Ctrl+right-click",
         );
-        await new Promise((resolve) => setTimeout(resolve, 200));
-        await settled({ sheet: null }, "neither opens the menu");
+        assert.equal((await touched()).sheet, null, "neither opens the menu");
 
         await menuOpens(active, "the menu again");
         await menuChoose("Select");
@@ -894,14 +911,14 @@ test(
 
         // A mouse over the row, on the desktop.
         await fresh();
-        const over = await inPage<{ x: number; y: number }>(`
-            const box = document.querySelector(${JSON.stringify(row(active))}).getBoundingClientRect();
-
-            return JSON.stringify({ x: box.x + box.width / 2, y: box.y + box.height / 2 });
-        `);
-
-        await page.hover(over);
-        await new Promise((resolve) => setTimeout(resolve, 400));
+        await page.hover({ selector: row(active) });
+        await until(
+            () =>
+                inPage<boolean>(
+                    `return Boolean(document.querySelector(${JSON.stringify(row(active) + ":hover")}))`,
+                ),
+            "the pointer is over the row",
+        );
         assert.deepEqual(
             { ...(await buttons()), rows: 0 },
             { extra: 0, rows: 0 },

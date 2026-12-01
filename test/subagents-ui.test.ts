@@ -214,8 +214,8 @@ test(
         );
         // Only the finished one has × once its report reaches Pi; the working one has Stop.
         await see(
-            `return JSON.stringify(document.querySelectorAll(".agent-hide").length > 0)`,
-            "Hide once reported",
+            `return JSON.stringify([...document.querySelectorAll(".agent-row.done")].some((row) => row.querySelector(".agent-name")?.textContent === "quick" && row.querySelector(".agent-chip") === null))`,
+            "quick's report with Pi",
         );
         assert.equal(
             await inPage<string[]>(

@@ -423,16 +423,21 @@ export class BackgroundTasks {
                     );
                 }
 
-                // A runner can disconnect during the stop check. Let shutdown cancel the wait so it can resume
-                // on reopen.
-                const observation =
-                    item === undefined
-                        ? undefined
-                        : await this.#retryRemote(
-                              conversationId,
-                              () => this.#processEvidence(conversationId, item),
-                              context,
-                          );
+                let observation: ProcessEvidence | undefined;
+                let output: Pick<BackgroundTask, "outputBytes" | "lastOutputAt"> = {};
+
+                // Looked at before the commit: a session's computer is never asked inside one.
+                if (item !== undefined) {
+                    await this.#retryRemote(
+                        conversationId,
+                        async () => {
+                            observation = await this.#processEvidence(conversationId, item);
+                            output = await this.#outputEvidence(conversationId, item);
+                        },
+                        context,
+                    );
+                }
+
                 let pruned: string[] = [];
 
                 await runtime.commit(async (tx) => {
@@ -447,7 +452,7 @@ export class BackgroundTasks {
                             recordObservation(stored, observation);
                         }
 
-                        Object.assign(stored, this.#outputEvidence(conversationId, stored));
+                        Object.assign(stored, output);
                         // Stopped, not ended of itself: Pi did it, or someone here, so no message about it is needed.
                         stored.notify = false;
                     }
@@ -529,7 +534,7 @@ export class BackgroundTasks {
     async #segments(
         conversationId: ConversationId,
         item: Pick<BackgroundTask, "id" | "segment">,
-    ): Promise<{ path: string; start: number; size: number }[]> {
+    ): Promise<{ path: string; start: number; size: number; mtimeMs?: number }[]> {
         const size = item.segment ?? SEGMENT_BYTES;
         const prefix = `${item.id}.log.`;
         const remote = this.#remote(conversationId);
@@ -546,16 +551,11 @@ export class BackgroundTasks {
                     path: file.path,
                     start: segmentIndex(file.name.slice(prefix.length)) * size,
                     size: file.size,
+                    mtimeMs: file.mtimeMs,
                 }))
                 .sort((a, b) => a.start - b.start);
         }
 
-        return this.#localSegments(conversationId, item);
-    }
-
-    #localSegments(conversationId: ConversationId, item: Pick<BackgroundTask, "id" | "segment">) {
-        const size = item.segment ?? SEGMENT_BYTES;
-        const prefix = `${item.id}.log.`;
         let names: string[];
         let folder: string;
 
@@ -579,11 +579,11 @@ export class BackgroundTasks {
     }
 
     /** An empty segment is not an output event. Keep evidence from this attempt's files only. */
-    #outputEvidence(
+    async #outputEvidence(
         conversationId: ConversationId,
         item: BackgroundTask,
-    ): Pick<BackgroundTask, "outputBytes" | "lastOutputAt"> {
-        const last = this.#localSegments(conversationId, item).findLast(
+    ): Promise<Pick<BackgroundTask, "outputBytes" | "lastOutputAt">> {
+        const last = (await this.#segments(conversationId, item)).findLast(
             (segment) => segment.size > 0,
         );
 
@@ -592,7 +592,11 @@ export class BackgroundTasks {
         }
 
         try {
-            const file = statSync(last.path);
+            // A session's computer gives each file's size and time with its list; this machine looks again.
+            const file =
+                last.mtimeMs === undefined
+                    ? statSync(last.path)
+                    : { size: last.size, mtimeMs: last.mtimeMs };
 
             return {
                 outputBytes: last.start + file.size,
@@ -601,12 +605,6 @@ export class BackgroundTasks {
         } catch {
             return {};
         }
-    }
-
-    #endHere(id: ConversationId, item: BackgroundTask): number {
-        const last = this.#localSegments(id, item).at(-1);
-
-        return last === undefined ? 0 : last.start + last.size;
     }
 
     /** How far a task's output goes, in bytes from its start. */
@@ -859,7 +857,10 @@ export class BackgroundTasks {
                 }
             }
 
-            await wait(this.timing.look, aborted);
+            await wait(
+                this.#remote(conversationId) === undefined ? this.timing.look : 2000,
+                aborted,
+            );
             item = await this.#stored(conversationId, id);
         }
 
@@ -970,13 +971,18 @@ export class BackgroundTasks {
 
                 // Commit the decision before the signal. A recovered watch finishes the same attempt's stop.
                 if (quietDue && alive === true) {
+                    // A session's computer is asked before the commit, never inside it.
+                    const remoteEnd =
+                        this.#remote(conversationId) === undefined
+                            ? undefined
+                            : await this.#end(conversationId, watched);
+
                     await runtime.commit(async (tx) => {
                         const stored = (await tx.doc(BackgroundDoc, conversationId)).items[id];
 
                         if (
                             stored?.status === "running" &&
-                            (this.#remote(conversationId) !== undefined ||
-                                this.#endHere(conversationId, stored) === now)
+                            (remoteEnd ?? (await this.#end(conversationId, stored))) === now
                         ) {
                             stored.timedOut = true;
                             stored.why = `it printed nothing for ${duration(quietMs)}, its quiet limit`;
@@ -994,7 +1000,7 @@ export class BackgroundTasks {
                 if (observationDue) {
                     lastObservation = Date.now();
                     const at = this.#app.now();
-                    const evidence = this.#outputEvidence(conversationId, watched);
+                    const evidence = await this.#outputEvidence(conversationId, watched);
 
                     await runtime.commit(async (tx) => {
                         const stored = (await tx.doc(BackgroundDoc, conversationId)).items[id];
@@ -1021,6 +1027,7 @@ export class BackgroundTasks {
         // The wrapper's file: a command stopped or killed with its wrapper leaves none.
         const codes = await this.#exitCodes(conversationId, id);
         const observation = completion ?? (await this.#processEvidence(conversationId, watched));
+        const output = await this.#outputEvidence(conversationId, watched);
         let pruned: string[] = [];
 
         await runtime.commit(async (tx) => {
@@ -1036,7 +1043,7 @@ export class BackgroundTasks {
             }
 
             this.#ended(stored, codes, observation.left);
-            Object.assign(stored, this.#outputEvidence(conversationId, stored));
+            Object.assign(stored, output);
             recordObservation(stored, observation);
 
             if (stored.timedOut) {
@@ -1137,7 +1144,7 @@ export class BackgroundTasks {
             const processes = await remote.processes(this.#marker(conversationId, item.id));
             const leader = processes.find((each) => each.pid === each.pgid);
 
-            // A runner's task whose shell ended reports no group (0): its own id stands for it.
+            // A runner's task whose shell ended reports no group (0): its own id stands for it. None found: no process.
             found =
                 processes[0] === undefined
                     ? null
@@ -1176,6 +1183,7 @@ export class BackgroundTasks {
             return false;
         }
 
+        const output = await this.#outputEvidence(conversationId, item);
         let pruned: string[] = [];
 
         await runtime.commit(async (tx) => {
@@ -1187,7 +1195,7 @@ export class BackgroundTasks {
             }
 
             this.#ended(stored, codes, observation.left);
-            Object.assign(stored, this.#outputEvidence(conversationId, stored));
+            Object.assign(stored, output);
             recordObservation(stored, observation);
             pruned = await this.#prune(doc, tx, conversationId);
 
@@ -1291,6 +1299,7 @@ export class BackgroundTasks {
         }, context);
 
         if (sent.length > 0) {
+            // Read before the commit: a session's computer is never asked inside one.
             const content = (
                 await Promise.all(sent.map((item) => this.#message(conversationId, item)))
             ).join("\n\n");
@@ -1554,6 +1563,10 @@ export class BackgroundTasks {
 
         for (const id of ids) {
             await this.#trimLog(conversationId, id);
+        }
+
+        if (Object.keys(items).length > this.sizes.keepEnded) {
+            await this.#retireDaemons(conversationId, items);
         }
     }
 
@@ -2128,6 +2141,7 @@ export class BackgroundTasks {
             }
 
             requireRequester();
+            // The adapter can throw after it creates a process but before it returns a PID.
             spawnAttempted = true;
             const { pid: spawned, start } =
                 remote === undefined
@@ -2147,10 +2161,9 @@ export class BackgroundTasks {
                     : { pid: await remote.spawn(item, added, SEGMENT_BYTES), start: undefined };
 
             item.pid = spawned;
-            const startTicks = start;
 
-            if (startTicks !== undefined && Number.isFinite(startTicks)) {
-                item.startTicks = startTicks;
+            if (start !== undefined && Number.isFinite(start)) {
+                item.startTicks = start;
             }
 
             await this.beforeRecord?.();
@@ -2190,6 +2203,7 @@ export class BackgroundTasks {
                 return (await this.#stored(conversationId, item.id)) ?? item;
             }
 
+            // Never started, or started and not recorded: the reservation goes, and so does any process.
             if (!(error instanceof StartCutOff)) {
                 await this.#forget(conversationId, item, signal?.aborted === true, !spawnAttempted);
             }
@@ -2245,6 +2259,7 @@ export class BackgroundTasks {
         neverSpawned: boolean,
     ): Promise<void> {
         if (!neverSpawned) {
+            // A session's computer knows its task by name, not by this machine's process ids.
             if (item.pid > 0 && this.#remote(conversationId) === undefined) {
                 await this.#procs
                     .killSpawned(this.#ref(conversationId, item), item.pid)
@@ -2575,6 +2590,7 @@ export class BackgroundTasks {
         if (now?.status === "running" || now?.status === "starting") {
             await this.#kill(conversationId, now, authorize);
             const observation = await this.#processEvidence(conversationId, now);
+            const output = await this.#outputEvidence(conversationId, now);
 
             await this.#app.harness.commit(async (tx) => {
                 const stored = (await tx.doc(BackgroundDoc, conversationId)).items[id];
@@ -2585,7 +2601,7 @@ export class BackgroundTasks {
                     stored.status = "stopped";
                     stored.endedAt = this.#app.now();
                     recordObservation(stored, observation);
-                    Object.assign(stored, this.#outputEvidence(conversationId, stored));
+                    Object.assign(stored, output);
                 }
             }, context);
             now = await this.#stored(conversationId, id);

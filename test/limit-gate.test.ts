@@ -1,9 +1,9 @@
 // The limit gate with fake model streams: waiting, the single canary, deadlines, and what a restart keeps.
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import {
     type Api,
     createAssistantMessageEventStream,
@@ -30,6 +30,14 @@ const gate = (extra: Partial<ConstructorParameters<typeof LimitGate>[0]> = {}) =
         tuning: TUNING,
         ...extra,
     });
+
+function limitFile(t: TestContext, prefix = "limit-gate-"): string {
+    const folder = mkdtempSync(join(tmpdir(), prefix));
+
+    t.after(() => rmSync(folder, { recursive: true, force: true }));
+
+    return join(folder, "provider-limits.json");
+}
 
 type Step = { fail: string; headers?: Record<string, string> } | { ok: true };
 
@@ -164,8 +172,8 @@ test("a conversation's 502s back off and give up without holding other sessions 
     }
 });
 
-test("a conversation failure frees the shared canary without declaring the model recovered", async () => {
-    const file = join(mkdtempSync(join(tmpdir(), "limit-gate-")), "provider-limits.json");
+test("a conversation failure frees the shared canary without declaring the model recovered", async (t) => {
+    const file = limitFile(t);
     const g = gate({
         file,
         conversationOf: (id) => Number(id),
@@ -247,18 +255,20 @@ test("waiting and giving up distinguish overload, restart, and server errors wit
 });
 
 test("one canary goes when the gate may clear, and the rest wait for it and leave one by one", async () => {
-    const g = gate({ tuning: { ...TUNING, backoffMs: [150] } });
+    const g = gate({ tuning: { ...TUNING, backoffMs: [150] }, conversationOf: Number });
     const rt = fake([overloaded], { ok: true });
 
     g.install(rt.models);
 
     const first = ask(rt);
 
-    await sleep(30);
+    await until(() => g.gates()[0]?.kind === "backoff");
 
-    const rest = Array.from({ length: 9 }, (_, i) => ask(rt, "m", "p", { sessionId: `s${i}` }));
+    const ids = Array.from({ length: 9 }, (_, i) => i + 1);
+    const rest = ids.map((id) => ask(rt, "m", "p", { sessionId: String(id) }));
 
-    await sleep(60);
+    // Each wait record is published after the gate has taken that request.
+    await until(() => ids.every((id) => g.waitFor(id) !== undefined));
     assert.equal(rt.calls.length, 1, "nothing goes out while the gate is closed");
 
     assert.ok((await stops(first, ...rest)).every((stop) => stop === "stop"));
@@ -310,7 +320,7 @@ test("the gate opens at the canary's first content, not when its whole stream en
     const a = ask(rt);
 
     rt.calls[0]!.end("529 overloaded_error");
-    await sleep(10);
+    await until(() => g.gates()[0]?.kind === "backoff");
 
     const b = ask(rt);
 
@@ -359,8 +369,8 @@ test("unknown-reset OpenAI subscription limits share the full budget, not overlo
     }
 });
 
-test("the six-hour subscription deadline survives restarts and never starts a fresh budget", async () => {
-    const file = join(mkdtempSync(join(tmpdir(), "limit-subscription-")), "provider-limits.json");
+test("the six-hour subscription deadline survives restarts and never starts a fresh budget", async (t) => {
+    const file = limitFile(t, "limit-subscription-");
     const clock = { now: Date.now() };
     const since = clock.now;
     const options = { file, now: () => clock.now, random: () => 0.5 };
@@ -542,7 +552,7 @@ test("Retry now is one try each 30 seconds, and pressing it cannot make a shared
     assert.equal(g.retryNow(7), true);
     assert.equal(g.retryNow(7), false, "a second press within 30 seconds does nothing");
     await until(() => rt.calls.length === 2);
-    await sleep(40);
+    await until(() => g.waitFor(7)?.kind === "backoff");
     // The manual try hit overload instead of a usage limit. It does not count toward the cap or cause another try now.
     assert.equal(g.gates()[0]?.refusing, undefined);
     assert.ok(g.waitFor(7));
@@ -557,7 +567,7 @@ test("a canary whose failure changes the limit kind leaves no gate probing", asy
 
     g.install(rt.models);
     assert.equal((await ask(rt)).stopReason, "stop");
-    await sleep(30);
+    await until(() => g.gates().length === 0);
     assert.deepEqual(g.gates(), []);
     assert.equal((await ask(rt)).stopReason, "stop", "the next request is not held for ever");
 });
@@ -605,8 +615,8 @@ test("a request's tries and deadline hold when the limit kind keeps changing", a
     assert.ok(timed.calls.at(-1)!.at - started <= 80, "no request after the deadline");
 });
 
-test("a reset too far away refuses at once, and the refusal survives a restart", async () => {
-    const file = join(mkdtempSync(join(tmpdir(), "limit-gate-")), "provider-limits.json");
+test("a reset too far away refuses at once, and the refusal survives a restart", async (t) => {
+    const file = limitFile(t);
     const options = { file, hours: () => 1, tuning: TUNING };
     const first = gate(options);
     const rt = fake([{ fail: "429 rate_limit_error retryDelay: 604800s" }], { ok: true });
@@ -630,7 +640,7 @@ test("a reset too far away refuses at once, and the refusal survives a restart",
 test("a refusing long limit lets only one request re-check after its cooldown", async (t) => {
     t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
 
-    const file = join(mkdtempSync(join(tmpdir(), "limit-gate-")), "provider-limits.json");
+    const file = limitFile(t);
     const options = { file, hours: () => 100 / 3_600_000, random: () => 0.5 };
     const cooldown = TUNING.refuseMs!;
     const first = gate(options);
@@ -690,11 +700,11 @@ test("a refusing long limit lets only one request re-check after its cooldown", 
     }
 });
 
-test("a gate nobody waits at, past its deadline, lets one request go as canary; a second limit failure gives up", async () => {
+test("a gate nobody waits at, past its deadline, lets one request go as canary; a second limit failure gives up", async (t) => {
     // A request waits 15 minutes at a gate (one hour allowed) and is stopped; a new request comes 70 minutes later.
     const clock = { now: Date.now() };
     const options = {
-        file: join(mkdtempSync(join(tmpdir(), "limit-gate-")), "provider-limits.json"),
+        file: limitFile(t),
         hours: () => 1,
         now: () => clock.now,
         random: () => 0.5,
@@ -721,8 +731,8 @@ test("a gate nobody waits at, past its deadline, lets one request go as canary; 
     g.close();
 });
 
-test("a missing or damaged file means no limit is known", () => {
-    const file = join(mkdtempSync(join(tmpdir(), "limit-gate-")), "provider-limits.json");
+test("a missing or damaged file means no limit is known", (t) => {
+    const file = limitFile(t);
 
     assert.equal(gate({ file }).gates().length, 0);
 
@@ -732,8 +742,8 @@ test("a missing or damaged file means no limit is known", () => {
     }
 });
 
-test("provider-wide gates from older versions are ignored; model gates still load", () => {
-    const file = join(mkdtempSync(join(tmpdir(), "limit-gate-")), "provider-limits.json");
+test("provider-wide gates from older versions are ignored; model gates still load", (t) => {
+    const file = limitFile(t);
     const now = Date.now();
     const kept = { state: "waiting", kind: "reset", since: now, until: now + 3_600_000, tries: 1 };
     const gates = [

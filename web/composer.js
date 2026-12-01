@@ -1041,10 +1041,11 @@ export function Composer() {
 
     sinceDrawn.current = { text, files };
 
-    // The queued messages of this conversation taken back (`keepBack`) go before the box's words,
-    // once no send is on its way. When the person becomes known, what the device keeps for the box (draft, files, pasted
-    // text, quotes) is read first, in this one pass, unless something was typed or attached meanwhile, and the taken-back
-    // messages go on top of it.
+    // The queued messages of this conversation taken back (`keepBack`) go before the box's words, once no send or
+    // provisional edit is on its way. Confirmed edits go before the box's words too: one is applied before paint, so the
+    // provisional text does not flash away. When the person becomes known, what the device keeps for the box (draft,
+    // files, pasted text, quotes) is read first, in this one pass, unless something was typed or attached meanwhile, and
+    // the taken-back messages go on top of it.
     useLayoutEffect(() => {
         const late = personId !== null && drawnUnknown.current;
         const fresh =
@@ -1653,9 +1654,10 @@ export function Composer() {
             item.by === me?.id && !queuedReports(item)
                 ? (item.text ?? "").replace(FROM, "").trim()
                 : "";
+        // True only when the server withdrew it (`store.js` `actions.withdraw`): not for a busy card, nor a refusal.
         const ok = await attempt(() => actions.withdraw(item));
 
-        if (ok && ownText !== "") {
+        if (ok === true && ownText !== "") {
             notify("info", "Withdrew queued message. Tap to put it back in the box.", () =>
                 insertIntoComposer(ownText),
             );
@@ -2279,6 +2281,12 @@ export function Composer() {
                         const nextMode = mode === "steer" ? "followUp" : "steer";
                         const waiting = pending || change?.sending;
                         const label = change?.sending ? "Sending..." : change?.label;
+                        const mine =
+                            item.by !== undefined &&
+                            item.by === me?.id &&
+                            canSteer() &&
+                            !blocked &&
+                            (mode === "steer" || mode === "followUp");
 
                         return html`<div class="queued" key=${item.id}>
                             <span class="queued-mode" aria-live="polite">
@@ -2317,11 +2325,7 @@ export function Composer() {
                                 // Tapped open, one's own message: move it, or send it now. Only its sender can.
                                 !change?.sending &&
                                 reading === item.id &&
-                                item.by !== undefined &&
-                                item.by === me?.id &&
-                                canSteer() &&
-                                !blocked &&
-                                (mode === "steer" || mode === "followUp") &&
+                                mine &&
                                 html`<div
                                     class="queued-actions"
                                     role="group"
@@ -2753,7 +2757,16 @@ export function Composer() {
                         enterkeyhint=${coarse ? "enter" : "send"}
                     ></textarea>
                     <${ComposerRow}
-                        context=${{ picker, agent, level, view, dictation, busy, filled, takingBack: !!queuedEdit }}
+                        context=${{
+                            picker,
+                            agent,
+                            level,
+                            view,
+                            dictation,
+                            busy,
+                            filled,
+                            takingBack: !!queuedEdit,
+                        }}
                         fits=${`${busy}|${filled}|${dictation.listening}|${sendMode}|${shortModel(agent)}|${level}|${agent?.available}`}
                     >
                         <input

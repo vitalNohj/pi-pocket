@@ -49,6 +49,7 @@ describe("activity smoothing", () => {
 
         await sleep(20);
         end();
+        // A wrong report would come from the rise timer, later than this: only time shows it.
         await sleep(250);
         assert.deepEqual(seen, []);
         activity.stop();
@@ -108,12 +109,13 @@ describe("activity smoothing", () => {
         const { activity, seen } = watch();
 
         activity.begin("/a");
-        await sleep(100);
+        await until(() => seen.at(-1)?.working === true, "the work to show");
         activity.stop();
         assert.deepEqual(seen.at(-1), { working: false, folders: [] });
 
         const count = seen.length;
 
+        // A wrong report would come from the rise timer, later than this: only time shows it.
         activity.begin("/b");
         await sleep(150);
         assert.equal(seen.length, count);
@@ -164,7 +166,8 @@ describe("a runner's activity", () => {
             runner.start();
             await until(() => runner.connected, "the runner to connect");
 
-            // The folder picker lists folders without a session: no work.
+            // The folder picker lists folders without a session: no work. A listing wrongly counted, and not ended,
+            // would report from the rise timer, later than its answer: only time shows it.
             await runners.folders(linked.id, work, false);
             await sleep(400);
             assert.equal(seen.length, 0, "a listing is not work");

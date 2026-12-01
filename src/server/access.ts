@@ -95,8 +95,6 @@ export type Computer = {
      * (`overridesTurns`), or to allow a call their own message led to (`allowsOwn`).
      */
     holders(right: ComputerRight): readonly string[];
-    /** Who receives new sessions that `giver` starts here. */
-    sharesNew(giver: string): readonly string[];
 };
 
 /** The facts of a top session (a subagent's are its top session's). */
@@ -428,7 +426,7 @@ export class AccessPolicy {
 
     /**
      * May `person` allow a call their own message led to on computer `id` while approvals need someone else: who is in
-     * charge of it, and the users they let. A call nobody is known to have asked for stays with who is in charge.
+     * charge of it, and the users they let. A call nobody is known to have asked for is allowed by nobody.
      */
     allowsOwn(person: Pick<Person, "id">, id: string): boolean {
         return this.has(person, "allows", id);
@@ -471,6 +469,20 @@ export class AccessPolicy {
     /** May `person` link computers of their own: the owner, and the guests the owner lets. */
     mayLink(person: Pick<Person, "id">): boolean {
         return this.has(person, "linksRunners");
+    }
+
+    /**
+     * May `person` link runner `id` again, which gives it a new key: its linker alone, while in charge of it and while
+     * they may link computers. Never someone who only manages it: the new key decides which machine its sessions run
+     * on, so linking it again is as much as unlinking it and linking another in its place.
+     */
+    mayRelink(person: Pick<Person, "id">, id: string): boolean {
+        return (
+            id !== THIS_SERVER &&
+            this.mayLink(person) &&
+            this.#facts.computer(id)?.linker === person.id &&
+            this.inCharge(person, id)
+        );
     }
 
     /**
@@ -746,7 +758,7 @@ export class AccessPolicy {
      * May `person` invite someone new: only who the owner lets (`invites`), and then to session `session` alone, who
      * may share it (`mayShare`); to their own sessions, or a folder's, who may start sessions on some computer: this
      * server or a runner, their own or one they were chosen for. Not on this server alone: an invite gives only what
-     * its maker has (`app.ts` `welcome`: the sessions they started, and a computer only where they are in charge of
+     * its maker has (`access-changes.ts` `welcome`: the sessions they started, and a computer only where they are in charge of
      * it), wherever that is. Every invite starts as a viewer (`auth.ts`), so it gives no more. Another device of
      * one's own takes a device link (`auth.ts` `createDeviceLink`), which anyone makes for themselves.
      */
@@ -824,7 +836,7 @@ export class AccessPolicy {
     /**
      * Is `folder` on computer `id` (a real path there) one of `person`'s by the record: in a folder given to them there,
      * while they use the computer; any folder for who is in charge. A viewer's too, who starts nothing there: a session
-     * they started in it, as a user, stays theirs when a folder is taken back (`app.ts` `handOver`).
+     * they started in it, as a user, stays theirs when a folder is taken back (`access-changes.ts` `handOver`).
      */
     holdsFolder(person: Pick<Person, "id">, id: string, folder: string): boolean {
         const current = this.#current(person);
@@ -1157,7 +1169,7 @@ export class AccessPolicy {
 
     /**
      * `maySee` for a top session as `facts` say it is: the one rule, also for a save that changes a session and asks
-     * what follows before the change is stored (`app.ts` `handOver`).
+     * what follows before the change is stored (`access-changes.ts` `handOver`).
      */
     seesWith(person: Pick<Person, "id">, facts: SessionFacts): boolean {
         const current = this.#current(person);
@@ -1200,6 +1212,16 @@ export class AccessPolicy {
             facts.sharedWith?.includes(person.id) === true &&
             this.#facts.computer(facts.computer)?.leaving.includes(person.id) !== true
         );
+    }
+
+    /**
+     * The people a session on `computer` saved as shared with `saved` is shared with by this rule (`#sharedWith`): not
+     * who is leaving that computer. What a page is told, so that no page decides a share from the saved list alone.
+     */
+    sharedNow(computer: string, saved: readonly string[]): string[] {
+        const leaving = this.#facts.computer(computer)?.leaving ?? [];
+
+        return saved.filter((each) => !leaving.includes(each));
     }
 
     /**
@@ -1309,32 +1331,6 @@ export class AccessPolicy {
         );
     }
 
-    /** May `person` share the sessions they start on computer `id` with `target` from now on. */
-    mayShareNew(person: Pick<Person, "id">, id: string, target: Pick<Person, "id">): boolean {
-        const current = this.#current(person);
-        const other = this.#current(target);
-
-        return (
-            current !== undefined &&
-            current.role !== "viewer" &&
-            this.mayStart(current, id) &&
-            other !== undefined &&
-            other.id !== current.id &&
-            other.sessions === undefined &&
-            this.mayUse(other, id) &&
-            !this.inCharge(other, id)
-        );
-    }
-
-    /** Whom the starter shares new sessions here with, while both people still have access. */
-    initialShares(id: string, starter: string): string[] {
-        const computer = this.#facts.computer(id);
-
-        return (computer?.sharesNew(starter) ?? []).filter((each) =>
-            this.mayShareNew({ id: starter }, id, { id: each }),
-        );
-    }
-
     // The same checks, as errors for the HTTP and command handlers.
 
     requireSee(person: Pick<Person, "id">, id: string): void {
@@ -1403,6 +1399,30 @@ export class AccessPolicy {
         }
     }
 
+    /**
+     * `by` may change what `target` may do, or remove them (`access.ts` `mayManagePerson`): the owner, or a user the
+     * owner lets manage people, who changes neither themselves nor another who manages people. What is said of the
+     * owner as a target is each caller's own.
+     */
+    requireManagePerson(by: Pick<Person, "id">, target: Pick<Person, "id"> | undefined): void {
+        if (!this.managesPeople(by)) {
+            throw new HttpError(403, "Only someone who manages users can do that.");
+        }
+
+        if (this.isOwner(by) || target === undefined || this.mayManagePerson(by, target)) {
+            return;
+        }
+
+        throw new HttpError(
+            403,
+            target.id === by.id
+                ? "You cannot change your own access."
+                : this.isOwner(target)
+                  ? "Only the owner can do that"
+                  : "Only the owner changes someone who manages users.",
+        );
+    }
+
     /** Refuse who does not manage this server (`managesServer`): its settings are the owner's, and theirs. */
     requireManagesServer(person: Pick<Person, "id">): void {
         if (!this.managesServer(person)) {
@@ -1429,6 +1449,12 @@ export class AccessPolicy {
 
         if (!this.mayMessage(a, b)) {
             throw new HttpError(403, NO_CHAT);
+        }
+    }
+
+    requireRelink(person: Pick<Person, "id">, id: string): void {
+        if (!this.mayRelink(person, id)) {
+            throw new HttpError(403, "Only who linked this computer can link it again.");
         }
     }
 

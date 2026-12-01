@@ -193,8 +193,6 @@ const stateOf = (module: string) =>
         `return JSON.stringify((await import("/extension-ui.js")).browserModuleState(${JSON.stringify(module)}) ?? null)`,
     );
 
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-
 /** Time, in the page, from now until the meter stops, kept as `globalThis.meterTook`. */
 const timeTheStop = () =>
     inPage<null>(`
@@ -600,10 +598,18 @@ test(
         assert.equal(await key(), first, "the same fields and run keep the key");
         // (c) A new run: the key changes, and the new run runs.
         await withMeter(
-            `pocket.replyAction({ ...globalThis.sameSpec, run: () => { globalThis.ran = "second"; } }); return "null";`,
+            `const { store } = await import("/store.js"); pocket.replyAction({ ...globalThis.sameSpec, run: () => { globalThis.ran = "second"; } }); globalThis.revAtNewRun = store.state.extensionsRev; return "null";`,
         );
         assert.notEqual(await key(), first, "a new run changes the key");
-        await sleep(200);
+        // The answer's actions draw again with the new run at the next redraw (`extension-ui.js` `flush`), which bumps
+        // `extensionsRev`; the app's draw follows it in a microtask, before this test's next evaluate.
+        await until(
+            () =>
+                inPage<boolean>(
+                    `return JSON.stringify((await import("/store.js")).store.state.extensionsRev > globalThis.revAtNewRun)`,
+                ),
+            "the actions drawn again with the new run",
+        );
         await inPage(
             `[...document.querySelectorAll(".ext-reply-action")].findLast((each) => each.textContent.trim() === "Same").click(); return "null";`,
         );
@@ -750,7 +756,14 @@ test("safe mode: ?noext=1 loads no browser modules in the tab, across a reload",
         // A reload in the same tab keeps it.
         await page.navigate(`${base}/s/${session}`);
         await until(() => has(".composer"), "the conversation again");
-        await sleep(500);
+        // The tab got the server's list of modules, and in the same step decided to load none of them
+        // (`extension-ui.js` `sync`): Meter is listed but off. Only that step could load a module.
+        await until(
+            async () =>
+                JSON.stringify(await stateOf("meter")) ===
+                JSON.stringify({ status: "off", error: null }),
+            "the module list, with Meter off in safe mode",
+        );
         await openTools();
         assert.equal(await has(".nav-menu .rail-ext"), false);
     } finally {
@@ -863,7 +876,7 @@ test(
             );
 
             assert.doesNotMatch(detail, /Share…|Reload|Uninstall/);
-            assert.match(detail, /You cannot change this/);
+            assert.match(detail, /Only someone who manages Pi Pocket can change this/);
         } finally {
             app.config.removeUser(guest.user.id);
         }
@@ -1489,7 +1502,10 @@ test("turning the module off takes away its button and closes its page", real, a
         const fence = String.fromCharCode(96).repeat(3);
         const text = [fence + "unload-test", "value", fence].join(String.fromCharCode(10));
         render(h(Markdown, { text }), host);
-        await new Promise((resolve) => setTimeout(resolve, 20));
+        // Wait for what the test reads, not a fixed time: under load the render comes late.
+        for (let waited = 0; waited < 5000 && !(host.querySelector('pre[data-lang="unload-test"] code') !== null); waited += 20) {
+            await new Promise((resolve) => setTimeout(resolve, 20));
+        }
         const markdown = await import("/markdown-ext.js");
 
         return JSON.stringify({

@@ -2,11 +2,11 @@
  * Opt-in Gondolin micro-VM sandboxes: run isolated coding sessions in disposable local Linux VMs with controlled
  * egress and reviewable patch export. Off by default.
  */
-import { isOwner } from "../roles.ts";
 import { join } from "node:path";
 import { bool, obj, opt, str, union } from "@earendil-works/pi-schema";
 import { AgentDoc, defineExtension, defineTool, section } from "@earendil-works/pi-durable";
 import type { ExtensionWeb, PocketHost } from "../host.ts";
+import { isOwner } from "../roles.ts";
 import { literal } from "../tool-schema.ts";
 import { DEFAULT_IMAGE, GondolinDriver } from "./gondolin/driver.ts";
 import {

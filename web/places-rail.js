@@ -10,15 +10,7 @@ import { prefetchRunning } from "./running-board.js";
 import { subagentTotals, toggleBoard } from "./sessions.js";
 import { menuGroup, menuRow, MenuFrame } from "./sheets/menu.js";
 import { slotItems } from "./slots.js";
-import {
-    closeSheet,
-    collab,
-    directUnreadTotal,
-    openSheet,
-    runnersOffered,
-    signOut,
-} from "./store.js";
-import { store } from "./store.js";
+import { closeSheet, collab, directUnreadTotal, openSheet, signOut, store } from "./store.js";
 import { html } from "./ui.js";
 
 // Boards and extension pages replace the conversation but leave its view in the store.
@@ -30,6 +22,9 @@ const sessionShown = () => {
 
 const sheetRow = (label, icon, type, hint) =>
     menuRow(label, () => openSheet({ type }), { icon, hint, next: true });
+
+const accessRow = (label, icon, at, hint) =>
+    menuRow(label, () => openSheet({ type: "access", ...at }), { icon, hint, next: true });
 
 const menuSection = (label, icon, section) =>
     menuRow(label, () => openSheet({ type: "menu", section }), { icon, next: true });
@@ -161,26 +156,25 @@ function Tools() {
 }
 
 function Account() {
+    const { me } = store.state;
+    // What this person has not read of their chats with one person: those are on People's pages.
     const unread = directUnreadTotal();
 
     return [
+        // Ours has no `name`, `people`, or `notifications` sheet: your name and People are pages of Access, which opens
+        // on your own page, and Notifications is a page of Access → Settings.
         menuGroup("Your account", [
-            menuRow(
-                "Access",
-                () =>
-                    openSheet({
-                        type: "access",
-                        view: !collab() && runnersOffered() ? "computer" : "person",
-                    }),
-                { icon: "users", hint: unread > 0 ? `${unread} new` : null, next: true },
-            ),
-            !collab() && sheetRow("Sign in another device", "phone", "invite"),
+            accessRow("Your name", "users", { view: "person" }, me?.name),
+            collab()
+                ? accessRow(
+                      "People",
+                      "users",
+                      { view: "person" },
+                      unread > 0 ? `${unread} new` : undefined,
+                  )
+                : sheetRow("Sign in another device", "phone", "invite"),
             collab() &&
-                menuRow(
-                    "Notifications",
-                    () => openSheet({ type: "access", view: "settings", page: "notifications" }),
-                    { icon: "unread", next: true },
-                ),
+                accessRow("Notifications", "unread", { view: "settings", page: "notifications" }),
             menuRow("Sign out", signOut, { icon: "logout" }),
         ]),
         menuGroup("Preferences", [

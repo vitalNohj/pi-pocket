@@ -82,7 +82,10 @@ export function Splash() {
             `${sessions.filter((session) => !session.archived).length}${busy > 0 ? `, ${busy} running` : ""}`,
         ],
         ["models", String(models.length)],
-        ["folder", shortPath(server?.defaultCwd, server?.home) || "~"],
+        // Named only to who may work in it (the server's hello): nobody else has a folder to start in here.
+        ...(server?.defaultCwd
+            ? [["folder", shortPath(server.defaultCwd, server.home) || "~"]]
+            : []),
         [
             "guard",
             guard?.enabled

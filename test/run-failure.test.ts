@@ -25,8 +25,10 @@ import type { LimitTuning } from "../src/server/limit-gate.ts";
 
 let dirs = 0;
 
-/** "fail now" errors; "wait here" answers slowly, so a stop can land first; the rest is echoed. */
-const route: FauxResponseStep = async (request) => {
+let waitEntered = false;
+
+/** "fail now" errors; "wait here" waits for a stop before answering; the rest is echoed. */
+const route: FauxResponseStep = async (request, options) => {
     const { role, text } = lastText(request as never);
 
     if (role === "user" && text.includes("fail now")) {
@@ -37,7 +39,17 @@ const route: FauxResponseStep = async (request) => {
     }
 
     if (role === "user" && text.includes("wait here")) {
-        await new Promise((resolve) => setTimeout(resolve, 5_000));
+        const signal = options?.signal;
+
+        assert.ok(signal, "the model request has an abort signal");
+        waitEntered = true;
+        await new Promise<void>((resolve) => {
+            if (signal.aborted) {
+                resolve();
+            } else {
+                signal.addEventListener("abort", () => resolve(), { once: true });
+            }
+        });
 
         return fauxAssistantMessage([fauxText("late")]);
     }
@@ -159,7 +171,7 @@ test("a run that then answers clears the failure, and a stop is not one", async 
         "stop-key",
     );
 
-    await until(() => app.isBusy(session), "the run");
+    await until(() => app.isBusy(session) && waitEntered, "the model request to start");
     await app.commands.abort(session, owner(app));
     await until(() => !app.isBusy(session), "the stop");
     await until(

@@ -708,6 +708,9 @@ test("browser updates skip a tab that lost access before eviction", real, async 
     try {
         const id = await newSession(app);
         const { user: guest } = await addPerson(app, "Guest", "guest");
+
+        // addPerson shares the existing session. That share must be the guest's only way in.
+        app.config.setSeenFolder(THIS_SERVER, guest.id, root, false);
         const mine = fakeTab(id, owner(app));
         const theirs = fakeTab(id, guest);
 

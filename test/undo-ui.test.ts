@@ -153,11 +153,11 @@ test(
         const user = owner(app);
         const path = join(app.workspace.uploadDirectory(id), "upload-notes.txt");
 
+        const notes = { path, name: "notes.txt", mime: "text/plain", size: 9 };
+
         writeFileSync(path, "the notes");
         await say(app, id, "first prompt");
-        await say(app, id, "second prompt", [
-            { path, name: "notes.txt", mime: "text/plain", size: 9 },
-        ]);
+        await say(app, id, "second prompt", [notes]);
         await open(id);
         await openPrompt("first prompt");
         assert.equal(await shown(undoButton), false);
@@ -262,6 +262,7 @@ test("In a subagent, the last message's Retry shows greyed out and says why", re
     assert.equal(await shown(undoButton), false);
     // Pressing it does nothing: the subagent's conversation stays open, with no new session.
     await click(retryButton);
+    // An allowed retry would navigate away, so it cannot be a same-path barrier for this disabled button.
     await new Promise((resolve) => setTimeout(resolve, 400));
     assert.equal(await inPage<string>("location.pathname"), `/s/${helper}`);
 });

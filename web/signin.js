@@ -49,7 +49,7 @@ export function SignIn() {
             <input
                 value=${value}
                 placeholder="Link, token, or code"
-                aria-label="Sign-in link or invite code"
+                aria-label="Sign-in link, token, or code"
                 enterkeyhint="go"
                 autocapitalize="none"
                 autocorrect="off"

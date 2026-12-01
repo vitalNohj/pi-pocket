@@ -7,24 +7,25 @@ import { basename, extname } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { ConversationId } from "@earendil-works/pi-durable";
+import { THIS_SERVER } from "../access.ts";
 import { readState, writeState } from "../artifact-state.ts";
 import { deleteArtifact } from "../artifacts.ts";
 import { outcome } from "../background.ts";
 import { withDesignMirror } from "../design/mirror.ts";
 import { readJobSupervision } from "../job-supervision.ts";
 import { openNoFollow } from "../no-follow.ts";
-import type { SubmitRequest } from "../commands.ts";
+import { type Attachment, type SubmitRequest } from "../commands.ts";
 import { HttpError } from "../errors.ts";
 import type { CommandRequest } from "../extension-commands.ts";
 import { requireLocalBrowser } from "../local-browser.ts";
-import { type Attachment, createUpload } from "../upload-references.ts";
+import { realFolder } from "../runner-link/folders.ts";
+import { createUpload } from "../upload-references.ts";
 import { prepareModelImage } from "../model-images.ts";
 import { actOnSurface } from "../surfaces/act.ts";
+import { MAX_UPLOAD, type ReadableFile, withUploadBytes } from "../upload-content.ts";
 import { serveImage, TYPES } from "./assets.ts";
 import { keptPart } from "./events.ts";
 import { type ApiRequest, json, readJson, send } from "./io.ts";
-
-import { MAX_UPLOAD, type ReadableFile, withUploadBytes } from "../upload-content.ts";
 
 const ENTRY_IMAGE_TYPES = new Set([
     "image/png",
@@ -42,8 +43,12 @@ function safeName(name: string): string {
     return base === "" || base.startsWith(".") ? `upload${base}` : base.slice(0, 120);
 }
 
-/** A local file, including a remote design's bounded server mirror. Never receives a computer's path. */
+/**
+ * A local file as a download, including a remote design's bounded server mirror; an upload goes as its receipt binds
+ * it (`upload-content.ts`). Never receives a computer's path.
+ */
 async function download(response: ServerResponse, file: ReadableFile): Promise<void> {
+    // An ASCII fallback, then the whole name (RFC 6266): no quote or line break gets into the header.
     const name = basename(typeof file === "string" ? file : file.path);
     const ascii = name.replace(/[^\x20-\x7e]|["\\]/g, "_");
     const headers = (size: number) => ({
@@ -518,6 +523,13 @@ export async function conversationRoutes(
         const runner = asked === null ? source : asked || null;
         const suggested = app.commands.copySuggestion(id, user, runner);
         const picked = url.searchParams.get("cwd");
+
+        // A folder they picked here is asked about (is it a git repository) only when it is one they may work in: the
+        // answer says something of the folder. By its real path, as a new session there is judged (`approveStart`).
+        if (picked && runner === null) {
+            app.policy.requireFolder(user, THIS_SERVER, await realFolder(picked));
+        }
+
         const place = picked ? { cwd: picked, reason: "picked" } : suggested;
         const agent = await app.agentState(id);
 

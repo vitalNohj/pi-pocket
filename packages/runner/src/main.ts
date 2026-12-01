@@ -10,7 +10,7 @@
  * In a terminal, plain `pi-pocket-runner` opens a menu: start, link, unlink, help. Each is also a command for scripts:
  *
  *   pi-pocket-runner start                  run with the saved link (also used by a program that runs the runner)
- *   pi-pocket-runner link <server> <code>   link this computer, with a code from Menu > Runners
+ *   pi-pocket-runner link <server> <code>   link this computer, with a code from Menu > Access > Computer
  *   pi-pocket-runner status                 show the link
  *   pi-pocket-runner service [remove]       run as a service, task, or launch agent
  *   pi-pocket-runner unlink                 delete the link file
@@ -84,21 +84,22 @@ function help(): string {
 A Pi Pocket server keeps Pi, models, provider keys, and session history. Sessions
 started on this computer read and write files and run commands here, as your
 user account. Only link a server you trust. Who may use this computer, and which
-folders, is set in Pi Pocket: Menu > Runners.
+folders, is set in Pi Pocket: Menu > Access > Computer.
 
 In a terminal, run ${command} for a menu. For scripts:
 
   ${command} start
     Run with the saved link while this terminal or the desktop app is open.
   ${command} link <server> <code> [--allow-http]
-    Link this computer. Get a code in Pi Pocket: Menu > Runners > Link a computer.
+    Link this computer. Get a code in Pi Pocket:
+    Menu > Access > Computer > Link a computer.
     --allow-http also allows plain HTTP to that server (only on a network you trust).
   ${command} status
     Show the link: the server, both keys, and this computer's tools.
 ${serviceHelp(command)}
   ${command} unlink
     Delete the saved link. Linking again needs a new link code from
-    Menu > Runners. Also remove this computer there.
+    Menu > Access > Computer. Also remove this computer there.
 
 Options:
   --config FILE       Link file (default: ~/.pi-pocket/runner.json)
@@ -120,7 +121,7 @@ type Link = RunnerLinkFile;
 /** The exit code when the server ended the link for good: starting it again would not help. */
 export { STOPPED_BY_SERVER } from "./service.ts";
 const UNLINKED =
-    "Deleted the saved link from this computer.\nTo link again, get a new link code in Pi Pocket: Menu > Runners > Link a computer.\nIn Pi Pocket, also remove this computer from Menu > Runners to stop its runner and cancel its key.";
+    "Deleted the saved link from this computer.\nTo link again, get a new link code in Pi Pocket: Menu > Access > Computer > Link a computer.\nIn Pi Pocket, also remove this computer from Menu > Access > Computer to stop its runner and cancel its key.";
 
 /** A problem the person can fix and try again: the menu says it and goes on, the commands stop. */
 class Problem extends Error {}
@@ -177,7 +178,7 @@ function readLink(file: string): Link | undefined {
             // Linked before the secure link: its key was one the server also knew, and the server's own is unknown.
             if (typeof value.serverKey !== "string") {
                 throw new Problem(
-                    `This computer was linked by an older Pi Pocket runner, without the server's key. Link it again: in Menu > Runners, choose Link again on ${value.name}, then run ${started.command} link ${value.server} <code>. It keeps its sessions.`,
+                    `This computer was linked by an older Pi Pocket runner, without the server's key. Link it again: in Menu > Access > Computer, choose Link again on ${value.name}, then run ${started.command} link ${value.server} <code>. It keeps its sessions.`,
                 );
             }
 
@@ -318,11 +319,11 @@ async function redeem(server: string, code: string, allowHttp: boolean): Promise
                     `Could not reach ${server} (${error.message}). Check the address and network, then try again.`,
                 );
             case "refused":
-                // The server's message says what to do (a new code in Menu → Runners).
+                // The server's message says what to do (a new code in Menu → Access → Computer).
                 throw new Problem(`${server} did not accept the code: ${error.message}`);
             case "invalid":
                 throw new Problem(
-                    `${server} returned an invalid link. Check the server address and update Pi Pocket there, then make a new code in Menu > Runners.`,
+                    `${server} returned an invalid link. Check the server address and update Pi Pocket there, then make a new code in Menu > Access > Computer.`,
                 );
             case "unproven":
                 throw new Problem(
@@ -440,7 +441,9 @@ async function serve(
     }
 
     log(`${started.command} ${runnerVersion()}: "${saved.name}", for ${saved.server}`);
-    log("Who may use this computer, and which folders, is set in Pi Pocket: Menu > Runners.");
+    log(
+        "Who may use this computer, and which folders, is set in Pi Pocket: Menu > Access > Computer.",
+    );
 
     if (via === "terminal") {
         log("Press Ctrl+C to stop.");
@@ -473,7 +476,7 @@ async function status(file: string): Promise<string> {
     return [
         `Computer: ${saved.name}`,
         `Server: ${saved.server}`,
-        // As Menu > Runners shows them: each side's key, to compare by eye.
+        // As Menu > Access > Computer shows them: each side's key, to compare by eye.
         `Server key: ${fingerprint(saved.serverKey)}`,
         `This computer's key: ${fingerprint(publicOf(saved.key))}`,
         `Link file: ${file}`,
@@ -605,8 +608,8 @@ async function linkInteractively(file: string): Promise<Link | undefined> {
 
     console.log(green(`  Found Pi Pocket at ${server}.`));
     console.log("");
-    console.log("  In Pi Pocket, open Menu > Runners > Link a computer, name this computer,");
-    console.log("  and choose Get a link code.");
+    console.log("  In Pi Pocket, open Menu > Access > Computer > Link a computer,");
+    console.log("  name this computer, and choose Get a link code.");
     console.log(dim("  The code works once, for 10 minutes."));
 
     for (;;) {
@@ -665,7 +668,7 @@ async function menu(file: string): Promise<void> {
                 ? [
                       {
                           label: "Link this computer",
-                          detail: "with a code from Menu > Runners",
+                          detail: "with a code from Menu > Access > Computer",
                           run: async () => {
                               await linkInteractively(file);
 

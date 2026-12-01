@@ -127,8 +127,8 @@ test("4. Moving out of Bob's folder refuses his save queued next", async (t) => 
 
     mkdirSync(given);
     mkdirSync(outside);
-    await app.giveFolders(boss, THIS_SERVER, bob.id, [given]);
-    await app.seeFolder(boss, THIS_SERVER, bob.id, given, true);
+    await app.accessChanges.giveFolders(boss, THIS_SERVER, bob.id, [given]);
+    await app.accessChanges.seeFolder(boss, THIS_SERVER, bob.id, given, true);
     const id = await newSession(app, given);
     const title = app.sessionMeta(id)?.title;
 
@@ -211,6 +211,9 @@ test("7. A throwing callback holds nothing, and a raw commit cannot take a track
 
 test("8. Only the helpers, new session initializers, and read-only checks take raw documents", () => {
     const source = fileURLToPath(new URL("../src/server/", import.meta.url));
+    // A raw take that writes would change who sees what unrecorded (`app.ts` `sessionsIn`, `turnsIn`). The ones here
+    // write a new session's record, or only read: the wheel inside a caller's save (`app.ts` `requireTurn`), and the
+    // record of the fork a message is sent again in (`resend.ts`), for the uploads it inherited.
     const expected = new Map([
         ["app.ts", [1, 2]], // turnsIn and requireTurn; the latter reads the wheel inside a caller's transaction.
         ["commands.ts", [4, 0]],

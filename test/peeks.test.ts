@@ -88,6 +88,10 @@ const peeks = (tab: ReturnType<typeof fakeTab>, id?: ConversationId) =>
         .map((each) => each.data as unknown as PeekSummary)
         .filter((peek) => id === undefined || peek.conversationId === id);
 
+/**
+ * Time for a tile that must not come: a wrong one goes out after the room opened (`app.ts` `#peek`), so it cannot be
+ * seen at once, and no other event of the same tab comes behind it.
+ */
 const settle = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 /** The words of a tile's line, for the kinds that have them. */
 const words = (line: PeekSummary["lines"][number] | undefined) =>
@@ -200,6 +204,9 @@ test("a tab gets peek tiles for the sessions on its screen, and stays out of the
     await say(app, other, "hello there");
     const there = fakeTab(other, owner(app));
     const tab = fakeTab(open, owner(app));
+    // Another tab that keeps the tile: the room sends each tile update to all its peekers at once (`room.ts`
+    // `schedulePeek`), so its update tells when one to the dropped tile would have gone.
+    const witness = fakeTab(undefined, owner(app));
 
     try {
         await app.attach(there.client);
@@ -247,13 +254,20 @@ test("a tab gets peek tiles for the sessions on its screen, and stays out of the
         await until(() => room.peekers.size === 0, "the tile to be dropped");
         const sent = peeks(tab).length;
 
+        await app.attach(witness.client);
+        app.setPeeks(owner(app), witness.client.connection, [other]);
+        await until(() => peeks(witness, other).length > 0, "the other tab's tile");
         await say(app, other, "and again");
-        await settle(1300);
+        await until(
+            () => words(peeks(witness, other).at(-1)?.lines.at(-1)) === "echo: and again",
+            "the other tab's tile update",
+        );
         assert.equal(peeks(tab).length, sent);
         assert.equal(room.clients.size, 1, "the tab that is there stays");
     } finally {
         app.detach(there.client);
         app.detach(tab.client);
+        app.detach(witness.client);
     }
 });
 
@@ -398,7 +412,7 @@ test("peeks leave out sessions the person may not see, and end with the tab or t
         const room = await app.room(mine);
 
         // Narrowed to another session, the tile stops.
-        app.setAccess(owner(app), sam.id, { sessions: [String(theirs)] });
+        app.accessChanges.setAccess(owner(app), sam.id, { sessions: [String(theirs)] });
         assert.equal(tab.client.peeks?.has(mine), false);
         await until(() => room.peekers.size === 0, "the tile to end with the access");
 

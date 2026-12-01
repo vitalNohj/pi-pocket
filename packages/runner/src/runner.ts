@@ -763,7 +763,7 @@ export class Runner {
 
             if (unproven) {
                 this.#trouble(
-                    `${link.server} did not prove it is the server this computer linked to, so nothing was sent to it. Someone may be in the middle, or another server answers at this address. Trying again. If you replaced the server's data folder, link this computer again with a new code from Menu > Runners.`,
+                    `${link.server} did not prove it is the server this computer linked to, so nothing was sent to it. Someone may be in the middle, or another server answers at this address. Trying again. If you replaced the server's data folder, link this computer again with a new code from Menu > Access > Computer.`,
                 );
             }
 
@@ -919,7 +919,7 @@ export class Runner {
             case "removed":
                 return `${server} removed this computer. To link again, run ${command} and choose Link again.`;
             case "relinked":
-                return `${server} linked this computer again with a new key, so this runner's key no longer works. Run ${command} and choose Link again, with a new code from Menu > Runners.`;
+                return `${server} linked this computer again with a new key, so this runner's key no longer works. Run ${command} and choose Link again, with a new code from Menu > Access > Computer.`;
             case "replaced":
                 return "Another runner is using this computer's link. This runner has stopped. Stop the other runner before you start this one again.";
             case "protocol":

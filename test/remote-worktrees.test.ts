@@ -190,6 +190,7 @@ test("starts and forks in worktrees on the computer, keeps each permission, and 
         "the 50 MiB limit is for all new files together",
     );
     assert.equal(existsSync(join(worktree.path, "ignored")), false);
+    // The server makes its own worktrees folder when it starts (0.31, `managed-storage.ts`): nothing is in it.
     assert.deepEqual(readdirSync(join(app.dataDir, "worktrees")), [], "no worktree on the server");
 
     await say(app, id, "write a file");

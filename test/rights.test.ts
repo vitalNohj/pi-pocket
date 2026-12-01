@@ -1,5 +1,5 @@
 // The rights given one person at a time (`rights.ts`): each is declared once, kept in one shape, answered by one check
-// (`access.ts` `has`), given by one rule (`offer`) through one setter (`app.ts` `setRight`), and told to the app, which
+// (`access.ts` `has`), given by one rule (`offer`) through one setter (`access-changes.ts` `setRight`), and told to the app, which
 // draws its switches from that. One table goes over every right.
 import {
     type App,
@@ -92,7 +92,7 @@ const told = (viewer: User, target: User) =>
         { rights?: PersonRight[]; offer?: Partial<Record<PersonRight, string>> } | undefined;
 const has = (user: User, right: PersonRight) => app.policy.has(user, right);
 const give = (user: User, right: PersonRight, on = true) =>
-    app.setRight(owner(app), { person: user.id, right, on });
+    app.accessChanges.setRight(owner(app), { person: user.id, right, on });
 
 /** The person rights a user is given: all but a viewer's (`Right.viewers`), which a user has by role. */
 const USERS_RIGHTS = PERSON_RIGHTS.filter((right) => declared(right).viewers !== true);
@@ -279,13 +279,23 @@ test("one check answers for every right: the owner has them all, a user what the
 
     // A computer's right goes through the same check and the same setter.
     assert.equal(app.policy.has(gil, "wheel", THIS_SERVER), false);
-    app.setRight(owner(app), { computer: THIS_SERVER, person: gil.id, right: "wheel", on: true });
+    app.accessChanges.setRight(owner(app), {
+        computer: THIS_SERVER,
+        person: gil.id,
+        right: "wheel",
+        on: true,
+    });
     assert.equal(app.policy.has(gil, "wheel", THIS_SERVER), true);
     assert.equal(app.policy.has(gil, "allows", THIS_SERVER), false);
     assert.equal(app.policy.overridesTurns(gil, THIS_SERVER), true);
     assert.deepEqual(app.config.server.rights, { wheel: [gil.id] });
     assert.deepEqual((await app.hello(kept(gil))).user.rights.wheel, [THIS_SERVER]);
-    app.setRight(owner(app), { computer: THIS_SERVER, person: gil.id, right: "wheel", on: false });
+    app.accessChanges.setRight(owner(app), {
+        computer: THIS_SERVER,
+        person: gil.id,
+        right: "wheel",
+        on: false,
+    });
     assert.equal(app.config.server.rights, undefined, "nobody holds one: no entry is kept");
 
     // To share what they were given is held on a computer too: who is in charge of it has it, a user once they are
@@ -294,20 +304,20 @@ test("one check answers for every right: the owner has them all, a user what the
 
     assert.equal(app.policy.reshares(owner(app), THIS_SERVER), true);
     assert.equal(app.policy.reshares(gil, THIS_SERVER), false);
-    app.setRight(owner(app), { ...shares, on: true });
+    app.accessChanges.setRight(owner(app), { ...shares, on: true });
     assert.equal(app.policy.reshares(gil, THIS_SERVER), true);
     assert.equal(app.policy.has(gil, "reshares", THIS_SERVER), true);
     assert.equal(app.policy.reshares(gil, "no such computer"), false);
     assert.deepEqual(app.config.server.rights, { reshares: [gil.id] });
     assert.deepEqual((await app.hello(kept(gil))).user.rights.reshares, [THIS_SERVER]);
-    app.setRight(owner(app), { ...shares, on: false });
+    app.accessChanges.setRight(owner(app), { ...shares, on: false });
     assert.equal(app.policy.reshares(gil, THIS_SERVER), false);
     assert.equal(app.config.server.rights, undefined);
 
     // Each scope takes only its own rights.
     assert.throws(
         () =>
-            app.setRight(owner(app), {
+            app.accessChanges.setRight(owner(app), {
                 computer: THIS_SERVER,
                 person: gil.id,
                 right: "keepsWarm",
@@ -318,7 +328,7 @@ test("one check answers for every right: the owner has them all, a user what the
 
     for (const right of COMPUTER_RIGHTS) {
         assert.throws(
-            () => app.setRight(owner(app), { person: gil.id, right, on: true }),
+            () => app.accessChanges.setRight(owner(app), { person: gil.id, right, on: true }),
             /Send right \(managesUsers, managesServer, invites, runsGlobalCommands, linksRunners, keepsWarm, chats\) and on\./,
             right,
         );
@@ -573,7 +583,7 @@ test("a right stays kept while its person cannot hold it, unless it lapses; a pa
     }
 
     linkAuthenticator(app, pia);
-    app.removeAuthenticator(pia.id, owner(app));
+    app.accessChanges.removeAuthenticator(pia.id, owner(app));
     assert.equal(kept(pia).role, "viewer");
     assert.deepEqual(kept(pia).rights, ["invites", "linksRunners", "keepsWarm"]);
     assert.deepEqual(kept(pia).paused, { rights: lapsing });
@@ -587,7 +597,10 @@ test("a right stays kept while its person cannot hold it, unless it lapses; a pa
 
     const { secret } = app.authenticators.begin(pia.id, pia.name);
 
-    app.confirmAuthenticator(kept(pia), totp(secret, Math.floor(app.now() / STEP_MS)));
+    app.accessChanges.confirmAuthenticator(
+        kept(pia),
+        totp(secret, Math.floor(app.now() / STEP_MS)),
+    );
     assert.equal(kept(pia).role, "guest");
     assert.deepEqual(kept(pia).rights, USERS_RIGHTS);
     assert.equal(Object.hasOwn(kept(pia), "paused"), false);

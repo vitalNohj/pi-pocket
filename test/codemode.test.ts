@@ -11,6 +11,7 @@ import {
     ToolTask,
     type ToolRegistration,
 } from "@earendil-works/pi-durable";
+import { until } from "./helpers.ts";
 import { CodemodeStoreDoc } from "../src/server/docs.ts";
 import createCodemode from "../src/server/extensions/codemode.ts";
 import createGuard from "../src/server/extensions/guard.ts";
@@ -239,12 +240,9 @@ test("with Lancet Guard asking, each nested call waits for its own answer, even 
         `const [a, b] = await Promise.allSettled([tools.bash({ command: "one" }), tools.bash({ command: "two" })]);
 		return [a.status === "fulfilled" ? a.value : a.reason.message, b.status === "fulfilled" ? b.value : b.reason.message];`,
     );
-    let pending = approvals.all();
 
-    for (let index = 0; index < 200 && pending.length < 2; index++) {
-        await new Promise((resolve) => setTimeout(resolve, 10));
-        pending = approvals.all();
-    }
+    await until(() => approvals.all().length === 2, "both nested calls to ask", 2_000);
+    const pending = approvals.all();
 
     assert.equal(pending.length, 2, "both calls ask");
     assert.notEqual(pending[0]!.id, pending[1]!.id);
