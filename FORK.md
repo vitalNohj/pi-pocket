@@ -1,16 +1,20 @@
 # Fork decisions
 
-This fork is [vitalNohj/pi-pocket](https://github.com/vitalNohj/pi-pocket). It follows upstream Pi Pocket, [TannerMidd/pi-pocket](https://github.com/TannerMidd/pi-pocket). This file lists what I chose here instead of upstream, and why, so that I can keep the fork up to date. It also shows which merge conflicts need me when I catch up with an upstream release.
+This fork is [vitalNohj/pi-pocket](https://github.com/vitalNohj/pi-pocket). It follows upstream Pi Pocket, [TannerMidd/pi-pocket](https://github.com/TannerMidd/pi-pocket). This file lists what I chose here instead of upstream, and why, so that I can maintain the fork. It also shows which merge conflicts need me if I approve a catch-up with an upstream release.
+
+This fork's work ships to this fork only. I do not write new upstream drafts or post to upstream. Links to earlier upstream PRs and drafts below are history, not pending work.
 
 Last checked: 2026-12-01. The diff is `origin/live` at `dc558f2d` against upstream tag `v0.31.2`: 505 files, about 135,000 lines added and 16,600 removed.
 
 ## How to use this during an upstream catch-up
 
+A catch-up with upstream happens only when I approve it separately. Nothing in this file starts one. When I have approved a catch-up:
+
 1. For each conflicted path, find its entry below. Search this file for the path or its folder.
 2. **`keep ours`** and **`re-apply ours on upstream`**: resolve these yourself. Record each resolution in the catch-up PR.
 3. **`ask owner`**: stop and ask me before you resolve it. Do the same for any conflicted path that has no entry here.
 4. A test that turns red gets fixed on its merits. Never waive it or skip it ([rule g](#standing-rules)).
-5. When a decision changes, or upstream takes it, update this file in the same PR. Move an upstreamed entry to [Upstreamed](#upstreamed).
+5. When a decision changes, update this file in the same PR. If an approved catch-up brings in upstream code that replaces a fork change, I decide whether to retire the entry.
 
 **On conflict** means:
 
@@ -18,19 +22,19 @@ Last checked: 2026-12-01. The diff is `origin/live` at `dc558f2d` against upstre
 - `re-apply ours on upstream`: take upstream's version, then put the fork's change back on top.
 - `ask owner`: I decide.
 
-### The merge base is not `v0.31.2` (`ask owner` before the next catch-up)
+### The merge base is not `v0.31.2` (`ask owner` before any later catch-up)
 
 The 0.31.2 catch-up merged upstream into `fm/pp-live-catchup-0312` as `0dce2d66`, a real merge with `v0.31.2` as its second parent. Then [Fix Kody's four findings in 0.31's Gondolin and Surfaces code](https://github.com/vitalNohj/pi-pocket/pull/85) was squash-merged into `live` as `dc558f2d`, whose only parent is `fc566e53`. So `live` has the 0.31.2 tree but not its history. `git merge-base origin/live upstream/main` gives `8892071f` (v0.30.1 plus 5 commits), and a plain `git merge` sees all of 0.30.1 → 0.31.2 again.
 
-`origin/fm/pp-live-0312-kody-fixes` has the same tree as `live` and has `v0.31.2` in its history. Before the next catch-up, I decide how `live` gets that history back.
+`origin/fm/pp-live-0312-kody-fixes` has the same tree as `live` and has `v0.31.2` in its history. If I approve a later catch-up, I first decide how `live` gets that history back. Until then, nobody repairs this history.
 
 ## Standing rules
 
-These are decided. They apply to every catch-up and every fork change.
+These are decided. They apply to every fork change, and to any catch-up I approve.
 
 - **(a) The queue is never emptied by sending.** Sending or interrupting never removes anything from the queue or the steer. See [Queue](#7-the-queue-never-loses-a-message-and-its-buttons-answer-at-once).
-- **(b) Runners work is owned by a separate body of work.** This covers remote computers, and the branches `feat/runners-beta`, `feat/runner-activity`, `feat/remote-addons` and `runner-batch`. Catch-ups carry it unchanged and never rework it. See [Runners](#3-runners-sessions-on-another-computer).
-- **(c) Extension points are general.** I build them for all add-ons, never for one add-on, and I offer them upstream once they are tested.
+- **(b) Runners work is owned by a separate body of work.** This covers remote computers, and the branches `feat/runners-beta`, `feat/runner-activity`, `feat/remote-addons` and `runner-batch`. An approved catch-up carries it unchanged and never reworks it. See [Runners](#3-runners-sessions-on-another-computer).
+- **(c) Extension points are general.** I build them for all add-ons, never for one add-on. They ship in this fork only. I do not offer them upstream.
 - **(d) One body of work, one branch and one PR.** Each body of fork work stays on its own branch and PR.
 - **(e) The native Windows and macOS desktop apps live on branch `desktop-native`.** Their foundation is not chosen yet. See [Native desktop apps](#27-native-desktop-apps-on-desktop-native).
 - **(f) A full rename and detach is planned.** Tanner Midd's MIT copyright notice stays. See [Rename](#28-rename-and-detach-tanner-midds-mit-notice-stays).
@@ -48,7 +52,7 @@ These are decided. They apply to every catch-up and every fork change.
     - Docs: `SECURITY.md`, `docs/customizing.md`, `docs/extensions/commands.md`, `docs/extensions/inbox.md`, `docs/extensions/policies/security-model.md`, the Access sections of `docs/architecture.md` and `docs/features.md`
     - Tests: `test/access*.test.ts`, `test/people-*.test.ts`, `test/rights.test.ts`, `test/role-*.test.ts`, `test/manage-*.test.ts`, `test/shares.test.ts`, `test/person-sharing.test.ts`, `test/custom-invite.test.ts`, `test/account-expiry.test.ts`, `test/computer-rights.test.ts`, `test/queued-access.test.ts`, `test/source-admission.test.ts`, `test/restart-requester.test.ts`, `test/deferred-requester.test.ts`, `test/upload-receipts.test.ts`, `test/surface-access.test.ts`, and the other test files that call `addPerson` or `giveRole`
 - **On conflict:** `ask owner`. Watch for new upstream checks that test "owner or guest". They must ask the policy (`steeringUser`, `runsGlobalCommands`, `canManage`, `policy.isOwner`). Upstream security fixes (upload receipts, push bindings, Surfaces, Gondolin) are taken as they are and put under the policy. The per-file resolutions of the 0.31 catch-ups are the reference.
-- **Status:** live. Fork only. Not offered upstream.
+- **Status:** live. Fork only.
 - **Since:** 2026-11-10 (`cd1e6909`), on `live` 2026-11-19 (`1c59b353`).
 
 ### 2. Access sheet, Account drawer and delegated settings
@@ -72,7 +76,7 @@ These are decided. They apply to every catch-up and every fork change.
     - Docs and build: `docs/runners.md`, `docs/embedders.md`, the runner line in `AGENTS.md`, `docs-site/src/sidebar.mjs`, `nix/package.nix`, `docker/Dockerfile`, `.gitignore` (`/packages/*/*.tgz`)
     - Tests: `test/runner*.test.ts`, `test/remote-*.test.ts`, `test/secure-link.test.ts`, `test/link-limits.test.ts`, `test/deadlines.test.ts`, `packages/runner/test/**`
 - **On conflict:** `keep ours` for `packages/runner/**`, `src/server/runner-link/**` and `src/server/runners.ts`. The runner package keeps its own Pi version (1.6.0 now) and talks to the server only over its protocol. In shared files such as `src/server/app.ts`, re-apply the runner code on upstream without changing it. If upstream changes force a change to runner code itself, `ask owner`. Nine files exist twice, the same bytes in both places (`test/runner-copies.test.ts`).
-- **Status:** live. Offered upstream as [Runners: sessions on another computer, through a runner that connects out](https://github.com/TannerMidd/pi-pocket/pull/312). I closed it on 2026-11-30, not merged. The fork PR [Runners: sessions on another computer (rebased onto beta)](https://github.com/vitalNohj/pi-pocket/pull/15) is still open against `beta`.
+- **Status:** live. Fork only. History: I offered it upstream as [Runners: sessions on another computer, through a runner that connects out](https://github.com/TannerMidd/pi-pocket/pull/312) and closed that PR on 2026-11-30, not merged. The fork PR [Runners: sessions on another computer (rebased onto beta)](https://github.com/vitalNohj/pi-pocket/pull/15) is still open against `beta`.
 - **Since:** 2026-11-08 (`08517dd2`), on `live` 2026-11-18 (`788c2ab4`).
 
 ### 4. Chat with one person, and project chat
@@ -96,7 +100,7 @@ These are decided. They apply to every catch-up and every fork change.
 - **Decision:** After a run ends, Pi Pocket can send the session's last request again before its prompt cache expires. The next message then reads the cache instead of writing it again. The owner sets the limits, and can let a user turn it on for a session.
 - **Areas:** `src/server/keep-warm.ts`, `src/server/keep-warm-store.ts`, `src/server/idle-plan.ts`, `src/server/model-cache-facts.ts`, `src/server/cache-keeper.ts`, `src/server/config.ts` (`KeepWarmTime`), `src/server/docs.ts` (`keepWarm`), `web/sheets/keep-warm.js`, the Keep warm card in `web/sheets/menu.js`, `test/keep-warm*.test.ts`, `test/cache-keeper.test.ts`
 - **On conflict:** `ask owner`. It spends tokens, so its limits are mine to choose.
-- **Status:** live. Offered upstream as [Keep warm: keep a session's prompt cache alive after its run ends](https://github.com/TannerMidd/pi-pocket/pull/278). Upstream closed it as stale on 2026-11-30, not merged, and asked for a rebase on 0.31.2.
+- **Status:** live. Fork only. History: I offered it upstream as [Keep warm: keep a session's prompt cache alive after its run ends](https://github.com/TannerMidd/pi-pocket/pull/278). Upstream closed it as stale on 2026-11-30, not merged. I do not rebase or offer it again.
 - **Since:** 2026-11-04 (`4a4cb529`), on `live` 2026-11-18 (`b247502f`).
 
 ### 7. The queue never loses a message, and its buttons answer at once
@@ -106,7 +110,7 @@ These are decided. They apply to every catch-up and every fork change.
 - **On conflict:** `ask owner`. Settled in the 0.31.2 catch-up:
     - `web/store.js` `actions.move`: keep ours. It sends a move through `actOnQueued` with `change: { mode }`. Upstream's separate optimistic `move` would apply the mode twice.
     - `test/queue-move-ui.test.ts`: keep ours, and take upstream's `issueUpload` step for attachments.
-- **Status:** live. Upstream merged [Keep queued messages when the composer interrupts](https://github.com/TannerMidd/pi-pocket/pull/299). Upstream ported [Show confirmed queue moves without waiting for session events](https://github.com/TannerMidd/pi-pocket/pull/356) into its 0.31 release branch. The rest is a draft: [Show queue card actions before the server replies](https://github.com/vitalNohj/pi-pocket/pull/41) (fork draft, not posted upstream), and branch `fm/pp-expand-scroll` for opened waiting items (not posted).
+- **Status:** live. Upstream merged [Keep queued messages when the composer interrupts](https://github.com/TannerMidd/pi-pocket/pull/299). Upstream ported [Show confirmed queue moves without waiting for session events](https://github.com/TannerMidd/pi-pocket/pull/356) into its 0.31 release branch. The rest is fork only. History: the fork draft [Show queue card actions before the server replies](https://github.com/vitalNohj/pi-pocket/pull/41) and branch `fm/pp-expand-scroll` were prepared for upstream and are not posted.
 - **Since:** 2026-11-20 ([#33](https://github.com/vitalNohj/pi-pocket/pull/33)), then [#38](https://github.com/vitalNohj/pi-pocket/pull/38), [#40](https://github.com/vitalNohj/pi-pocket/pull/40), [#42](https://github.com/vitalNohj/pi-pocket/pull/42) and `99b4cb06` (2026-11-25).
 
 ### 8. Undo and Retry for the last message
@@ -114,7 +118,7 @@ These are decided. They apply to every catch-up and every fork change.
 - **Decision:** Undo opens a session from just before the last message, archives the original, and puts the message and its files back in the box. When Pi's answer failed, it reads Retry. It shows greyed out, with the reason, where it cannot be used.
 - **Areas:** the Undo parts of `src/server/commands.ts`, `src/server/app.ts`, `src/server/http/api.ts` and `src/server/http/conversation-routes.ts`, `web/sheets/message.js`, `web/composer.js`, `web/store.js`, `test/undo-ui.test.ts`, `test/undo-access.test.ts`
 - **On conflict:** `ask owner`. Undo restores each verified upload receipt on its own (upstream's upload receipts since 0.31).
-- **Status:** live. Offered upstream as [Undo the last message: a session without it, the message back in the box, the original archived](https://github.com/TannerMidd/pi-pocket/pull/387). I closed it on 2026-11-25 until the multi-user, sandboxing and Windows work is further along. The fork PR [Add Undo for the last message in a session](https://github.com/vitalNohj/pi-pocket/pull/21) is open against `base/0.31.0`.
+- **Status:** live. Fork only. History: I offered it upstream as [Undo the last message: a session without it, the message back in the box, the original archived](https://github.com/TannerMidd/pi-pocket/pull/387) and closed that PR on 2026-11-25, not merged. The fork PR [Add Undo for the last message in a session](https://github.com/vitalNohj/pi-pocket/pull/21) is open against `base/0.31.0`.
 - **Since:** 2026-11-17 (`7df995cf`), on `live` 2026-11-18 (`6fdffcee`).
 
 ### 9. Model limits hold only the model that hit them
@@ -122,7 +126,7 @@ These are decided. They apply to every catch-up and every fork change.
 - **Decision:** A usage limit pauses only the provider and model that hit it, because one provider can route to several accounts. Overloads get short retries. A known window of days is checked again within the owner's wait budget.
 - **Areas:** `src/server/limit-gate.ts`, `src/server/limits.ts`, `src/server/projection.ts`, `web/peeks.js`, `web/notify.js`, `test/limit-gate.test.ts`, `test/limits.test.ts`, `test/limit-wait.test.ts`, `test/provider-wait.test.ts`
 - **On conflict:** `ask owner`. Upstream 0.31.3 also changes `src/server/limit-gate.ts` and `src/server/limits.ts`.
-- **Status:** live. The part that keeps conversation failures out of shared retry gates is [upstreamed](#upstreamed). The per-model part is ready on branch `upstream/per-model-limits`, not posted. Upstream's [Keep Claude Fable limits scoped to the model](https://github.com/TannerMidd/pi-pocket/pull/370) covers only Fable.
+- **Status:** live. The part that keeps conversation failures out of shared retry gates is [upstreamed](#upstreamed). The per-model part is fork only. History: branch `upstream/per-model-limits` was prepared for upstream and is not posted. Upstream's [Keep Claude Fable limits scoped to the model](https://github.com/TannerMidd/pi-pocket/pull/370) covers only Fable.
 - **Since:** 2026-11-24 ([#43](https://github.com/vitalNohj/pi-pocket/pull/43)).
 
 ### 10. Sessions open from memory: session cache, cold reads and read-ahead
@@ -141,7 +145,7 @@ These are decided. They apply to every catch-up and every fork change.
 - **Decision:** With the session cache on, each tab keeps a small bookmark of where I read, so a reload returns there or keeps following the bottom.
 - **Areas:** the bookmark parts of `web/store.js` and `web/transcript.js`, `test/session-scroll-ui.test.ts`
 - **On conflict:** `ask owner`. It changes where a reload opens. Watch that it waits for a real transcript viewport before it restores a distance.
-- **Status:** live. Ready for upstream on branch `upstream/scroll-bookmark`, not posted.
+- **Status:** live. Fork only. History: branch `upstream/scroll-bookmark` was prepared for upstream and is not posted.
 - **Since:** 2026-11-20 ([#35](https://github.com/vitalNohj/pi-pocket/pull/35)).
 
 ### 12. First reply text goes out sooner
@@ -149,7 +153,7 @@ These are decided. They apply to every catch-up and every fork change.
 - **Decision:** The first reply text and a newly stored tool result get a 25 ms deadline instead of the 90 ms batch. In a paired test, the first text came 67 ms sooner at the median.
 - **Areas:** `src/server/room.ts`, the room timing table in `docs/architecture.md`, `test/room-stream.test.ts`, `test/room-latency.mjs`
 - **On conflict:** `ask owner`. No catch-up has settled a conflict here yet. Watch that later text still uses the 90 ms batch.
-- **Status:** live. Ready for upstream on branch `fm/pp-first-text-sooner-upstream`, not posted.
+- **Status:** live. Fork only. History: branch `fm/pp-first-text-sooner-upstream` was prepared for upstream and is not posted.
 - **Since:** 2026-11-20 ([#37](https://github.com/vitalNohj/pi-pocket/pull/37)).
 
 ### 13. Changes shows sooner after a tool turn
@@ -157,7 +161,7 @@ These are decided. They apply to every catch-up and every fork change.
 - **Decision:** The visible Changes tab refreshes 250 ms after a tool turn, not 1,200 ms, and runs one list request at a time per session.
 - **Areas:** `web/diff.js`, `web/files-panel.js`, `test/changes-refresh-ui.test.ts`, `test/changes-refresh-fixture.ts`, `test/perf/changes-refresh.mjs`, `test/perf/README.md`
 - **On conflict:** `ask owner`. No catch-up has settled a conflict here yet. Upstream still waits 1,200 ms.
-- **Status:** live. Ready for upstream on branch `fm/pp-changes-refresh-fast-upstream`, not posted.
+- **Status:** live. Fork only. History: branch `fm/pp-changes-refresh-fast-upstream` was prepared for upstream and is not posted.
 - **Since:** 2026-11-20 ([#36](https://github.com/vitalNohj/pi-pocket/pull/36)).
 
 ### 14. A failed reply shows its time
@@ -165,7 +169,7 @@ These are decided. They apply to every catch-up and every fork change.
 - **Decision:** A model error with no reply actions shows the reply's time under it. Layout → Message time still decides whether times show.
 - **Areas:** `web/transcript.js`, `test/mobile-ui.test.ts`
 - **On conflict:** `ask owner`. It changes what the transcript shows.
-- **Status:** live. A wider version is ready for upstream on branch `fm/pp-end-time-upstream`, not posted.
+- **Status:** live. Fork only. History: a wider version on branch `fm/pp-end-time-upstream` was prepared for upstream and is not posted.
 - **Since:** 2026-11-20 ([#34](https://github.com/vitalNohj/pi-pocket/pull/34)).
 
 ### 15. Work map instead of the branch picker
@@ -194,7 +198,7 @@ These are decided. They apply to every catch-up and every fork change.
 - **Decision:** Reply and Ask PiP work on text selected in a file or an artifact, as they do on Pi's replies, with the file named.
 - **Areas:** `web/quote-box.js`, `web/quote-reply.js`, `web/quote-text.js`, `web/quote-text.d.ts`, `web/artifact-bridge.js`, `web/pip.js`, `web/sheets/file.js`, `web/sheets/viewers.js`, `src/server/http/artifacts.ts`, `test/quote-*.test.ts`, `test/artifact-bridge-ui.test.ts`, `test/artifact-inline.test.ts`
 - **On conflict:** `ask owner`.
-- **Status:** live. Fork only. Not offered upstream.
+- **Status:** live. Fork only.
 - **Since:** 2026-11-25 (`2d00ae23`, merged `eb413769`).
 
 ### 18. A lesson shows only at its newest call
@@ -210,7 +214,7 @@ These are decided. They apply to every catch-up and every fork change.
 - **Decision:** The browser tool can save a screenshot to a file in the session's folder, at full resolution or of one element, through the session's own environment. A screenshot with a path counts as a write in plan mode.
 - **Areas:** `src/server/browser/screenshots.ts`, `src/server/browser/page.ts`, `src/server/browser/page-scripts.ts`, `src/server/extensions/browser.ts`, `src/server/extensions/plan.ts`, `test/browser-screenshots.test.ts`, `test/runner-browser.test.ts`
 - **On conflict:** `ask owner`. It writes files from a tool.
-- **Status:** live. The fork PR [Browser: save a screenshot to a file, at full resolution, or of one element](https://github.com/vitalNohj/pi-pocket/pull/20) is still open, but its work is on `live`. Not offered upstream.
+- **Status:** live. The fork PR [Browser: save a screenshot to a file, at full resolution, or of one element](https://github.com/vitalNohj/pi-pocket/pull/20) is still open, but its work is on `live`. Fork only.
 - **Since:** 2026-11-10 (`e4238e34`), on `live` 2026-11-18 (`4654dde4`).
 
 ### 20. Browser process and page title fixes
@@ -218,7 +222,7 @@ These are decided. They apply to every catch-up and every fork change.
 - **Decision:** A process that outlives the browser no longer holds the server's pipes. A page's title is read when its load ends.
 - **Areas:** `src/server/browser/cdp.ts`, `src/server/browser/page.ts`, `test/browser-exit.test.ts`, `test/browser.test.ts`
 - **On conflict:** `ask owner`. No catch-up has settled a conflict here yet. If upstream fixed the same bug, I may take upstream's fix and retire ours.
-- **Status:** live. Fork only. Not offered upstream.
+- **Status:** live. Fork only.
 - **Since:** 2026-11-13 (`b442b9d0`) and 2026-11-25 (`62efffb1`).
 
 ### 21. ESLint refuses unused code in `web/`
@@ -234,7 +238,7 @@ These are decided. They apply to every catch-up and every fork change.
 - **Decision:** `host.registerPiSessionCompanion` lets an extension carry its own file into a session continued from Pi. "Pi notes" is the example. This is a general extension point ([rule c](#standing-rules)).
 - **Areas:** `src/server/pi-sessions.ts`, `src/server/host.ts`, `src/server/commands.ts`, `types/pocket.d.ts` (`PiSessionCompanion`, `PiSessionContinued`), `docs/extensions/pi-session-companions.md`, `docs/examples/pi-notes.ts`, `docs/extensions.md`, `docs/extensions/reference/host.md`, `web/sheets/pi-sessions.js`, `test/pi-sessions.test.ts`, `test/docs-examples.test.ts`
 - **On conflict:** `ask owner`. It is a public extension API. Upstream 0.31.3 also changes `src/server/pi-sessions.ts`.
-- **Status:** live. Offered upstream as [Pi sessions: extensions can carry files kept beside Pi's session files](https://github.com/TannerMidd/pi-pocket/pull/262) (open).
+- **Status:** live. Fork only. History: I offered it upstream as [Pi sessions: extensions can carry files kept beside Pi's session files](https://github.com/TannerMidd/pi-pocket/pull/262). That PR is still open there, and I do not follow it up.
 - **Since:** 2026-11-02 (`ee6c7cdc`), on `live` 2026-11-18 (`64b40c26`).
 
 ### 23. Extension point: linked-session run reports per child
@@ -242,7 +246,7 @@ These are decided. They apply to every catch-up and every fork change.
 - **Decision:** `report: "all" | "none"` on a linked-session start lets an extension with its own result channel turn off automatic run reports for that child. The choice is kept with the child across restarts.
 - **Areas:** `src/server/linked-sessions.ts`, `src/server/host.ts`, `src/server/docs.ts` (`linkedFrom.report`), `types/pocket.d.ts`, `docs/extensions/linked-sessions.md`, `docs/extensions/reference/host.md`, `docs/extensions/reference/web.md`, `test/linked-session-reports.test.ts`
 - **On conflict:** `ask owner`. Upstream merged [Linked sessions: a lead can turn off run-end answers (linkedSessions.reports)](https://github.com/TannerMidd/pi-pocket/pull/297), one setting per lead. I decide whether the per-child choice is still needed, or whether I retire it.
-- **Status:** live. The fork PR [Let extensions opt out of linked-session run reports](https://github.com/vitalNohj/pi-pocket/pull/18) was closed. The upstream draft needs a refresh.
+- **Status:** live. The fork PR [Let extensions opt out of linked-session run reports](https://github.com/vitalNohj/pi-pocket/pull/18) was closed. Fork only. History: an upstream draft was prepared and is not posted.
 - **Since:** 2026-11-08 (`e9918c46`), on `live` 2026-11-18 (`d79ee5d0`).
 
 ### 24. Fixes to upstream 0.31 code found in review
@@ -256,7 +260,7 @@ These are decided. They apply to every catch-up and every fork change.
     - Tests: CPU-time timing for relay parsing, and fixtures that do not depend on Chromium, Finder or unrelated events.
 - **Areas:** `src/server/extensions/gondolin/patch.ts`, `src/server/app.ts` (`close`, `disposeWorkspace`), `src/server/surfaces/validate.ts`, `web/surfaces.js`, `web/index.html` (the `re2js` import), `src/server/http/assets.ts` (`re2js.mjs`), `src/server/extensions/session-cleanup.ts`, `src/server/folder-favorites.ts`, `src/server/work-map.ts`, `web/transcript.js`, `web/style.css`, `web/store.js`, `test/gondolin.test.ts`, `test/surfaces*.test.ts`, `test/relay-feeds.test.ts`, `test/helpers.ts`, `test/remote-*.test.ts`, `test/runner.test.ts`, `test/mobile-ui.test.ts`, `test/session-*-ui.test.ts`, `test/work-map-paths.test.ts`
 - **On conflict:** `ask owner`. These touch access, sandboxes and the transcript. If upstream fixed the same finding in its own way, I may take upstream's fix and retire ours.
-- **Status:** live. Upstream drafts are written, not posted.
+- **Status:** live. Fork only. History: upstream drafts were written and are not posted.
 - **Since:** 2026-12-01 ([#85](https://github.com/vitalNohj/pi-pocket/pull/85)).
 
 ### 25. Dependencies, the Pi version and packaging
@@ -310,7 +314,7 @@ None. Every changed file in `v0.31.2..origin/live` is tied to an entry above. Ma
 
 ## Upstreamed
 
-These fork changes are in upstream now. They are not decisions anymore.
+History: these fork changes were offered earlier and are in upstream now. They are not decisions anymore.
 
 - [Subagents bar: hide a finished subagent's row with its ×](https://github.com/TannerMidd/pi-pocket/pull/389)
 - [Keep a waiting lesson in sight when its activity group folds](https://github.com/TannerMidd/pi-pocket/pull/386)
@@ -372,7 +376,7 @@ On 2026-12-01, origin had 248 branches besides `live`. "Merged" means the branch
 - **Squash-merged into `live` (13).** The PR merged, but git does not see the branch head in `live`: `fm/pp-029-upstream-bugs`, `fm/pp-changes-refresh-fast`, `fm/pp-end-time`, `fm/pp-first-text-sooner`, `fm/pp-limit-overload-scope`, `fm/pp-live-0312-kody-fixes`, `fm/pp-move-to-queue`, `fm/pp-open-on-touch`, `fm/pp-queue-actions-confirm`, `fm/pp-queue-edit-during-send`, `fm/pp-read-ahead-likely-2`, `fm/pp-runner-read-batch`, `fm/pp-scroll-bookmark`
 - **Native desktop, merged into `desktop-native` or on it (34), not in `live`:** `desktop-native`, `base/0.31.0`, `feat/folded-lessons-upstream`, `feat/hide-finished-subagents`, and the `fm/pp-native-*` branches of the merged desktop PRs.
 - **Not merged, with an open PR:** `feat/browser-screenshot-file` ([#20](https://github.com/vitalNohj/pi-pocket/pull/20), work already on `live`), `feat/undo-last-message` ([#21](https://github.com/vitalNohj/pi-pocket/pull/21), work already on `live`), `feat/runners-beta` ([#15](https://github.com/vitalNohj/pi-pocket/pull/15)), `fm/pp-queue-optimistic-upstream` ([#41](https://github.com/vitalNohj/pi-pocket/pull/41), draft), `fm/pp-native-work-map-paths` ([#46](https://github.com/vitalNohj/pi-pocket/pull/46), work already on `live`), `fm/pp-native-b4-signin` ([#82](https://github.com/vitalNohj/pi-pocket/pull/82)), `fm/pp-native-i4-recent-dictations` ([#73](https://github.com/vitalNohj/pi-pocket/pull/73))
-- **Not merged, upstream drafts not posted:** `upstream/per-model-limits`, `upstream/scroll-bookmark`, `fm/pp-first-text-sooner-upstream`, `fm/pp-changes-refresh-fast-upstream`, `fm/pp-end-time-upstream`, `fm/pp-expand-scroll`, `upstream/queue-actions-confirm`, `upstream/move-to-queue`
+- **Not merged, earlier upstream drafts (history, not to be posted):** `upstream/per-model-limits`, `upstream/scroll-bookmark`, `fm/pp-first-text-sooner-upstream`, `fm/pp-changes-refresh-fast-upstream`, `fm/pp-end-time-upstream`, `fm/pp-expand-scroll`, `upstream/queue-actions-confirm`, `upstream/move-to-queue`
 - **Not merged, runners work carried unchanged ([rule b](#standing-rules)):** `feat/runners-beta`, `feat/runner-activity`, `feat/remote-addons`, `runner-batch`, and the earlier runner branches (`feat/runner-*`, `feat/remote-*`, `feat/runners-*`, `drill/runner*`, `fix/runner-*`, `live-runner`, `remote-runner`, `runner-browser`, `runners-upstream-read-batch`)
 - **Not merged, backups (25):** `backup/*` except `backup/runners-upstream-pre-scrub`
 - **Not merged, other:** old `live` snapshots (`live-0.27`, `live-before-0.21`, `live-next`, `live-rebuild`, `live-server-access`, `fm/pp-live-029`, `fm/pp-live-beta-sync`, `fm/pp-live-catchup-0312`), `beta`, `main`, `release/0.28.0`, `gh-pages`, measurement and profile branches (`perf/*`), screenshot and asset branches (`*-screenshots`, `pr-assets*`), and earlier work that later landed in another form.
