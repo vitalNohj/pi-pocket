@@ -30,6 +30,8 @@ type Request = {
     op: string;
     path?: string;
     directory: boolean;
+    /** mkdtemp used the runner's temporary root, not one of the session's folder grants. */
+    runnerTemporary?: true;
     stop: AbortController;
     sent: boolean;
     finish?: () => void;
@@ -114,7 +116,8 @@ const FILE_WRITES = new Set([
     "rm",
     "mkdtemp",
 ]);
-const ENTRY_WRITES = new Set(["rename", "rm", "mkdir"]);
+const ENTRY_OPS = new Set(["lstat", "rename", "rm", "mkdir"]);
+const PATH_SEPARATOR = process.platform === "win32" ? /[/\\]/ : "/";
 
 /** Pi's context files, as `remote-context.ts` on the server looks for them. */
 const CONTEXT_FILES = new Set([
@@ -154,7 +157,7 @@ function piReads(folder: string, home: string, path: string): boolean {
 }
 
 /** Resolve existing ancestors too: a missing child behind an outside symlink must not pass the path check. */
-export async function canonical(path: string): Promise<string> {
+export async function canonical(path: string, danglingEntry = false): Promise<string> {
     let at = resolve(path);
     const tail: string[] = [];
 
@@ -176,11 +179,16 @@ export async function canonical(path: string): Promise<string> {
                 }
             });
 
-            if (link?.isSymbolicLink()) {
+            const name = basename(at);
+
+            if (
+                link?.isSymbolicLink() &&
+                !(danglingEntry && tail.length === 0 && path.split(PATH_SEPARATOR).at(-1) === name)
+            ) {
                 throw new Error(`Cannot resolve the link at ${at}`);
             }
 
-            tail.unshift(basename(at));
+            tail.unshift(name);
             at = parent;
         }
     }
@@ -628,6 +636,10 @@ export class RequestGate {
         // Track the checked path for handle use. A snapshot reads the first checked path directly.
         const real = request.op === READ_SNAPSHOT ? paths[0] : prepared.paths[0];
 
+        if (temporary) {
+            request.runnerTemporary = true;
+        }
+
         if (typeof json.path === "string" && real !== undefined) {
             request.path = real;
         }
@@ -659,7 +671,7 @@ export class RequestGate {
             }
 
             // A parent component after a symlink can mean a different path to the daemon than to resolve().
-            if (path.split(process.platform === "win32" ? /[/\\\\]/ : "/").includes("..")) {
+            if (path.split(PATH_SEPARATOR).includes("..")) {
                 throw new Error("A request path cannot contain a parent component");
             }
 
@@ -672,10 +684,12 @@ export class RequestGate {
         for (let i = 0; i < absolute.length; i += CHECK_LIMIT) {
             const group = await Promise.allSettled(
                 absolute.slice(i, i + CHECK_LIMIT).map(async (path) => {
-                    const real = await this.#resolvePath(path);
+                    const entryOp = ENTRY_OPS.has(op);
+                    // These operations can act on a dangling final link itself, but mkdir can follow it.
+                    const real = await this.#resolvePath(path, entryOp && op !== "mkdir");
 
-                    if (ENTRY_WRITES.has(op) && real !== resolve(path)) {
-                        // Removing or renaming a symlink changes its directory entry, not only the path it names.
+                    if (entryOp && real !== resolve(path)) {
+                        // Check the link's own directory entry, not only the path it names.
                         const entry = join(await this.#resolvePath(dirname(path)), basename(path));
 
                         return [real, entry];
@@ -750,7 +764,7 @@ export class RequestGate {
 
         if (
             type === FRAME.result &&
-            request.op === "mkdtemp" &&
+            request.runnerTemporary === true &&
             request.scope !== undefined &&
             typeof json.path === "string" &&
             request.path !== undefined

@@ -89,7 +89,7 @@ async function fixture(
         return outcome.promise;
     }
 
-    return { gate, request, a, b, folder, outside, shared, sent, replies, outcomes };
+    return { gate, request, a, b, folder, outside, shared, temporary, sent, replies, outcomes };
 }
 
 function refused(outcome: Outcome, message: RegExp): void {
@@ -138,6 +138,31 @@ describe("runner RequestGate", () => {
         refused(await request({ op: "exec", cwd: outside }, scope), /outside/);
     });
 
+    it("temporary directories created in an extra folder still need its grant", async (t) => {
+        const { a, gate, request, outside, temporary } = await fixture(t);
+        const scope: SessionScope = { ...a, extra: [{ path: outside, access: "read-write" }] };
+
+        for (const [parent, requiresGrant] of [
+            [outside, true],
+            [temporary, false],
+        ] as const) {
+            const prefix = join(parent, "scratch-");
+            const made = mkdtempSync(prefix);
+            const created = await request({ op: "mkdtemp", path: prefix }, scope);
+            const write = { op: "write", path: join(made, "file.txt") };
+
+            assert.equal(created.route, "send");
+            gate.output(frame(FRAME.result, created.id, { path: made }));
+            assert.equal((await request(write, scope)).route, "send");
+
+            if (requiresGrant) {
+                refused(await request(write, a), /outside/);
+            } else {
+                assert.equal((await request(write, a)).route, "send");
+            }
+        }
+    });
+
     it("refuses to remove or rename a link in a read-only extra folder", async (t) => {
         const { a, request, folder, outside } = await fixture(t);
         const link = join(outside, "read-only-link");
@@ -148,6 +173,19 @@ describe("runner RequestGate", () => {
         symlinkSync(file, link);
         refused(await request({ op: "rm", path: link }, scope), /read-only/);
         refused(await request({ op: "rename", path: file, to: link }, scope), /read-only/);
+    });
+
+    it("allows entry checks and changes to a dangling link without following it", async (t) => {
+        const { a, request, folder } = await fixture(t);
+        const link = join(folder, "stale-link");
+        const moved = join(folder, "stale-moved");
+
+        symlinkSync(join(folder, "missing"), link);
+        assert.equal((await request({ op: "lstat", path: link }, a)).route, "send");
+        assert.equal((await request({ op: "rm", path: link }, a)).route, "send");
+        assert.equal((await request({ op: "rename", path: link, to: moved }, a)).route, "send");
+        refused(await request({ op: "open", path: link }, a), /link/);
+        refused(await request({ op: "rm", path: join(link, "child") }, a), /link/);
     });
 
     it("does not follow a link from an extra folder outside the allowed roots", async (t) => {
