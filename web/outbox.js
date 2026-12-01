@@ -156,9 +156,13 @@ export function cancelSend(id, requestId) {
     }
 }
 
-/** Whether a try that failed with `error` goes again: the server did not answer, or it says to come back. */
+/**
+ * Whether a try that failed with `error` goes again: the server did not answer (no status, or 0, as `api` names a
+ * connection that failed), or it says to come back.
+ */
 const again = (error) =>
     error?.status === undefined ||
+    error.status === 0 ||
     error.status === 408 ||
     error.status === 429 ||
     (error.status >= 500 && error.status !== 501);
@@ -243,8 +247,11 @@ export async function submitMessage(id, body) {
     const over = (error) => {
         drop(id, send);
 
+        // The reason as a clause: some end with a full stop of their own.
+        const why = (error.message ?? String(error)).replace(/[.\s]+$/, "");
+
         return new Error(
-            `No answer came: ${error.message ?? String(error)}. Your message may not have gone. It is back in its box; sent again as it is, it goes once.`,
+            `No answer came: ${why}. Your message may not have gone. It is back in its box; sent again as it is, it goes once.`,
         );
     };
 
