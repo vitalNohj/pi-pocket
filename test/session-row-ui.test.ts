@@ -1,5 +1,14 @@
 // Session-row actions in a dedicated headless browser, with isolated app data and a scripted model.
-import { type App, cleanUp, newSession, openApp, root, scriptedModel, until } from "./helpers.ts";
+import {
+    type App,
+    cleanUp,
+    newSession,
+    openApp,
+    owner,
+    root,
+    scriptedModel,
+    until,
+} from "./helpers.ts";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync } from "node:fs";
 import { createServer, type Server } from "node:http";
@@ -1078,5 +1087,61 @@ test(
             "1–12 of 1,234",
         );
         await page.evaluate(`(await import("/theme.js")).setPrefs({ density: "comfortable" })`);
+    },
+);
+
+test(
+    "the desktop sidebar opens 312 px wide with one-line 36 px rows, also where 0.31 saved its 432, and a width dragged to still wins",
+    real,
+    async () => {
+        const long = await newSession(app);
+
+        await app.commands.updateSession(long, owner(app), {
+            title: "A session title long enough to need two lines in the sidebar, which rows no longer take",
+        });
+        await page.setViewport(DESKTOP);
+        await page.navigate(`${base}/`);
+        // A browser that changed any setting on 0.31 saved that version's usual width, 432, with it.
+        await page.evaluate(`
+            localStorage.setItem("pocket.appearance", JSON.stringify({ sidebarWidth: 432 }));
+            localStorage.setItem("pocket.softTiles", "1");
+            localStorage.removeItem("pocket.narrowSidebar");
+        `);
+        await fresh();
+        assert.equal(
+            await inPage<number>(
+                `return JSON.stringify(JSON.parse(localStorage.getItem("pocket.appearance")).sidebarWidth)`,
+            ),
+            312,
+            "0.31's usual width moves to today's",
+        );
+        await page.evaluate(`(await import("/theme.js")).setPrefs({ density: "comfortable" })`);
+        const measure = () =>
+            inPage<{ sidebar: number; rail: number; rows: number[]; lines: number }>(`
+                const rows = [...document.querySelectorAll(${JSON.stringify(`${list} .session-row:not(.with-chips, .needs-you)`)})];
+                const title = document.querySelector(${JSON.stringify(`${row(long)} .session-title`)});
+
+                return JSON.stringify({
+                    sidebar: Math.round(document.querySelector(".sidebar").getBoundingClientRect().width),
+                    rail: Math.round(document.querySelector(".desktop-rail").getBoundingClientRect().width),
+                    rows: [...new Set(rows.map((each) => Math.round(each.querySelector(":scope > .session").getBoundingClientRect().height)))],
+                    lines: Math.round(title.getBoundingClientRect().height / parseFloat(getComputedStyle(title).lineHeight)),
+                });
+            `);
+        let shown = await measure();
+
+        // The sidebar's width eases in: wait until it is there.
+        await until(async () => (shown = await measure()).sidebar === 312, "a 312 px sidebar");
+        assert.deepEqual(shown, { sidebar: 312, rail: 56, rows: [36], lines: 1 });
+
+        await page.evaluate(`(await import("/theme.js")).setPrefs({ sidebarWidth: 400 })`);
+        await until(async () => (shown = await measure()).sidebar === 400, "the saved width");
+        assert.deepEqual(shown.rows, [36], "rows keep one line in a wider sidebar too");
+        // The move is made once: a width chosen after it stays, also 432.
+        await page.evaluate(`(await import("/theme.js")).setPrefs({ sidebarWidth: 432 })`);
+        await fresh();
+        await until(async () => (shown = await measure()).sidebar === 432, "a chosen 432 kept");
+        await page.evaluate(`(await import("/theme.js")).setPrefs({ sidebarWidth: 312 })`);
+        await app.commands.updateSession(long, owner(app), { archived: true });
     },
 );

@@ -688,10 +688,7 @@ function App() {
         ${!sidebar && html`<${RailNav} mobile=${true} />`}
         <${Drawer} />
         <${PipHost} />
-        <${Sheets}
-            sideOccupied=${browsing || filing || paneling || people || peekColumn || state.pipOpen}
-            sidebarOpen=${sidebar && !rail}
-        />
+        <${Sheets} sidebarOpen=${sidebar && !rail} />
         <${QuoteReplyButton} />
         <${LauncherHost} />
         <${FolderRequests} />
