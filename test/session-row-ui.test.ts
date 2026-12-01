@@ -559,6 +559,64 @@ test(
     },
 );
 
+/**
+ * A script for `inPage`: a row's title's weight, its color and the text color as sRGB bytes, and its contrast with the
+ * ground under it (the backgrounds of the row and what holds it, laid over one another).
+ */
+function linkedTitleLook(selector: string): string {
+    return `
+        const canvas = document.createElement("canvas");
+        const context = canvas.getContext("2d", { willReadFrequently: true });
+        canvas.width = canvas.height = 1;
+        const bytes = (color) => {
+            context.clearRect(0, 0, 1, 1);
+            context.fillStyle = "#000";
+            context.fillStyle = color;
+            context.fillRect(0, 0, 1, 1);
+
+            return [...context.getImageData(0, 0, 1, 1).data];
+        };
+        const title = document.querySelector(${JSON.stringify(selector)} + " .session-title");
+        const probe = document.createElement("span");
+        probe.style.color = "var(--text)";
+        title.append(probe);
+        const text = bytes(getComputedStyle(probe).color).slice(0, 3);
+        probe.remove();
+        const color = bytes(getComputedStyle(title).color).slice(0, 3);
+        const layers = [];
+        for (let at = title; at; at = at.parentElement) {
+            const layer = bytes(getComputedStyle(at).backgroundColor);
+            if (layer[3] > 0) {
+                layers.push(layer);
+            }
+            if (layer[3] === 255) {
+                break;
+            }
+        }
+        let ground = [0, 0, 0];
+        for (const [r, g, b, a] of layers.reverse()) {
+            ground = [r, g, b].map((each, index) => each * (a / 255) + ground[index] * (1 - a / 255));
+        }
+        const lum = (rgb) => {
+            const [r, g, b] = rgb.map((each) => {
+                const c = each / 255;
+
+                return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+            });
+
+            return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        };
+        const [hi, lo] = [lum(color), lum(ground)].sort((a, b) => b - a);
+
+        return JSON.stringify({
+            weight: getComputedStyle(title).fontWeight,
+            color,
+            text,
+            ratio: (hi + 0.05) / (lo + 0.05),
+        });
+    `;
+}
+
 test(
     "linked sessions start collapsed, expand and collapse inline with connectors, and reset collapsed on reload",
     real,
@@ -603,6 +661,43 @@ test(
 
         assert.equal(connectors.expanded, "true");
         assert.equal(connectors.branches, 2, "each expanded child draws its connector line");
+
+        // Their titles read bold in the text color, in dark and light colors, at 4.5:1 or more on the list's ground.
+        for (const colors of ["pocket-neutral", "pocket-neutral-light"]) {
+            await page.evaluate(
+                `(await import("/theme.js")).setPrefs({ theme: ${JSON.stringify(colors)} })`,
+            );
+            await until(
+                async () =>
+                    (await inPage<string>(
+                        `return JSON.stringify(document.documentElement.dataset.colors ?? "")`,
+                    )) === colors,
+                `${colors} colors`,
+            );
+            type Look = { weight: string; color: number[]; text: number[]; ratio: number };
+            let look: Look | undefined;
+
+            // The title's color eases to the new one (`transition`): read it once it got there.
+            await until(async () => {
+                look = await inPage<Look>(linkedTitleLook(row(kids[0]!)));
+
+                return JSON.stringify(look.color) === JSON.stringify(look.text);
+            }, `${colors}: the title's color settled`).catch(() => {});
+            const seen = look!;
+
+            assert.equal(seen.weight, "600", `${colors}: a linked title is bold`);
+            assert.deepEqual(
+                seen.color,
+                seen.text,
+                `${colors}: a linked title is in the text color`,
+            );
+            assert.ok(
+                seen.ratio >= 4.5,
+                `${colors}: ${seen.ratio.toFixed(2)}:1 on the list's ground`,
+            );
+        }
+
+        await page.evaluate(`(await import("/theme.js")).setPrefs({ theme: "pocket-neutral" })`);
 
         // Clicking again collapses them cleanly.
         await page.click({ selector: row(parent) + " .session-fold" });
