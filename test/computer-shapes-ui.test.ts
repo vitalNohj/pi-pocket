@@ -243,6 +243,42 @@ test(
     },
 );
 
+test(
+    "a mark drawn without a shape gets the shape nobody had to choose: the circle",
+    real,
+    async () => {
+        await load();
+
+        // As an extension or an older page draws one: the class alone, no `data-computer-shape`.
+        const sizes = await inPage<Record<string, string[]>>(`
+        const size = (shape) => {
+            const mark = document.createElement("span");
+
+            mark.className = "state-mark";
+
+            if (shape !== null) {
+                mark.dataset.computerShape = shape;
+            }
+
+            document.body.append(mark);
+
+            const style = getComputedStyle(mark);
+            const read = [style.width, style.height, style.maskImage || style.webkitMaskImage];
+
+            mark.remove();
+
+            return read;
+        };
+
+        return JSON.stringify({ bare: size(null), circle: size("circle"), square: size("square") });
+    `);
+
+        assert.deepEqual(sizes.bare, sizes.circle);
+        assert.deepEqual(sizes.bare.slice(0, 2), ["10px", "10px"]);
+        assert.notDeepEqual(sizes.bare, sizes.square);
+    },
+);
+
 test("a look at a shape shows it before it is chosen, and changes nothing", real, async () => {
     await load();
     await settings(THIS_SERVER);
