@@ -4,7 +4,7 @@ This fork is [vitalNohj/pi-pocket](https://github.com/vitalNohj/pi-pocket). It f
 
 This fork's work ships to this fork only. I do not write new upstream drafts or post to upstream. Links to earlier upstream PRs and drafts below are history, not pending work.
 
-Last checked: 2026-12-01. The diff is `origin/live` at `dc558f2d` against upstream tag `v0.31.2`: 505 files, about 135,000 lines added and 16,600 removed.
+Last checked: 2026-12-01. The diff is `origin/live` at `dc558f2d` against upstream tag `v0.31.2`: 505 files, about 135,000 lines added and 16,600 removed. Except for entry 26, the fork PRs merged into `live` after `dc558f2d` (#87, #91 to #103) are not sorted into entries yet.
 
 ## How to use this during an upstream catch-up
 
@@ -281,8 +281,8 @@ These are decided. They apply to every fork change, and to any catch-up I approv
 - **Decision:** Pi Pocket 0.31 made the desktop cramped. On desktop only, I bring back the narrower sidebar (312 px), 36 px session rows with one-line titles, the session menu as a dropdown that floats over the page, and the 36 px ⋯ menu button. The phone layout stays as 0.31 has it.
 - **Areas:** `web/theme.js` (`SIDEBAR_WIDTH`), `web/places-rail.css` (the `@container sessions (min-width: 280px)` row block), `web/themes/pocket/theme.css`, `web/sheets.js` (the "beside" mode), `web/navigation-layout.css`, `web/sheets/menu.js` (`MenuFrame`)
 - **On conflict:** `ask owner`.
-- **Status:** in progress. Work runs on branch `fm/pp-031-spacing-restore`, and no PR is open yet.
-- **Since:** 2026-12-01.
+- **Status:** live. Fork only.
+- **Since:** 2026-12-01 ([#88](https://github.com/vitalNohj/pi-pocket/pull/88)).
 
 ### 27. Native desktop apps on `desktop-native`
 
