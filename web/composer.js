@@ -412,28 +412,33 @@ function leaveBox(id, record) {
  * server's row for it is drawn (`handedOver`): `{ key, mode, text, attachments, inlineFiles, state }`. `key` is the
  * send's request id, which the server gives back on its sender's row (`request`) and, once the message left the queue,
  * in the view's `taken`. `state` is "sending", "slow" (no answer after `SLOW_SEND_MS`), "answered" (the server has it;
- * its row is on its way), or "failed". The ones the server may not have yet are kept in the person's storage too
- * (`saveCards`): a reload sends them again with the same request id, which the server takes once.
+ * its row is on its way), or "failed". The ones the server may not have yet are kept in the person's storage too, each
+ * under its own key (`saveCard`), so tabs that send in the same conversation do not write over each other's: a reload
+ * sends them again with the same request id, which the server takes once.
  */
 const sendCards = new Map();
 const SLOW_SEND_MS = 3_000;
-const cardsKey = (id) => `sendCards.${id}`;
+const cardsPrefix = (id) => `sendCard.${id}.`;
 /** A request id as the server keeps it in a person's own one (`clientKey` in `src/server/requests.ts`). */
 const serverKey = (requestId) => requestId.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 64);
 
-function saveCards(id) {
-    const open = (sendCards.get(id) ?? [])
-        .filter((card) => card.state !== "answered")
-        .map(({ key, mode, text, attachments, inlineFiles, state, error }) => ({
-            key,
-            mode,
-            text,
-            attachments,
-            inlineFiles,
-            ...(state === "failed" ? { state, error } : {}),
-        }));
+/** Keep `card` of conversation `id` in the person's storage while the server may not have it; else drop it there. */
+function saveCard(id, card, open = card.state !== "answered") {
+    const { key, mode, text, attachments, inlineFiles, state, error } = card;
 
-    personStorage.set(cardsKey(id), open.length === 0 ? null : JSON.stringify(open));
+    personStorage.set(
+        `${cardsPrefix(id)}${key}`,
+        open
+            ? JSON.stringify({
+                  key,
+                  mode,
+                  text,
+                  attachments,
+                  inlineFiles,
+                  ...(state === "failed" ? { state, error } : {}),
+              })
+            : null,
+    );
 }
 
 /**
@@ -446,17 +451,15 @@ function restoreCards(id) {
         return;
     }
 
-    let saved;
+    const cards = personStorage.keys(cardsPrefix(id)).flatMap((key) => {
+        try {
+            const card = JSON.parse(personStorage.get(`${cardsPrefix(id)}${key}`) ?? "null");
 
-    try {
-        saved = JSON.parse(personStorage.get(cardsKey(id)) ?? "[]");
-    } catch {
-        saved = [];
-    }
-
-    const cards = (Array.isArray(saved) ? saved : []).filter(
-        (card) => typeof card?.key === "string" && typeof card.text === "string",
-    );
+            return typeof card?.key === "string" && typeof card.text === "string" ? [card] : [];
+        } catch {
+            return [];
+        }
+    });
 
     sendCards.set(id, cards);
     // Read as a box draws: the sends start after it.
@@ -477,7 +480,7 @@ async function sendCard(id, card) {
             store.set({});
         }
     }, SLOW_SEND_MS);
-    saveCards(id);
+    saveCard(id, card);
     store.set({});
 
     try {
@@ -500,7 +503,8 @@ async function sendCard(id, card) {
         notify("error", `Not sent: ${card.error}`);
     } finally {
         clearTimeout(card.slow);
-        saveCards(id);
+        // One the view handed over meanwhile is the server's: it is not kept again.
+        saveCard(id, card, card.state !== "answered" && sendCards.get(id)?.includes(card) === true);
         store.set({});
     }
 }
@@ -536,21 +540,37 @@ function shownCards(id, view) {
     const shown = cards.filter((card) => !handedOver(card, view));
 
     if (shown.length !== cards.length) {
-        cards.filter((card) => !shown.includes(card)).forEach((card) => clearTimeout(card.slow));
+        for (const card of cards.filter((each) => !shown.includes(each))) {
+            clearTimeout(card.slow);
+            saveCard(id, card, false);
+        }
+
         sendCards.set(id, shown);
-        saveCards(id);
     }
 
     return shown;
 }
 
-/** Take a card that did not send back into the box (`keepBack`), as Edit does for a queued message. */
+/**
+ * Take a card that did not send back into the box (`keepBack`), as Edit does for a queued message. The server may have
+ * it all the same (its answer was lost): the box keeps its request id for it (`requestFor`), so sent again unchanged it
+ * goes once; changed, it is a new message.
+ */
 function editCard(id, card) {
     sendCards.set(
         id,
         (sendCards.get(id) ?? []).filter((each) => each !== card),
     );
-    saveCards(id);
+    saveCard(id, card, false);
+    const paths = (card.attachments ?? []).map((attachment) => attachment.path);
+
+    personStorage.set(
+        requestKey(id),
+        JSON.stringify({
+            what: fingerprint(JSON.stringify(["message", card.text, paths])),
+            requestId: card.key,
+        }),
+    );
     keepBack(id, { text: card.text, attachments: card.attachments ?? [] });
 }
 

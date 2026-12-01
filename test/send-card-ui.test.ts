@@ -429,3 +429,97 @@ test("Edit puts a send that failed back in the box", real, async () => {
     );
     await finish(id, releaseBash);
 });
+
+/** The texts of the conversation's queue, as the page has them. */
+const queueTexts = () =>
+    evaluate<string[]>(`
+        const { store } = await import("/store.js");
+        JSON.stringify(store.state.view.inbox.map((item) => item.text ?? ""));
+    `);
+
+test(
+    "a send whose answer was lost, taken back with Edit and sent unchanged, goes once",
+    real,
+    async () => {
+        const { id, releaseBash } = await startBusy();
+        const words = "Steer edited after a lost answer";
+
+        await page.type({ selector: box }, words);
+        await sendEnabled();
+        // The server takes it, but the page never learns: Edit must not make it a new message.
+        await page.evaluate(`window.loseAnswer = true; window.viewHold = true; "lost"`);
+        await page.press("Enter");
+        await until(
+            () =>
+                evaluate<boolean>(
+                    `document.querySelector(".sending-card")?.dataset.state === "failed"`,
+                ),
+            "the card to show it did not send",
+        );
+        await page.click({ label: "Edit" });
+        await until(
+            () =>
+                evaluate<boolean>(
+                    `document.querySelector(${JSON.stringify(box)}).value === ${JSON.stringify(words)}`,
+                ),
+            "the words back in the box",
+        );
+        await sendEnabled();
+        await page.press("Enter");
+        await until(
+            () =>
+                evaluate<boolean>(
+                    `document.querySelector(".sending-card")?.dataset.state === "answered"`,
+                ),
+            "the second send's answer",
+        );
+        await page.evaluate(`window.releaseViews(); "released"`);
+        await serverRow(words);
+        await new Promise((resolve) => setTimeout(resolve, 400));
+        const texts = await queueTexts();
+
+        assert.equal(texts.filter((text) => text.includes(words)).length, 1, JSON.stringify(texts));
+        await finish(id, releaseBash);
+    },
+);
+
+test("a tab's send leaves another tab's kept card in the person's storage", real, async () => {
+    const { id, releaseBash } = await startBusy();
+    const words = "Steer from this tab";
+    const theirs = "Queue that failed in another tab";
+    const entry = `sendCard.${id}.othertab`;
+
+    // Another tab of the same person kept a card that did not send, after this one read the stored cards.
+    await page.evaluate(`
+        const { personStorage } = await import("/person-storage.js");
+        personStorage.set(${JSON.stringify(entry)}, JSON.stringify({
+            key: "othertab", mode: "followUp", text: ${JSON.stringify(theirs)}, attachments: [],
+            inlineFiles: false, state: "failed", error: "Failed to fetch",
+        }));
+        "kept";
+    `);
+    await page.type({ selector: box }, words);
+    await sendEnabled();
+    await page.press("Enter");
+    await serverRow(words);
+    assert.equal(
+        await evaluate<boolean>(`
+            const { personStorage } = await import("/person-storage.js");
+            JSON.stringify(personStorage.get(${JSON.stringify(entry)}) !== null)
+        `),
+        true,
+        "the other tab's card is still kept",
+    );
+    // A reload of the other tab shows it again, still not sent.
+    await page.navigate(`${base}/s/${id}`);
+    await until(
+        () =>
+            evaluate<boolean>(
+                `[...document.querySelectorAll(".sending-card")].some((card) => card.dataset.state === "failed" && card.textContent.includes(${JSON.stringify(theirs)}))`,
+            ),
+        "the other tab's card after a reload",
+    );
+    await page.click({ label: "Edit" });
+    await slowServer();
+    await finish(id, releaseBash);
+});
