@@ -119,8 +119,10 @@ function quoteSource(line) {
 /**
  * Put a returned message before the draft. Only the returned text is read as quotes, not what was typed in the draft.
  * In Separate, a strip keeps its original Markdown and its place between the words so it can go back unchanged.
+ * For a failed send card (`preserveText`), leave the returned text plain if quote formatting would change the resend.
  */
-export function restoreBack(text, draft, separate) {
+export function restoreBack(text, draft, separate, preserveText = false) {
+    const original = text;
     const pieces = [];
     const strips = [];
     const words = [];
@@ -167,6 +169,12 @@ export function restoreBack(text, draft, separate) {
                 strip.at += 1;
             }
         }
+    }
+
+    if (preserveText && messageText(text, pieces, undefined, strips) !== original) {
+        text = original;
+        pieces.length = 0;
+        strips.length = 0;
     }
 
     const tail = draft.text.trim() === "" ? "" : draft.text;

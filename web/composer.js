@@ -317,15 +317,22 @@ function keptBack(id) {
 }
 
 /**
- * Keep `back`, a message taken back (`{ text, attachments }`), in the person's storage until a box of
+ * Keep `back`, a message taken back (`{ text, attachments, preserveText? }`), in the person's storage until a box of
  * `id` with no send on its way takes it. The box that asked can go meanwhile (another route, a session switch),
- * or the page reload. Taken back during a send
+ * or the page reload. `preserveText` keeps a failed send card's text exact so an unchanged resend can reuse its id.
+ * Taken back during a send
  * (`after`, its request id), it waits until that send ended: in this page, or elsewhere (another
  * tab, before a reload) once its request id is gone. Before, the words of the box may go again.
  */
 export function keepBack(id, back, edited) {
     const after = onTheWay.get(id)?.requestId ?? null;
-    const kept = { text: back.text, attachments: back.attachments, after, edited };
+    const kept = {
+        text: back.text,
+        attachments: back.attachments,
+        preserveText: back.preserveText,
+        after,
+        edited,
+    };
 
     personStorage.set(backKey(id), JSON.stringify([...keptBack(id), kept]));
     takenBack += 1;
@@ -589,7 +596,7 @@ function editCard(id, card) {
             requestId: card.key,
         }),
     );
-    keepBack(id, { text: card.text, attachments: card.attachments ?? [] });
+    keepBack(id, { text: card.text, attachments: card.attachments ?? [], preserveText: true });
 }
 
 /**
@@ -1324,6 +1331,7 @@ export function Composer() {
                     back.text,
                     draft,
                     !edited && quoteStyle === "separate",
+                    back.preserveText,
                 );
 
                 draft = edited ? moveBack(restored, edited.text, edited.at) : restored;

@@ -69,7 +69,12 @@ const {
         data: string | null,
         marked: number | null,
     ) => Step;
-    restoreBack: (text: string, draft: Draft, separate: boolean) => Draft & { at: number };
+    restoreBack: (
+        text: string,
+        draft: Draft,
+        separate: boolean,
+        preserveText?: boolean,
+    ) => Draft & { at: number };
     splitQuote: (text: string) => { passage: string; rest: string; source?: string } | null;
     withQuote: (passage: string | null, reply: string, source?: Source) => string;
     withQuotes: (quotes: Quote[], reply: string) => string;
@@ -217,6 +222,20 @@ test("a returned message makes each quote a piece and sends the same Markdown", 
         assert.equal(restored.text, text);
         assert.deepEqual(restored.pieces, quoteBlocks(text));
         assert.equal(messageText(restored.text, restored.pieces), text);
+    }
+});
+
+test("a failed send card restores quotes only if the text can go out unchanged", () => {
+    const typed = "First\n> typed by hand";
+    const reply = "First\n\n> Reply quote";
+
+    for (const separate of [false, true]) {
+        const plain = restoreBack(typed, emptyDraft, separate, true);
+        const quoted = restoreBack(reply, emptyDraft, separate, true);
+
+        assert.deepEqual(plain, { ...emptyDraft, text: typed, at: typed.length });
+        assert.equal((separate ? quoted.strips : quoted.pieces).length, 1);
+        assert.equal(messageText(quoted.text, quoted.pieces, undefined, quoted.strips), reply);
     }
 });
 
