@@ -110,6 +110,7 @@ export const LIMITS = {
     tweakValues: 100,
     pins: 100,
     slides: 1000,
+    scroll: 20_000,
 };
 const STYLE_KEYS = [
     "color",
@@ -305,6 +306,17 @@ export function checkPageMessage(data) {
             // 0: the page was too big to measure.
             return isCount(data.height, 100_000) ? { type: data.type, height: data.height } : null;
 
+        case "pocket-scroll":
+            // A move of the canvas around the frame, in pixels: a wheel the page cannot use, or a drag.
+            return [data.dx, data.dy].every(
+                (value) => Number.isInteger(value) && Math.abs(value) <= LIMITS.scroll,
+            )
+                ? { type: data.type, dx: data.dx, dy: data.dy }
+                : null;
+
+        case "pocket-space":
+            return typeof data.down === "boolean" ? { type: data.type, down: data.down } : null;
+
         case "pocket-deck":
             return isCount(data.slides, LIMITS.slides) &&
                 isCount(data.current, Math.max(data.slides - 1, 0))
@@ -406,6 +418,11 @@ export function checkAppMessage(raw) {
 
             return { message: { type: raw.type, targets } };
         }
+
+        case "pocket-pan":
+            return typeof raw.wheel === "boolean" && typeof raw.drag === "boolean"
+                ? { message: { type: raw.type, wheel: raw.wheel, drag: raw.drag } }
+                : { error: "`wheel` and `drag` are true or false" };
 
         case "pocket-goto":
             return isCount(raw.slide, LIMITS.slides)
