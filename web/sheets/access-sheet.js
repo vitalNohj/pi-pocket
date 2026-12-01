@@ -148,8 +148,8 @@ function ByPerson({ sheet }) {
             : users,
     );
 
-    // Asked again while open: a notice of a new message goes to that chat.
-    useEffect(() => {
+    // Apply a requested page before the list takes input. An after-paint effect could undo a newer click.
+    useLayoutEffect(() => {
         if (sheet?.person) {
             setView(`person:${sheet.person}`);
         }
@@ -309,7 +309,7 @@ function ByComputer({ sheet }) {
     const [view, setView] = useState(sheet?.computer ? `computer:${sheet.computer}` : null);
     const computers = allComputers();
 
-    useEffect(() => {
+    useLayoutEffect(() => {
         if (sheet?.computer) {
             setView(`computer:${sheet.computer}`);
         }
@@ -952,8 +952,8 @@ export function AccessSheet() {
     const views = viewsOf();
     const [view, setView] = useState(sheet?.view ?? "person");
 
-    // Asked again while open, at another view: a notice of a new message opens a chat in People.
-    useEffect(() => {
+    // Apply a requested view before the tabs take input, just as for a requested page within a view.
+    useLayoutEffect(() => {
         if (sheet?.view) {
             setView(sheet.view);
         }
