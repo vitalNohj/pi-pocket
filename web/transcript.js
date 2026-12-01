@@ -3813,12 +3813,12 @@ export function Transcript() {
         keep.current = store.state.transcriptPlace?.keep ?? null;
     }
 
-    // Opened by a route on a phone, the scroller slides in with it: the column does not rise in as well, unless it comes
-    // after the slide (a slow connection). Chosen as the column first draws, so a draw after does not start it.
+    // Choose the fade as the column first draws. On a phone the route slide is enough, unless the transcript comes
+    // after it on a slow connection.
     const entrance = useRef(null);
 
     if (entrance.current === null && view.conversation && !missing && !held) {
-        entrance.current = routeSliding() ? "" : "rising";
+        entrance.current = routeSliding() ? "" : "appearing";
     }
 
     // When the catch-up began, or 0. It begins with the first view after `due`, however late that view comes.

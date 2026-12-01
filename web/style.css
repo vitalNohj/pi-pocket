@@ -1858,10 +1858,10 @@ kbd {
     flex: none;
 }
 
-/* A session opened rises into place; on a phone, the route slide is enough (`transcript.js`). In reduced motion,
- * even the first frame must not move the reader or add to the scroll height. */
-:root:not([data-motion="reduced"]) .transcript.rising {
-    animation: rise-in 0.36s var(--ease-out);
+/* Fade without moving the column: a downward transform adds to the scroll height while saving or restoring the
+ * reader's place. On a phone, the route slide is enough (`transcript.js`). */
+:root:not([data-motion="reduced"]) .transcript.appearing {
+    animation: fade 0.36s var(--ease-out);
 }
 
 /* Turns stand apart: 10px more before each message or report (less at a tighter density). */
@@ -25584,9 +25584,8 @@ pre.gallery-code {
     }
 }
 
-/* A session opened: its conversation settles up into place. */
-:root[data-motion="fluid"] .transcript.rising {
-    animation: fluid-rise var(--t-glide) var(--ease-glide);
+:root[data-motion="fluid"] .transcript.appearing {
+    animation: fluid-fade var(--t-glide) var(--ease-glide);
 }
 
 /* A message sent lifts off from the message box below it, on the spring. */

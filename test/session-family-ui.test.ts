@@ -289,9 +289,18 @@ for (const mobile of [false, true]) {
             await wait(p, ".family-context .lead-route");
         }
 
+        // Check that a restored reading position stays put even with the normal entrance motion enabled.
+        await run(p, "(await import('/theme.js')).setPrefs({ motion: 'full' })");
+        await wait(p, ".scroller .transcript");
         const scrolled = await get<number>(
             p,
-            "(document.querySelector('.scroller').scrollTop=95,document.querySelector('.scroller').scrollTop)",
+            `(() => {
+                const box = document.querySelector('.scroller');
+                box.scrollTop = 95;
+                // Establish a reading position now, before a pending view can follow the bottom again.
+                box.dispatchEvent(new Event('scroll'));
+                return box.scrollTop;
+            })()`,
         );
 
         assert.ok(scrolled > 0);
