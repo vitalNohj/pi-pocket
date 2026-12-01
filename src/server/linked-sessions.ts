@@ -111,6 +111,7 @@ export function callKey(source: ConversationId, key: string): string {
 
 export class LinkedSessions implements LinkedSessionsApi {
     readonly extraFoldersVersion = 1;
+    readonly extraFilesVersion = 1;
     readonly #app: PocketApp;
 
     constructor(app: PocketApp) {
@@ -121,6 +122,7 @@ export class LinkedSessions implements LinkedSessionsApi {
     forExtension(mayGiveFolders: () => boolean): LinkedSessionsApi {
         return {
             extraFoldersVersion: this.extraFoldersVersion,
+            extraFilesVersion: this.extraFilesVersion,
             start: (source, request, key) =>
                 this.#start(source, request, key, undefined, mayGiveFolders),
             send: this.send.bind(this),
@@ -782,7 +784,7 @@ export class LinkedSessions implements LinkedSessionsApi {
         const request = { ...input };
 
         const checkGrant =
-            request.extraFolders === undefined
+            request.extraFolders === undefined && request.extraFiles === undefined
                 ? undefined
                 : () => {
                       if (!mayGiveFolders?.()) {
@@ -1039,10 +1041,16 @@ export class LinkedSessions implements LinkedSessionsApi {
             app.workspaceScheme(cwd) === undefined
                 ? await app.approveFrom(user, source, cwd, runner)
                 : undefined;
-        const extra = await app.approveExtraFolders(
+        const { folders, check: checkFolders } = await app.approveExtraFolders(
             user,
             runner,
             request.extraFolders,
+            actor?.context.abortSignal,
+        );
+        const { files, check: checkFiles } = await app.approveExtraFiles(
+            user,
+            runner,
+            request.extraFiles,
             actor?.context.abortSignal,
         );
         const base = actor?.context ?? context;
@@ -1121,7 +1129,8 @@ export class LinkedSessions implements LinkedSessionsApi {
                         createdBy: user.id,
                         // Linking does not share: the new session starts shared as its computer says.
                         ...app.initialShares(runner, user),
-                        ...(extra.folders.length === 0 ? {} : { extraFolders: extra.folders }),
+                        ...(folders.length === 0 ? {} : { extraFolders: folders }),
+                        ...(files.length === 0 ? {} : { extraFiles: files }),
                         linkedFrom: {
                             id: Number(source),
                             ...(request.report === undefined ? {} : { report: request.report }),
@@ -1148,7 +1157,8 @@ export class LinkedSessions implements LinkedSessionsApi {
                 checkedContext(base, () => {
                     folderApproval?.check();
                     checkGrant?.();
-                    extra.check();
+                    checkFolders();
+                    checkFiles();
                 }),
             )
             .then((child) => {

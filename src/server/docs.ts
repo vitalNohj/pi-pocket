@@ -45,7 +45,9 @@ export type SessionMeta = {
     title?: string;
     cwd: string;
     /** Canonical paths on this session's computer. Not inherited by copies or linked sessions. */
-    extraFolders?: import("./runner-link/protocol.ts").ExtraFolder[];
+    extraFolders?: import("./runner-link/protocol.ts").ExtraPath[];
+    /** Canonical paths of the regular files granted when this linked session was started. */
+    extraFiles?: import("./runner-link/protocol.ts").ExtraPath[];
     createdAt: number;
     updatedAt: number;
     /** Who started it; absent (sessions from before it was kept): the owner (`access.ts`). */

@@ -22,7 +22,7 @@ export const MAX_SETTING_TEXT = 4096;
 /** Core-only setting: a module cannot declare or change it through web.settings. */
 export const EXTRA_FOLDERS_PERMISSION = {
     key: "$extraFolders",
-    label: "May give extra folders to sessions it starts",
+    label: "May give extra folders and files to sessions it starts",
 } as const;
 const NAME = /^[A-Za-z][A-Za-z0-9_]{0,39}$/;
 

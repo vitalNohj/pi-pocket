@@ -6,17 +6,17 @@
  * The server names the session of each request in `SESSION_FIELD`, which is removed here. Without one, only `hello`
  * and folder listing (`lstat`, `realpath`, `opendir`, and `readdir` and `close` on a listed folder) pass. Every
  * other request must name a session, and each path it carries must be in that session's folder or below it, or in the
- * runner's own folders for attached files and browser downloads. File requests can also name a path in one of the
- * session's extra folders. Pi's context files above the folder and its skills there and in the home folder can also
- * be read (`piReads`).
+ * runner's own folders for attached files and browser downloads. File requests can also name a path in an extra
+ * folder or an exact file the session was granted. Pi's context files above the folder and its skills there and in
+ * the home folder can also be read (`piReads`).
  */
 import { lstat, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { folderContains, realFolder } from "./folders.ts";
 import {
-    type ExtraFolder,
-    extraFoldersOf,
+    type ExtraPath,
+    extraPathsOf,
     FRAME,
     frame,
     readFrame,
@@ -116,6 +116,22 @@ const FILE_WRITES = new Set([
     "rm",
     "mkdtemp",
 ]);
+// An exact-file grant must not list or watch a directory, create one, or start a command there.
+const EXACT_FILE_OPS = new Set([
+    "lstat",
+    "realpath",
+    "open",
+    "pread",
+    "fstat",
+    "scanLines",
+    READ_SNAPSHOT,
+    "write",
+    "writeChunk",
+    "truncate",
+    "fsync",
+    "rename",
+    "rm",
+]);
 const ENTRY_OPS = new Set(["lstat", "rename", "rm", "mkdir"]);
 const PATH_SEPARATOR = process.platform === "win32" ? /[/\\]/ : "/";
 
@@ -194,7 +210,19 @@ export async function canonical(path: string, danglingEntry = false): Promise<st
     }
 }
 
-/** A session scope as the server sends it; undefined when it is not one. */
+/** A grant names a file path, not its old inode. A write may put back a file that was removed. */
+async function fileOrMissing(path: string): Promise<boolean> {
+    try {
+        return (await lstat(path)).isFile();
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+            return true;
+        }
+
+        throw error;
+    }
+}
+
 /**
  * A permission id the server makes: a UUID, or a session number for a session from before UUIDs. It names folders on
  * this computer (`<temp>/pi-pocket-tasks/<id>`, `<downloads>/<id>`), so nothing else is taken: not `.ssh`, not `..`.
@@ -207,18 +235,21 @@ export function permissionId(id: unknown): id is string {
     );
 }
 
+/** A session scope as the server sends it; undefined when it is not one. */
 export function sessionScope(value: unknown): SessionScope | undefined {
     if (typeof value !== "object" || value === null) {
         return undefined;
     }
 
     const scope = value as Record<string, unknown>;
+    const valid = (extra: unknown) =>
+        extra === undefined || (extraPathsOf(extra) && extra.every(({ path }) => isAbsolute(path)));
 
     return permissionId(scope.id) &&
         typeof scope.folder === "string" &&
         isAbsolute(scope.folder) &&
-        (scope.extra === undefined ||
-            (extraFoldersOf(scope.extra) && scope.extra.every(({ path }) => isAbsolute(path))))
+        valid(scope.extra) &&
+        valid(scope.extraFiles)
         ? (scope as SessionScope)
         : undefined;
 }
@@ -285,7 +316,7 @@ export class RequestGate {
         const folder = await realFolder(scope.folder);
         const paths = await this.#paths(cwd === undefined ? {} : { cwd }, "exec");
 
-        if (!(await this.#inside(scope.id, folder, paths))) {
+        if ((await this.#outsideRoots(scope.id, folder, paths)).length > 0) {
             throw new Error(`The path is outside the session's folder on ${this.#options.name()}`);
         }
 
@@ -601,9 +632,34 @@ export class RequestGate {
             request.op === "listFiles" ||
             request.op === "watch" ||
             (handle?.readOnly === true && READING.has(request.op));
-        // Extra folders are file grants. They do not change where commands can start.
+        // Extra grants do not change where commands can start. Exact files are not roots.
         const extras = reading || FILE_WRITES.has(request.op) ? scope.extra : undefined;
-        let allowed = temporary || (await this.#inside(scope.id, folder, paths, extras, reading));
+        const exact = EXACT_FILE_OPS.has(request.op) ? scope.extraFiles : undefined;
+        const outside = temporary
+            ? []
+            : await this.#outsideRoots(scope.id, folder, paths, extras, reading);
+        let allowed = outside.length === 0;
+
+        if (
+            !allowed &&
+            exact !== undefined &&
+            outside.every((path) =>
+                exact.some(
+                    (file) => file.path === path && (reading || file.access === "read-write"),
+                ),
+            )
+        ) {
+            // For a rename, a folder or link from a broader root must not replace an exact file.
+            const files = request.op === "rename" ? paths : outside;
+
+            allowed = (await Promise.all(files.map(fileOrMissing))).every(Boolean);
+
+            if (allowed && request.op === "write") {
+                json.parents = false;
+            } else if (allowed && request.op === "rm") {
+                json.recursive = false;
+            }
+        }
 
         if (!allowed && reading && request.op !== "listFiles" && request.op !== "watch") {
             const home = await realFolder(homedir());
@@ -619,6 +675,13 @@ export class RequestGate {
         }
 
         if (!allowed) {
+            if (
+                !reading &&
+                exact?.some((file) => file.access === "read" && outside.includes(file.path))
+            ) {
+                throw new Error("An extra file in this request is read-only");
+            }
+
             if (
                 !reading &&
                 extras?.some(
@@ -711,15 +774,17 @@ export class RequestGate {
         return paths;
     }
 
-    async #inside(
+    async #outsideRoots(
         session: string,
         folder: string,
         paths: readonly string[],
-        extra: readonly ExtraFolder[] = [],
+        extra: readonly ExtraPath[] = [],
         reading = false,
-    ): Promise<boolean> {
-        if (paths.every((path) => folderContains(folder, path))) {
-            return true;
+    ): Promise<string[]> {
+        const outside = paths.filter((path) => !folderContains(folder, path));
+
+        if (outside.length === 0) {
+            return outside;
         }
 
         const shared = [
@@ -727,12 +792,11 @@ export class RequestGate {
             ...(this.#temporary.get(session) ?? []),
         ];
 
-        return paths.every(
+        return outside.filter(
             (path) =>
-                folderContains(folder, path) ||
-                shared.some((root) => folderContains(root, path)) ||
+                !shared.some((root) => folderContains(root, path)) &&
                 // The server sent canonical roots. Do not follow a symlink that has since replaced one.
-                extra.some(
+                !extra.some(
                     (root) =>
                         (reading || root.access === "read-write") &&
                         folderContains(root.path, path),

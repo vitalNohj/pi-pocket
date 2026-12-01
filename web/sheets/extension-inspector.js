@@ -604,13 +604,13 @@ function Inspector({ module, data, onChanged, installed, galleryManaged = false 
                 extraFolders !== undefined &&
                 html`<div class="setting">
                 <div class="grow">
-                    <div class="small">May give extra folders to sessions it starts</div>
-                    <div class="muted small">Only folders the person could start a session in on that computer.</div>
+                    <div class="small">May give extra folders and files to sessions it starts</div>
+                    <div class="muted small">The person must be able to start a session in the folder on that computer.</div>
                 </div>
                 <${Switch}
                     on=${extraFolders}
                     disabled=${busy}
-                    label="May give extra folders to sessions it starts"
+                    label="May give extra folders and files to sessions it starts"
                     onChange=${() => mutate(`${path}/extra-folders`, { enabled: !extraFolders }, "PUT")}
                 />
             </div>`

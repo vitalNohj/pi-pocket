@@ -253,11 +253,13 @@ class LinkSession {
     readonly number: number;
     readonly readSnapshot: boolean;
     readonly extraFolders: boolean;
+    readonly extraFiles: boolean;
 
     constructor(number: number, hello: Hello) {
         this.number = number;
         this.readSnapshot = hello.readSnapshot === true;
         this.extraFolders = hello.extraFolders === 1;
+        this.extraFiles = hello.extraFiles === 1;
     }
 }
 
@@ -309,6 +311,10 @@ export class RunnerLink {
 
     get supportsExtraFolders(): boolean {
         return this.#session?.extraFolders === true;
+    }
+
+    get supportsExtraFiles(): boolean {
+        return this.#session?.extraFiles === true;
     }
 
     /** Its system as it last said (`hello`), kept with the computer. */
@@ -459,10 +465,20 @@ export class RunnerLink {
                 return json;
             }
 
-            // Read the current grants when sending, not before waiting for a connection. Older runners ignore the
-            // extra field and do not check all scoped listings, so do not send this session's requests to them.
-            if (scope.extra?.length && !session.extraFolders) {
-                throw new HttpError(409, `Update the runner on ${this.name} to use extra folders.`);
+            // Read the current grants when sending, not before waiting for a connection. Older runners ignore
+            // unknown scope fields, so do not send requests with grants they cannot enforce.
+            const unsupported =
+                scope.extra?.length && !session.extraFolders
+                    ? "extra folders"
+                    : scope.extraFiles?.length && !session.extraFiles
+                      ? "extra files"
+                      : undefined;
+
+            if (unsupported !== undefined) {
+                throw new HttpError(
+                    409,
+                    `Update the runner on ${this.name} to use ${unsupported}.`,
+                );
             }
 
             return { ...json, [SESSION_FIELD]: scope };
@@ -692,7 +708,12 @@ export class RunnerLink {
 
         const current = this.#session;
         const resent =
-            current !== undefined && current.live && hello.session === current.id
+            current !== undefined &&
+            current.live &&
+            hello.session === current.id &&
+            // Requests already in the outbox must never replay to a runner that lost grant support.
+            current.extraFolders === (hello.extraFolders === 1) &&
+            current.extraFiles === (hello.extraFiles === 1)
                 ? current.outbox.resend(hello.received)
                 : undefined;
         let session: LinkSession;
@@ -1485,13 +1506,32 @@ export class Runners {
      */
     async checkFolder(id: string, path: string): Promise<string> {
         const { env, path: absolute } = await this.#resolve(id, path);
+
+        return this.#checkPath(id, env, absolute, "directory");
+    }
+
+    /** An existing regular file on computer `id`, at its real absolute path. */
+    async checkFile(id: string, path: string): Promise<string> {
+        const info = await this.link(id).infoNow();
+
+        return this.#checkPath(id, this.env(id, info.home), path, "file");
+    }
+
+    async #checkPath(
+        id: string,
+        env: RunnerEnv,
+        absolute: string,
+        kind: "directory" | "file",
+    ): Promise<string> {
         const real = await env.canonicalPath(absolute, BACKGROUND);
         const info = real.ok ? await env.fileInfo(real.value, BACKGROUND) : real;
 
-        if (!real.ok || !info.ok || info.value.kind !== "directory") {
+        if (!real.ok || !info.ok || info.value.kind !== kind) {
+            const name = kind === "directory" ? "folder" : "regular file";
+
             throw new HttpError(
                 400,
-                `${absolute} is not a folder on ${this.name(id)}${info.ok ? "" : `: ${info.error.message}`}`,
+                `${absolute} is not a ${name} on ${this.name(id)}${info.ok ? "" : `: ${info.error.message}`}`,
             );
         }
 

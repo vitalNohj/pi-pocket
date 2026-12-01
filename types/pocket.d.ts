@@ -1247,6 +1247,12 @@ export interface LinkedSessions {
      */
     readonly extraFoldersVersion?: 1;
     /**
+     * 1 when the server supports extraFiles. The same owner opt-in applies.
+     * @since next
+     * @experimental
+     */
+    readonly extraFilesVersion?: 1;
+    /**
      * Starts a session linked to `source`, in `cwd` or the source's folder, and sends it `message` as its first
      * message. `model` is `provider/modelId`; `thinking` is any level (since 0.25.0; before, no higher than the source's). `cwd` is since 0.19.0:
      * an older Pi Pocket ignores it, and starts the session in the source's folder. A blank `cwd` counts as none; a
@@ -1266,6 +1272,8 @@ export interface LinkedSessions {
             cwd?: string;
             /** Up to 16 folders on the child's computer, with the same approval as a new session there. */
             extraFolders?: readonly { path: string; access: "read" | "read-write" }[];
+            /** Up to 16 regular files. Each needs start approval for its real parent, but grants only the file. */
+            extraFiles?: readonly { path: string; access: "read" | "read-write" }[];
             /**
              * Automatic end-of-run reports to the source: all (default), or none. Kept across restarts.
              * @since 0.29.0

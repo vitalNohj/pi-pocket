@@ -42,7 +42,7 @@ import {
     type UserInput,
 } from "@earendil-works/pi-durable";
 import { realFolder } from "./runner-link/folders.ts";
-import { type ExtraFolder, MAX_EXTRA_FOLDERS, type SessionScope } from "./runner-link/protocol.ts";
+import { type ExtraPath, MAX_EXTRA_PATHS, type SessionScope } from "./runner-link/protocol.ts";
 import { checkedContext } from "./admission.ts";
 import type { Approved, PocketApp } from "./app.ts";
 import { FOLDER_LEVELS, type FolderLevel, type User } from "./config.ts";
@@ -3796,7 +3796,7 @@ export class Commands {
         user: User,
         change?: { add: unknown } | { remove: string },
         signal?: AbortSignal,
-    ): Promise<{ extraFolders: ExtraFolder[] }> {
+    ): Promise<{ extraFolders: ExtraPath[] }> {
         const app = this.#app;
 
         app.requireSee(user, id);
@@ -3830,10 +3830,10 @@ export class Commands {
             const entry = added?.folders[0];
 
             if (entry !== undefined) {
-                if (current.length >= MAX_EXTRA_FOLDERS) {
+                if (current.length >= MAX_EXTRA_PATHS) {
                     throw new HttpError(
                         400,
-                        `A session can have up to ${MAX_EXTRA_FOLDERS} extra folders.`,
+                        `A session can have up to ${MAX_EXTRA_PATHS} extra folders.`,
                     );
                 }
 

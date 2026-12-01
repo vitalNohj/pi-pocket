@@ -6,7 +6,7 @@
  * What people ask of Pi lives in `commands.ts`, the people's side of a session in `collab.ts`, push notifications in
  * `alerts.ts`, provider sign-ins in `providers.ts`, and each conversation's shared live view in `room.ts`.
  */
-import { realpath, stat } from "node:fs/promises";
+import { lstat, realpath, stat } from "node:fs/promises";
 import { type ManagedFolderProof, ManagedStorage } from "./managed-storage.ts";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
@@ -230,9 +230,9 @@ import { whyUnanswered } from "./subagent-runs.ts";
 import { Schedules } from "./schedules.ts";
 import { CoreSecrets } from "./secrets.ts";
 import {
-    type ExtraFolder,
-    extraFoldersOf,
-    MAX_EXTRA_FOLDERS,
+    type ExtraPath,
+    extraPathsOf,
+    MAX_EXTRA_PATHS,
     type RunnerTools,
 } from "./runner-link/protocol.ts";
 import { ServerTools } from "./server-tools.ts";
@@ -2703,6 +2703,9 @@ export class PocketApp {
             get extra() {
                 return app.#sessions[String(root)]?.extraFolders;
             },
+            get extraFiles() {
+                return app.#sessions[String(root)]?.extraFiles;
+            },
         };
     }
 
@@ -4176,14 +4179,50 @@ export class PocketApp {
         given: unknown,
         signal?: AbortSignal,
     ) {
-        if (given !== undefined && !extraFoldersOf(given)) {
+        const { paths: folders, check } = await this.#approveExtraPaths(
+            user,
+            runner,
+            given,
+            "folder",
+            signal,
+        );
+
+        return { folders, check };
+    }
+
+    /** Extra files use the same check on their real parent, but only the exact file is granted. */
+    async approveExtraFiles(
+        user: User,
+        runner: string | undefined,
+        given: unknown,
+        signal?: AbortSignal,
+    ) {
+        const { paths: files, check } = await this.#approveExtraPaths(
+            user,
+            runner,
+            given,
+            "file",
+            signal,
+        );
+
+        return { files, check };
+    }
+
+    async #approveExtraPaths(
+        user: User,
+        runner: string | undefined,
+        given: unknown,
+        kind: "folder" | "file",
+        signal?: AbortSignal,
+    ) {
+        if (given !== undefined && !extraPathsOf(given)) {
             throw new HttpError(
                 400,
-                `Give up to ${MAX_EXTRA_FOLDERS} extra folders, each with a path and read or read-write access.`,
+                `Give up to ${MAX_EXTRA_PATHS} extra ${kind}s, each with a path and read or read-write access.`,
             );
         }
 
-        const folders: ExtraFolder[] = [];
+        const paths: ExtraPath[] = [];
         const approvals: Approved[] = [];
         const computer = runner ?? THIS_SERVER;
 
@@ -4191,18 +4230,25 @@ export class PocketApp {
             this.policy.requireStart(user, computer);
             const link = runner === undefined ? undefined : this.runners.link(runner);
             const info = await link?.infoNow();
-            const path = info?.os === "windows" ? win32 : posix;
-            const isAbsoluteHere = info === undefined ? isAbsolute : path.isAbsolute;
+            const path = (info === undefined ? process.platform === "win32" : info.os === "windows")
+                ? win32
+                : posix;
 
-            if (given.some((entry) => !isAbsoluteHere(entry.path))) {
+            if (given.some((entry) => !path.isAbsolute(entry.path))) {
                 throw new HttpError(
                     400,
-                    "Give each extra folder's absolute path on this computer.",
+                    `Give each extra ${kind}'s absolute path on this computer.`,
                 );
             }
 
-            if (link !== undefined && !link.supportsExtraFolders) {
-                throw new HttpError(409, `Update the runner on ${link.name} to use extra folders.`);
+            if (
+                link !== undefined &&
+                !(kind === "folder" ? link.supportsExtraFolders : link.supportsExtraFiles)
+            ) {
+                throw new HttpError(
+                    409,
+                    `Update the runner on ${link.name} to use extra ${kind}s.`,
+                );
             }
 
             const data =
@@ -4211,31 +4257,59 @@ export class PocketApp {
                     : await this.runners.realPath(runner, path.join(info!.home, ".pi-pocket"));
 
             for (const entry of given) {
-                const real =
-                    runner === undefined
-                        ? this.workspace.checkDirectory(entry.path)
-                        : await this.runners.checkFolder(runner, entry.path);
+                const real = await this.#checkExtraPath(runner, entry.path, kind);
 
                 if (data !== undefined && inFolder(real, data)) {
                     throw new HttpError(
                         400,
-                        "An extra folder cannot be inside Pi Pocket's data folder.",
+                        `An extra ${kind} cannot be inside Pi Pocket's data folder.`,
                     );
                 }
 
-                if (folders.some((folder) => folder.path === real)) {
-                    throw new HttpError(400, "An extra folder can be added only once.");
+                if (paths.some((each) => each.path === real)) {
+                    throw new HttpError(400, `An extra ${kind} can be added only once.`);
                 }
 
-                folders.push({ path: real, access: entry.access });
+                paths.push({ path: real, access: entry.access });
             }
 
-            for (const { path } of folders) {
-                approvals.push(await this.approveStart(user, path, signal, computer));
+            const folders = new Set(
+                paths.map((entry) => (kind === "folder" ? entry.path : path.dirname(entry.path))),
+            );
+
+            for (const folder of folders) {
+                approvals.push(await this.approveStart(user, folder, signal, computer));
             }
         }
 
-        return { folders, check: () => approvals.forEach((approval) => approval.check()) };
+        return { paths, check: () => approvals.forEach((approval) => approval.check()) };
+    }
+
+    async #checkExtraPath(
+        runner: string | undefined,
+        path: string,
+        kind: "folder" | "file",
+    ): Promise<string> {
+        if (kind === "folder") {
+            return runner === undefined
+                ? this.workspace.checkDirectory(path)
+                : this.runners.checkFolder(runner, path);
+        }
+
+        if (runner !== undefined) {
+            return this.runners.checkFile(runner, path);
+        }
+
+        const real = await realpath(path).catch(() => undefined);
+
+        if (real === undefined || !(await lstat(real).catch(() => undefined))?.isFile()) {
+            throw new HttpError(
+                400,
+                `${path} must name an existing regular file on this computer.`,
+            );
+        }
+
+        return real;
     }
 
     /**

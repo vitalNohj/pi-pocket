@@ -13,6 +13,7 @@ import {
     addPerson,
     type App,
     cleanUp,
+    context,
     newSession,
     openApp,
     owner,
@@ -170,10 +171,18 @@ test("linked starts need a separate owner permission for the calling extension",
 
     await say(app, source, "hello");
     const request = { message: "use the reference folder", extraFolders: [grant] };
+    const file = { path: join(extra, "report.txt"), access: "read-write" } as const;
+    const fileRequest = { message: "write to the report", extraFiles: [file] };
+
+    writeFileSync(file.path, "report");
     const permission = "extensions/granted.ts/extra-folders";
     const count = app.sessions().length;
 
     await assert.rejects(allowed.start(source, request, "start"), /May give extra folders/);
+    await assert.rejects(
+        allowed.start(source, fileRequest, "file"),
+        /May give extra folders and files/,
+    );
     assert.equal(app.sessions().length, count);
     const { modules } = await app.extensions(owner(app));
 
@@ -188,18 +197,89 @@ test("linked starts need a separate owner permission for the calling extension",
     );
     assert.equal((await api(permission, "PUT", { enabled: true })).status, 200);
     assert.equal(allowed.extraFoldersVersion, 1);
-    const { session } = await allowed.start(source, request, "start");
+    assert.equal(allowed.extraFilesVersion, 1);
+    const { session } = await allowed.start(source, { ...request, extraFiles: [file] }, "start");
 
     assert.deepEqual(app.sessionMeta(session)?.extraFolders, [
         { ...grant, path: realpathSync(extra) },
     ]);
+    assert.deepEqual(app.sessionMeta(session)?.extraFiles, [
+        { ...file, path: realpathSync(file.path) },
+    ]);
     assert.equal(app.sessionMeta(source)?.extraFolders, undefined);
+    assert.equal(app.sessionMeta(source)?.extraFiles, undefined);
     await assert.rejects(other.start(source, request, "other"), /May give extra folders/);
     await assert.rejects(
-        app.linkedSessions.start(source, request, "no-extension"),
+        other.start(source, fileRequest, "other-file"),
+        /May give extra folders and files/,
+    );
+    await assert.rejects(
+        app.linkedSessions.start(source, fileRequest, "no-extension"),
         /May give extra folders/,
     );
     assert.equal(app.sessions().length, count + 1);
     assert.equal((await api(permission, "PUT", { enabled: false })).status, 200);
     await assert.rejects(allowed.start(source, request, "revoked"), /May give extra folders/);
+});
+
+test("exact-file starts approve the canonical parent and keep only the canonical file on replay", async () => {
+    const guest = await addPerson(app, "Limited guest", "guest");
+    const file = join(extra, "reference.txt");
+    const privateFile = join(data, "private-test-file");
+    const guestAlias = join(cwd, "reference-link");
+
+    symlinkSync(extra, guestAlias, process.platform === "win32" ? "junction" : "dir");
+    writeFileSync(file, "reference");
+    writeFileSync(privateFile, "private");
+    app.setExtensionExtraFolders(owner(app), "granted.ts", true);
+    app.config.setGivenFolders(THIS_SERVER, guest.user.id, [cwd]);
+    const { id: guestSource } = await app.commands.createSession(guest.user, { cwd });
+    const sent = await app.commands.submit(guestSource, guest.user, {
+        text: "hello",
+        requestId: crypto.randomUUID(),
+    });
+
+    await (await app.harness.submission(sent.submissionId, context))!.wait(context);
+    const source = await newSession(app, cwd);
+
+    await say(app, source, "hello");
+    const start = hosts.granted!.linkedSessions.start;
+    const granted = { path: join(guestAlias, "reference.txt"), access: "read" } as const;
+    const request = { message: "use the reference file", extraFiles: [granted] };
+    const count = app.sessions().length;
+
+    await assert.rejects(start(guestSource, request, "file"), /not given this folder/);
+    await assert.rejects(
+        start(source, { ...request, extraFiles: [{ ...granted, path: privateFile }] }, "private"),
+        /data folder/,
+    );
+
+    for (const path of [extra, join(extra, "missing.txt")]) {
+        await assert.rejects(
+            start(source, { ...request, extraFiles: [{ ...granted, path }] }, "not-file"),
+            /existing regular file/,
+        );
+    }
+
+    await assert.rejects(
+        start(source, { ...request, extraFiles: Array(17).fill(granted) }, "too-many"),
+        /up to 16 extra files/,
+    );
+    assert.equal(app.sessions().length, count);
+    const { session } = await start(source, request, "file");
+    const canonical = [{ ...granted, path: realpathSync(file) }];
+
+    assert.deepEqual(app.sessionMeta(session)?.extraFiles, canonical);
+    assert.equal(app.sessionMeta(session)?.extraFolders, undefined);
+    await close();
+    await open();
+    const replay = await hosts.granted!.linkedSessions.start(
+        source,
+        { ...request, extraFiles: [] },
+        "file",
+    );
+
+    assert.equal(replay.session, session);
+    assert.deepEqual(app.sessionMeta(session)?.extraFiles, canonical);
+    assert.equal(app.sessions().length, count + 1);
 });

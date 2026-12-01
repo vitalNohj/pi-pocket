@@ -690,6 +690,7 @@ export class Runner {
                     version: this.#options.version,
                     tools,
                     extraFolders: 1,
+                    extraFiles: 1,
                     ...(this.#options.daemon === undefined ? { readSnapshot: true } : {}),
                     ...(allowHttp ? { allowHttp: true } : {}),
                 } satisfies ControlMessage),
