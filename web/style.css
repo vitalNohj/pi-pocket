@@ -7042,53 +7042,152 @@ pre.diff .del {
 }
 
 /*
- * A computer's shape in its settings (sheets/computers.js): the one it has, beside its name, and the shapes to choose
- * from, each a button a finger can hit. In a picker the Pocket look's state colors do not apply: the mark is the text's.
+ * A computer's shape in its settings (sheets/computers.js): on one side the shape it has, large, with its name and the
+ * mark as a session list draws it in each state; on the other every shape, each a button a finger can hit. A look at a
+ * shape (the pointer over it, or the keyboard's focus on it) shows that one on the first side before it is chosen.
+ * The shapes always fill whole rows: five in a row where the sheet is narrow, as on a phone, else ten; where the two
+ * sides fit beside each other they do, and the shapes are square buttons.
  */
-.shape-now {
+.shape-card {
+    container-type: inline-size;
     display: flex;
-    align-items: center;
+    flex-direction: column;
     gap: 8px;
 }
 
-.shape-now .state-mark,
-.shape-option .state-mark {
-    color: var(--text);
-}
-
-.shape-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(84px, 1fr));
-    gap: 6px;
-}
-
-/* The mark has a row of its own, as high as the tallest shape: the names line up whatever the shape's height. */
-.shape-option {
-    display: grid;
-    grid-template-rows: 24px auto;
-    place-items: center;
-    align-content: center;
-    gap: 6px;
-    min-height: 60px;
-    padding: 8px 4px;
+.shape-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    padding: 14px;
     border: 1px solid var(--hair);
-    border-radius: var(--r-control);
+    border-radius: var(--r-window);
+    background: var(--card);
+}
+
+.shape-preview {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.shape-now {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-width: 0;
+}
+
+.shape-tile {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 56px;
+    height: 56px;
+    border: 1px solid var(--hair);
+    border-radius: var(--r-window);
+    background: var(--card-2);
+}
+
+.shape-name {
+    color: var(--text);
+    font-size: 15px;
+    font-weight: 500;
+    line-height: 20px;
+}
+
+.shape-states {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 14px;
     color: var(--muted);
     font-size: 12px;
-    transition:
-        background-color var(--t-hover) var(--ease-out),
-        border-color var(--t-hover) var(--ease-out);
+    line-height: 16px;
 }
 
-.shape-option[aria-pressed="true"] {
-    border-color: var(--accent-line);
-    background: var(--accent-soft);
-    color: var(--text);
+.shape-state {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    white-space: nowrap;
+}
+
+.shape-palette {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 6px;
+}
+
+.shape-option {
+    display: grid;
+    place-items: center;
+    height: 48px;
+    border: 1px solid transparent;
+    border-radius: var(--r-control);
+    background: var(--card-2);
+    transition:
+        background-color var(--t-hover) var(--ease-out),
+        border-color var(--t-hover) var(--ease-out),
+        transform var(--t-hover) var(--ease-out);
+}
+
+/* Quiet until looked at or chosen: the chosen one is the one that stands out. */
+.shape-option .state-mark {
+    opacity: 0.72;
+    transition: opacity var(--t-hover) var(--ease-out);
 }
 
 @media (hover: hover) {
     .shape-option:hover {
-        background: var(--hover);
+        background: var(--raised);
+    }
+
+    .shape-option:hover .state-mark {
+        opacity: 1;
+    }
+}
+
+.shape-option:focus-visible .state-mark,
+.shape-option[aria-checked="true"] .state-mark {
+    opacity: 1;
+}
+
+.shape-option:active {
+    transform: scale(0.94);
+}
+
+.shape-option[aria-checked="true"] {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+    box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+@container (min-width: 520px) {
+    .shape-palette {
+        grid-template-columns: repeat(10, minmax(0, 1fr));
+    }
+}
+
+/* 748px: the least the card is when the preview (200px) and ten 44px shapes fit in the panel side by side. */
+@container (min-width: 748px) {
+    .shape-panel {
+        flex-direction: row;
+        align-items: center;
+        gap: 24px;
+    }
+
+    .shape-preview {
+        flex: 1 1 200px;
+    }
+
+    .shape-palette {
+        flex: none;
+        grid-template-columns: repeat(10, 44px);
+    }
+
+    .shape-option {
+        height: 44px;
     }
 }
 

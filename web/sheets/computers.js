@@ -3,8 +3,8 @@
 // code, its state and tools, its browser settings (network and downloads; this server's downloads alone), link it
 // again, unlink it, the shape its sessions are marked with, and the limits on linking.
 // A runner trusts its server after the link: its settings are kept here and sent to it.
-import { useState } from "preact/hooks";
-import { COMPUTER_SHAPES, defaultShape } from "../computer-shapes.js";
+import { useRef, useState } from "preact/hooks";
+import { COMPUTER_SHAPES, defaultShape, isShapeId } from "../computer-shapes.js";
 import { StateMark } from "../state-mark.js";
 import { api, attempt, notify, serverInSentence, store } from "../store.js";
 import { copyText, html, Icon, Loader, Switch, timeAgo } from "../ui.js";
@@ -323,69 +323,165 @@ export function ServerName({ computer }) {
     </div>`;
 }
 
+/** The states of a session's mark that the picker shows a shape in: the mark's form, and the words for it. */
+const SHAPE_STATES = [
+    ["fresh", "Not read"],
+    ["seen", "Read"],
+    ["working", "Working"],
+    ["waiting", "Waiting"],
+    ["failed", "Failed"],
+];
+
 /**
  * The shape a computer's sessions are marked with, wherever a session's state mark is drawn
- * (`POST /api/runners/:id/settings`, `shape`). Change opens the shapes; a tap on one saves it at once, and every
- * session's mark follows. Two computers can have the same shape. The view the server answers is shown at once.
+ * (`POST /api/runners/:id/settings`, `shape`). One side shows the shape, large, with its name and the mark in each
+ * state as a session list draws it; the other has every shape. A look at a shape (the pointer over it, or the
+ * keyboard's focus on it) shows that one before it is chosen; a tap, or Enter, saves it at once, and every session's
+ * mark follows. Two computers can have the same shape. Only who is in charge of the computer gets the shapes to choose.
  */
 export function ComputerShape({ computer }) {
     const mine = inCharge(computer);
-    const [open, setOpen] = useState(false);
     const linked = computer.id !== THIS_SERVER;
-    const current = computer.shape ?? defaultShape(linked);
-    const name = COMPUTER_SHAPES.find((shape) => shape.id === current)?.name ?? current;
+    // A shape this page does not know (a newer server's) is drawn as the default, as a session's mark is.
+    const saved = isShapeId(computer.shape) ? computer.shape : defaultShape(linked);
+    // The shape just tapped, until the server answers: the choice shows at once.
+    const [pending, setPending] = useState(null);
+    const [looked, setLooked] = useState(null);
+    const asked = useRef(0);
+    const current = pending ?? saved;
+    const shown = COMPUTER_SHAPES.find((shape) => shape.id === (looked ?? current));
+    const trying = shown.id !== current;
 
-    const choose = (id) =>
-        attempt(async () =>
-            keep(
-                await api(`runners/${encodeURIComponent(computer.id)}/settings`, {
+    const choose = async (id) => {
+        if (id === current) {
+            return;
+        }
+
+        const turn = ++asked.current;
+
+        setPending(id);
+        keep(
+            await attempt(() =>
+                api(`runners/${encodeURIComponent(computer.id)}/settings`, {
                     // The default of its kind is kept as no choice.
                     shape: id === defaultShape(linked) ? null : id,
                 }),
             ),
         );
 
-    return html`<div class=${`setting wrap ${mine ? "" : "disabled"}`} data-part="computer-shape">
-            <div class="grow">
-                <div class="small">Shape</div>
-                <div class="muted small shape-now">
-                    <${StateMark} shape=${current} remote=${linked} state="fresh" color="var(--text)" />
-                    <span>${name}. It marks this computer's sessions.</span>
-                </div>
+        // An answer to an earlier tap does not end the wait for a later one. Refused: the saved shape shows again.
+        if (asked.current === turn) {
+            setPending(null);
+        }
+    };
+
+    // The arrow keys move through the shapes as they lie, row by row; Home and End go to the first and the last.
+    const move = (event) => {
+        const options = [...event.currentTarget.querySelectorAll('[role="radio"]')];
+        const at = options.indexOf(document.activeElement);
+        const columns = options.filter((each) => each.offsetTop === options[0].offsetTop).length;
+        const to = {
+            ArrowRight: at + 1,
+            ArrowLeft: at - 1,
+            ArrowDown: at + columns,
+            ArrowUp: at - columns,
+            Home: 0,
+            End: options.length - 1,
+        }[event.key];
+
+        if (at < 0 || to === undefined) {
+            return;
+        }
+
+        event.preventDefault();
+        options[to]?.focus();
+    };
+
+    return html`<div class="shape-card" data-part="computer-shape">
+        <div>
+            <div class="small">Shape</div>
+            <div class="muted small">
+                ${
+                    mine
+                        ? "It marks this computer's sessions, wherever they are listed."
+                        : "It marks this computer's sessions. Whoever is in charge of the computer chooses it."
+                }
             </div>
-            <button
-                class="button small ghost"
-                disabled=${!mine}
-                aria-expanded=${open}
-                onClick=${() => setOpen(!open)}
-            >
-                ${open ? "Done" : "Change"}
-            </button>
         </div>
-        ${
-            open &&
-            mine &&
-            html`<div class="shape-grid" role="group" aria-label="Shape of this computer's sessions">
-                ${COMPUTER_SHAPES.map(
-                    (shape) => html`<button
-                        key=${shape.id}
-                        class="shape-option"
-                        data-shape=${shape.id}
-                        aria-pressed=${shape.id === current}
-                        onClick=${() => choose(shape.id)}
-                    >
+        <div class="shape-panel">
+            <div class="shape-preview">
+                <div class="shape-now">
+                    <span class="shape-tile">
                         <${StateMark}
-                            shape=${shape.id}
+                            shape=${shown.id}
                             remote=${linked}
                             state="fresh"
                             color="var(--text)"
                             big=${true}
                         />
-                        <span>${shape.name}</span>
-                    </button>`,
-                )}
-            </div>`
-        }`;
+                    </span>
+                    <div>
+                        <div class="shape-name">${shown.name}</div>
+                        <div class="muted small" data-part="shape-note">
+                            ${trying ? "Not chosen yet" : "This computer's shape"}
+                        </div>
+                    </div>
+                </div>
+                <div class="shape-states">
+                    ${SHAPE_STATES.map(
+                        ([state, label]) =>
+                            html`<span key=${state} class="shape-state">
+                                <${StateMark}
+                                    shape=${shown.id}
+                                    remote=${linked}
+                                    state=${state}
+                                    color="var(--text)"
+                                />
+                                ${label}
+                            </span>`,
+                    )}
+                </div>
+            </div>
+            ${
+                mine &&
+                html`<div
+                    class="shape-palette"
+                    role="radiogroup"
+                    aria-label="Shape of this computer's sessions"
+                    onKeyDown=${move}
+                >
+                    ${COMPUTER_SHAPES.map(
+                        (shape) =>
+                            html`<button
+                                key=${shape.id}
+                                type="button"
+                                class="shape-option"
+                                role="radio"
+                                data-shape=${shape.id}
+                                aria-checked=${shape.id === current}
+                                aria-label=${shape.name}
+                                title=${shape.name}
+                                tabindex=${shape.id === current ? 0 : -1}
+                                onClick=${() => choose(shape.id)}
+                                onFocus=${() => setLooked(shape.id)}
+                                onBlur=${() => setLooked(null)}
+                                onPointerEnter=${(event) =>
+                                    event.pointerType === "mouse" && setLooked(shape.id)}
+                                onPointerLeave=${() => setLooked(null)}
+                            >
+                                <${StateMark}
+                                    shape=${shape.id}
+                                    remote=${linked}
+                                    state="fresh"
+                                    color="var(--text)"
+                                    big=${true}
+                                />
+                            </button>`,
+                    )}
+                </div>`
+            }
+        </div>
+    </div>`;
 }
 
 /**

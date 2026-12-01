@@ -1362,13 +1362,19 @@ test(
             ),
             [
                 ["Name", "Not named. It shows as This server.", "Change"],
-                ["Shape", "Square. It marks this computer's sessions.", "Change"],
                 [
                     "Downloads",
                     "Temporary folder, which can be cleared when the computer restarts",
                     "Change",
                 ],
             ],
+        );
+        // Between the two rows: the computer's shape, with every shape to choose (`computer-shapes-ui.test.ts`).
+        assert.deepEqual(
+            await inPage<string[]>(
+                `return JSON.stringify([...document.querySelectorAll(".pages-detail .sheet-pane > *")].map((each) => each.dataset.part ?? (each.classList.contains("setting") ? "setting" : "text")))`,
+            ),
+            ["server-name", "computer-shape", "setting", "text"],
         );
     },
 );

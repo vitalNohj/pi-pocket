@@ -1,5 +1,6 @@
-// A computer's shape in a real browser (`web/sheets/computers.js` `ComputerShape`, `web/state-mark.js`): the Shape row
-// in a computer's settings says the shape it has; Change opens the shapes, and a tap on one saves it. Every session of
+// A computer's shape in a real browser (`web/sheets/computers.js` `ComputerShape`, `web/state-mark.js`): the Shape card
+// in a computer's settings shows the shape it has, in each state of a session, beside every shape there is. A look at
+// one (the pointer, or the keyboard's focus) shows it before it is chosen; a tap, or Enter, saves it. Every session of
 // that computer is then marked with it, in every open tab, with no reload.
 import { newIdentity } from "../src/server/runner-link/secure-link.ts";
 import {
@@ -118,41 +119,66 @@ async function settings(computer: string): Promise<void> {
 
         return JSON.stringify(true);
     `);
-    await until(async () => (await row()).says !== null, "the Shape row");
+    await until(async () => (await row()).name !== null, "the Shape card");
 }
 
-/** The Shape row as it shows, and the shapes under it once Change opened them. */
+/** The Shape card as it shows: the shape on its preview side, and every shape there is to choose. */
 type Row = {
-    says: string | null;
+    /** The name on the preview, and the line under it. */
+    name: string | null;
+    note: string | null;
+    /** The shape of the large mark. */
     mark: string | null;
-    button: string | null;
-    disabled: boolean;
-    options: { id: string; name: string; pressed: boolean; width: number; height: number }[];
+    /** The session states the preview draws the shape in: the words, the mark's shape, and its state class. */
+    states: [string, string, string][];
+    options: {
+        id: string;
+        name: string;
+        checked: boolean;
+        tab: number;
+        top: number;
+        width: number;
+        height: number;
+    }[];
+    /** The shape whose button has the keyboard's focus. */
+    focus: string | null;
 };
 
 const row = () =>
     inPage<Row>(`
-        const row = document.querySelector('.pages-detail [data-part="computer-shape"]');
-        const button = row?.querySelector("button");
+        const card = document.querySelector('.pages-detail [data-part="computer-shape"]');
 
         return JSON.stringify({
-            says: row?.querySelector(".shape-now span:last-child")?.textContent.trim() ?? null,
-            mark: row?.querySelector(".state-mark")?.dataset.computerShape ?? null,
-            button: button?.textContent.trim() ?? null,
-            disabled: button?.disabled === true,
-            options: [...document.querySelectorAll(".pages-detail .shape-option")].map((each) => {
-                const box = each.getBoundingClientRect();
+            name: card?.querySelector(".shape-name")?.textContent.trim() ?? null,
+            note: card?.querySelector('[data-part="shape-note"]')?.textContent.trim() ?? null,
+            mark: card?.querySelector(".shape-tile .state-mark")?.dataset.computerShape ?? null,
+            states: [...(card?.querySelectorAll(".shape-state") ?? [])].map((each) => {
+                const mark = each.querySelector(".state-mark");
 
-                return {
-                    id: each.dataset.shape,
-                    name: each.textContent.trim(),
-                    pressed: each.getAttribute("aria-pressed") === "true",
-                    width: box.width,
-                    height: box.height,
-                };
+                return [
+                    each.textContent.trim(),
+                    mark.dataset.computerShape,
+                    ["fresh", "seen", "working", "waiting", "failed"].find((state) => mark.classList.contains(state)),
+                ];
             }),
+            // Its layout size and place, not its box on the screen: the sheet grows as it opens, and a box read then
+            // is a little small.
+            options: [...document.querySelectorAll(".pages-detail .shape-option")].map((each) => ({
+                id: each.dataset.shape,
+                name: each.getAttribute("aria-label"),
+                checked: each.getAttribute("aria-checked") === "true",
+                tab: each.tabIndex,
+                top: each.offsetTop,
+                width: each.offsetWidth,
+                height: each.offsetHeight,
+            })),
+            focus: document.activeElement?.closest(".shape-option")?.dataset.shape ?? null,
         });
     `);
+
+/** The shapes chosen, as the card marks them: one. */
+const checked = async () =>
+    (await row()).options.filter((each) => each.checked).map((each) => each.id);
 
 /** The shape the session's mark is drawn in, in the open tab's session list. */
 const marked = () =>
@@ -168,67 +194,137 @@ const press = (selector: string) =>
     `);
 
 test(
-    "the Shape row says the shape a computer has, and Change opens all of them with that one chosen",
+    "the Shape card shows the shape a computer has in each state, and every shape with that one chosen",
     real,
     async () => {
         await load();
         assert.equal(await marked(), "square");
         await settings(THIS_SERVER);
 
-        const closed = await row();
+        const shown = await row();
 
-        assert.equal(closed.says, "Square. It marks this computer's sessions.");
-        assert.equal(closed.mark, "square");
-        assert.equal(closed.button, "Change");
-        assert.equal(closed.disabled, false);
-        assert.deepEqual(closed.options, [], "the shapes are not shown until asked for");
-
-        await press('[data-part="computer-shape"] button');
-        await until(async () => (await row()).options.length > 0, "the shapes");
-
-        const open = await row();
-
-        assert.equal(open.button, "Done");
+        assert.equal(shown.name, "Square");
+        assert.equal(shown.note, "This computer's shape");
+        assert.equal(shown.mark, "square");
+        assert.deepEqual(shown.states, [
+            ["Not read", "square", "fresh"],
+            ["Read", "square", "seen"],
+            ["Working", "square", "working"],
+            ["Waiting", "square", "waiting"],
+            ["Failed", "square", "failed"],
+        ]);
+        // Every shape is there at once, by its name, with no step to open them.
         assert.deepEqual(
-            open.options.map((each) => [each.id, each.name]),
+            shown.options.map((each) => [each.id, each.name]),
             COMPUTER_SHAPES.map((each) => [each.id, each.name]),
         );
+        assert.deepEqual(await checked(), ["square"]);
+        // One stop for Tab: the chosen shape. The arrow keys reach the others.
         assert.deepEqual(
-            open.options.filter((each) => each.pressed).map((each) => each.id),
+            shown.options.filter((each) => each.tab === 0).map((each) => each.id),
             ["square"],
         );
 
-        // Each is a button a finger can hit.
-        for (const each of open.options) {
+        // Each is a button a finger can hit, and they fill whole rows.
+        for (const each of shown.options) {
             assert.ok(
                 each.width >= 44 && each.height >= 44,
                 `${each.id}: ${each.width} × ${each.height}`,
             );
         }
 
-        // Done closes them again, and nothing changed.
-        await press('[data-part="computer-shape"] button');
-        await until(async () => (await row()).options.length === 0, "the shapes closed");
-        assert.equal(app.config.computerShape(THIS_SERVER), "square");
+        const rows = new Map<number, number>();
+
+        for (const each of shown.options) {
+            rows.set(each.top, (rows.get(each.top) ?? 0) + 1);
+        }
+
+        assert.deepEqual([...rows.values()], [10, 10]);
     },
 );
 
+test("a look at a shape shows it before it is chosen, and changes nothing", real, async () => {
+    await load();
+    await settings(THIS_SERVER);
+
+    // The pointer over the star: the preview is the star, in every state, and says it is not chosen.
+    await page.hover({ selector: '.pages-detail .shape-option[data-shape="star"]' });
+    await until(async () => (await row()).name === "Star", "the star on the preview");
+
+    const looked = await row();
+
+    assert.equal(looked.note, "Not chosen yet");
+    assert.equal(looked.mark, "star");
+    assert.deepEqual(
+        looked.states.map(([, shape]) => shape),
+        ["star", "star", "star", "star", "star"],
+    );
+    assert.deepEqual(await checked(), ["square"], "the square is still the chosen one");
+    assert.equal(app.config.computerShape(THIS_SERVER), "square");
+    assert.equal(await marked(), "square", "the session's mark did not change");
+
+    // The pointer away: the computer's own shape again.
+    await page.hover({ selector: ".pages-detail .shape-name" });
+    await until(async () => (await row()).name === "Square", "the square again");
+    assert.equal((await row()).note, "This computer's shape");
+});
+
 test(
-    "a tap on a shape saves it: the row, the session's mark behind the sheet, and the server follow at once",
+    "the arrow keys move through the shapes row by row, and Enter chooses the one in focus",
     real,
     async () => {
         await load();
         await settings(THIS_SERVER);
-        await press('[data-part="computer-shape"] button');
-        await until(async () => (await row()).options.length > 0, "the shapes");
+        await inPage(`
+            document.querySelector('.pages-detail .shape-option[aria-checked="true"]').focus();
+
+            return JSON.stringify(true);
+        `);
+
+        const focused = async (key: string, id: string) => {
+            await page.press(key);
+            await until(async () => (await row()).focus === id, `${key} to reach ${id}`);
+            assert.equal((await row()).name, COMPUTER_SHAPES.find((each) => each.id === id)!.name);
+        };
+
+        await focused("ArrowRight", COMPUTER_SHAPES[1]!.id);
+        assert.equal((await row()).note, "Not chosen yet");
+        // Down a row: ten shapes on.
+        await focused("ArrowDown", COMPUTER_SHAPES[11]!.id);
+        await focused("ArrowLeft", COMPUTER_SHAPES[10]!.id);
+        await focused("ArrowUp", COMPUTER_SHAPES[0]!.id);
+        await focused("End", COMPUTER_SHAPES.at(-1)!.id);
+        await focused("Home", COMPUTER_SHAPES[0]!.id);
+        assert.equal(app.config.computerShape(THIS_SERVER), "square", "moving chooses nothing");
+
+        await focused("ArrowRight", "triangle");
+        await page.press("Enter");
+        await until(
+            async () => app.config.computerShape(THIS_SERVER) === "triangle",
+            "Enter to save the triangle",
+        );
+        await until(async () => (await marked()) === "triangle", "the session's mark");
+        assert.deepEqual(await checked(), ["triangle"]);
+        assert.equal((await row()).note, "This computer's shape");
+    },
+);
+
+test(
+    "a tap on a shape saves it: the card, the session's mark behind the sheet, and the server follow at once",
+    real,
+    async () => {
+        await load();
+        await settings(THIS_SERVER);
         await press('.shape-option[data-shape="star"]');
-        await until(async () => (await row()).mark === "star", "the row with the star");
+        await until(async () => (await row()).mark === "star", "the card with the star");
 
         const chosen = await row();
 
-        assert.equal(chosen.says, "Star. It marks this computer's sessions.");
+        assert.equal(chosen.name, "Star");
+        assert.equal(chosen.note, "This computer's shape");
+        assert.deepEqual(await checked(), ["star"]);
         assert.deepEqual(
-            chosen.options.filter((each) => each.pressed).map((each) => each.id),
+            chosen.options.filter((each) => each.tab === 0).map((each) => each.id),
             ["star"],
         );
         assert.equal(app.config.computerShape(THIS_SERVER), "star");
@@ -236,7 +332,7 @@ test(
 
         // The square again: the default of its kind is kept as no choice.
         await press('.shape-option[data-shape="square"]');
-        await until(async () => (await row()).mark === "square", "the row with the square");
+        await until(async () => (await row()).mark === "square", "the card with the square");
         assert.equal(app.config.server.shape, undefined);
         await until(async () => (await marked()) === "square", "the session's mark");
 
@@ -248,28 +344,65 @@ test(
     },
 );
 
+test("a save the server refuses shows the saved shape again, with the reason", real, async () => {
+    await load();
+    await settings(THIS_SERVER);
+    // The next save is refused, as it is for someone who stopped being in charge while the sheet was open.
+    await inPage(`
+            const send = window.fetch;
+
+            window.fetch = (url, options) => {
+                if (String(url).includes("/settings") && options?.method === "POST") {
+                    window.fetch = send;
+
+                    return Promise.resolve(
+                        new Response(JSON.stringify({ error: "Only who is in charge can change this." }), {
+                            status: 403,
+                            headers: { "content-type": "application/json" },
+                        }),
+                    );
+                }
+
+                return send(url, options);
+            };
+
+            return JSON.stringify(true);
+        `);
+    await press('.shape-option[data-shape="star"]');
+    await until(
+        async () =>
+            await inPage<boolean>(
+                `return JSON.stringify(document.body.textContent.includes("Only who is in charge can change this."))`,
+            ),
+        "the reason",
+    );
+    await until(async () => (await checked())[0] === "square", "the square chosen again");
+    assert.equal(app.config.computerShape(THIS_SERVER), "square");
+    assert.equal(await marked(), "square");
+
+    // The next tap goes through.
+    await press('.shape-option[data-shape="star"]');
+    await until(async () => app.config.computerShape(THIS_SERVER) === "star", "the star saved");
+    assert.deepEqual(await checked(), ["star"]);
+});
+
 test(
     "a linked computer has its own shape: the triangle until someone chooses, and another computer's sessions keep theirs",
     real,
     async () => {
         await load();
         await settings(laptop);
-        assert.equal((await row()).says, "Triangle. It marks this computer's sessions.");
-        await press('[data-part="computer-shape"] button');
-        await until(async () => (await row()).options.length > 0, "the shapes");
-        assert.deepEqual(
-            (await row()).options.filter((each) => each.pressed).map((each) => each.id),
-            ["triangle"],
-        );
+        assert.equal((await row()).name, "Triangle");
+        assert.deepEqual(await checked(), ["triangle"]);
         await press('.shape-option[data-shape="diamond"]');
-        await until(async () => (await row()).mark === "diamond", "the row with the diamond");
+        await until(async () => (await row()).mark === "diamond", "the card with the diamond");
         assert.equal(app.config.computerShape(laptop), "diamond");
         assert.equal(app.config.computerShape(THIS_SERVER), "square");
         assert.equal(await marked(), "square", "this server's session is not the laptop's");
 
         // The same shape as another computer has is allowed.
         await press('.shape-option[data-shape="square"]');
-        await until(async () => (await row()).mark === "square", "the row with the square");
+        await until(async () => (await row()).mark === "square", "the card with the square");
         assert.equal(app.config.computerShape(laptop), "square");
     },
 );
@@ -295,8 +428,6 @@ test("a second person's open tab draws the new shape with no reload", real, asyn
         page = owners;
         await load();
         await settings(THIS_SERVER);
-        await press('[data-part="computer-shape"] button');
-        await until(async () => (await row()).options.length > 0, "the shapes");
         await press('.shape-option[data-shape="drop"]');
         await until(async () => (await marked()) === "drop", "the drop in the owner's tab");
 
@@ -330,8 +461,6 @@ test(
     async () => {
         await load(VIEWPORTS.mobile);
         await settings(THIS_SERVER);
-        await press('[data-part="computer-shape"] button');
-        await until(async () => (await row()).options.length > 0, "the shapes");
 
         const fit = await inPage<{ page: number; view: number; right: number; small: string[] }>(`
         const options = [...document.querySelectorAll(".pages-detail .shape-option")];
@@ -341,7 +470,7 @@ test(
             view: innerWidth,
             right: Math.max(...options.map((each) => each.getBoundingClientRect().right)),
             small: options
-                .filter((each) => each.getBoundingClientRect().width < 44 || each.getBoundingClientRect().height < 44)
+                .filter((each) => each.offsetWidth < 44 || each.offsetHeight < 44)
                 .map((each) => each.dataset.shape),
         });
     `);
@@ -349,5 +478,14 @@ test(
         assert.ok(fit.page <= fit.view, "no sideways scroll");
         assert.ok(fit.right <= fit.view, "every shape is inside the screen");
         assert.deepEqual(fit.small, []);
+
+        // Whole rows there too: five in each.
+        const rows = new Map<number, number>();
+
+        for (const each of (await row()).options) {
+            rows.set(each.top, (rows.get(each.top) ?? 0) + 1);
+        }
+
+        assert.deepEqual([...rows.values()], [5, 5, 5, 5]);
     },
 );

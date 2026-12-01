@@ -1153,8 +1153,13 @@ test(
 
         /** A picture of the page once the sheet stands still, with its Downloads row and tools in sight. */
         const picture = async (file: string) => {
+            // The Shape card draws a working mark, which turns for as long as it shows: only what ends is waited for.
             await inPage(`
-                await Promise.all(document.getAnimations().map((each) => each.finished.catch(() => undefined)));
+                await Promise.all(
+                    document.getAnimations()
+                        .filter((each) => each.effect?.getComputedTiming().iterations !== Infinity)
+                        .map((each) => each.finished.catch(() => undefined)),
+                );
                 document.querySelector(".pages-detail .sheet-pane").scrollIntoView({ block: "center" });
 
                 return JSON.stringify(true);
