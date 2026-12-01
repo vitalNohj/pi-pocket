@@ -61,7 +61,13 @@ import { MAX_SNAPSHOT_BYTES, READ_SNAPSHOT } from "./runner-link/read-snapshot.t
 import { LinkNetwork, NetError, type OpenOptions } from "./runner-network.ts";
 import { BACKGROUND_CONTEXT as BACKGROUND, type Context } from "@earendil-works/chord/context";
 import type { FileInfo } from "@earendil-works/pi-durable/env";
-import type { ConfigStore, StoredRunner, User } from "./config.ts";
+import {
+    cleanComputerName,
+    UNNAMED_SERVER,
+    type ConfigStore,
+    type StoredRunner,
+    type User,
+} from "./config.ts";
 import { COMPUTER_RIGHTS, roleWord, type ComputerRight, type RoleWord } from "./rights.ts";
 import { HttpError } from "./errors.ts";
 import { isOwner, roleSaid, type RoleSaid } from "./roles.ts";
@@ -1697,7 +1703,7 @@ export class Runners {
             throw new HttpError(404, "No such computer");
         }
 
-        const clean = again?.name ?? name.replace(/\s+/g, " ").trim().slice(0, 60);
+        const clean = again?.name ?? cleanComputerName(name);
 
         if (clean === "") {
             throw new HttpError(400, "Give the computer a name.");
@@ -1708,6 +1714,11 @@ export class Runners {
                 409,
                 `A computer named ${clean} is already linked. Choose another name.`,
             );
+        }
+
+        // Nor the name this server shows, given or not: two rows of one name in a list tell nobody which is which.
+        if (again === undefined && clean === (this.#config.serverName ?? UNNAMED_SERVER.name)) {
+            throw new HttpError(409, `This server is named ${clean}. Choose another name.`);
         }
 
         // 12 characters of an alphabet without look-alikes (no 0/O, 1/I/L): 60 bits, easy to read out and type.

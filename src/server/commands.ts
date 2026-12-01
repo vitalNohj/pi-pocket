@@ -1459,7 +1459,7 @@ export class Commands {
             // Only the people listed: an id of someone who left, or who is in charge now, is not sent back on a save.
             sharedWith: shared.filter((id) => people.some((person) => person.id === id)),
             people,
-            computer: computer === THIS_SERVER ? "This server" : app.runners.name(computer),
+            computer: app.computerTitle(computer),
         };
     }
 
@@ -1725,7 +1725,7 @@ export class Commands {
 
     /** A computer's name, as the sheets show it. */
     #placed(computer: string): string {
-        return computer === THIS_SERVER ? "This server" : this.#app.runners.name(computer);
+        return this.#app.computerTitle(computer);
     }
 
     /**

@@ -1454,8 +1454,28 @@ export function createApi(options: HttpOptions, auth: Auth) {
             const body = await readJson<{
                 network?: unknown;
                 downloads?: unknown;
+                name?: unknown;
             } | null>(request);
             const change: ComputerSettings = {};
+
+            // This server's name: a string, or null to take it away. A linked computer is named when it is linked.
+            // Checked here and saved below, after everything else in the request was checked.
+            let name: string | null | undefined;
+
+            if (body?.name !== undefined) {
+                if (second !== THIS_SERVER) {
+                    throw new HttpError(400, "A linked computer is named when it is linked.");
+                }
+
+                if (
+                    body.name !== null &&
+                    (typeof body.name !== "string" || body.name.length > 200)
+                ) {
+                    throw new HttpError(400, "name must be a string, or null.");
+                }
+
+                name = body.name;
+            }
 
             if (second !== THIS_SERVER && body?.network !== undefined) {
                 if (typeof body.network !== "boolean") {
@@ -1480,6 +1500,11 @@ export function createApi(options: HttpOptions, auth: Auth) {
                 }
 
                 change.downloads = body.downloads;
+            }
+
+            // First, since it alone can still refuse (a linked computer has the name): nothing is saved then.
+            if (name !== undefined) {
+                app.nameServer(user, name);
             }
 
             app.config.setComputerSettings(second, change);
