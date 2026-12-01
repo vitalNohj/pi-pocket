@@ -78,9 +78,11 @@ import {
     APP_ROOT,
     APPROVAL_DAYS,
     approvalDays,
+    cleanComputerName,
     ConfigStore,
     helloUser,
     modulesWith,
+    UNNAMED_SERVER,
     type User,
 } from "./config.ts";
 import {
@@ -415,7 +417,10 @@ export type Approved = {
  */
 export type ServerView = {
     id: typeof THIS_SERVER;
+    /** What it is called: the name it was given, or "This server" (`computerTitle`). */
     name: string;
+    /** The name it was given (`nameServer`); absent while it is not named. */
+    named?: string;
     /** Its linker: the owner. */
     createdBy: string;
     /** Its chosen people, each with their role as a page is told it (`access.ts` `said`). */
@@ -991,8 +996,7 @@ export class PocketApp {
             config: this.config,
             log: (line) => this.#log(line),
             onChange: () => this.#runnersChanged(),
-            // The owner also lists a runner they do not use, to unlink it.
-            mayList: (id, user) => this.policy.mayUnlink(user, id) || this.policy.mayUse(user, id),
+            mayList: (id, user) => this.policy.lists(user, id),
             mayManage: (id, user) => this.policy.mayManage(user, id),
             mayGiveRight: (id, user, right) => this.policy.mayGiveRight(user, id, right),
             mayUnlink: (id, user) => this.policy.mayUnlink(user, id),
@@ -3848,7 +3852,7 @@ export class PocketApp {
                 ? []
                 : computers
                       .filter((id) => this.policy.inCharge(each, id))
-                      .map((id) => (id === THIS_SERVER ? "This server" : this.computerName(id)));
+                      .map((id) => this.computerTitle(id));
 
             return names.length === 0 ? {} : { inCharge: names };
         };
@@ -3987,6 +3991,7 @@ export class PocketApp {
             },
             person: (id) => this.config.userById(id),
             computers: () => [THIS_SERVER, ...this.config.runners.map((each) => each.id)],
+            name: (id) => this.computerName(id),
             computer: (id) => {
                 const record = config.computer(id);
 
@@ -4054,7 +4059,9 @@ export class PocketApp {
 
         return {
             id: THIS_SERVER,
-            name: "This server",
+            name: this.computerTitle(THIS_SERVER),
+            // The name it was given, for the field that changes it; left out while it is not named.
+            ...(this.config.serverName === undefined ? {} : { named: this.config.serverName }),
             createdBy: this.ownerId(),
             users: (server.users ?? []).flatMap((id) => {
                 const person = this.config.userById(id);
@@ -4387,8 +4394,51 @@ export class PocketApp {
         return this.config.owner?.id ?? "";
     }
 
+    /**
+     * A computer's name inside a sentence ("Only Ana, who is in charge of Monolith, …"): a linked computer's name, and
+     * this server's once it has one (`ConfigStore.serverName`); "this server" until then.
+     */
     computerName(computer: string): string {
-        return computer === THIS_SERVER ? "this server" : this.runners.name(computer);
+        return computer === THIS_SERVER
+            ? (this.config.serverName ?? UNNAMED_SERVER.inSentence)
+            : this.runners.name(computer);
+    }
+
+    /** A computer's name where it stands alone (a row, a head, a list): as `computerName`, with "This server". */
+    computerTitle(computer: string): string {
+        return computer === THIS_SERVER
+            ? (this.config.serverName ?? UNNAMED_SERVER.name)
+            : this.runners.name(computer);
+    }
+
+    /**
+     * Name this server, or with null or an empty name, take its name away (`POST /api/runners/this-server/settings`).
+     * For who is in charge of it, as its other settings are. Every tab learns the name at once (`server-name`), and
+     * the lists that name computers are sent again.
+     */
+    nameServer(user: User, name: string | null): void {
+        this.policy.requireManage(user, THIS_SERVER);
+
+        const clean = name === null ? "" : cleanComputerName(name);
+
+        // No two computers of one name: a list with two rows of it tells nobody which is which.
+        if (clean !== "" && this.config.runners.some((each) => each.name === clean)) {
+            throw new HttpError(
+                409,
+                `A computer named ${clean} is already linked. Choose another name.`,
+            );
+        }
+
+        if (!this.config.setServerName(clean === "" ? null : clean)) {
+            return;
+        }
+
+        for (const client of this.#clients) {
+            client.send("server-name", { name: this.config.serverName ?? null });
+        }
+
+        // This server's record, and the people list, which names the computers each person is in charge of.
+        this.runners.changed();
     }
 
     /**
@@ -5389,6 +5439,9 @@ export class PocketApp {
             models,
             guard,
             server: {
+                // The name this server was given, for everyone signed in: wherever a page means this server as a
+                // computer, it says this. Left out while it is not named ("This server").
+                ...(this.config.serverName === undefined ? {} : { name: this.config.serverName }),
                 pocketVersion: pocketVersion(),
                 supervised: this.supervised,
                 startedAt: this.startedAt,
@@ -6199,7 +6252,7 @@ export class PocketApp {
             const whose = own ? "you" : "someone else";
 
             return computer === THIS_SERVER
-                ? `Only the owner, or someone who manages this server, can allow a command ${whose} typed.`
+                ? `Only the owner, or someone who manages ${this.computerName(THIS_SERVER)}, can allow a command ${whose} typed.`
                 : `Only ${this.#inChargeName(request.conversationId)}, who is in charge of ${this.computerName(computer)}, can allow a command ${whose} typed.`;
         }
 

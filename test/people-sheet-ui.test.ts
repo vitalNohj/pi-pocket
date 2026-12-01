@@ -1167,7 +1167,7 @@ test(
             assert.doesNotMatch(shown.text, /Vera/, "its people are not the owner's to know");
             assert.doesNotMatch(
                 shown.text,
-                /Tools on this computer|Start its runner|At a glance/,
+                /Tools on |Start its runner|At a glance/,
                 "no heading with nothing under it, and no step that is its linker's to take",
             );
 
@@ -1353,7 +1353,7 @@ test(
         await until(async () => (await titles()).length === 2, "its tools");
         assert.deepEqual(
             await titles(),
-            ["Approvals last", "Tools on this computer"],
+            ["Approvals last", "Tools on this server"],
             "a computer's settings",
         );
         assert.deepEqual(
@@ -1361,6 +1361,7 @@ test(
                 `return JSON.stringify([...document.querySelectorAll(".pages-detail .sheet-pane .setting")].map((each) => [...each.querySelectorAll(".small, button")].map((part) => part.textContent.trim())))`,
             ),
             [
+                ["Name", "Not named. It shows as This server.", "Change"],
                 [
                     "Downloads",
                     "Temporary folder, which can be cleared when the computer restarts",
@@ -3685,7 +3686,7 @@ test(
         }
     `);
         const question =
-            "Let Morgan manage This server? They see and prompt every session there, in any folder, choose who else may use it, change its settings, and set project trust.";
+            "Let Morgan manage this server? They see and prompt every session there, in any folder, choose who else may use it, change its settings, and set project trust.";
 
         try {
             await open("people");
@@ -3713,7 +3714,7 @@ test(
                         (row) =>
                             row.on &&
                             row.disabled &&
-                            row.hint === "Included in Manage this computer.",
+                            row.hint === "Included in Manage this server.",
                     ),
             );
             assert.equal(app.config.rightHolders(THIS_SERVER, "manages").includes(user.id), true);

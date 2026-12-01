@@ -33,8 +33,8 @@ const folder = join(root, "manager-only");
 const users = (id: string) => `runners/${id}/users`;
 const rights = (id: string) => `runners/${id}/rights`;
 const manage = (target: User, on = true) => ({ person: target.id, right: "manages", on });
-const whoGives = "Only the owner of this computer chooses who manages it.";
-const whoUnchooses = "Only the owner of this computer takes a manager off it.";
+const whoGives = "Only the owner of this server chooses who manages it.";
+const whoUnchooses = "Only the owner of this server takes a manager off it.";
 const whoUsesLimits = "Only the owner, or someone who manages this server, can do this.";
 
 function person(name: string, role: User["role"] = "guest", sessions?: string[]): User {
@@ -182,14 +182,23 @@ test("3: the linker gives manages on the runner, not the Pi Pocket owner", async
 
     await app.accessChanges.choosePerson(laptop.id, plain.id, true);
 
-    assert.equal((await call(boss, rights(laptop.id), 403, manage(plain))).error, whoGives);
+    // The owner of Pi Pocket is not chosen for Laptop, and lists it all the same (to unlink it): so they are told its
+    // name.
+    assert.equal(app.policy.mayUse(boss, laptop.id), false);
+    assert.equal(
+        (await call(boss, rights(laptop.id), 403, manage(plain))).error,
+        "Only the owner of Laptop chooses who manages it.",
+    );
     await call(linker, rights(laptop.id), 200, manage(plain));
     assert.equal(app.policy.inCharge(plain, laptop.id), true);
     assert.equal(app.policy.inCharge(boss, laptop.id), false);
     await app.accessChanges.choosePerson(laptop.id, boss.id, true);
     await call(linker, rights(laptop.id), 200, manage(boss));
     assert.equal(app.policy.inCharge(boss, laptop.id), true);
-    assert.equal((await call(boss, rights(laptop.id), 403, manage(plain, false))).error, whoGives);
+    assert.equal(
+        (await call(boss, rights(laptop.id), 403, manage(plain, false))).error,
+        "Only the owner of Laptop chooses who manages it.",
+    );
     await call(linker, rights(laptop.id), 200, manage(boss, false));
 });
 
@@ -246,7 +255,6 @@ test("6b: only its linker links a runner again; a manager with Link runners does
     const key = () => app.config.runnerById(spare.id)?.publicKey;
     const first = key();
     const again = { runner: spare.id };
-    const refusal = "Only who linked this computer can link it again.";
     const flag = (reader: User) =>
         app.runners.list(reader).find((row) => row.id === spare.id)?.mayRelink;
 
@@ -254,10 +262,16 @@ test("6b: only its linker links a runner again; a manager with Link runners does
     // sessions run on.
     app.accessChanges.setRight(owner(app), { person: user.id, right: "linksRunners", on: true });
     await call(user, "runners/code", 200, { name: "The manager's own" });
-    assert.equal((await call(user, "runners/code", 403, again)).error, refusal);
+    assert.equal(
+        (await call(user, "runners/code", 403, again)).error,
+        "Only who linked Relinked can link it again.",
+    );
     assert.equal(flag(user), undefined);
     // Nor the owner of Pi Pocket, who unlinks it and did not link it.
-    assert.equal((await call(owner(app), "runners/code", 403, again)).error, refusal);
+    assert.equal(
+        (await call(owner(app), "runners/code", 403, again)).error,
+        "Only who linked Relinked can link it again.",
+    );
     assert.equal(flag(owner(app)), undefined);
 
     // A code in the manager's name links nothing when it is used: the same question is asked again there.

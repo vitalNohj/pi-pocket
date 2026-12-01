@@ -1087,7 +1087,7 @@ test(
         await until(
             async () =>
                 await inPage<boolean>(
-                    `return JSON.stringify([...document.querySelectorAll(".pages-detail .group-title")].some((each) => each.textContent.trim() === "Tools on this computer"))`,
+                    `return JSON.stringify([...document.querySelectorAll(".pages-detail .group-title")].some((each) => each.textContent.trim() === "Tools on this server"))`,
                 ),
             "This server's settings, with its tools",
         );
@@ -1118,7 +1118,7 @@ test(
             page_.list.includes("This server") && page_.list.includes("Laptop"),
             "a page per computer",
         );
-        assert.deepEqual(page_.titles, ["Approvals last", "Tools on this computer"]);
+        assert.deepEqual(page_.titles, ["Approvals last", "Tools on this server"]);
         // This server's row says what it is, not its name again; Linking limits says what it is for.
         assert.equal(page_.details["This server"], "Pi Pocket itself");
         assert.equal(page_.details["Linking limits"], "For runners");
@@ -1166,7 +1166,7 @@ test(
             inPage<{ downloads: string; tools: string; switches: string[]; text: string }>(`
                 const detail = document.querySelector(".pages-detail");
                 const row = [...detail.querySelectorAll(".setting")].find((each) => each.querySelector(".grow > .small")?.textContent.trim() === "Downloads");
-                const title = [...detail.querySelectorAll(".group-title")].find((each) => each.textContent.trim() === "Tools on this computer");
+                const title = [...detail.querySelectorAll(".group-title")].find((each) => each.textContent.trim() === "Tools on this server");
 
                 return JSON.stringify({
                     downloads: row?.querySelector(".muted")?.textContent.trim() ?? "",

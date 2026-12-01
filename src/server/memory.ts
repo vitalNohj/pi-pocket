@@ -13,6 +13,7 @@ import { basename, dirname, resolve, posix, win32 } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { ConversationId, Tx } from "@earendil-works/pi-durable";
+import { THIS_SERVER } from "./access.ts";
 import type { PocketApp } from "./app.ts";
 import { addActivity } from "./collab.ts";
 import type { User } from "./config.ts";
@@ -895,10 +896,7 @@ export class Memory {
                     others.push({
                         project: key,
                         name: noted.name,
-                        computer:
-                            noted.runner === undefined
-                                ? "this server"
-                                : app.runners.name(noted.runner),
+                        computer: app.computerName(noted.runner ?? THIS_SERVER),
                         lessons: different,
                     });
                 }

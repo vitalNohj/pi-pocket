@@ -323,6 +323,11 @@ export interface StoredRunner extends ComputerAccess {
  */
 export interface StoredServer extends ComputerAccess {
     /**
+     * The name whoever is in charge gave this server, as a computer's name is kept (`cleanComputerName`). Absent: not
+     * named, and shown as "This server" (`ConfigStore.serverName`).
+     */
+    name?: string;
+    /**
      * Tasks that run on their own (webhooks, schedules, watches) stop with their session's approval: a week after it
      * ends, with reminders, until someone renews it. Off (absent): they run for good once set up.
      */
@@ -442,6 +447,20 @@ interface PocketConfig {
  * only `downloads`.
  */
 export type ComputerSettings = { network?: boolean; downloads?: string | null };
+
+/** The longest name a computer keeps. */
+export const COMPUTER_NAME_MAX = 60;
+
+/**
+ * A computer's name as it is kept, this server's and a linked one's alike: one line, with single spaces, no longer than
+ * `COMPUTER_NAME_MAX`. Empty when nothing is left of it.
+ */
+export function cleanComputerName(name: string): string {
+    return name.replace(/\s+/g, " ").trim().slice(0, COMPUTER_NAME_MAX).trim();
+}
+
+/** What this server is called until someone names it: as a name, and inside a sentence ("on this server"). */
+export const UNNAMED_SERVER = { name: "This server", inSentence: "this server" } as const;
 
 /** The hours a run waits for a model's limit to clear, until the owner says otherwise. */
 export const DEFAULT_LIMIT_WAIT_HOURS = 6;
@@ -2244,6 +2263,33 @@ export class ConfigStore {
                 delete server.projectChat;
             } else {
                 server.projectChat = false;
+            }
+
+            return true;
+        });
+    }
+
+    /** The name this server was given; undefined while it is not named. */
+    get serverName(): string | undefined {
+        return this.#config.server?.name;
+    }
+
+    /**
+     * Name this server, or with null or a name that cleans to nothing, take its name away. Whether it changed. The
+     * caller refuses a name a linked computer has (`PocketApp.nameServer`).
+     */
+    setServerName(name: string | null): boolean {
+        const clean = name === null ? "" : cleanComputerName(name);
+
+        if ((this.#config.server?.name ?? "") === clean) {
+            return false;
+        }
+
+        return this.#changeServer((server) => {
+            if (clean === "") {
+                delete server.name;
+            } else {
+                server.name = clean;
             }
 
             return true;

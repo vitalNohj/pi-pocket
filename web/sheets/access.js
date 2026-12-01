@@ -1,7 +1,7 @@
 // The Access sheet's shared rules and menus: who may use a computer, what a folder gives them, and who may
 // change it. Computer reads its own record or a sharing answer, and gives and takes access over the same routes.
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { api, attempt, managesThisServer, store } from "../store.js";
+import { api, attempt, managesThisServer, serverInSentence, serverTitle, store } from "../store.js";
 import { html, Icon, Switch } from "../ui.js";
 import {
     browseRows,
@@ -18,6 +18,16 @@ import { isOwner, isViewer, prompts } from "../roles.js";
 
 export const THIS_SERVER = "this-server";
 
+/** A computer's name inside a sentence: a linked computer's name, or this server's. */
+export const inSentence = (computer) =>
+    computer.id === THIS_SERVER ? serverInSentence() : computer.name;
+
+/** A right's text with its person and its computer put in (`rights.ts`: `{name}`, `{computer}`). */
+export const filled = (text, person, computer) =>
+    text.replace(/\{(name|computer)\}/g, (_, field) =>
+        field === "name" ? person.name : inSentence(computer),
+    );
+
 /** Whether I am in charge of a computer, as its record says. */
 export function inCharge(computer) {
     return (
@@ -29,12 +39,17 @@ export function inCharge(computer) {
 }
 
 // Someone chosen for This server can use it without being told its record or who else uses it.
-const USING_THIS_SERVER = { id: THIS_SERVER, name: "This server", inCharge: false, online: true };
+const usingThisServer = () => ({
+    id: THIS_SERVER,
+    name: serverTitle(),
+    inCharge: false,
+    online: true,
+});
 
 /** The computers this person knows of: This server first, then the linked ones. */
 export function computers() {
     const { runners, thisServer, me } = store.state;
-    const server = thisServer ?? (me?.mayStart === true ? USING_THIS_SERVER : undefined);
+    const server = thisServer ?? (me?.mayStart === true ? usingThisServer() : undefined);
 
     return [...(server ? [server] : []), ...runners];
 }
@@ -95,7 +110,7 @@ const route = (computer, part) => `runners/${encodeURIComponent(computer.id)}/${
 /** Why I cannot take this computer from a chosen person, if any. A pause keeps their right. */
 export function unchooseReason(computer, person) {
     return computer.rights?.manages?.includes(person.id) && !computer.gives?.includes("manages")
-        ? "Only the owner of this computer takes a manager off it."
+        ? `Only the owner of ${inSentence(computer)} takes a manager off it.`
         : undefined;
 }
 
@@ -344,21 +359,11 @@ export function RightSwitch({ computer, person, each }) {
     const included = each.key !== "manages" && computer.rights.manages.includes(person.id);
     const on = included || computer.rights[each.key].includes(person.id);
     const hint = included
-        ? "Included in Manage this computer."
-        : on
-          ? each.on
-          : (each.off ?? each.on);
+        ? `Included in Manage ${inSentence(computer)}.`
+        : filled(on ? each.on : (each.off ?? each.on), person, computer);
 
     const flip = async () => {
-        if (
-            !on &&
-            each.confirm &&
-            !confirm(
-                each.confirm.replace(/\{(name|computer)\}/g, (_, field) =>
-                    field === "name" ? person.name : computer.name,
-                ),
-            )
-        ) {
+        if (!on && each.confirm && !confirm(filled(each.confirm, person, computer))) {
             return;
         }
 
@@ -373,7 +378,7 @@ export function RightSwitch({ computer, person, each }) {
 
     return html`<div class="setting wrap" data-right=${each.key} data-computer=${computer.id}>
         <div class="grow">
-            <div class="small">${each.label}</div>
+            <div class="small">${filled(each.label, person, computer)}</div>
             <div class="muted small">${hint}</div>
         </div>
         <${Switch}

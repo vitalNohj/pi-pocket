@@ -637,7 +637,8 @@ function ConsolePane({ conversationId, logs, steer, onClose }) {
 function StartScreen({ steer }) {
     const [servers, setServers] = useState(null);
     const owner = reachesMachine();
-    const computer = store.state.view.conversation?.runnerName;
+    // A linked computer's name, or this server's once it has one; "this machine" until then.
+    const computer = store.state.view.conversation?.runnerName ?? store.state.server?.name;
 
     useEffect(() => {
         if (!owner) {
