@@ -49,16 +49,17 @@ namespace PiPocket
         internal void ReportWindowEffect(PocketWindow source, string effect)
         {
             if (source != window) { return; }
-            if (effect == "page" && !PocketWindow.AllowsTransparency()) { effect = "unsupported"; }
             if (effect == windowEffect) { return; }
             windowEffect = effect;
             Report("window.status", new { effect = effect });
         }
 
-        async void RefreshWindowPlatform()
+        internal async void RefreshWindowPlatform()
         {
             if (window != null) { window.ApplyWindowPreferences(); }
-            ReportWindowEffect(window, window == null ? "page" : window.EffectStatus ?? "page");
+            if (settings != null) { settings.ApplyWindowPreferences(); }
+            // Without a page window, Desktop Settings itself shows the effect.
+            ReportWindowEffect(window, window == null ? WindowFrame.Status(windowPrefs.material) : window.EffectStatus ?? "page");
             if (readingLogin) { return; }
             readingLogin = true;
             try { Report("platform", new { loginEnabled = await Task.Run(() => WindowLogin.Enabled) }); }
@@ -101,7 +102,7 @@ namespace PiPocket
 
         public static WindowPreferences Defaults
         {
-            get { return new WindowPreferences { titleBar = "system", closeToTray = true, shortcut = "Ctrl+Shift+P", opacity = 82, material = "acrylic", trayStyle = "system" }; }
+            get { return new WindowPreferences { titleBar = "seamless", closeToTray = true, shortcut = "Ctrl+Shift+P", opacity = 82, material = "acrylic", trayStyle = "system" }; }
         }
 
         public static WindowPreferences Read(object preferences)

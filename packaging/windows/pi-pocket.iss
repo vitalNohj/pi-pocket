@@ -537,7 +537,7 @@ end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 var
-  Folder, State, TitleBar: String;
+  Folder, State: String;
 begin
   if CurStep <> ssPostInstall then
     exit;
@@ -546,13 +546,10 @@ begin
   State := AddBackslash(Folder) + 'window.json';
   if not FileExists(State) and ForceDirectories(Folder) then
   begin
-    TitleBar := 'seamless';
-    if UpgradingDesktop then
-      TitleBar := 'system';
     if LegacyStartup then
-      SaveStringToFile(State, '{"titleBar":"' + TitleBar + '","startHidden":true}', False)
+      SaveStringToFile(State, '{"titleBar":"seamless","startHidden":true}', False)
     else
-      SaveStringToFile(State, '{"titleBar":"' + TitleBar + '"}', False);
+      SaveStringToFile(State, '{"titleBar":"seamless"}', False);
   end;
 
   SaveStringToFile(ExpandConstant('{app}\app\setup-finished.txt'),

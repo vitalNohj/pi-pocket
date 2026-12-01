@@ -22,14 +22,10 @@ func traceWindowClose(_ stage: String, target: NSWindow? = nil) {
 
 final class PocketNativeWindow: NSWindow {
     private var leftDown: NSEvent?
-    private var fullScreenExitMonitor: Any?
+    private var exitingFullScreen = false
     private var closeAfterFullScreenExit = false
     var showTitlebarOptions: (() -> Void)?
     var chrome: WindowChrome? { contentView as? WindowChrome }
-
-    deinit {
-        if let monitor = fullScreenExitMonitor { NSEvent.removeMonitor(monitor) }
-    }
 
     private var canCloseFromShortcut: Bool {
         styleMask.contains(.closable) && attachedSheet == nil && NSApp.modalWindow == nil
@@ -48,24 +44,29 @@ final class PocketNativeWindow: NSWindow {
         return handled
     }
 
+    // The Intel installer trace showed that AppKit can receive Cmd+W before the Space transition finishes without
+    // invoking any key equivalent. During the Space animation the window's own isKeyWindow flag can be false while
+    // the event and NSApp.keyWindow both name this window. A monitor added only for the exit missed that key on
+    // the runner, so one monitor that the app adds at launch passes the key here (see closeDuringFullScreenExit).
     func watchCloseDuringFullScreenExit() {
-        guard fullScreenExitMonitor == nil else { return }
-        // The Intel installer trace showed that AppKit can receive Cmd+W before the
-        // Space transition finishes without invoking any key equivalent.
-        // During the Space animation the window's own isKeyWindow flag can be false
-        // while the event and NSApp.keyWindow both name this window.
-        fullScreenExitMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard isWindowCloseShortcut(event), let self = self else { return event }
-            let ownsEvent = event.window.map { $0 === self } ?? (NSApp.keyWindow === self)
-            guard ownsEvent, self.canCloseFromShortcut else {
-                let detail = "ownsEvent=\(ownsEvent), isKey=\(self.isKeyWindow), closable=\(self.canCloseFromShortcut)"
-                traceWindowClose("exit monitor: passed on (\(detail))", target: self)
-                return event
-            }
-            traceWindowClose("exit monitor: queued Close (isKey=\(self.isKeyWindow))", target: self)
-            self.closeAfterFullScreenExit = true
-            return nil
+        exitingFullScreen = true
+    }
+
+    // Returns whether this window took the key: it closes once the exit has finished.
+    func closeDuringFullScreenExit(_ event: NSEvent) -> Bool {
+        guard exitingFullScreen, isWindowCloseShortcut(event) else {
+            traceWindowClose("exit monitor: not exiting Full Screen", target: self)
+            return false
         }
+        let ownsEvent = event.window.map { $0 === self } ?? (NSApp.keyWindow === self)
+        guard ownsEvent, canCloseFromShortcut else {
+            let detail = "ownsEvent=\(ownsEvent), isKey=\(isKeyWindow), closable=\(canCloseFromShortcut)"
+            traceWindowClose("exit monitor: passed on (\(detail))", target: self)
+            return false
+        }
+        traceWindowClose("exit monitor: queued Close (isKey=\(isKeyWindow))", target: self)
+        closeAfterFullScreenExit = true
+        return true
     }
 
     func finishFullScreenExit() {
@@ -83,8 +84,7 @@ final class PocketNativeWindow: NSWindow {
     }
 
     func stopWatchingCloseDuringFullScreenExit() {
-        if let monitor = fullScreenExitMonitor { NSEvent.removeMonitor(monitor) }
-        fullScreenExitMonitor = nil
+        exitingFullScreen = false
         closeAfterFullScreenExit = false
     }
 
@@ -151,6 +151,34 @@ final class WindowChrome: NSView {
 
     required init?(coder: NSCoder) { fatalError("WindowChrome is not loaded from a nib") }
 
+    static func material(_ choice: String) -> NSVisualEffectView.Material {
+        switch choice {
+        case "sidebar": return .sidebar
+        case "dark": return .hudWindow
+        case "full-screen": return .fullScreenUI
+        default: return .underWindowBackground // The Electron app's "under-window" material.
+        }
+    }
+
+    // The installer test proves that the page is see-through on a runner whose virtual display may draw materials
+    // flat: with "clear", no material is drawn and the desktop itself shows through the clear page.
+    static var clearForTest: Bool {
+#if DESKTOP_STATUS_SMOKE
+        let environment = ProcessInfo.processInfo.environment
+        return environment["PI_POCKET_WINDOW_BACKDROP"] == "clear" && environment["PI_POCKET_DESKTOP_STATE"] != nil
+#else
+        return false
+#endif
+    }
+
+    // Why See-through cannot show now, or nil when it can.
+    static func unavailable() -> String? {
+        let workspace = NSWorkspace.shared
+        if workspace.accessibilityDisplayShouldIncreaseContrast { return "increase-contrast" }
+        if workspace.accessibilityDisplayShouldReduceTransparency { return "reduce-transparency" }
+        return nil
+    }
+
     func reset() {
         firstDownload = nil
         knownPage = false
@@ -181,24 +209,18 @@ final class WindowChrome: NSView {
         }
         let glass = webBackground == .clear
         let status: String
-        if noEffects { status = "unsupported" }
+        if contrast { status = "increase-contrast" }
+        else if noEffects { status = "reduce-transparency" }
         else if fullScreen { status = "full-screen" }
         else if !knownPage { status = "page" }
         else if wantsGlass && !glass { status = "web-view" }
         else { status = "available" }
         onEffect?(status)
-        switch preferences.material {
-        case "sidebar": effect.material = .sidebar
-        case "dark": effect.material = .hudWindow
-        case "full-screen": effect.material = .fullScreenUI
-        default:
-            // Match the Electron app's "under-window" material.
-            effect.material = .underWindowBackground
-        }
+        effect.material = WindowChrome.material(preferences.material)
         tint = glass ? preferences.tint : nil
         window.isOpaque = !glass
         window.backgroundColor = glass ? .clear : (contrast ? .windowBackgroundColor : self.palette?.panel ?? .windowBackgroundColor)
-        effect.isHidden = !glass
+        effect.isHidden = !glass || WindowChrome.clearForTest
         webView.underPageBackgroundColor = glass ? .clear : window.backgroundColor
         layout()
     }

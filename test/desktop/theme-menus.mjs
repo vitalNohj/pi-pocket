@@ -288,7 +288,7 @@ try {
         preferences,
         JSON.stringify({
             schemaVersion: 1,
-            windowPreferencesVersion: 1,
+            windowPreferencesVersion: 2,
             preferences: {
                 home: { mode: "remote", remoteAddress: address, healthInterval: 0 },
                 appearance: { trayStyle: "pocket" },

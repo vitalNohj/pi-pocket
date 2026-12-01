@@ -58,13 +58,14 @@ export async function readPreferences(file, defaults, rules) {
         stored = await readJson(file, MAX_PACKET_BYTES);
     } catch (error) {
         if (error.code === "ENOENT") {
-            return { preferences, warnings, missing: true };
+            return { preferences, warnings, missing: true, windowPreferencesVersion: 0 };
         }
 
         return {
             preferences,
             warnings: ["Desktop settings could not be read. Defaults are in use."],
             missing: false,
+            windowPreferencesVersion: 0,
         };
     }
 
@@ -73,6 +74,7 @@ export async function readPreferences(file, defaults, rules) {
             preferences,
             warnings: ["Desktop settings have an unsupported format. Defaults are in use."],
             missing: false,
+            windowPreferencesVersion: 0,
         };
     }
 
@@ -103,7 +105,9 @@ export async function readPreferences(file, defaults, rules) {
         preferences,
         warnings,
         missing: false,
-        hasWindowPreferences: stored.windowPreferencesVersion === 1,
+        windowPreferencesVersion: Number.isInteger(stored.windowPreferencesVersion)
+            ? stored.windowPreferencesVersion
+            : 0,
     };
 }
 
@@ -170,10 +174,14 @@ export function saveWindowThemes(file, themes) {
     return saveJson(file, { version: 1, entries: [...themes] }, themeCacheBytes);
 }
 
+// 1: Window and Appearance moved into desktop.json. 2: the seamless title bar became the default for
+// installs that kept the old upgrade default (see migrateWindowPreferences).
+export const WINDOW_PREFERENCES_VERSION = 2;
+
 export function savePreferences(file, preferences) {
     return saveJson(
         file,
-        { schemaVersion: 1, windowPreferencesVersion: 1, preferences },
+        { schemaVersion: 1, windowPreferencesVersion: WINDOW_PREFERENCES_VERSION, preferences },
         MAX_PACKET_BYTES,
     );
 }

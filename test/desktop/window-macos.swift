@@ -22,6 +22,34 @@ if args[2] == "wallpaper" {
     }
     exit(0)
 }
+if args[2] == "backdrop" {
+    // A solid magenta window over the whole screen, directly below Pi Pocket's front window, so no other app's
+    // window is between them. With See-through on, the material and the clear page let it show through Pi Pocket.
+    // It runs until it is killed.
+    let app = NSApplication.shared
+    app.setActivationPolicy(.accessory)
+    let backdrops = NSScreen.screens.map { screen -> NSWindow in
+        let window = NSWindow(contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.backgroundColor = NSColor(srgbRed: 1, green: 0, blue: 1, alpha: 1)
+        window.isReleasedWhenClosed = false
+        window.ignoresMouseEvents = true
+        window.collectionBehavior = [.canJoinAllSpaces, .stationary]
+        return window
+    }
+    // The window list is front to back: the first normal-level window of Pi Pocket is its front window.
+    let front = (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+        as? [[String: Any]] ?? []).first {
+        ($0[kCGWindowOwnerPID as String] as? pid_t) == pid && ($0[kCGWindowLayer as String] as? Int) == 0
+    }
+    guard let target = front?[kCGWindowNumber as String] as? Int else {
+        fputs("Pi Pocket has no window on screen for the backdrop.\n", stderr)
+        exit(1)
+    }
+    for window in backdrops { window.order(.below, relativeTo: target) }
+    print("Backdrop windows: \(backdrops.count)")
+    fflush(stdout)
+    app.run()
+}
 typealias Window = (id: Int, layer: Int, bounds: CGRect)
 let windows = (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? [])
     .compactMap { entry -> Window? in
@@ -134,6 +162,13 @@ func activateVerified(_ point: CGPoint, name: String, useAccessibility: Bool) {
 switch args[2] {
 case "count":
     print(pages.count)
+case "activate":
+    _ = focusedEventSource()
+case "client":
+    // The frontmost page window in screen capture pixels: left top width height.
+    guard let w = pages.first?.bounds else { exit(1) }
+    let scale = NSScreen.main?.backingScaleFactor ?? 1
+    print([w.minX, w.minY, w.width, w.height].map { String(Int(($0 * scale).rounded())) }.joined(separator: " "))
 case "window-ids":
     print(ids.sorted().map { String($0) }.joined(separator: ","))
 case "click", "click-verified", "press-verified":

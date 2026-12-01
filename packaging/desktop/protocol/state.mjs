@@ -9,7 +9,21 @@ export const integer = (min, max) => (value) =>
 export const localPort = integer(1, 65535);
 export const localAccess = choice("local", "lan", "tailscale", "cloudflare");
 
-export const effects = ["available", "unsupported", "page", "full-screen", "web-view"];
+// What the native host can show for See-through background. "available" and "basic-blur" (Windows 10's
+// blur, without Acrylic or Mica) are on; each other value names why it is off.
+export const effects = [
+    "available",
+    "basic-blur",
+    "page",
+    "full-screen",
+    "web-view",
+    "unsupported",
+    "effects-off",
+    "high-contrast",
+    "remote-desktop",
+    "increase-contrast",
+    "reduce-transparency",
+];
 export const materials = {
     windows: ["acrylic", "mica"],
     macos: ["window", "sidebar", "dark", "full-screen"],
@@ -68,7 +82,7 @@ export function initialState(platform, version, existingInstall) {
             window: {
                 closeToTray: true,
                 startHidden: existingInstall,
-                titleBar: existingInstall ? "system" : "seamless",
+                titleBar: "seamless",
                 showMenuBar: false,
                 links: "app",
                 developerTools: false,

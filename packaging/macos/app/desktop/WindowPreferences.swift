@@ -1,6 +1,6 @@
 // A typed copy of the desktop controller snapshot. The controller alone writes desktop.json.
 struct WindowPreferences: Equatable {
-    var seamless = false
+    var seamless = true
     var closeToTray = true
     var startHidden = false
     var externalPages = false
@@ -16,7 +16,7 @@ struct WindowPreferences: Equatable {
     init(_ prefs: [String: Any]) {
         let window = prefs["window"] as? [String: Any] ?? [:]
         let appearance = prefs["appearance"] as? [String: Any] ?? [:]
-        seamless = window["titleBar"] as? String == "seamless"
+        seamless = (window["titleBar"] as? String ?? "seamless") == "seamless"
         closeToTray = window["closeToTray"] as? Bool ?? true
         startHidden = window["startHidden"] as? Bool ?? false
         externalPages = window["links"] as? String == "browser"

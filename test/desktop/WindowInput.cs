@@ -401,8 +401,50 @@ static class WindowInput
     static void ClickElement(AutomationElement item)
     {
         System.Windows.Point point;
-        if (!item.TryGetClickablePoint(out point)) { throw new InvalidOperationException("The control cannot be clicked."); }
+        bool clickable = item.TryGetClickablePoint(out point);
+        // A control scrolled above the window can still read as on screen, with no clickable point: scroll it back.
+        // A section's page also slides in for 400 ms; its controls can have no clickable point until it settles.
+        if (!clickable && ScrollIntoView(item)) { clickable = item.TryGetClickablePoint(out point); }
+        for (int i = 0; !clickable && i < 10; i++)
+        {
+            Thread.Sleep(200);
+            clickable = item.TryGetClickablePoint(out point);
+        }
+        if (!clickable)
+        {
+            // WebView2 can publish no clickable point for a control a frame paints over without covering it, such
+            // as a switch in the see-through Settings page. Click the middle of its visible bounds, as a person does.
+            System.Windows.Rect bounds = item.Current.BoundingRectangle;
+            if (bounds.IsEmpty || bounds.Width < 1 || bounds.Height < 1)
+            {
+                throw new InvalidOperationException("The control cannot be clicked: it has no screen bounds.");
+            }
+            point = new System.Windows.Point(bounds.X + bounds.Width / 2, bounds.Y + bounds.Height / 2);
+            IntPtr owner = WindowAt(new Point { X = (int)point.X, Y = (int)point.Y });
+            Console.Error.WriteLine("No clickable point; clicking the middle of " + bounds + " over " + DescribeWindow(owner) + ".");
+        }
+        // A seamless window's caption buttons and top resize edge sit over the top band of the page. A control that
+        // scrolled into that band gets a click on the frame, so scroll the page down a step first, as a person would.
+        Rect frame;
+        IntPtr root = WindowAt(new Point { X = (int)point.X, Y = (int)point.Y });
+        for (int i = 0; i < 4 && root != IntPtr.Zero && GetWindowRect(root, out frame) && point.Y - frame.Top < 56; i++)
+        {
+            SetCursorPos((frame.Left + frame.Right) / 2, (frame.Top + frame.Bottom) / 2);
+            mouse_event(0x0800, 0, 0, 120, UIntPtr.Zero); // MOUSEEVENTF_WHEEL, one notch up
+            Thread.Sleep(300);
+            if (!item.TryGetClickablePoint(out point)) { break; }
+        }
+        // The page can still move: a bar above it can appear after load. Click where the control has stopped.
+        for (int i = 0; i < 10; i++)
+        {
+            Thread.Sleep(150);
+            System.Windows.Point next;
+            if (!item.TryGetClickablePoint(out next) || next == point) { break; }
+            point = next;
+        }
         if (!SetCursorPos((int)point.X, (int)point.Y)) { throw new InvalidOperationException("Cannot move the pointer to the control."); }
+        Point at = new Point { X = (int)point.X, Y = (int)point.Y };
+        Console.Error.WriteLine("Click '" + LogValue(item.Current.Name) + "' at " + at.X + "," + at.Y + " over " + DescribeWindow(WindowAt(at)) + ".");
         mouse_event(2, 0, 0, 0, UIntPtr.Zero);
         mouse_event(4, 0, 0, 0, UIntPtr.Zero);
     }
@@ -465,6 +507,17 @@ static class WindowInput
             return item;
         }, name);
         if (blocked != null) { Console.WriteLine("Waited before '{0}': {1}", name, blocked); }
+        // A bar can open above the page after it loads and move the control: click where it has stopped.
+        AutomationElement target = Named(AutomationElement.FromHandle(window), name);
+        for (int i = 0; target != null && i < 10; i++)
+        {
+            Thread.Sleep(150);
+            System.Windows.Point next;
+            if (!target.TryGetClickablePoint(out next) || ((int)next.X == at.X && (int)next.Y == at.Y)) { break; }
+            Console.WriteLine("'{0}' moved from {1},{2} to {3},{4}.", name, at.X, at.Y, (int)next.X, (int)next.Y);
+            at.X = (int)next.X;
+            at.Y = (int)next.Y;
+        }
         if (!SetCursorPos(at.X, at.Y) || GetForegroundWindow() != window || WindowAt(at) != window)
         {
             throw new InvalidOperationException("The target changed before clicking '" + name + "'. No click sent.");

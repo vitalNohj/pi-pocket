@@ -44,6 +44,17 @@ public static class WindowMaterialFixture {
         return value;
     }
     public static bool Enabled() { return (Read().Flags & 1) != 0; }
+
+    [StructLayout(LayoutKind.Sequential)] struct Rect { public int Left, Top, Right, Bottom; }
+    [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr window, int attribute, out Rect bounds, int size);
+    // The window as drawn, without its invisible resize borders, in screen pixels: left top width height.
+    public static int[] VisibleBounds(IntPtr window) {
+        Rect r;
+        if (DwmGetWindowAttribute(window, 9, out r, Marshal.SizeOf(typeof(Rect))) != 0) {
+            throw new InvalidOperationException("Could not read the window bounds.");
+        }
+        return new[] { r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top };
+    }
     public static void Set(bool enabled) {
         Contrast value = Read();
         value.Flags = enabled ? value.Flags | 1u : value.Flags & ~1u;
@@ -90,6 +101,96 @@ function Capture-NativeControl($left, $top, $width, $height) {
     } finally { [void][WindowMaterialFixture]::DestroyWindow($control) }
 }
 
+# Sample a screenshot of the window over the solid magenta wallpaper. See-through on: the magenta shows through the
+# page ground (and, with a band, the top rows under the window buttons). Off: it shows nowhere, and the top rows are
+# the same page ground as below them, not a separate title bar.
+function Pixel-Check($name, $window, $expect, $band, $area = '0.1,0.9,0.4,0.85') {
+    [void][NativeWindowFixture]::SetForegroundWindow($window)
+    Wait-For "focus the window for $name" { [NativeWindowFixture]::GetForegroundWindow() -eq $window }
+    Start-Sleep -Seconds 2
+    Screenshot $name
+    # The screenshot starts at the top left of the virtual screen.
+    $screen = [System.Windows.Forms.SystemInformation]::VirtualScreen
+    $visible = [WindowMaterialFixture]::VisibleBounds($window)
+    $bounds = @(($visible[0] - $screen.X), ($visible[1] - $screen.Y), $visible[2], $visible[3])
+    node "$PSScriptRoot/window-evidence.mjs" see-through (Join-Path $out "$name.png") $expect @bounds $band right 150 $name $area |
+        Tee-Object -FilePath (Join-Path $out 'pixel-assertions.txt') -Append | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw "The pixel check $name failed." }
+}
+
+function Check-SeeThroughPixels($left, $top, $width, $height) {
+    # DWM on the hosted runner draws Acrylic and Mica as a solid gray fallback, so the material cannot show the
+    # desktop there. The test build's clear backdrop puts no material under the page: the magenta wallpaper shows
+    # through exactly where Pi Pocket's page and its frame are see-through.
+    $magenta = Join-Path $env:RUNNER_TEMP 'window-magenta.bmp'
+    node "$PSScriptRoot/window-evidence.mjs" solid $magenta 255 0 255
+    if ($LASTEXITCODE -ne 0 -or -not [NativeWindowFixture]::SystemParametersInfo(20, 0, $magenta, 3)) { throw 'Could not set the magenta wallpaper' }
+    $env:PI_POCKET_WINDOW_BACKDROP = 'clear'
+    try {
+        $controls = Join-Path (Split-Path $env:MANIFEST) 'web\window-controls.js'
+        foreach ($mode in @('light', 'dark')) {
+            node "$PSScriptRoot/window-evidence.mjs" theme $index $mode
+            if ($LASTEXITCODE -ne 0) { throw 'Could not select the pixel-check theme' }
+            # Light uses a page from before the window handshake, as an older or live server sends: it never
+            # calls ready(), and the window must still be seamless and see-through.
+            node "$PSScriptRoot/window-evidence.mjs" older-page $controls $(if ($mode -eq 'light') { 'on' } else { 'off' })
+            if ($LASTEXITCODE -ne 0 -and $mode -eq 'light') { throw 'Could not install the older page' }
+            @{ schemaVersion = 1; windowPreferencesVersion = 2; preferences = @{
+                home = @{ mode = 'local' }; window = @{ titleBar = 'seamless' }
+                appearance = @{ transparent = $true; opacity = 40; material = 'acrylic' }
+            } } | ConvertTo-Json -Depth 5 -Compress | Set-Content $preferences -Encoding utf8NoBOM
+            if (Test-Path $log) { Move-Item -Force $log (Join-Path $env:RUNNER_TEMP "pixels-before-$mode.log") }
+            [NativeWindowFixture]::MarkAction("start Pi Pocket for the $mode pixel check", [IntPtr]::Zero)
+            $app = Start-Process -FilePath $appExe -PassThru
+            $fixtureState.appId = $app.Id
+            Wait-For 'open the real Pi Pocket page' { Signed-In $app }
+            $main = Session-Window $app
+            [void][NativeWindowFixture]::SetWindowPos($main, [IntPtr]::Zero, $left, $top, $width, $height, 0x14)
+            if ([NativeWindowFixture]::FrameTop($main) -ge 20) { throw 'The window has a separate title bar' }
+            # In the clear test mode DWM paints the frame color under the caption band, so only the opaque check
+            # samples the top rows; a material shows there in normal use.
+            $older = $(if ($mode -eq 'light') { 'older-page-' } else { '' })
+            Pixel-Check "pixels-$older`see-through-$mode" $main on 0
+
+            # Desktop Settings follows See-through and the Seamless title bar too. Sample its sidebar.
+            $handle = Open-Settings $app $main
+            if ([NativeWindowFixture]::FrameTop($handle) -ge 20) { throw 'Desktop Settings has a separate title bar' }
+            Pixel-Check "pixels-settings-see-through-$mode" $handle on 0 '0.02,0.24,0.18,0.85'
+            Settings-Press $handle 'Appearance'
+            Settings-Toggle $handle 'See-through background'
+            Wait-For 'save See-through off' { Saved 'appearance' 'transparent' $false }
+            Pixel-Check "pixels-settings-opaque-$mode" $handle off 0 '0.02,0.24,0.18,0.85'
+            Close-Settings $app $handle
+            Pixel-Check "pixels-$older`opaque-$mode" $main off 30
+
+            if ($mode -eq 'dark') {
+                # See-through does not need the Seamless title bar.
+                $handle = Open-Settings $app $main
+                Settings-Press $handle 'Window'
+                Settings-Select $handle 'Title bar' '{END}'
+                Wait-For 'switch to a System title bar' { (Saved 'window' 'titleBar' 'system') -and [NativeWindowFixture]::FrameTop($main) -gt 20 }
+                # Settings changes its own frame too: open it again, as a person would see it.
+                Close-Settings $app $handle
+                $handle = Open-Settings $app $main
+                Settings-Press $handle 'Appearance'
+                Settings-Toggle $handle 'See-through background'
+                Wait-For 'save See-through on' { Saved 'appearance' 'transparent' $true }
+                Close-Settings $app $handle
+                Pixel-Check 'pixels-see-through-system-title-bar' $main on 0
+            }
+            Request-Quit
+            Wait-For 'quit the pixel-check app' { $app.Refresh(); $app.HasExited }
+        }
+    } finally {
+        Remove-Item Env:PI_POCKET_WINDOW_BACKDROP -ErrorAction SilentlyContinue
+        [void][NativeWindowFixture]::SystemParametersInfo(20, 0, $wallpaper, 3)
+    }
+    # The Settings checks below start from the state that the window fixture left.
+    @{ schemaVersion = 1; windowPreferencesVersion = 2; preferences = @{
+        home = @{ mode = 'local' }; window = @{ titleBar = 'seamless' }
+    } } | ConvertTo-Json -Depth 4 -Compress | Set-Content $preferences -Encoding utf8NoBOM
+}
+
 function Set-Transparency($value) {
     New-ItemProperty -LiteralPath $personalize -Name EnableTransparency -PropertyType DWord -Value $value -Force | Out-Null
     [NativeWindowFixture]::RefreshDesktopColors()
@@ -106,7 +207,8 @@ function Check-OpaqueFallbacks($app, $main) {
     Settings-Select $handle 'Title bar' '{END}'
     Wait-For 'switch to a System title bar' { (Saved 'window' 'titleBar' 'system') -and [NativeWindowFixture]::FrameTop($main) -gt 20 }
     Close-Settings $app $handle
-    Backdrop-Capture 'fallback-system-title-bar' $main 1
+    # See-through keeps its material with the System title bar.
+    Backdrop-Capture 'see-through-system-title-bar' $main 3
     $handle = Open-Settings $app $main
     Settings-Press $handle 'Window'
     Settings-Select $handle 'Title bar' '{HOME}'
@@ -191,6 +293,7 @@ try {
     $width = [Math]::Min($work.Width - 100, 1120)
     $height = [Math]::Min($work.Height - 95, 760)
     Capture-NativeControl $left $top $width $height
+    Check-SeeThroughPixels $left $top $width $height
     foreach ($mode in @('light', 'dark')) {
         node "$PSScriptRoot/window-evidence.mjs" theme $index $mode
         if ($LASTEXITCODE -ne 0) { throw 'Could not select the screenshot theme' }
@@ -312,7 +415,7 @@ try {
     if (-not [NativeWindowFixture]::Close((Session-Window $app))) { throw 'Could not request a title-bar close' }
     Wait-For 'quit on close with Close to tray off' { $app.Refresh(); $app.HasExited }
     Check-AlternateOrigin
-    'Installed Settings persisted across Quit. Checked Windows Startup, both title bars, and the global shortcut. DWM selected Acrylic and Mica for Seamless; System, full screen, effects off, High Contrast, and the alternate origin used the opaque fallback.' |
+    'Installed Settings persisted across Quit. Checked Windows Startup, both title bars, and the global shortcut. The magenta desktop showed through the page and Desktop Settings with See-through on, with both title bars, and nowhere with it off; the top rows were page content. DWM selected Acrylic and Mica with both title bars; full screen, effects off, High Contrast, and the alternate origin used the opaque fallback.' |
         Set-Content (Join-Path $out 'settings-assertions.txt')
 } catch {
     Record-WindowFailure $_.Exception.Message

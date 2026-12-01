@@ -18,7 +18,7 @@ settings_open() { drive key 43 command; wait_for 'open Desktop Settings' 15 has_
 settings_material() {
     settings_open
     settings_section Appearance
-    settings_select Blur "$2" "$3"
+    settings_select Blur "$2" "${3:-down}"
     wait_for "save $1 material for the capture" 10 saved appearance material "$1"
     drive escape
     wait_for 'return to Pi Pocket' 15 has_windows 1
@@ -39,6 +39,32 @@ local_ready() {
         *) return 1 ;;
     esac
     curl -fsS --max-time 2 "${address%/}/api/pocket/info" | grep -q '"name":"pi-pocket"'
+}
+# Put a solid magenta window behind Pi Pocket, capture the screen, and sample the front window: with See-through
+# on, the magenta shows through the page ground and the top rows under the window buttons; off, it shows nowhere
+# and the top rows are the same page ground as below them (no title bar strip).
+# A failed check stops the test only when the window shows no material (PI_POCKET_WINDOW_BACKDROP=clear): a
+# runner's virtual display may draw materials flat. The material checks are recorded for the evidence either way.
+pixel_check() {
+    local name="$1" expect="$2" band="$3" area="${4:-0.1,0.9,0.4,0.85}" backdrop rect scale status
+    drive activate
+    sleep 1
+    "$driver" "$pid" backdrop &
+    backdrop=$!
+    sleep 2
+    shot "$name"
+    rect="$(drive client)"
+    kill "$backdrop" 2>/dev/null || true
+    wait "$backdrop" 2>/dev/null || true
+    scale="$(( $(sips -g pixelWidth "$out/$name.png" | awk '/pixelWidth/ {print $2}') / 1024 ))"
+    (( scale >= 1 )) || scale=1
+    # shellcheck disable=SC2086
+    status=0
+    bounded 20 node "$here/window-evidence.mjs" see-through "$out/$name.png" "$expect" $rect \
+        "$(( band * scale ))" left "$(( 78 * scale ))" "$name" "$area" >> "$out/pixel-assertions.txt" || status=$?
+    tail -n 1 "$out/pixel-assertions.txt"
+    if [ "$status" != 0 ] && [ "${PI_POCKET_WINDOW_BACKDROP:-}" = clear ]; then return 1; fi
+    if [ "$status" != 0 ]; then echo "$name: recorded; the material check is not required on this runner." >> "$out/pixel-assertions.txt"; fi
 }
 quit_fixture_app() {
     bounded 5 "$app" --quit
@@ -123,6 +149,12 @@ for mode in light dark; do
     fi
     sleep 2
     shot "$chrome"
+    pixel_check "pixels-see-through-$mode" on 28
+    settings_open
+    # The Settings window is see-through as well. Sample its sidebar, below the sections.
+    pixel_check "pixels-settings-see-through-$mode" on 0 0.02,0.24,0.18,0.85
+    drive escape
+    wait_for 'return to Pi Pocket' 15 has_windows 1
     settings_material sidebar Sidebar
     sleep 2
     shot "seamless-see-through-sidebar-$mode"
@@ -134,9 +166,47 @@ for mode in light dark; do
     settings_see_through false
     sleep 2
     shot "seamless-opaque-$mode"
+    pixel_check "pixels-opaque-$mode" off 28
     settings_see_through true
     quit_fixture_app
 done
+
+# The page and Desktop Settings without a material: the magenta desktop must show through both with See-through
+# on, in light and dark, and nowhere with it off. Settings is seamless here, so its clicks have no title bar offset.
+export PI_POCKET_WINDOW_BACKDROP=clear
+controls="$(dirname "$MANIFEST")/web/window-controls.js"
+for mode in light dark; do
+    chrome="clear-$mode"
+    bounded 10 node "$here/window-evidence.mjs" theme "$index" "$mode"
+    # Light uses a page from before the window handshake, as an older or live server sends: it never calls
+    # ready(), and the window must still be seamless and see-through.
+    older=""
+    if [ "$mode" = light ]; then
+        older="older-page-"
+        bounded 10 node "$here/window-evidence.mjs" older-page "$controls" on
+    fi
+    if [ -f "$LOG" ]; then mv "$LOG" "$RUNNER_TEMP/clear-before-$mode.log"; fi
+    "$app" &
+    pid=$!
+    wait_for 'open the real Pi Pocket page' 60 signed_in
+    saved window titleBar seamless
+    saved appearance transparent true
+    sleep 2
+    pixel_check "pixels-clear-${older}see-through-$mode" on 28
+    settings_open
+    pixel_check "pixels-clear-settings-see-through-$mode" on 0 0.02,0.24,0.18,0.85
+    settings_section Appearance
+    settings_toggle 'See-through background'
+    wait_for 'save See-through off' 10 saved appearance transparent false
+    pixel_check "pixels-clear-settings-opaque-$mode" off 0 0.02,0.24,0.18,0.85
+    drive escape
+    wait_for 'return to Pi Pocket' 15 has_windows 1
+    pixel_check "pixels-clear-${older}opaque-$mode" off 28
+    settings_see_through true
+    quit_fixture_app
+    if [ -n "$older" ]; then bounded 10 node "$here/window-evidence.mjs" older-page "$controls" off; fi
+done
+unset PI_POCKET_WINDOW_BACKDROP
 
 if [ -f "$LOG" ]; then mv "$LOG" "$RUNNER_TEMP/before-hidden-login.log"; fi
 "$app" --login &

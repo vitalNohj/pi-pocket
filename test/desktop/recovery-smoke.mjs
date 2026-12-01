@@ -184,7 +184,7 @@ try {
         file,
         JSON.stringify({
             schemaVersion: 1,
-            windowPreferencesVersion: 1,
+            windowPreferencesVersion: 2,
             preferences: {
                 home: { healthInterval: 1, failureThreshold: 1, maxBackoff: 1 },
                 window: { showMenuBar: true },

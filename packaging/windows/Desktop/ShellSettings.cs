@@ -13,16 +13,23 @@ namespace PiPocket
     {
         const string Host = "desktop-settings.invalid";
         const string Address = "https://" + Host + "/index.html";
-        readonly WebView2 view = new WebView2 { Dock = DockStyle.Fill };
-        readonly TrayApp host;
+        readonly WebView2 view = new WebView2();
         readonly Func<string, object, Task<object>> call;
+        readonly WindowFrame frame;
+        readonly TrayApp host;
+        Region viewClip;
+        Rectangle caption;
+        string lastWindow;
         bool committed;
         bool loaded;
+        bool dark;
+        bool translucent;
         string section = "home";
         public CoreWebView2 Browser { get { return view.CoreWebView2; } }
 
         public ShellSettings(TrayApp host, Icon icon, Func<string, object, Task<object>> call)
         {
+            // The frame is set when the window is created, so it never first shows a System title bar.
             this.host = host;
             this.call = call;
             Text = "Desktop Settings — Pi Pocket";
@@ -30,7 +37,11 @@ namespace PiPocket
             Size = new Size(930, 710);
             MinimumSize = new Size(490, 500);
             StartPosition = FormStartPosition.CenterScreen;
+            frame = new WindowFrame(this);
             Controls.Add(view);
+            HandleCreated += delegate { ApplyWindowPreferences(); };
+            Resize += delegate { LayoutFrame(); };
+            DpiChanged += delegate { LayoutFrame(); };
             view.KeyDown += delegate (object sender, KeyEventArgs args)
             {
                 int step = TrayApp.HistoryArrow(args.KeyData);
@@ -48,12 +59,7 @@ namespace PiPocket
             return true;
         }
 
-        protected override void WndProc(ref Message message)
-        {
-            if (host == null || !host.HandleHistoryMessage(this, ref message)) { base.WndProc(ref message); }
-        }
-
-        public async Task Initialize(TrayApp host, string assets)
+        public async Task Initialize(string assets)
         {
             await host.InitializeWebView(view, ShellWebProfile.Settings);
             if (IsDisposed) { return; }
@@ -75,6 +81,7 @@ namespace PiPocket
             core.Settings.AreBrowserAcceleratorKeysEnabled = false;
             core.Settings.AreDefaultContextMenusEnabled = false;
             core.Settings.IsStatusBarEnabled = false;
+            core.Settings.IsZoomControlEnabled = false;
             core.SetVirtualHostNameToFolderMapping(Host, assets, CoreWebView2HostResourceAccessKind.Deny);
             core.NavigationStarting += delegate (object sender, CoreWebView2NavigationStartingEventArgs e)
             {
@@ -91,6 +98,8 @@ namespace PiPocket
                 host.WriteWebViewLog(loaded ? "The bundled Desktop Settings page loaded." :
                     "The bundled Desktop Settings page did not load: " + e.WebErrorStatus + ".");
                 SelectSection(section);
+                lastWindow = null;
+                LayoutFrame();
             };
             core.FrameNavigationStarting += delegate (object sender, CoreWebView2NavigationStartingEventArgs e) { e.Cancel = true; };
             core.NewWindowRequested += delegate (object sender, CoreWebView2NewWindowRequestedEventArgs e) { e.Handled = true; };
@@ -116,6 +125,102 @@ namespace PiPocket
         public void UpdateState(object state)
         {
             Send(new { v = 1, type = "state", state = state });
+            ApplyWindowPreferences();
+        }
+
+        // The same title bar and see-through background as the Pi Pocket window. This page is always Pi Pocket's own,
+        // so it needs no page handshake: it clears its grounds when the "window" packet says glass.
+        internal void ApplyWindowPreferences()
+        {
+            if (!IsHandleCreated || IsDisposed || Disposing) { return; }
+            WindowPreferences prefs = host.WindowPrefs;
+            frame.SetSeamless(prefs.titleBar == "seamless" && WindowFrame.AllowsSeamless);
+            caption = frame.Seamless ? frame.CaptionBounds() : Rectangle.Empty;
+            frame.SetDark(dark);
+            bool wanted = prefs.seeThrough && WindowFrame.Unavailable() == null;
+            translucent = frame.Apply(wanted ? WindowFrame.Material(prefs.material) : WindowFrame.None, caption);
+            // The page paints its own ground when it is not see-through; until it loads, match the theme.
+            Color ground = dark ? Color.FromArgb(0x1a, 0x1e, 0x28) : Color.FromArgb(0xf4, 0xf6, 0xf9);
+            view.DefaultBackgroundColor = translucent ? Color.Transparent : ground;
+            // A Form cannot take a transparent BackColor; OnPaintBackground clears it when see-through.
+            BackColor = frame.Seamless ? Color.Black : ground;
+            LayoutFrame();
+        }
+
+        void LayoutFrame()
+        {
+            if (!IsHandleCreated || IsDisposed || Disposing) { return; }
+            if (frame.Seamless) { caption = frame.CaptionBounds(); }
+            view.SetBounds(0, 0, ClientSize.Width, ClientSize.Height);
+            Region clip = frame.Seamless ? frame.ClientClip(view, caption) : null;
+            view.Region = clip;
+            if (viewClip != null) { viewClip.Dispose(); }
+            viewClip = clip;
+            Invalidate();
+
+            double scale = frame.Dpi / 96.0;
+            string next = ShellWire.Serializer().Serialize(new {
+                side = frame.Seamless ? "right" : "none",
+                width = frame.Seamless ? (int)Math.Ceiling((ClientSize.Width - caption.Left) / scale) : 0,
+                height = frame.Seamless ? (int)Math.Ceiling(caption.Bottom / scale) : 0,
+                glass = translucent,
+                tint = host.WindowPrefs.opacity,
+            });
+            if (next != lastWindow && loaded)
+            {
+                lastWindow = next;
+                Send(new { v = 1, type = "window", window = ShellWire.Serializer().DeserializeObject(next) });
+            }
+        }
+
+        protected override void OnPaintBackground(PaintEventArgs args)
+        {
+            if (!translucent) { base.OnPaintBackground(args); return; }
+            // The backing surface must have zero alpha where the material shows.
+            args.Graphics.Clear(Color.FromArgb(0));
+        }
+
+        protected override void WndProc(ref Message message)
+        {
+            // The page covers the whole client area; only the caption buttons and the top resize edge are frame.
+            if (frame.HandleMessage(ref message, p => false)) { return; }
+            if (host != null && host.HandleHistoryMessage(this, ref message)) { return; }
+            base.WndProc(ref message);
+            if ((message.Msg == 0x001a || message.Msg == 0x031e) && IsHandleCreated && !Disposing && !IsDisposed)
+            {
+                // WM_SETTINGCHANGE / WM_DWMCOMPOSITIONCHANGED: also report the effect when no page window is open.
+                BeginInvoke((MethodInvoker)delegate { if (!IsDisposed) { host.RefreshWindowPlatform(); } });
+            }
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && viewClip != null) { viewClip.Dispose(); viewClip = null; }
+            base.Dispose(disposing);
+        }
+
+        // Window messages from the page: its theme for the caption buttons, and a press on an empty bar to move
+        // the window. They carry no request id and get no answer.
+        bool WindowMessage(Dictionary<string, object> packet)
+        {
+            string type = ShellWire.Text(packet, "type");
+            if (type == "chrome")
+            {
+                bool next = ShellWire.Flag(packet, "dark");
+                if (next != dark)
+                {
+                    dark = next;
+                    ApplyWindowPreferences();
+                }
+                return true;
+            }
+            if (type == "drag")
+            {
+                object x = ShellWire.Get(packet, "x"), y = ShellWire.Get(packet, "y"), clicks = ShellWire.Get(packet, "clicks");
+                if (x is int && y is int && clicks is int) { frame.DragFromPage(view, view.ZoomFactor, (int)x, (int)y, (int)clicks); }
+                return true;
+            }
+            return false;
         }
 
         async void Receive(object sender, CoreWebView2WebMessageReceivedEventArgs args)
@@ -127,6 +232,7 @@ namespace PiPocket
             try { packet = ShellWire.Serializer().Deserialize<Dictionary<string, object>>(args.WebMessageAsJson); }
             catch (ArgumentException) { return; }
             catch (InvalidOperationException) { return; }
+            if (packet == null || ShellWire.Number(packet, "v") != 1 || WindowMessage(packet)) { return; }
             int id = ShellWire.Number(packet, "id");
             string command = ShellWire.Text(packet, "command");
 

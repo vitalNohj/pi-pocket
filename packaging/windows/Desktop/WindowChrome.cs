@@ -13,6 +13,7 @@ namespace PiPocket
     {
         readonly string windowKey = Guid.NewGuid().ToString("N");
         WindowDownloads downloads;
+        WindowFrame frame;
         bool pageChrome, seamless, translucent, fullScreen;
         Rectangle caption;
         Rectangle restoredBounds;
@@ -148,38 +149,31 @@ namespace PiPocket
             });
         }
 
-        int Dpi { get { return IsHandleCreated ? Math.Max(96, (int)GetDpiForWindow(Handle)) : 96; } }
+        int Dpi { get { return frame.Dpi; } }
 
         void LayoutChrome()
         {
             if (!IsHandleCreated || IsDisposed || Disposing || desktopMenu == null) { return; }
             bool accessible = SystemInformation.HighContrast;
-            bool composition;
-            bool composed = DwmIsCompositionEnabled(out composition) == 0 && composition;
-            bool next = !fullScreen && host.WindowPrefs.titleBar == "seamless" && !accessible && composed;
-            if (next != seamless)
-            {
-                seamless = next;
-                SetWindowPos(Handle, IntPtr.Zero, 0, 0, 0, 0, FrameChanged);
-            }
+            seamless = !fullScreen && host.WindowPrefs.titleBar == "seamless" && WindowFrame.AllowsSeamless;
+            frame.SetSeamless(seamless);
+            caption = seamless ? frame.CaptionBounds() : Rectangle.Empty;
+            frame.SetDark(dark);
 
-            caption = seamless ? CaptionBounds() : Rectangle.Empty;
-            int immersive = !accessible && dark ? 1 : 0;
-            if (DwmSetWindowAttribute(Handle, 20, ref immersive, 4) != 0) { DwmSetWindowAttribute(Handle, 19, ref immersive, 4); }
-            bool allowsTransparency = composed && !accessible && TransparencyEffectsEnabled();
-            int backdrop = seamless && pageChrome && host.WindowPrefs.seeThrough && allowsTransparency
-                ? (host.WindowPrefs.material == "mica" ? BackdropMica : BackdropAcrylic) : BackdropNone;
-            translucent = ApplyBackdrop(backdrop);
-            EffectStatus = !allowsTransparency || backdrop != BackdropNone && !translucent ? "unsupported" :
-                fullScreen ? "full-screen" : pageChrome ? "available" : "page";
+            // See-through does not depend on the title bar: with the System title bar, the material also shows
+            // under the caption. It needs a Pi Pocket page, which clears its own background.
+            string unavailable = WindowFrame.Unavailable();
+            int material = WindowFrame.Material(host.WindowPrefs.material);
+            bool wanted = unavailable == null && !fullScreen && pageChrome && host.WindowPrefs.seeThrough;
+            translucent = frame.Apply(wanted ? material : WindowFrame.None, caption);
+            EffectStatus = unavailable ?? (fullScreen ? "full-screen" : !pageChrome ? "page" : wanted && !translucent ? "unsupported" :
+                material == WindowFrame.Blur ? "basic-blur" : "available");
             host.ReportWindowEffect(this, EffectStatus);
 
-            Color? frame = seamless && pageChrome ? desk : panel;
-            int background = !translucent && !accessible && frame.HasValue ? ColorRef(frame.Value) : -1;
-            int foreground = !accessible && text.HasValue ? ColorRef(text.Value) : -1;
-            DwmSetWindowAttribute(Handle, 35, ref background, 4); // DWMWA_CAPTION_COLOR, Win11
-            DwmSetWindowAttribute(Handle, 36, ref foreground, 4);
-            Color surface = !accessible ? frame ?? SystemColors.Window : SystemColors.Window;
+            Color? ground = seamless && pageChrome ? desk : panel;
+            frame.SetCaptionColors(!translucent && !accessible && ground.HasValue ? WindowFrame.ColorRef(ground.Value) : -1,
+                !accessible && text.HasValue ? WindowFrame.ColorRef(text.Value) : -1);
+            Color surface = !accessible ? ground ?? SystemColors.Window : SystemColors.Window;
             // Keep the normal caption extension black. A material uses the alpha-clear paint path below.
             BackColor = seamless ? Color.Black : surface;
             view.DefaultBackgroundColor = translucent ? Color.Transparent : surface;
@@ -201,17 +195,7 @@ namespace PiPocket
             view.SetBounds(0, top, ClientSize.Width, Math.Max(0, ClientSize.Height - top));
 
             // A child HWND would otherwise cover (and receive input over) the OS-owned caption buttons.
-            Region clip = null;
-            if (top == 0 && seamless)
-            {
-                clip = new Region(view.ClientRectangle);
-                clip.Exclude(caption);
-                if (!IsZoomed(Handle))
-                {
-                    // This narrow strip belongs to the native top resize handle, not to the child window.
-                    clip.Exclude(new Rectangle(0, 0, view.Width, TopResize));
-                }
-            }
+            Region clip = top == 0 && seamless ? frame.ClientClip(view, caption) : null;
             view.Region = clip;
             if (viewClip != null) { viewClip.Dispose(); }
             viewClip = clip;
@@ -228,24 +212,6 @@ namespace PiPocket
             }
         }
 
-        bool ApplyBackdrop(int backdrop)
-        {
-            if (backdrop != BackdropNone)
-            {
-                // Extend the glass through the entire client area, then put the system material under it.
-                var glass = new Margins { Left = -1 };
-                if (DwmExtendFrameIntoClientArea(Handle, ref glass) == 0 &&
-                    DwmSetWindowAttribute(Handle, SystemBackdropAttribute, ref backdrop, 4) == 0) { return true; }
-            }
-
-            // Clear a previous material even if only one of the two native calls succeeded.
-            int none = BackdropNone;
-            DwmSetWindowAttribute(Handle, SystemBackdropAttribute, ref none, 4);
-            var captionOnly = new Margins { Top = FrameExtension };
-            DwmExtendFrameIntoClientArea(Handle, ref captionOnly);
-            return false;
-        }
-
         protected override void OnPaintBackground(PaintEventArgs args)
         {
             if (!translucent) { base.OnPaintBackground(args); return; }
@@ -255,7 +221,7 @@ namespace PiPocket
             args.Graphics.Clear(Color.FromArgb(0));
         }
 
-        internal bool IsForeground { get { return IsHandleCreated && GetForegroundWindow() == Handle; } }
+        internal bool IsForeground { get { return IsHandleCreated && WindowFrame.IsForeground(Handle); } }
 
         async void SendGeometry(string state)
         {
@@ -264,102 +230,20 @@ namespace PiPocket
             catch (COMException) { /* A document was replaced. */ }
         }
 
-        static int ColorRef(Color color) { return color.R | color.G << 8 | color.B << 16; }
-
-        internal static bool AllowsTransparency()
-        {
-            bool enabled;
-            return !SystemInformation.HighContrast && DwmIsCompositionEnabled(out enabled) == 0 && enabled && TransparencyEffectsEnabled();
-        }
-
-        static bool TransparencyEffectsEnabled()
-        {
-            if (Environment.OSVersion.Version.Build < 22621) { return false; }
-            using (RegistryKey key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"))
-            {
-                return key == null || !Equals(key.GetValue("EnableTransparency"), 0);
-            }
-        }
-
-        int FrameExtension { get { return seamless ? Math.Max(caption.Bottom, GetSystemMetricsForDpi(4, (uint)Dpi) + FrameThickness(33)) : 0; } }
-        int FrameThickness(int metric) { return GetSystemMetricsForDpi(metric, (uint)Dpi) + GetSystemMetricsForDpi(92, (uint)Dpi); }
-        int TopResize { get { return Math.Max(1, Dpi / 32); } }
-
-        Rectangle CaptionBounds()
-        {
-            Rect bounds, window;
-            if (DwmGetWindowAttribute(Handle, 5, out bounds, Marshal.SizeOf(typeof(Rect))) == 0 &&
-                bounds.Right > bounds.Left && GetWindowRect(Handle, out window))
-            {
-                Point top = PointToClient(new Point(window.Left + bounds.Left, window.Top + bounds.Top));
-                return Rectangle.FromLTRB(Math.Max(0, top.X), 0, ClientSize.Width, Math.Max(1, top.Y + bounds.Bottom - bounds.Top));
-            }
-
-            int dpi = Dpi;
-            int width = GetSystemMetricsForDpi(30, (uint)dpi) * 3;
-            return new Rectangle(Math.Max(0, ClientSize.Width - width), 0, width, GetSystemMetricsForDpi(4, (uint)dpi));
-        }
-
         void DragFromPage(System.Collections.Generic.Dictionary<string, object> message)
         {
             object x, y, count;
-            if (!message.TryGetValue("x", out x) || !(x is int) || !message.TryGetValue("y", out y) || !(y is int) ||
-                !message.TryGetValue("clicks", out count) || !(count is int) || GetForegroundWindow() != Handle || GetAsyncKeyState(1) >= 0) { return; }
-            double scale = Dpi / 96.0 * view.ZoomFactor;
-            Point point = view.PointToClient(Cursor.Position);
-            if (Math.Abs(point.X - (int)x * scale) > 24 || Math.Abs(point.Y - (int)y * scale) > 24) { return; }
-            BeginInvoke((MethodInvoker)delegate
+            if (message.TryGetValue("x", out x) && x is int && message.TryGetValue("y", out y) && y is int &&
+                message.TryGetValue("clicks", out count) && count is int)
             {
-                if (IsDisposed || !seamless || GetAsyncKeyState(1) >= 0) { return; }
-                Point p = Cursor.Position;
-                ReleaseCapture();
-                SendMessage(Handle, (int)count == 2 ? 0x00A3 : 0x00A1, new IntPtr(2),
-                    new IntPtr((p.X & 0xffff) | ((p.Y & 0xffff) << 16)));
-            });
+                frame.DragFromPage(view, view.ZoomFactor, (int)x, (int)y, (int)count);
+            }
         }
 
         bool HandleChrome(ref Message message)
         {
-            if (!seamless) { return false; }
-            IntPtr result;
-            bool handled = DwmDefWindowProc(message.HWnd, message.Msg, message.WParam, message.LParam, out result);
-            if (message.Msg == 0x0083 && message.WParam != IntPtr.Zero) // WM_NCCALCSIZE
-            {
-                // Use the window's own rectangle, not DefWindowProc's caption-inset rectangle. DWM draws its buttons
-                // in the extended frame. Keep the side and bottom sizing borders and the invisible maximized inset.
-                Rect client = (Rect)Marshal.PtrToStructure(message.LParam, typeof(Rect));
-                int horizontal = FrameThickness(32);
-                int vertical = FrameThickness(33);
-                client.Left += horizontal;
-                client.Right -= horizontal;
-                client.Bottom -= vertical;
-                if (IsZoomed(message.HWnd)) { client.Top += vertical; }
-                Marshal.StructureToPtr(client, message.LParam, false);
-                message.Result = IntPtr.Zero;
-                return true;
-            }
-            if (handled)
-            {
-                message.Result = result;
-                return true;
-            }
-            if (message.Msg == 0x0084) // WM_NCHITTEST
-            {
-                Point p = PointToClient(new Point(unchecked((short)message.LParam.ToInt64()),
-                    unchecked((short)(message.LParam.ToInt64() >> 16))));
-                if (p.Y >= 0 && p.Y < TopResize && !IsZoomed(message.HWnd))
-                {
-                    int side = FrameThickness(32);
-                    message.Result = new IntPtr(p.X < side ? 13 : p.X >= ClientSize.Width - side ? 14 : 12);
-                    return true;
-                }
-                if (p.Y >= 0 && p.Y < view.Top && !caption.Contains(p))
-                {
-                    message.Result = new IntPtr(2); // native fallback band (HTCAPTION)
-                    return true;
-                }
-            }
-            return false;
+            // Under the caption, outside the buttons, a page that is not ready leaves a native band to drag.
+            return frame.HandleMessage(ref message, p => p.Y >= 0 && p.Y < view.Top && !caption.Contains(p));
         }
 
         public void ToggleFullScreen()
@@ -383,24 +267,6 @@ namespace PiPocket
             LayoutChrome();
         }
 
-        const int SystemBackdropAttribute = 38; // DWMWA_SYSTEMBACKDROP_TYPE
-        const int BackdropNone = 1, BackdropMica = 2, BackdropAcrylic = 3; // DWMSBT_NONE / MAINWINDOW / TRANSIENTWINDOW
-        const uint FrameChanged = 0x0037; // SWP_FRAMECHANGED | NOMOVE | NOSIZE | NOZORDER | NOACTIVATE
-        [StructLayout(LayoutKind.Sequential)] struct Margins { public int Left, Right, Top, Bottom; }
-        [StructLayout(LayoutKind.Sequential)] struct Rect { public int Left, Top, Right, Bottom; }
-        [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int w, int h, uint flags);
-        [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hwnd, out Rect rect);
-        [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr hwnd);
-        [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr hwnd);
-        [DllImport("user32.dll")] static extern int GetSystemMetricsForDpi(int index, uint dpi);
-        [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
-        [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
-        [DllImport("user32.dll")] static extern bool ReleaseCapture();
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessage(IntPtr hwnd, int msg, IntPtr wp, IntPtr lp);
-        [DllImport("dwmapi.dll")] static extern int DwmIsCompositionEnabled(out bool enabled);
-        [DllImport("dwmapi.dll")] static extern int DwmExtendFrameIntoClientArea(IntPtr hwnd, ref Margins margins);
-        [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr hwnd, int index, ref int value, int size);
-        [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr hwnd, int index, out Rect rect, int size);
-        [DllImport("dwmapi.dll")] static extern bool DwmDefWindowProc(IntPtr hwnd, int msg, IntPtr wp, IntPtr lp, out IntPtr result);
     }
 }

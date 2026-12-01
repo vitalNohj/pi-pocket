@@ -2,9 +2,12 @@ import { open } from "node:fs/promises";
 import { isRecord, onlyKeys } from "../protocol/index.mjs";
 import { boolean, effects, shortcut } from "../protocol/state.mjs";
 
-// Import the previous native Window Options file once, before the first app snapshot.
-// Only its explicit fields override desktop.json; other sections are left alone.
-export async function importWindowPreferences(file, preferences, rules) {
+// Read the previous native Window Options file. With apply, import it once, before the first app snapshot:
+// only its explicit fields override desktop.json, and other sections are left alone. Without apply (a
+// desktop.json that already imported it), only read it.
+// Returns whether the person chose the title bar there: Setup wrote only titleBar and startHidden,
+// and the old app's Window Options menu saved every field.
+export async function importWindowPreferences(file, preferences, rules, { apply = true } = {}) {
     let old;
 
     try {
@@ -12,7 +15,7 @@ export async function importWindowPreferences(file, preferences, rules) {
 
         try {
             if (!(await handle.stat()).isFile()) {
-                return;
+                return false;
             }
 
             const buffer = Buffer.alloc(4097);
@@ -30,11 +33,11 @@ export async function importWindowPreferences(file, preferences, rules) {
             await handle.close();
         }
     } catch {
-        return; // The legacy file is optional. A bad file cannot prevent startup.
+        return false; // The legacy file is optional. A bad file cannot prevent startup.
     }
 
     if (!isRecord(old)) {
-        return;
+        return false;
     }
 
     const fields = {
@@ -52,10 +55,23 @@ export async function importWindowPreferences(file, preferences, rules) {
 
     for (const [section, values] of Object.entries(fields)) {
         for (const [key, value] of Object.entries(values)) {
-            if (rules[section][key](value)) {
+            if (apply && rules[section][key](value)) {
                 preferences[section][key] = value;
             }
         }
+    }
+
+    return (
+        rules.window.titleBar(old.titleBar) &&
+        Object.keys(old).some((key) => !["titleBar", "startHidden"].includes(key))
+    );
+}
+
+// Version 2 of desktop.json: the page reaches the top edge under the system buttons, unless the person
+// chose the System title bar in the old Window Options menu.
+export function migrateWindowPreferences(preferences, chosenTitleBar) {
+    if (!chosenTitleBar && preferences.window.titleBar === "system") {
+        preferences.window.titleBar = "seamless";
     }
 }
 

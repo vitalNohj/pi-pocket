@@ -237,7 +237,7 @@ try {
         $fixtureState.phase = $chrome
         [NativeWindowFixture]::MarkAction("start Pi Pocket with $chrome title bar", [IntPtr]::Zero)
         # The existing chrome/download proof covers both styles. The Settings proof changes these with the UI.
-        @{ schemaVersion = 1; windowPreferencesVersion = 1; preferences = @{
+        @{ schemaVersion = 1; windowPreferencesVersion = 2; preferences = @{
             home = @{ mode = 'local' }; window = @{ titleBar = $chrome }
         } } | ConvertTo-Json -Depth 4 -Compress | Set-Content $preferences -Encoding utf8NoBOM
         if (Test-Path $log) { Move-Item -Force $log (Join-Path $env:RUNNER_TEMP "window-before-$chrome.log") }
