@@ -256,11 +256,11 @@ test(
             globalThis.placeBeforePress = store.state.transcriptPlace;
             return 'null';
         `);
-            await tab.point(target, "touch", "pointerdown");
             await until(
                 () => tab.requests.some((url) => url.pathname === path),
-                "touch-down read at the server",
+                "idle read for the unread session",
             );
+            await tab.point(target, "touch", "pointerdown");
             assert.equal(app.openRoom(target), undefined, "the read does not join the room");
             assert.equal(await tab.shown(words), false);
             assert.equal(

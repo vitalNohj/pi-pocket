@@ -3748,17 +3748,17 @@ function readFirstView(id, allowed, pin = false, guess = undefined) {
     const owner = ownerOf(me);
     const revision = accessRevision;
     const controller = new AbortController();
-    const read = { id, pin, guess, controller, receiving: false, opening: false };
+    const read = { id, pin, guess, controller, receiving: false, opening: false, wanted: allowed };
 
     read.allowed = () =>
         !controller.signal.aborted &&
         !changingAccount &&
         !signingOut &&
-        (guess !== undefined || onDevice()) &&
+        (read.guess !== undefined || onDevice()) &&
         accessRevision === revision &&
         store.state.me === me &&
         store.state.server?.build === build &&
-        (read.opening ? store.state.conversationId === id : allowed());
+        (read.opening ? store.state.conversationId === id : read.wanted());
 
     const timeout = pin ? undefined : setTimeout(() => cancelFirstView(read), 4000);
 
@@ -3821,7 +3821,7 @@ async function loadFirstView(read, owner, build) {
                 onHeaders: () => (read.receiving = true),
                 ...(guess === undefined
                     ? {}
-                    : { maxLength: AHEAD_LIMIT, decode: (work) => inAheadIdle(signal, work) }),
+                    : { maxLength: AHEAD_LIMIT, decode: (work) => inAheadIdle(read, work) }),
             },
         );
         const { user, view } = reply;
@@ -3843,12 +3843,12 @@ async function loadFirstView(read, owner, build) {
                         return backgroundRecord(merged, previous, true);
                     }
 
-                    void keepBackground(merged, previous, pin, guess);
+                    void keepBackground(merged, previous, pin, read.guess);
                 }
             }
         };
 
-        return guess === undefined ? keep() : await inAheadIdle(signal, keep);
+        return guess === undefined ? keep() : await inAheadIdle(read, keep);
     } catch (error) {
         if (allowed() && error.status === 401 && pin && !read.opening) {
             reloadAccount();
@@ -3924,9 +3924,11 @@ function canReadAhead(id, root) {
 }
 
 function pointAt(target, id, root, wait) {
-    holdGuessReads();
+    const wanted = () => canReadAhead(id, root);
 
-    if (id === store.state.conversationId || keptViews.has(id) || !canReadAhead(id, root)) {
+    if (id === store.state.conversationId || keptViews.has(id) || !wanted()) {
+        holdGuessReads();
+
         return;
     }
 
@@ -3934,6 +3936,16 @@ function pointAt(target, id, root, wait) {
         leaveAim(aim.target, true);
     }
 
+    // A guess for this button already made the same request. Take it out of the idle queue before pausing guesses.
+    const pending = firstViewReads.get(id);
+
+    if (pending?.guess !== undefined && pending.allowed()) {
+        pending.wanted = wanted;
+        pending.guess = undefined;
+        pending.runNow?.();
+    }
+
+    holdGuessReads();
     clearAim();
     const next = { target, id, timer: undefined };
 
@@ -3941,13 +3953,8 @@ function pointAt(target, id, root, wait) {
         next.timer = undefined;
 
         // Do not add another speculative request to a first view already going out (including a pin).
-        if (
-            target.isConnected &&
-            firstViewReads.size === 0 &&
-            !keptViews.has(id) &&
-            canReadAhead(id, root)
-        ) {
-            readFirstView(id, () => canReadAhead(id, root));
+        if (target.isConnected && firstViewReads.size === 0 && !keptViews.has(id) && wanted()) {
+            readFirstView(id, wanted);
         }
     };
 
@@ -4108,15 +4115,19 @@ export function scheduleAheadIdle(run) {
 }
 
 /** Give separate idle slices to decoding the reply and building the kept record. */
-function inAheadIdle(signal, work) {
+async function inAheadIdle(read, work) {
+    const { signal } = read.controller;
+
+    signal.throwIfAborted();
+
+    if (read.guess === undefined) {
+        return work();
+    }
+
     return new Promise((resolve, reject) => {
-        if (signal.aborted) {
-            reject(signal.reason);
-
-            return;
-        }
-
-        const cancel = scheduleAheadIdle(() => {
+        const run = () => {
+            cancel();
+            read.runNow = undefined;
             signal.removeEventListener("abort", abort);
 
             try {
@@ -4124,13 +4135,17 @@ function inAheadIdle(signal, work) {
             } catch (error) {
                 reject(error);
             }
-        });
+        };
+
+        const cancel = scheduleAheadIdle(run);
 
         const abort = () => {
             cancel();
+            read.runNow = undefined;
             reject(signal.reason);
         };
 
+        read.runNow = run;
         signal.addEventListener("abort", abort, { once: true });
     });
 }
