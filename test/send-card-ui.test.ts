@@ -438,11 +438,12 @@ const queueTexts = () =>
     `);
 
 test(
-    "a send whose answer was lost, taken back with Edit and sent unchanged, goes once",
+    "a send with hand-typed Markdown, edited after a lost answer and sent unchanged, goes once",
     real,
     async () => {
         const { id, releaseBash } = await startBusy();
-        const words = "Steer edited after a lost answer";
+        const intro = "Steer edited after a lost answer";
+        const words = `${intro}\n> Quote typed by hand`;
 
         await page.type({ selector: box }, words);
         await sendEnabled();
@@ -474,12 +475,15 @@ test(
             "the second send's answer",
         );
         await page.evaluate(`window.releaseViews(); "released"`);
-        await serverRow(words);
+        await serverRow(intro);
         await new Promise((resolve) => setTimeout(resolve, 400));
         const texts = await queueTexts();
 
-        assert.equal(texts.filter((text) => text.includes(words)).length, 1, JSON.stringify(texts));
         await finish(id, releaseBash);
+        assert.deepEqual(
+            texts.filter((text) => text.includes(intro)),
+            [words],
+        );
     },
 );
 

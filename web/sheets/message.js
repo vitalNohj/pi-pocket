@@ -3,6 +3,7 @@
 // placed the same way; undo it when it is the last one; copy it. Each sheet offers only the action of what was tapped.
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import { parseAgentMessage } from "../agent-messages.js";
+import { keepBack } from "../composer.js";
 import { updateDraft } from "../copy-draft.js";
 import {
     actions,
@@ -10,7 +11,6 @@ import {
     canStart,
     canSteer,
     closeSheet,
-    insertIntoComposer,
     navigate,
     notify,
     openSheet,
@@ -175,7 +175,7 @@ const undo = (entryId, retry = false) => {
         const { id, text, attachments, attachmentsOmitted } = await actions.undo(entryId);
 
         navigate(id);
-        insertIntoComposer(text, [], { attachments });
+        keepBack(id, { text, attachments });
         notify(
             "info",
             retry
