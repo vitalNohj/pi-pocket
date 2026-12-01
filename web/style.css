@@ -6717,13 +6717,16 @@ pre.diff .del {
     contain-intrinsic-size: auto calc(44px + 12px * var(--space-y));
 }
 
-/* Linked-session tree connectors: vertical rails and elbows anchored to each row's status-mark centerline. */
+/*
+ * Linked-session branches are decorative; each row keeps its own button and actions. Each line runs down from the middle
+ * of its parent's mark, and turns with a soft corner to the row's own.
+ */
 .session-branches {
     position: absolute;
-    inset: 0 auto 0 14px;
+    inset: 0 auto 0 15px;
     display: flex;
     pointer-events: none;
-    color: var(--line-strong, var(--muted));
+    color: color-mix(in srgb, var(--muted) 60%, transparent);
 }
 
 .session-branches > span {
@@ -6738,21 +6741,24 @@ pre.diff .del {
     left: 0;
     top: -1px;
     bottom: -1px;
-    border-left: 1px solid currentColor;
-}
-
-.session-branches > .elbow:not(.continues)::before {
-    height: calc(var(--row-line) / 2 + 2px);
-    bottom: auto;
+    border-left: 1.5px solid currentColor;
 }
 
 .session-branches > .elbow::after {
     content: "";
     position: absolute;
     left: 0;
-    top: calc(var(--row-line) / 2 + 1px);
+    top: -1px;
+    bottom: 50%;
     width: 8px;
-    border-top: 1px solid currentColor;
+    border-bottom: 1.5px solid currentColor;
+    border-left: 1.5px solid currentColor;
+    border-bottom-left-radius: calc(var(--r-tag) + 1px);
+}
+
+/* The last child: only the corner, no line on down. */
+.session-branches > .elbow:not(.continues)::before {
+    display: none;
 }
 
 /* A row new to this page rises in, the rows in turn. Back to the list builds it again: those rows show as they were,
@@ -7443,6 +7449,12 @@ button.session-chip {
 /* While taps select rows (after Select), a tap on a chip selects its row too. */
 .sessions.tap-selecting button.session-chip {
     pointer-events: none;
+}
+
+/* A linked row's branch turns into its title's line, not the middle of the taller row. */
+.session-row.with-chips .session-branches > .elbow::after {
+    bottom: auto;
+    height: calc(14px + 6px * var(--space-y));
 }
 
 /* Extensions' filters beside the search (`pocket.sessionFilter`): lit while one narrows the list. */
