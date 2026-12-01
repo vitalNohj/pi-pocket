@@ -5421,6 +5421,16 @@ pre.diff .del {
     white-space: nowrap;
 }
 
+/* In a picker as wide as its content, short of room, the words end in an ellipsis, not under All providers. */
+.model-menu.fit .model-usage-what {
+    overflow: hidden;
+}
+
+.model-menu.fit .model-usage-what > span:last-child {
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
 .model-usage[data-state="low"] .model-usage-what {
     color: var(--warn);
 }
@@ -10616,6 +10626,44 @@ div.group-head {
     }
 }
 
+/*
+ * Over the model chip on a wide screen (`.fit`): as wide as its content needs, at least 330px, and no wider than the
+ * screen; the picker places itself so it stays on it (model.js). Under the rows, `.model-sizer` holds every model's
+ * row with no height, so the widest model sets the width whatever the search shows: it does not jump while typing.
+ * Each sizer row leaves the room a real row has beside its text: the row's padding and gap, the check, the star.
+ */
+.pop-menu.model-menu.fit {
+    width: max-content;
+    min-width: min(330px, calc(100vw - 16px));
+    max-width: calc(100vw - 16px);
+}
+
+.model-sizer {
+    height: 0;
+    overflow: hidden;
+    visibility: hidden;
+}
+
+.model-sizer-row {
+    display: flex;
+    padding: 0 calc(10px + 10px + 14px + 2px + 28px) 0 10px;
+    white-space: nowrap;
+}
+
+.model-sizer .pop-menu-row-name {
+    font-weight: 500;
+}
+
+/* The list keeps its scrollbar's room when a search leaves too few rows to scroll: the width does not change. */
+.model-menu.fit .pop-menu-list {
+    scrollbar-gutter: stable;
+}
+
+/* A line about no match is as wide as the picker, never wider: a long search does not widen it. */
+.model-menu.fit .model-empty {
+    contain: inline-size;
+}
+
 /* Thinking: the levels in one track, the chosen one raised. Past the general segmented rules, which come later. */
 .segmented.model-levels {
     display: grid;
@@ -10651,6 +10699,12 @@ div.group-head {
     .segmented.model-levels button:not(.on):hover {
         color: var(--text);
     }
+}
+
+/* As wide as the picker's content: the levels stay as wide as each other, each as wide as the longest word needs. */
+.model-menu.fit .segmented.model-levels button {
+    padding: 0 6px;
+    white-space: nowrap;
 }
 
 /* ─── Sheet parts and controls ───────────────────────────────── */
