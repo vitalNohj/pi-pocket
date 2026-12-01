@@ -883,8 +883,34 @@ test("Floating PiP stays under the menu: a tool row takes the click", real, asyn
     await settle();
 
     // A real click on a row of the drawer reaches that row, and PiP stays as it was.
-    await clickNavigation(page, { row: "All artifacts" });
-    await see(`${STORE}.store.state.sheet?.type === 'all-artifacts'`, "the artifacts drawer");
+    await clickNavigation(page, { selector: '.nav-menu [data-place="artifacts"]' });
+    await see(`${STORE}.store.state.sheet?.type === 'artifacts'`, "the session artifacts drawer");
     await floating("PiP still floating");
     await page.evaluate(`${PIP}.closePip()`);
+});
+
+test("A saved All artifacts pin renders nothing and logs no error", real, async () => {
+    const after = page.logSeq;
+
+    await page.evaluate(
+        `(await import('/theme.js')).setPrefs({ railPins: ['core:all-artifacts'] })`,
+    );
+
+    try {
+        await fresh("floating");
+        await see(`document.querySelector('.desktop-rail [data-nav="tools"]')`, "the desktop rail");
+        assert.deepEqual(await inPage(`(await import('/theme.js')).railPins()`), [
+            "core:all-artifacts",
+        ]);
+        assert.equal(
+            await inPage(`Boolean(document.querySelector('.desktop-rail .rail-pins'))`),
+            false,
+        );
+        assert.deepEqual(
+            page.logs(after).filter((entry) => entry.level === "error"),
+            [],
+        );
+    } finally {
+        await page.evaluate(`(await import('/theme.js')).setPrefs({ railPins: [] })`);
+    }
 });

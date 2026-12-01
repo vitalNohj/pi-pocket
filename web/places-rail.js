@@ -133,11 +133,6 @@ function ToolGroups({ changes = null }) {
             pinnable("core:extensions", "Extensions", sheetRow("Extensions", "grid", "extensions")),
         ]),
         menuGroup("Across sessions", [
-            pinnable(
-                "core:all-artifacts",
-                "All artifacts",
-                sheetRow("All artifacts", "artifact", "all-artifacts"),
-            ),
             showPip && pinnable("core:pip", "PiP", html`<${PipRailButton} />`),
             showPeeks && pinnable("core:peeks", "Peek tiles", html`<${PeeksRailButton} />`),
             rail

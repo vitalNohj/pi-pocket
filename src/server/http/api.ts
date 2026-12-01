@@ -1202,10 +1202,6 @@ export function createApi(options: HttpOptions, auth: Auth) {
             return json(response, 200, app.sessions(user));
         }
 
-        if (first === "artifacts" && second === undefined && method === "GET") {
-            return json(response, 200, await app.artifactOverview(user));
-        }
-
         // Which sessions worked in which worktrees: every session's history and every repository here, so the owner's.
         if (first === "work-map" && second === undefined && method === "GET") {
             if (!app.policy.reachesMachine(user)) {

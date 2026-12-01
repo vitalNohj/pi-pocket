@@ -164,19 +164,6 @@ export function resolvedRailPins() {
                     onClick: () => openSheet({ type: "extensions" }),
                 });
                 break;
-
-            case "core:all-artifacts":
-                items.push({
-                    id,
-                    label: "Artifacts",
-                    title: "All artifacts",
-                    icon: "artifact",
-                    badge: "",
-                    open: sheet?.type === "all-artifacts",
-                    toggles: false,
-                    onClick: () => openSheet({ type: "all-artifacts" }),
-                });
-                break;
         }
     }
 
