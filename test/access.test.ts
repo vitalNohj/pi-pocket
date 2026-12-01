@@ -89,6 +89,7 @@ function world(
         ownerId: owner.id,
         person: (id) => byId.get(id),
         computers: () => computers.map((each) => each.id),
+        name: (id) => (id === THIS_SERVER ? "this server" : `computer ${id}`),
         computer: (id) => computers.find((each) => each.id === id),
         session: (id) => sessions.find((each) => each.id === (parents.get(id) ?? id)),
         approved: (id) => approved.has(id),
@@ -221,6 +222,29 @@ describe("may this person use this computer", () => {
         assert.equal(policy.mayUnlink(owner, THIS_SERVER), false);
     });
 
+    it("tells a computer's name to who lists it, and to nobody else", () => {
+        const { policy } = world();
+
+        // This server: everyone, also someone chosen for nothing and someone invited to one session.
+        for (const person of [owner, guest, viewer, stranger, linker, invited]) {
+            assert.equal(policy.lists(person, THIS_SERVER), true, person.id);
+            assert.equal(policy.called(person, THIS_SERVER), "this server", person.id);
+        }
+
+        // A runner: who may use it, and the owner of Pi Pocket, who lists it to unlink it without using it.
+        assert.equal(policy.mayUse(owner, "runner"), false);
+
+        for (const person of [linker, guest, viewer, owner]) {
+            assert.equal(policy.lists(person, "runner"), true, person.id);
+            assert.equal(policy.called(person, "runner"), "computer runner", person.id);
+        }
+
+        for (const person of [stranger, invited]) {
+            assert.equal(policy.lists(person, "runner"), false, person.id);
+            assert.equal(policy.called(person, "runner"), "this computer", person.id);
+        }
+    });
+
     it("lets the owner and the guests the owner lets link computers, and refuses anyone else", () => {
         const { policy } = world();
 
@@ -304,7 +328,8 @@ describe("may this person use this folder", () => {
         }
 
         assert.throws(() => policy.requireFolder(guest, "runner", "/other"), {
-            message: /Ask whoever is in charge of this computer to add it/,
+            message:
+                "You were not given this folder. Ask whoever is in charge of computer runner to add it.",
         });
     });
 

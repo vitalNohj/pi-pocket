@@ -590,7 +590,7 @@ test("two folder changes at once by who is in charge both hold: neither saves a 
     await app.accessChanges.choosePerson(THIS_SERVER, noor.id, false);
     await assert.rejects(app.accessChanges.giveFolder(boss, THIS_SERVER, noor.id, third, false), {
         status: 400,
-        message: /Choose them for this computer first/,
+        message: "Choose them for this server first.",
     });
 });
 
@@ -631,7 +631,7 @@ test("a folder is given only by who is still in charge, to who is still chosen, 
         app.accessChanges.giveFolders(owner(app), laptop.id, vera.id, ["/srv/work"]),
         {
             status: 400,
-            message: /Choose them for this computer first/,
+            message: "Choose them for Laptop first.",
         },
     );
 

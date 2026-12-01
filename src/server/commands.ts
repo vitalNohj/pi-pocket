@@ -1519,7 +1519,7 @@ export class Commands {
             }
 
             if (!before.has(person.id) && !app.policy.mayUse(person, computer)) {
-                const place = computer === THIS_SERVER ? "this server" : app.runners.name(computer);
+                const place = app.computerName(computer);
 
                 throw new HttpError(
                     400,
@@ -2039,8 +2039,7 @@ export class Commands {
         }
 
         const refused: { id: number; reason: string }[] = [];
-        const place = (meta: SessionMeta): string =>
-            meta.runner === undefined ? "this server" : app.runners.name(meta.runner);
+        const place = (meta: SessionMeta): string => app.computerName(meta.runner ?? THIS_SERVER);
 
         const each = async (id: ConversationId, change: () => Promise<void>): Promise<void> => {
             try {
@@ -3887,7 +3886,7 @@ export class Commands {
             throw new HttpError(
                 403,
                 app.config.userById(user.id)?.sessions === undefined
-                    ? "Only people who may start sessions on this computer can move a session to another folder."
+                    ? `Only people who may start sessions on ${app.policy.called(user, app.runnerOf(id) ?? THIS_SERVER)} can move a session to another folder.`
                     : "You were invited to one session and cannot move it to another folder.",
             );
         }
@@ -4863,7 +4862,10 @@ export class Commands {
 
         // The copy is made in one commit here: one on another computer would need that computer's permission first.
         if (app.runnerOf(id) !== undefined) {
-            throw new HttpError(400, "Undo works for sessions on this server only.");
+            throw new HttpError(
+                400,
+                `Undo works for sessions on ${app.computerName(THIS_SERVER)} only.`,
+            );
         }
 
         // It is made as a fork is: only who may start sessions here undoes, not a person invited to one session.
@@ -5099,7 +5101,7 @@ export class Commands {
     /** A computer and a folder on it, as people read them: "Macbook in ~/work/app", "This server in ~/pi-pocket". */
     #where(runner: string | undefined, cwd: string): string {
         if (runner === undefined) {
-            return `This server in ${homePath(cwd)}`;
+            return `${this.#app.computerTitle(THIS_SERVER)} in ${homePath(cwd)}`;
         }
 
         const home = this.#app.runners.stored(runner)?.platform?.home;

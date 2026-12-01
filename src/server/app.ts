@@ -996,8 +996,7 @@ export class PocketApp {
             config: this.config,
             log: (line) => this.#log(line),
             onChange: () => this.#runnersChanged(),
-            // The owner also lists a runner they do not use, to unlink it.
-            mayList: (id, user) => this.policy.mayUnlink(user, id) || this.policy.mayUse(user, id),
+            mayList: (id, user) => this.policy.lists(user, id),
             mayManage: (id, user) => this.policy.mayManage(user, id),
             mayGiveRight: (id, user, right) => this.policy.mayGiveRight(user, id, right),
             mayUnlink: (id, user) => this.policy.mayUnlink(user, id),
@@ -3982,6 +3981,7 @@ export class PocketApp {
             },
             person: (id) => this.config.userById(id),
             computers: () => [THIS_SERVER, ...this.config.runners.map((each) => each.id)],
+            name: (id) => this.computerName(id),
             computer: (id) => {
                 const record = config.computer(id);
 
@@ -6242,7 +6242,7 @@ export class PocketApp {
             const whose = own ? "you" : "someone else";
 
             return computer === THIS_SERVER
-                ? `Only the owner, or someone who manages this server, can allow a command ${whose} typed.`
+                ? `Only the owner, or someone who manages ${this.computerName(THIS_SERVER)}, can allow a command ${whose} typed.`
                 : `Only ${this.#inChargeName(request.conversationId)}, who is in charge of ${this.computerName(computer)}, can allow a command ${whose} typed.`;
         }
 

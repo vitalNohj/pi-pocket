@@ -266,7 +266,7 @@ export class AccessChanges {
         const target = this.#app.config.userById(person);
 
         if (target === undefined || !this.#app.policy.mayStart(target, id)) {
-            throw new HttpError(400, "Choose them for this computer first.");
+            throw new HttpError(400, `Choose them for ${this.#app.policy.called(by, id)} first.`);
         }
     }
 
@@ -557,7 +557,10 @@ export class AccessChanges {
 
         if (!this.#app.policy.mayGiveRight(by, id, right)) {
             if (right === "manages") {
-                throw new HttpError(403, "Only the owner of this computer chooses who manages it.");
+                throw new HttpError(
+                    403,
+                    `Only the owner of ${this.#app.policy.called(by, id)} chooses who manages it.`,
+                );
             }
 
             this.#app.policy.requireManage(by, id);
@@ -566,7 +569,7 @@ export class AccessChanges {
         const target = this.#app.config.userById(person);
 
         if (target === undefined || !this.#app.policy.mayUse(target, id)) {
-            throw new HttpError(400, "Choose them for this computer first.");
+            throw new HttpError(400, `Choose them for ${this.#app.policy.called(by, id)} first.`);
         }
 
         if (
@@ -585,7 +588,7 @@ export class AccessChanges {
         }
 
         if (!this.#app.config.setComputerRight(id, person, right, on)) {
-            throw new HttpError(400, "Choose them for this computer first.");
+            throw new HttpError(400, `Choose them for ${this.#app.policy.called(by, id)} first.`);
         }
 
         if (right === "manages") {
@@ -1250,7 +1253,10 @@ export class AccessChanges {
         this.#app.policy.requireManage(by, id);
 
         if (removed.some((person) => !this.#app.policy.mayUnchoose(by, id, { id: person }))) {
-            throw new HttpError(403, "Only the owner of this computer takes a manager off it.");
+            throw new HttpError(
+                403,
+                `Only the owner of ${this.#app.policy.called(by, id)} takes a manager off it.`,
+            );
         }
     }
 
