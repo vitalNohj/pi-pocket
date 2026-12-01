@@ -19,7 +19,7 @@ import type { ConversationId } from "@earendil-works/pi-durable";
 import { Browsers } from "../src/server/browser.ts";
 import { findBrowser } from "../src/server/browser/discovery.ts";
 import type { BrowserPage } from "../src/server/browser/page.ts";
-import { VIEWPORTS } from "../src/server/browser/viewport.ts";
+import { type Viewport, VIEWPORTS } from "../src/server/browser/viewport.ts";
 import { ChatDoc, SessionsDoc } from "../src/server/docs.ts";
 import { createHandler } from "../src/server/http.ts";
 
@@ -68,9 +68,30 @@ async function selectTab(name: "Priority" | "Recent" | "Folders" | "Archived"): 
     );
 }
 
-async function fresh(mobile = false): Promise<void> {
+async function openAtViewport(viewport: Viewport): Promise<void> {
+    const current = page?.viewport;
+
+    if (
+        current?.width === viewport.width &&
+        current.height === viewport.height &&
+        current.scale === viewport.scale &&
+        current.mobile === viewport.mobile
+    ) {
+        return;
+    }
+
+    // Reapplying touch settings can remove the desktop mouse from headless Chromium's launch settings.
+    // Start each viewport in a new browser context instead of changing a loaded page's device.
+    await browsers.close(1);
+    page = await browsers.open(1, { viewport });
+    await page.navigate(`${base}/login?token=${encodeURIComponent(app.config.ownerToken)}`);
+}
+
+async function fresh(viewport = DESKTOP): Promise<void> {
+    const { mobile } = viewport;
+
     list = mobile ? ".home-list" : ".sidebar";
-    await page.setViewport(mobile ? VIEWPORTS.mobile : DESKTOP);
+    await openAtViewport(viewport);
     await page.navigate(`${base}/`);
     await until(
         async () =>
@@ -109,14 +130,12 @@ before(async () => {
         dataDir: mkdtempSync(join(root, "session-row-ui-")),
         load: async () => undefined,
         save: () => {},
-        // A mouse, whatever this machine has: headless Chromium without one says (hover: none), and rows show their
-        // buttons only where a pointer can hover. The phone size's touch emulation still makes it (hover: none).
+        // Headless Chromium without a mouse says (hover: none). Give the desktop a mouse even on that machine.
+        // The phone's touch emulation still makes it (hover: none).
         args: [
             "--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4",
         ],
     });
-    page = await browsers.open(1);
-    await page.navigate(`${base}/login?token=${encodeURIComponent(app.config.ownerToken)}`);
 });
 
 after(async () => {
@@ -223,7 +242,7 @@ test(
     "touch screens: a finger held on a row opens its actions, a tap still opens it, and a scroll is not a press",
     real,
     async () => {
-        await fresh(true);
+        await fresh(VIEWPORTS.mobile);
 
         // Past the opening tap guard: the lift's mousedown must not close the sheet before its click is caught.
         await finger(active, { ms: 1000 });
@@ -294,7 +313,7 @@ test(
     "a finger held on a row selects nothing, and the lift gives selection back",
     real,
     async () => {
-        await fresh(true);
+        await fresh(VIEWPORTS.mobile);
 
         const { held, stopped, after, free } = await heldSelection(active);
 
@@ -760,7 +779,7 @@ test(
         }, BACKGROUND_CONTEXT);
 
         for (const mobile of [false, true]) {
-            await fresh(mobile);
+            await fresh(mobile ? VIEWPORTS.mobile : DESKTOP);
 
             for (const [parent, kids] of families) {
                 await page.click({ selector: row(parent) + " .session-fold" });
@@ -1053,9 +1072,8 @@ test("another tab opens where the list was scrolled", real, async () => {
         await newSession(app);
     }
 
-    await fresh();
     // A short window: a screenful is a few rows, and the list scrolls past them.
-    await page.setViewport({ ...DESKTOP, height: 420 });
+    await fresh({ ...DESKTOP, height: 420 });
     const scrolled = (to = "") =>
         inPage<number>(
             `const list = document.querySelector(".sidebar .session-items"); ${to} return JSON.stringify(list.scrollTop)`,
@@ -1142,7 +1160,7 @@ test(
         await settled({ sheet: null }, "closed");
 
         // A touch screen: the same row with no buttons, and the actions in the long press's sheet.
-        await fresh(true);
+        await fresh(VIEWPORTS.mobile);
         assert.equal((await buttons()).extra, 0, "no buttons on a phone's rows");
         await until(
             () =>
@@ -1195,7 +1213,7 @@ test(
 
         for (const mobile of [false, true]) {
             for (const density of ["comfortable", "compact", "tight"]) {
-                await fresh(mobile);
+                await fresh(mobile ? VIEWPORTS.mobile : DESKTOP);
                 await page.evaluate(
                     `(await import("/theme.js")).setPrefs({ density: ${JSON.stringify(density)} })`,
                 );
@@ -1290,7 +1308,7 @@ test(
         await app.commands.updateSession(long, owner(app), {
             title: "A session title long enough to need two lines in the sidebar, which rows no longer take",
         });
-        await page.setViewport(DESKTOP);
+        await openAtViewport(DESKTOP);
         await page.navigate(`${base}/`);
         // A browser that changed any setting on 0.31 saved that version's usual width, 432, with it.
         await page.evaluate(`
