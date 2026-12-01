@@ -45,7 +45,11 @@ export type Right = {
     off?: string;
     /** Under its switch while they have it with another right (`with`). */
     withHint?: string;
-    /** Asked before it is turned on; `{name}` is the person, `{computer}` the computer. Absent: nothing is asked. */
+    /**
+     * Asked before it is turned on. Absent: nothing is asked. In this text, and in `label`, `on`, `off`, and `withHint`
+     * of a computer right, the page puts the person's name for `{name}` and the computer's name, as a sentence says it
+     * (`PocketApp.computerName`), for `{computer}`.
+     */
     confirm?: string;
 };
 
@@ -126,9 +130,9 @@ export const RIGHTS = {
         scope: "computer",
         gives: "owner",
         lapses: true,
-        label: "Manage this computer",
+        label: "Manage {computer}",
         says: "manages",
-        on: "On: they are in charge of this computer, as you are: every session and folder here, its people, its settings, and project trust. They do not unlink it, and do not make other managers.",
+        on: "On: they are in charge of {computer}, as you are: every session and folder here, its people, its settings, and project trust. They do not unlink it, and do not make other managers.",
         off: "Off: they have only the folders and sessions given to them here.",
         confirm:
             "Let {name} manage {computer}? They see and prompt every session there, in any folder, choose who else may use it, change its settings, and set project trust.",
