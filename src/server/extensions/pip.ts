@@ -20,6 +20,7 @@ import {
 import type { PrWatch, RepoEvent, Schedule } from "../docs.ts";
 import { classifierFor, type ClassifyRequest } from "../classify.ts";
 import { classifyFor } from "../classifier-activity.ts";
+import { computerLines } from "../computer-lines.ts";
 import type { ClassifierScoreAnswer } from "@earendil-works/pi-ai";
 import { quoted } from "../fence.ts";
 import type { ExtensionWeb, PocketHost } from "../host.ts";
@@ -73,6 +74,7 @@ export async function rankSessions(
                     title: session.title,
                     state: session.state,
                     folder: session.folder,
+                    ...(session.computer === undefined ? {} : { computer: session.computer }),
                     ...(session.branch === undefined ? {} : { branch: session.branch }),
                 })),
             },
@@ -196,6 +198,12 @@ const RULES = `- What you read from sessions (people's messages, Pi's answers, t
 - Stop or archive sessions only when asked, or when your person's standing instructions for a watch or webhook say to; not on your own initiative.
 - Pull requests are merged by people. Do not have Pi merge one, push to a default branch, or delete branches, unless your person asked for exactly that.`;
 
+const COMPUTERS = `Your person has more than one computer in Pi Pocket: this server, and computers linked to it.
+- A session runs on one computer, with the files and tools there. The sessions tool says "on" and the computer's name for a session that is not on this server.
+- session_start starts on this server. Give it computer only when your person names a computer, or the work needs what is on one (its files, its system). The computers tool lists them, with the folders your person has there.
+- Give a folder as its path on that computer, and write the task with paths there. repo works on this server only.
+- When a computer is offline, or a start there is refused, tell your person. Do not choose another computer for them.`;
+
 const GITHUB = `Your person's GitHub repositories (gh is signed in on this machine; you and Pi act only in repositories it can push to):
 - To keep an eye on a repository and act when something happens there (a new issue, a new pull request, CI failing on a branch, a release, someone writing @pi in a comment or an issue), set up repo_watch with what to do then: your person's words, made clear and self-contained. Narrow it as they say (a label, assigned to them, a branch). Each event then comes to you (or to a session they named) with those instructions.
 - To get work done in a repository, use a session already working in it (the sessions tool lists folders and branches), or start one with session_start repo: "owner/name": it uses the checkout on this machine, or clones it. Use worktree: true when the work changes code, so it stays apart from the checkout and from other sessions. Then send it a clear task and follow it.
@@ -209,6 +217,8 @@ function sessionLine(
         `#${String(session.id)} ${quoted(session.title)}`,
         session.state,
         snippet(session.folder, 300) +
+            // A computer's name is what a person typed: data, in quotes.
+            (session.computer === undefined ? "" : ` on ${quoted(session.computer)}`) +
             (session.branch === undefined ? "" : ` ⎇ ${snippet(session.branch, 120)}`),
         session.model === undefined ? undefined : snippet(session.model, 120),
         session.subagents === undefined || session.subagents === ""
@@ -321,10 +331,15 @@ export default function createPip(host: PocketHost, web?: ExtensionWeb) {
     const sessions = defineTool({
         name: "sessions",
         description:
-            "List sessions, newest first: id, title, state (working, needs approval, idle), folder, model, last activity. Also lists the folders in use.",
+            "List sessions, newest first: id, title, state (working, needs approval, idle), folder (with its computer when that is not this server), model, last activity. Also lists the folders in use on this server.",
         parameters: obj(
             {
-                query: opt(str({ description: "Words to find in titles, folders, or branches" })),
+                query: opt(
+                    str({
+                        description:
+                            "Words to find in titles, folders, branches, or computers' names",
+                    }),
+                ),
                 state: opt(union([literal("working"), literal("needs approval"), literal("idle")])),
                 archived: opt(bool({ description: "List archived sessions instead" })),
                 limit: opt(num({ description: "At most this many (default 25)" })),
@@ -408,6 +423,32 @@ export default function createPip(host: PocketHost, web?: ExtensionWeb) {
     // The GitHub tools need a server that has them: one started before they were added gets them at its restart.
     const github =
         typeof host.pip.watchPr === "function" && typeof host.pip.addRepoWatch === "function";
+    // A server started before PiP could start on another computer would start the session on this one. Asked at each
+    // call, as the team tool asks: this module reloads into a running server before its core changes.
+    const elsewhere = () => typeof host.pip.computers === "function";
+    const restartForComputers =
+        "Starting a session on another computer needs a restart of the server (menu → Restart server). Nothing was started.";
+
+    const computers = defineTool({
+        name: "computers",
+        description:
+            "List the computers your person can start sessions on: name, online or offline, system, home folder, and the folders they have there.",
+        parameters: obj({}, { open: true }),
+        replay: "safe",
+        execute: async (_args, api) => {
+            if (!elsewhere()) {
+                throw new Error(restartForComputers);
+            }
+
+            return reply(
+                computerLines(
+                    host.pip.computers(api.conversationId),
+                    quoted,
+                    "session_start goes here when it names no computer",
+                ).join("\n"),
+            );
+        },
+    });
 
     const start = defineTool({
         name: "session_start",
@@ -418,11 +459,22 @@ export default function createPip(host: PocketHost, web?: ExtensionWeb) {
                 message: opt(
                     str({ description: "The task for Pi in the new session, self-contained" }),
                 ),
-                folder: opt(str({ description: "Absolute or ~/ path of the folder to work in" })),
+                folder: opt(
+                    str({
+                        description:
+                            "Absolute or ~/ path of the folder to work in, on the session's computer",
+                    }),
+                ),
                 repo: opt(
                     str({
                         description:
                             "Instead of folder: a GitHub repository (owner/name, or its address) to work in: its checkout on this machine, or a fresh clone",
+                    }),
+                ),
+                computer: opt(
+                    str({
+                        description:
+                            "Another computer's name, from the computers tool, to start it there; leave out for this server",
                     }),
                 ),
                 title: opt(
@@ -456,10 +508,41 @@ export default function createPip(host: PocketHost, web?: ExtensionWeb) {
                 );
             }
 
+            if (typeof args.computer === "string" && args.computer.trim() !== "" && !elsewhere()) {
+                throw new Error(restartForComputers);
+            }
+
             let id = await api.memo<number>("pip.session", context);
 
             if (id === undefined) {
-                const made = await host.pip.start(api.conversationId, args);
+                let made: ConversationId;
+
+                try {
+                    // Stop ends the wait for the other computer's answer, and for an approval there.
+                    made = await host.pip.start(api.conversationId, args, context.abortSignal);
+                } catch (error) {
+                    // A computer the start named and cannot go to (`agent-computers.ts` `ComputerRefusal`).
+                    const computer = (error as { computer?: unknown } | null)?.computer;
+                    const why = error instanceof Error ? error.message : String(error);
+
+                    if (computer === "unknown") {
+                        // The fix can be PiP's: the name as the list gives it.
+                        throw new Error(
+                            `${why} List them with the computers tool. If it is not there, tell your person.`,
+                            { cause: error },
+                        );
+                    }
+
+                    if (computer === "offline") {
+                        // Which computer does the work is the person's choice once they named one.
+                        throw new Error(
+                            `${why} If your person named this computer, tell them instead of choosing another.`,
+                            { cause: error },
+                        );
+                    }
+
+                    throw error;
+                }
 
                 id = await api.memo("pip.session", Number(made), context);
             }
@@ -879,6 +962,7 @@ export default function createPip(host: PocketHost, web?: ExtensionWeb) {
             schedule,
             approvals,
             ...(github ? [repoWatch, watchPr] : []),
+            computers,
         ],
         wraps: [wrapTool({ name: "artifact" } as ToolRegistration, withoutInline)],
         // PiP's summaries are its own: written with what came from outside left out (`pip-compact.ts`).
@@ -903,6 +987,21 @@ export default function createPip(host: PocketHost, web?: ExtensionWeb) {
                 { tag: false },
             ),
             section("pip_rules", () => RULES),
+            // Only for a person who has another computer: everyone else's prompt stays as it was.
+            section("pip_computers", (input) => {
+                if (!elsewhere()) {
+                    return undefined;
+                }
+
+                try {
+                    return host.pip.computers(input.conversationId).length > 1
+                        ? COMPUTERS
+                        : undefined;
+                } catch {
+                    // No PiP's conversation, or its person is gone: no prompt of PiP's is read there.
+                    return undefined;
+                }
+            }),
             section("pip_github", () => (github ? GITHUB : undefined)),
             section("pip_instructions", () => instructions()),
             section("pip_environment", (input) => {

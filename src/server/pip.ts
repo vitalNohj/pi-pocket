@@ -33,12 +33,15 @@ import {
     type TaskRuntime,
     type Tx,
 } from "@earendil-works/pi-durable";
+import { THIS_SERVER } from "./access.ts";
+import { computerNamed, computersFor, requireOnline } from "./agent-computers.ts";
 import type { PocketApp } from "./app.ts";
 import type { User } from "./config.ts";
 import { AuthorsDoc, FollowsDoc, PipAskedDoc, SessionsDoc } from "./docs.ts";
 import { presentationOptions, presentationPip } from "./entry-presentation.ts";
 import { NOTE_ENTRY } from "./entry-format.ts";
 import { describe, HttpError } from "./errors.ts";
+import type { LinkedComputer } from "./host.ts";
 import { clip, defang, quoted } from "./fence.ts";
 import { git } from "./git.ts";
 import { originRepo, parseRepo, requirePush, sameRepo } from "./github.ts";
@@ -128,7 +131,10 @@ export type PipSession = {
     id: number;
     title: string;
     state: "working" | "needs approval" | "idle";
+    /** Its folder: on this server with `~` for the home folder; on another computer as it is there. */
     folder: string;
+    /** The name of its computer, when that is not this server. */
+    computer?: string;
     archived: boolean;
     model?: string;
     branch?: string;
@@ -832,6 +838,16 @@ export class Pip {
 
     // ─── What PiP's tools do ────────────────────────────────────────────────
 
+    /**
+     * The computers PiP's person may start sessions on, for PiP to name one in a start. PiP is one person's, and only
+     * they read what it reads, so the list is theirs whole.
+     */
+    computers(pipId: ConversationId): LinkedComputer[] {
+        const user = this.#person(pipId);
+
+        return computersFor(this.#app, user, THIS_SERVER, [user]);
+    }
+
     /** The sessions PiP's person can see, newest first. */
     sessions(
         pipId: ConversationId,
@@ -842,12 +858,16 @@ export class Pip {
         const words = (filter.query ?? "").toLowerCase().split(/\s+/).filter(Boolean);
         const all = app.sessions(user).map((session): PipSession => {
             const counts = session.subagents;
+            const id = session.id as unknown as ConversationId;
+            const runner = app.runnerOf(id);
 
             return {
                 id: session.id,
                 title: session.title ?? "New session",
                 state: session.waiting ? "needs approval" : session.busy ? "working" : "idle",
-                folder: homePath(app.cwdOf(session.id as unknown as ConversationId)),
+                // This server's home folder is not another computer's: a path there stays as it is.
+                folder: runner === undefined ? homePath(app.cwdOf(id)) : app.cwdOf(id),
+                ...(runner === undefined ? {} : { computer: app.computerTitle(runner) }),
                 archived: session.archived === true,
                 ...(session.model === undefined ? {} : { model: session.model }),
                 ...(session.worktree === undefined ? {} : { branch: session.worktree.branch }),
@@ -869,15 +889,20 @@ export class Pip {
                       }),
             };
         });
+        // The folders a start without a computer can go to: this server's.
         const folders = [
-            ...new Set(all.filter((each) => !each.archived).map((each) => each.folder)),
+            ...new Set(
+                all
+                    .filter((each) => !each.archived && each.computer === undefined)
+                    .map((each) => each.folder),
+            ),
         ];
         const matching = all.filter(
             (session) =>
                 (filter.archived === true ? session.archived : !session.archived) &&
                 (filter.state === undefined || session.state === filter.state) &&
                 words.every((word) =>
-                    `${session.title} ${session.folder} ${session.branch ?? ""}`
+                    `${session.title} ${session.folder} ${session.branch ?? ""} ${session.computer ?? ""}`
                         .toLowerCase()
                         .includes(word),
                 ),
@@ -1022,7 +1047,7 @@ export class Pip {
         const body = answerFrom > 0 ? [`Pi: ${part.text}`] : [...pending, ...lines];
         const head = [
             `#${String(sessionId)} ${quoted(meta.title ?? "New session")} · ${state}${meta.archived === true ? " · archived" : ""}`,
-            `Folder: ${snippet(homePath(app.cwdOf(id)), 300)}${meta.worktree === undefined ? "" : ` (worktree, branch ${snippet(meta.worktree.branch, 120)})`}`,
+            `Folder: ${snippet(meta.runner === undefined ? homePath(app.cwdOf(id)) : app.cwdOf(id), 300)}${meta.runner === undefined ? "" : ` on ${quoted(app.computerTitle(meta.runner))}`}${meta.worktree === undefined ? "" : ` (worktree, branch ${snippet(meta.worktree.branch, 120)})`}`,
             "",
             body.length === 0 ? "(no messages yet)" : fenced(body.join("\n")),
             ...(part.note === undefined ? [] : [part.note]),
@@ -1041,11 +1066,15 @@ export class Pip {
         request: {
             folder?: string;
             repo?: string;
+            /** Another computer to start it on, by its name in `computers` (or its id). Left out: this server. */
+            computer?: string;
             title?: string;
             worktree?: boolean;
             model?: string;
             message?: string;
         },
+        /** Ends the wait for the other computer's answer, and for an approval there. */
+        signal?: AbortSignal,
     ): Promise<ConversationId> {
         const app = this.#app;
         const user = this.#person(pipId);
@@ -1065,17 +1094,30 @@ export class Pip {
             throw new Error("Give a folder or a repository, not both.");
         }
 
+        // One of the computers their own New session can go to, named as the list names it (`computers`); a name that
+        // is none of those, and a computer that is not connected, are refused before anything is counted or made.
+        const computer = computerNamed(app, user, THIS_SERVER, request.computer);
+
+        if (computer !== THIS_SERVER && request.repo !== undefined) {
+            throw new Error(
+                "A repository's checkout is on this server. On another computer, give the folder of its checkout there.",
+            );
+        }
+
+        requireOnline(app, computer);
         this.#count(user, "start", STARTS_PER_HOUR);
         const folder =
             request.repo === undefined ? request.folder : await this.checkout(pipId, request.repo);
+        // A session of theirs on that computer, with every check a New session there has (`commands.ts`).
         const { id } = await app.commands.createSession(
             user,
             {
                 ...(folder === undefined ? {} : { cwd: folder }),
                 ...(request.title === undefined ? {} : { title: request.title }),
                 worktree: request.worktree === true,
+                ...(computer === THIS_SERVER ? {} : { runner: computer }),
             },
-            { projectDefaults: model === undefined },
+            { projectDefaults: model === undefined, ...(signal === undefined ? {} : { signal }) },
         );
 
         if (model !== undefined) {

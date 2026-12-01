@@ -809,6 +809,7 @@ export interface PocketHost {
         | "ownerName"
         | "task"
         | "sessions"
+        | "computers"
         | "read"
         | "start"
         | "send"

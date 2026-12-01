@@ -1,6 +1,6 @@
 // Pi starts a linked session on another computer (`src/server/linked-sessions.ts`: `computer` in a start, and the list
-// `computers`). A linked session is a new session of the person Pi works for, on its computer: each rule here has one
-// start that goes through and one that is refused. The "other computer" is this one, through a real runner, in a folder
+// `computers`), and PiP starts a session on one (`src/server/pip.ts`). Either is a new session of the person the agent
+// works for, on its computer: each rule here has one start that goes through and one that is refused. The "other computer" is this one, through a real runner, in a folder
 // of its own (as in `remote-sessions.test.ts`).
 import assert from "node:assert/strict";
 import { mkdirSync, realpathSync } from "node:fs";
@@ -57,23 +57,40 @@ let answer: (request: FolderRequestView) => boolean | undefined = () => true;
 
 let stopAnswering: () => void = () => {};
 
-/** Pi calls the team tool with what follows `TEAM` in a person's message, and answers anything else in a line. */
+/** The newest request PiP sent the model, as JSON: what its prompt says. */
+let pipPrompt = "";
+
+/**
+ * The agent calls a tool when a person's message says so, and answers anything else in a line: `TEAM {…}` the team
+ * tool, `PIP name {…}` the tool of that name.
+ */
 const route: FauxResponseStep = (request) => {
+    const all = JSON.stringify((request as { messages: unknown[] }).messages);
+
+    if (all.includes("You are PiP")) {
+        pipPrompt = all;
+    }
+
     const { role, text } = lastText(request as never);
-    const asked = role === "user" ? /TEAM (\{.*\})/.exec(text) : null;
+    const asked = role === "user" ? /(?:TEAM|PIP (\S+)) (\{.*\})/.exec(text) : null;
 
     return asked === null
         ? fauxAssistantMessage([fauxText(role === "toolResult" ? "Read." : `echo: ${text}`)])
         : fauxAssistantMessage(
-              [fauxToolCall("team", JSON.parse(asked[1]!) as Parameters<typeof fauxToolCall>[1])],
+              [
+                  fauxToolCall(
+                      asked[1] ?? "team",
+                      JSON.parse(asked[2]!) as Parameters<typeof fauxToolCall>[1],
+                  ),
+              ],
               { stopReason: "toolUse" },
           );
 };
 
-/** What the team tool answered Pi in `source`, when `person` asked for a call of it with `args`. */
-async function team(source: ConversationId, person: User, args: Record<string, unknown>) {
+/** What a tool answered the agent in `source`, when `person` sent `text` there (see `route`). */
+async function toolAnswer(source: ConversationId, person: User, text: string) {
     const { submissionId } = await app.commands.submit(source, person, {
-        text: `TEAM ${JSON.stringify(args)}`,
+        text,
         requestId: crypto.randomUUID(),
     });
 
@@ -82,9 +99,57 @@ async function team(source: ConversationId, person: User, args: Record<string, u
     const view = await (await app.harness.conversation(source, context))!.context(context);
     const result = view.messages.findLast((message) => message.role === "toolResult");
 
-    return (result?.content as { type: string; text?: string }[])
+    // No tool was called yet (a plain message in a new conversation): nothing.
+    return ((result?.content ?? []) as { type: string; text?: string }[])
         .map((part) => part.text ?? "")
         .join("\n");
+}
+
+/** What the team tool answered Pi in `source`, when `person` asked for a call of it with `args`. */
+const team = (source: ConversationId, person: User, args: Record<string, unknown>) =>
+    toolAnswer(source, person, `TEAM ${JSON.stringify(args)}`);
+
+/** The owner's PiP, with the scripted model. */
+async function pip(): Promise<ConversationId> {
+    const id = await app.pip.ensure(owner(app));
+
+    // Never the machine's gh.
+    app.watches.gh = async (args) => {
+        throw new Error(`no gh in tests: ${args.join(" ")}`);
+    };
+
+    await app.commands.configure(id, owner(app), {
+        model: { provider: "faux", modelId: "faux-1" },
+        thinkingLevel: "off",
+    });
+
+    return id;
+}
+
+/** What PiP's tool `name` answered it, when its person asked for a call of it with `args`. */
+const pipTool = (id: ConversationId, name: string, args: Record<string, unknown>) =>
+    toolAnswer(id, owner(app), `PIP ${name} ${JSON.stringify(args)}`);
+
+/**
+ * While `run` runs there is a computer "Tablet" that Gale linked, not connected: the owner of Pi Pocket lists it (to
+ * unlink it) and does not use it.
+ */
+async function withTablet(run: (tablet: string) => Promise<void>): Promise<void> {
+    app.accessChanges.setRight(owner(app), { person: gale.id, right: "linksRunners", on: true });
+
+    const { code } = app.runners.makeCode("Tablet", gale.id);
+    const tablet = linkInProcess((request) => app.runners.redeem(request), code).id;
+
+    try {
+        await run(tablet);
+    } finally {
+        await app.unlinkRunner(tablet);
+        app.accessChanges.setRight(owner(app), {
+            person: gale.id,
+            right: "linksRunners",
+            on: false,
+        });
+    }
 }
 
 /** A refusal of the tool, as Pi reads it: the harness marks a failed call's words as an error. */
@@ -301,17 +366,8 @@ describe("the list of computers", () => {
     });
 
     it("names a computer that a reader lists but does not use, and says no more of it", async () => {
-        // Gale's own computer, not connected yet. The owner of Pi Pocket lists it, to unlink it, and does not use it.
-        app.accessChanges.setRight(owner(app), {
-            person: gale.id,
-            right: "linksRunners",
-            on: true,
-        });
-
-        const { code } = app.runners.makeCode("Tablet", gale.id);
-        const tablet = linkInProcess((request) => app.runners.redeem(request), code).id;
-
-        try {
+        // Gale's own computer, not connected yet.
+        await withTablet(async (tablet) => {
             assert.equal(app.policy.lists(owner(app), tablet), true);
             assert.equal(app.policy.mayUse(owner(app), tablet), false);
 
@@ -328,14 +384,7 @@ describe("the list of computers", () => {
             // On her own computer nobody reads along: all of it. She is in charge there, so any folder.
             assert.equal(app.policy.inCharge(gale, tablet), true);
             assert.equal(app.policy.givenFolders(gale, tablet), undefined);
-        } finally {
-            await app.unlinkRunner(tablet);
-            app.accessChanges.setRight(owner(app), {
-                person: gale.id,
-                right: "linksRunners",
-                on: false,
-            });
-        }
+        });
     });
 });
 
@@ -504,6 +553,195 @@ describe("the team tool", () => {
 
         assert.equal(typeof app.linkedSessions.computers, "function");
         await idle();
+    });
+});
+
+describe("PiP", () => {
+    it("lists its person's computers, starts a session on the one they name, and says where each session is", async () => {
+        const id = await pip();
+        const view = app.runners.list(owner(app)).find((each) => each.id === laptop)!;
+
+        assert.equal(
+            await pipTool(id, "computers", {}),
+            [
+                `“This server” · session_start goes here when it names no computer · online · linux · home “${app.home}” · folders: any`,
+                `“Laptop” · online · ${view.os!} · home “${view.home!}” · folders: any`,
+            ].join("\n"),
+        );
+        // Told of computers only when there is more than this server.
+        assert.match(pipPrompt, /Your person has more than one computer in Pi Pocket/);
+
+        const before = made();
+        const said = await pipTool(id, "session_start", {
+            title: "Far",
+            computer: "Laptop",
+            folder: there,
+        });
+        const far = app.sessions(owner(app)).find((each) => each.title === "Far")!;
+        const farId = far.id as unknown as ConversationId;
+
+        assert.equal(said, `Started session /s/${String(far.id)}.`);
+        assert.equal(made(), before + 1);
+        assert.equal(app.runnerOf(farId), laptop);
+        assert.equal(app.cwdOf(farId), there);
+        assert.equal(app.sessionMeta(farId)?.createdBy, owner(app).id);
+        assert.equal(typeof app.sessionMeta(farId)?.runnerPermission, "string");
+
+        // No computer named: this server, as before.
+        await pipTool(id, "session_start", { title: "Near", folder: apart });
+
+        const near = app.sessions(owner(app)).find((each) => each.title === "Near")!;
+
+        assert.equal(app.runnerOf(near.id as unknown as ConversationId), undefined);
+
+        // The list says which computer a session is on, with its folder as it is there.
+        const lines = (await pipTool(id, "sessions", {})).split("\n");
+
+        assert.ok(
+            lines.some((line) =>
+                line.startsWith(`#${String(far.id)} “Far” · idle · ${there} on “Laptop” · `),
+            ),
+            lines.join("\n"),
+        );
+        assert.ok(
+            lines.some(
+                (line) =>
+                    line.startsWith(`#${String(near.id)} “Near” · idle · `) &&
+                    !line.includes(" on “"),
+            ),
+            lines.join("\n"),
+        );
+
+        // The folders in use are the ones a start without a computer can go to: this server's.
+        const inUse = lines.find((line) => line.startsWith("Folders in use: "))!;
+
+        assert.ok(!inUse.includes(there), inUse);
+
+        // A computer's name finds its sessions, and reading one says where its folder is.
+        const found = app.pip.sessions(id, { query: "laptop", limit: 100 }).sessions;
+
+        assert.ok(found.some((each) => each.id === far.id));
+        assert.ok(found.every((each) => each.computer === "Laptop"));
+        assert.match(
+            await app.pip.read(id, far.id),
+            new RegExp(
+                `^Folder: ${there.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} on “Laptop”$`,
+                "m",
+            ),
+        );
+        assert.doesNotMatch(await app.pip.read(id, near.id), /^Folder: .* on “/m);
+    });
+
+    it("refuses a computer that is not its person's to start on, and spends no start on a refusal", async () => {
+        const id = await pip();
+        const before = made();
+
+        await withTablet(async () => {
+            // The owner of Pi Pocket lists Gale's computer and does not use it: not in the list, and no start there,
+            // in the words for a name that is no computer.
+            assert.ok(!app.pip.computers(id).some((each) => each.name === "Tablet"));
+            assert.equal(
+                await pipTool(id, "session_start", { computer: "Tablet" }),
+                refusal(
+                    `${noSuch("Tablet").message} List them with the computers tool. If it is not there, tell your person.`,
+                ),
+            );
+        });
+        await assert.rejects(app.pip.start(id, { computer: "Nowhere" }), noSuch("Nowhere"));
+        await assert.rejects(app.pip.start(id, { computer: 7 as never }), {
+            status: 400,
+            message: "The computer must be a name.",
+        });
+        // A repository's checkout is made on this server.
+        await assert.rejects(app.pip.start(id, { computer: "Laptop", repo: "owner/name" }), {
+            message:
+                "A repository's checkout is on this server. On another computer, give the folder of its checkout there.",
+        });
+
+        // More refusals than PiP has starts in an hour: none of them is counted as one.
+        for (let at = 0; at < 21; at += 1) {
+            await assert.rejects(app.pip.start(id, { computer: "Nowhere" }), noSuch("Nowhere"));
+        }
+
+        assert.equal(made(), before, "no session was made");
+        assert.equal(
+            app.runnerOf(await app.pip.start(id, { computer: "Laptop", folder: there })),
+            laptop,
+        );
+    });
+
+    it("refuses a computer's name on a server that cannot start there yet, and starts nothing here instead", async () => {
+        const id = await pip();
+        const before = made();
+        const restart =
+            "Starting a session on another computer needs a restart of the server (menu → Restart server). Nothing was started.";
+
+        // A module reloaded into a server started before this: its PiP has no list of computers.
+        Object.defineProperty(app.pip, "computers", { value: undefined, configurable: true });
+
+        try {
+            assert.equal(
+                await pipTool(id, "session_start", { title: "Lost", computer: "Laptop" }),
+                refusal(restart),
+            );
+            assert.equal(await pipTool(id, "computers", {}), refusal(restart));
+            assert.equal(made(), before, "no session was made");
+
+            // Without a computer's name it starts as it always did.
+            assert.match(
+                await pipTool(id, "session_start", { title: "Kept", folder: apart }),
+                /^Started session \/s\/\d+\.$/,
+            );
+        } finally {
+            delete (app.pip as { computers?: unknown }).computers;
+        }
+
+        assert.equal(typeof app.pip.computers, "function");
+    });
+
+    it("is told of computers only when its person has more than this server", async () => {
+        const id = await pip();
+
+        // A changed section comes as a later system message: what PiP's prompt says now is the last one of each.
+        const told = () => {
+            const sections: Record<string, string | null> = {};
+
+            for (const message of JSON.parse(pipPrompt) as { sections?: object }[]) {
+                Object.assign(sections, message.sections);
+            }
+
+            return sections.pip_computers || undefined;
+        };
+
+        await toolAnswer(id, owner(app), "hello");
+        assert.match(
+            told() ?? "",
+            /^<pip_computers>\nYour person has more than one computer in Pi Pocket/,
+        );
+
+        // This server alone is theirs to start on: nothing about computers, as on a server with none linked.
+        const policy = app.policy as unknown as { mayStart: (person: User, id: string) => boolean };
+        const mayStart = policy.mayStart.bind(app.policy);
+
+        policy.mayStart = (person, computer) =>
+            computer === THIS_SERVER && mayStart(person, computer);
+
+        try {
+            await toolAnswer(id, owner(app), "hello again");
+            assert.equal(told(), undefined);
+            assert.deepEqual(
+                app.pip.computers(id).map((each) => each.name),
+                ["This server"],
+            );
+        } finally {
+            delete (policy as { mayStart?: unknown }).mayStart;
+        }
+
+        await toolAnswer(id, owner(app), "and again");
+        assert.match(
+            told() ?? "",
+            /^<pip_computers>\nYour person has more than one computer in Pi Pocket/,
+        );
     });
 });
 
@@ -816,6 +1054,17 @@ describe("a start on another computer", () => {
                 await team(source, owner(app), { action: "computers" }),
                 /^“Laptop” · offline · /m,
             );
+
+            // PiP: the same refusal, and its person chooses what to do then.
+            const pipId = await pip();
+
+            assert.equal(
+                await pipTool(pipId, "session_start", { computer: "Laptop", folder: there }),
+                refusal(
+                    `${offline.message} If your person named this computer, tell them instead of choosing another.`,
+                ),
+            );
+            assert.match(await pipTool(pipId, "computers", {}), /^“Laptop” · offline · /m);
             assert.equal(made(), before, "no session was made, here or there");
 
             // This server is not offline: a start here goes on.

@@ -11,9 +11,10 @@ import {
     type Tx,
 } from "@earendil-works/pi-durable";
 // At run time this module uses nothing of Pi Pocket's but the host and web, and pure helpers: model facts, stall facts,
-// and the classifier helpers (`classify.ts`, `classifier-activity.ts`).
+// the list of computers in lines, and the classifier helpers (`classify.ts`, `classifier-activity.ts`).
 import { classifierFor } from "../classify.ts";
 import { classifyFor } from "../classifier-activity.ts";
+import { computerLines } from "../computer-lines.ts";
 import type { ExtensionWeb, PocketHost } from "../host.ts";
 import { modelLine } from "../model-facts.ts";
 import { requestFor } from "../requests.ts";
@@ -797,53 +798,12 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
                     throw new Error(restart);
                 }
 
-                const found = await linked.computers!(api.conversationId);
-
-                // Names and paths are what people typed: data, in quotes.
-                const folders = (each: (typeof found)[number]) => {
-                    if (each.folders === undefined) {
-                        return "not everyone in this session may use it, so its folders are not listed";
-                    }
-
-                    if (each.folders === "any") {
-                        return "folders: any";
-                    }
-
-                    const shown = each.folders.map((folder) => text.quoted(folder, 300));
-                    const hidden = each.hiddenFolders ?? 0;
-
-                    if (hidden === 0) {
-                        return `folders: ${shown.length === 0 ? "none" : shown.join(", ")}`;
-                    }
-
-                    return shown.length === 0
-                        ? `folders: ${String(hidden)}, not listed: not everyone in this session holds them`
-                        : `folders: ${shown.join(", ")}, and ${String(hidden)} more that not everyone in this session holds`;
-                };
-
-                const line = (each: (typeof found)[number]) =>
-                    [
-                        text.quoted(each.name ?? ""),
-                        each.here ? "this session's computer" : undefined,
-                        each.online ? "online" : "offline",
-                        each.os,
-                        each.home === undefined ? undefined : `home ${text.quoted(each.home, 300)}`,
-                        folders(each),
-                    ]
-                        .filter((part) => part !== undefined)
-                        .join(" · ");
-                const named = found.filter((each) => each.name !== undefined);
-                const unnamed = found.length - named.length;
-
                 return reply(
-                    [
-                        ...named.map(line),
-                        ...(unnamed === 0
-                            ? []
-                            : [
-                                  `… and ${String(unnamed)} more that not everyone in this session may know of: the person can name ${unnamed === 1 ? "it" : "one"}.`,
-                              ]),
-                    ].join("\n"),
+                    computerLines(
+                        await linked.computers!(api.conversationId),
+                        (words, max) => text.quoted(words, max),
+                        "this session's computer",
+                    ).join("\n"),
                 );
             }
 
