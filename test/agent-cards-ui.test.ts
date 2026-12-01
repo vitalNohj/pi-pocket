@@ -254,22 +254,40 @@ test("a long message folds, and Show all opens it", real, async () => {
 
 test("Show raw opens the exact text Pi received", real, async () => {
     const row = `.acard[data-kind=relay] .acard-raw`;
-    const preview = `document.querySelector('[data-sheet="message"] .copy-preview')`;
+    const preview = `document.querySelector('[data-sheet="message"] [data-part="raw-text"]')`;
+    const hit = await page.click({ selector: row });
 
-    await page.click({ selector: row });
-    await see(`return JSON.stringify(${preview} !== null)`, "the message sheet");
-    const raw = await inPage<string>(`return JSON.stringify(${preview}.textContent)`);
+    assert.equal(hit.covered, undefined);
 
-    assert.equal(raw.replace(/\r/g, ""), sent().relay);
-    await page.evaluate(`(await import("/store.js")).closeSheet(); return "true"`);
-    await see(`return JSON.stringify(${preview} === null)`, "the sheet closed");
+    try {
+        await see(`return JSON.stringify(${preview} !== null)`, "the raw text sheet");
+        assert.equal(
+            await inPage<string>(`return JSON.stringify(${preview}.textContent)`),
+            sent().relay,
+        );
+    } finally {
+        await page.evaluate(`(await import("/store.js")).closeSheet(); return "true"`);
+        await see(
+            `return JSON.stringify(document.querySelector('[data-sheet="message"]') === null)`,
+            "the message sheet closed",
+        );
+    }
 });
 
 test("Open goes to the linked session that sent the message", real, async () => {
-    await page.evaluate(
-        `document.querySelector(".acard[data-kind=linked] .acard-open").scrollIntoView({ block: "center" }); await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))); return "true"`,
-    );
-    await page.click({ selector: `.acard[data-kind=linked] .acard-open` });
+    const button = `.acard[data-kind=linked] .acard-open`;
+
+    // Start on the conversation, without any sheet or recent tap carried over from another test.
+    await page.navigate(`${base}/s/${source}`);
+    assert.ok(await page.waitFor({ selector: button }));
+    await page.evaluate(`
+        document.querySelector(${JSON.stringify(button)}).scrollIntoView({ block: "center" });
+        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        return "true";
+    `);
+    const hit = await page.click({ selector: button });
+
+    assert.equal(hit.covered, undefined);
     await see(
         `return JSON.stringify(location.pathname === ${JSON.stringify(`/s/${String(session)}`)})`,
         "navigated to linked session",

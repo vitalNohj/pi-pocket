@@ -500,6 +500,8 @@ describe("a session's folder on another computer", () => {
         await say(app, id, "hello");
         const request = {
             message: "use only the exact files",
+            // The file checks do not need a report that starts another turn on the lead.
+            report: "none",
             extraFiles: [
                 { path: read, access: "read" },
                 { path: write, access: "read-write" },

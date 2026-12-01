@@ -876,10 +876,10 @@ test("viewers read and chat but never steer; people invited to one session see o
         );
         await assert.rejects(app.commands.createSession(scoped, { cwd: work }), /one session/);
         // Nor move it elsewhere: what they may read is its folder.
-        await assert.rejects(
-            app.commands.configure(id, scoped, { cwd: "/etc" }),
-            /cannot move it to another folder/,
-        );
+        await assert.rejects(app.commands.configure(id, scoped, { cwd: "/etc" }), {
+            status: 403,
+            message: "You were invited to one session and cannot change its folders.",
+        });
         assert.equal(app.cwdOf(id), work);
         const tab = fakeTab(other, scoped);
 
