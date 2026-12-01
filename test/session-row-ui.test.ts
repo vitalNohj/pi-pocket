@@ -1091,7 +1091,7 @@ test(
 );
 
 test(
-    "the desktop sidebar opens 312 px wide with one-line 36 px rows, and a width dragged to still wins",
+    "the desktop sidebar opens 312 px wide with one-line 36 px rows, also where 0.31 saved its 432, and a width dragged to still wins",
     real,
     async () => {
         const long = await newSession(app);
@@ -1101,8 +1101,20 @@ test(
         });
         await page.setViewport(DESKTOP);
         await page.navigate(`${base}/`);
-        await page.evaluate(`localStorage.removeItem("pocket.appearance")`);
+        // A browser that changed any setting on 0.31 saved that version's usual width, 432, with it.
+        await page.evaluate(`
+            localStorage.setItem("pocket.appearance", JSON.stringify({ sidebarWidth: 432 }));
+            localStorage.setItem("pocket.softTiles", "1");
+            localStorage.removeItem("pocket.narrowSidebar");
+        `);
         await fresh();
+        assert.equal(
+            await inPage<number>(
+                `return JSON.stringify(JSON.parse(localStorage.getItem("pocket.appearance")).sidebarWidth)`,
+            ),
+            312,
+            "0.31's usual width moves to today's",
+        );
         await page.evaluate(`(await import("/theme.js")).setPrefs({ density: "comfortable" })`);
         const measure = () =>
             inPage<{ sidebar: number; rail: number; rows: number[]; lines: number }>(`
@@ -1125,6 +1137,10 @@ test(
         await page.evaluate(`(await import("/theme.js")).setPrefs({ sidebarWidth: 400 })`);
         await until(async () => (shown = await measure()).sidebar === 400, "the saved width");
         assert.deepEqual(shown.rows, [36], "rows keep one line in a wider sidebar too");
+        // The move is made once: a width chosen after it stays, also 432.
+        await page.evaluate(`(await import("/theme.js")).setPrefs({ sidebarWidth: 432 })`);
+        await fresh();
+        await until(async () => (shown = await measure()).sidebar === 432, "a chosen 432 kept");
         await page.evaluate(`(await import("/theme.js")).setPrefs({ sidebarWidth: 312 })`);
         await app.commands.updateSession(long, owner(app), { archived: true });
     },

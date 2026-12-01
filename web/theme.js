@@ -137,33 +137,43 @@ const lightQuery = matchMedia("(prefers-color-scheme: light)");
 const RAIL_KEY = "pocket.railBeside";
 /** Set once this browser's saved look has the soft tiles' text size and sidebar. */
 const SOFT_KEY = "pocket.softTiles";
+/** Set once this browser's saved look has the narrow sidebar again, after 0.31's wide one. */
+const NARROW_KEY = "pocket.narrowSidebar";
 
 /**
- * What this browser saved. The sidebar's usual width was 300 before the rail went beside the list, then 324, and is
- * was 312 with soft tiles. The text size was the whole app's, 12 to 16; it is now the conversation's, a step larger.
+ * What this browser saved. The sidebar's usual width was 300 before the rail went beside the list, then 324, 312 with
+ * soft tiles, 432 in 0.31, and is 312 again. Every change of a setting saved the usual width with it, so a usual width
+ * moves to today's once. The text size was the whole app's, 12 to 16; it is now the conversation's, a step larger.
  */
 function savedPrefs() {
-    const saved = readJson(KEY, {});
+    let saved = readJson(KEY, {});
 
-    if (localStorage.getItem(SOFT_KEY) !== null) {
-        return saved;
+    if (localStorage.getItem(SOFT_KEY) === null) {
+        // Either usual width, the one from before the rail went beside the list too.
+        const usual =
+            saved.sidebarWidth === 324 ||
+            (saved.sidebarWidth === 300 && !localStorage.getItem(RAIL_KEY));
+
+        saved = {
+            ...saved,
+            ...(usual && { sidebarWidth: DEFAULTS.sidebarWidth }),
+            ...(typeof saved.text === "number" && { text: saved.text + 1 }),
+        };
+        localStorage.setItem(RAIL_KEY, "1");
+        localStorage.setItem(SOFT_KEY, "1");
+        localStorage.setItem(KEY, JSON.stringify(saved));
     }
 
-    // Either usual width, the one from before the rail went beside the list too.
-    const usual =
-        saved.sidebarWidth === 324 ||
-        (saved.sidebarWidth === 300 && !localStorage.getItem(RAIL_KEY));
-    const next = {
-        ...saved,
-        ...(usual && { sidebarWidth: DEFAULTS.sidebarWidth }),
-        ...(typeof saved.text === "number" && { text: saved.text + 1 }),
-    };
+    if (localStorage.getItem(NARROW_KEY) === null) {
+        if (saved.sidebarWidth === 432) {
+            saved = { ...saved, sidebarWidth: DEFAULTS.sidebarWidth };
+            localStorage.setItem(KEY, JSON.stringify(saved));
+        }
 
-    localStorage.setItem(RAIL_KEY, "1");
-    localStorage.setItem(SOFT_KEY, "1");
-    localStorage.setItem(KEY, JSON.stringify(next));
+        localStorage.setItem(NARROW_KEY, "1");
+    }
 
-    return next;
+    return saved;
 }
 
 /**
