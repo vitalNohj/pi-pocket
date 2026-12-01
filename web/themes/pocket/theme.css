@@ -586,6 +586,16 @@
     font-weight: 500;
 }
 
+/* A family's sessions under their lead: bold in the text color, as the app's own CSS has them (style.css). */
+.session-row[data-linked-depth] .session-title {
+    font-weight: 600;
+    color: var(--text);
+}
+
+.session-row[data-linked-depth] .session-hit {
+    font-weight: 400;
+}
+
 /* The local square: 10px, the state's own color, and quiet when read. Remote triangles keep the computer's color. */
 .state-mark:not(.remote) {
     --q: 4px;

@@ -6860,6 +6860,19 @@ pre.diff .del {
     gap: 8px;
 }
 
+/*
+ * Their titles are bold in the text color, whatever their state, so they read on a see-through window too (the desktop
+ * app's Transparency lets the desktop show through the list's ground). The branch lines, the time, and the marks stay quiet.
+ */
+.session-row[data-linked-depth] .session-title {
+    font-weight: 600;
+    color: var(--text);
+}
+
+.session-row[data-linked-depth] .session-hit {
+    font-weight: 400;
+}
+
 .family-more {
     display: block;
     width: 100%;
