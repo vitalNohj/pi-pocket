@@ -157,17 +157,18 @@ function Tools() {
 
 function Account() {
     const { me } = store.state;
-    // What this person has not read of their chats with one person: those are on People's pages.
+    // What this person has not read of their chats with one person: those are on the pages of Access → People.
     const unread = directUnreadTotal();
 
     return [
-        // Ours has no `name`, `people`, or `notifications` sheet: your name and People are pages of Access, which opens
-        // on your own page, and Notifications is a page of Access → Settings.
+        // Ours has no `name`, `people`, or `notifications` sheet: all three are in the Access sheet. Your name is your
+        // own page there; the row upstream calls People opens that sheet, so it has the sheet's name, Access, as in the
+        // menu and the launcher; Notifications is a page of Access → Settings.
         menuGroup("Your account", [
             accessRow("Your name", "users", { view: "person" }, me?.name),
             collab()
                 ? accessRow(
-                      "People",
+                      "Access",
                       "users",
                       { view: "person" },
                       unread > 0 ? `${unread} new` : undefined,

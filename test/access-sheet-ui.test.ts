@@ -258,9 +258,9 @@ test("the sheet opens from each opener at the right view", real, async () => {
 
     type Opener = [name: string, press: () => Promise<void>, view: string];
     const openers: Opener[] = [
-        // Upstream 0.31's places rail has no Access button and no account button: its Account place lists People
-        // and Your name.
-        ...["People", "Your name"].map((row): Opener => [
+        // Upstream 0.31's places rail has no Access button and no account button: its Account place lists Your name
+        // and the row that opens this sheet, which has the sheet's name, Access (upstream's own row says People).
+        ...["Access", "Your name"].map((row): Opener => [
             `the rail's Account → ${row}`,
             () =>
                 from(
@@ -301,6 +301,29 @@ test("the sheet opens from each opener at the right view", real, async () => {
         await until(async () => (await shown()).view === view, `${name} to open ${view}`);
         assert.equal((await shown()).type, "access", name);
     }
+
+    // The Account place's rows, by name: none says People, the name of a view inside the sheet.
+    await load();
+    await inPage(`
+        document.querySelector('[data-part="rail-button"][data-nav="account"]').click();
+
+        return JSON.stringify(true);
+    `);
+
+    const rows = () =>
+        inPage<string[]>(
+            `return JSON.stringify([...document.querySelectorAll(".menu-row .menu-name")].map((each) => each.textContent.trim()))`,
+        );
+
+    await until(async () => (await rows()).includes("Sign out"), "the Account place's rows");
+    assert.deepEqual(await rows(), [
+        "Your name",
+        "Access",
+        "Notifications",
+        "Sign out",
+        "Appearance",
+        "App settings",
+    ]);
 });
 
 test("the head says Settings at the Settings view, and Access at the others", real, async () => {
