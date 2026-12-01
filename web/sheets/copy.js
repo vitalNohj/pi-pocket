@@ -15,6 +15,7 @@ import {
     navigate,
     notify,
     openSheet,
+    serverTitle,
     store,
 } from "../store.js";
 import { html, Icon, Sheet, Switch } from "../ui.js";
@@ -79,7 +80,7 @@ const REASONS = {
 /** A computer's name: This server, a linked one's, or the session's own when the list does not have it. */
 function computerName(runner) {
     if (runner === null || runner === undefined) {
-        return "This server";
+        return serverTitle();
     }
 
     const view = store.state.view;
@@ -217,7 +218,7 @@ function chooseComputer(sessionId, runner) {
 /** Start with the facts in this tab and ask for all allowed computers at once. Pickers keep the same draft. */
 export function usePlace(sessionId, key, { enabled = true, extra = () => ({}) } = {}) {
     const { me, runners, sessions, view } = store.state;
-    const choices = [{ id: null, name: "This server", online: true }, ...runners].filter((each) =>
+    const choices = [{ id: null, name: serverTitle(), online: true }, ...runners].filter((each) =>
         canStart(each.id),
     );
     const draft = useCopyDraft(key, () => {

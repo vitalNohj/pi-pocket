@@ -561,11 +561,20 @@ function PanelHost({ shown, panel }) {
 function App() {
     const state = store.state;
 
+    // The tab names this server once it has a name: in place of Pi Pocket beside a session, and before it alone.
+    const named = state.server?.name;
+
     useEffect(() => {
-        document.title = state.view.conversation?.title
-            ? `${state.view.conversation.title} · Pi Pocket`
-            : "Pi Pocket";
-    }, [state.view.conversation?.title]);
+        const session = state.view.conversation?.title;
+
+        document.title = named
+            ? session
+                ? `${session} · ${named}`
+                : `${named} · Pi Pocket`
+            : session
+              ? `${session} · Pi Pocket`
+              : "Pi Pocket";
+    }, [state.view.conversation?.title, named]);
 
     // A checked device view can draw before `/api/me`; with no copy, keep the usual boot screen.
     if (state.me === undefined && state.view.conversation == null) {

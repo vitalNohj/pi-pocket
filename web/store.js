@@ -685,6 +685,15 @@ export const canInviteNew = () => store.state.me?.mayInvite ?? (canStart() && ca
  */
 export const managesPeople = () => hasRight("managesUsers") ?? isOwner(store.state.me);
 
+/** This server's name where it stands alone (a row, a head, a choice): the name it was given, or "This server". */
+export const serverTitle = () => store.state.server?.name ?? "This server";
+
+/** This server's name inside a sentence: the name it was given, or "this server". */
+export const serverInSentence = () => store.state.server?.name ?? "this server";
+
+/** The computer of the open session inside a sentence: a linked computer's name, or this server's. */
+export const openComputer = () => store.state.view.conversation?.runnerName ?? serverInSentence();
+
 /** Is this person in charge of this server: its owner, or someone with Manage this computer here. */
 export const managesThisServer = () =>
     hasRight("manages", "this-server") ?? isOwner(store.state.me);
@@ -2772,6 +2781,16 @@ const handlers = {
     runners: (runners) => store.set({ runners }),
     // This server's people, saved folders, or rules changed (`sheets/computers.js`): the owner's alone.
     "this-server": (thisServer) => store.set({ thisServer }),
+    // This server was named, or its name was taken away (`PocketApp.nameServer`): everyone signed in hears.
+    "server-name": ({ name }) => {
+        const { server } = store.state;
+
+        if (server) {
+            const { name: _had, ...rest } = server;
+
+            store.set({ server: name === null ? rest : { ...rest, name } });
+        }
+    },
     // New folders waiting for an approval came or went (`folder-requests.js`).
     "folder-requests": (folderRequests) => store.set({ folderRequests }),
     // A project began to wait for who is in charge to trust it, or was decided or put away (`trust.js`): everyone

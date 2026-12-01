@@ -14,6 +14,7 @@ import {
     notify,
     openSheet,
     runnersOffered,
+    serverTitle,
     store,
 } from "../store.js";
 import { sessionStarted } from "../extension-ui.js";
@@ -106,7 +107,7 @@ function RunsOn({ runner, runners, onPick }) {
     const choices = [
         ...(store.state.me?.mayStart === false
             ? []
-            : [{ id: null, name: "This server", online: true }]),
+            : [{ id: null, name: serverTitle(), online: true }]),
         ...runners.filter((each) => each.mayStart !== false),
     ];
 

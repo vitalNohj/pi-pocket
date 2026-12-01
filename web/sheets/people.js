@@ -15,6 +15,7 @@ import {
     notify,
     openSheet,
     serverClockOffset,
+    serverTitle,
     signOut,
     store,
 } from "../store.js";
@@ -97,7 +98,7 @@ const cancelInvite = (invite) => {
 /** A computer's name, for the heads of the custom invite's chooser: This server, or a linked one's. */
 const computerName = (runner) =>
     runner === null
-        ? "This server"
+        ? serverTitle()
         : (store.state.runners.find((each) => each.id === runner)?.name ??
           store.state.sessions.find((each) => each.runner === runner && each.runnerName)
               ?.runnerName ??

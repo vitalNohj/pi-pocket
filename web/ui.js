@@ -896,7 +896,8 @@ export const revealAsked = (event) => (APPLE ? event.metaKey : event.ctrlKey) &&
  */
 export function revealFile(path) {
     const match = /^(.*?):(\d+)(?:-\d+)?$/.exec(path);
-    const computer = store.state.view.conversation?.runnerName;
+    // A linked computer's name, or this server's once it has one; "the server's machine" until then.
+    const computer = store.state.view.conversation?.runnerName ?? store.state.server?.name;
 
     actions.reveal(match ? match[1] : path).then(
         () =>
