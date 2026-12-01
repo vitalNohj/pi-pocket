@@ -365,7 +365,10 @@ test(
         actions.fullEntry = () => {
             window.asked++;
 
-            return new Promise((resolve) => (window.release = () => resolve({ ...entry, text: whole })));
+            return new Promise((resolve, reject) => {
+                window.release = () => resolve({ ...entry, text: whole });
+                window.fail = () => reject(new Error("offline"));
+            });
         };
         store.set({ sheet: { type: "message", entryId: entry.id } });
 
@@ -382,6 +385,24 @@ test(
     `);
 
         assert.deepEqual(waiting, { loader: true, text: false, copy: false });
+        // The first answer fails: the sheet says so, with Try again, and still shows no clipped text.
+        await page.evaluate(`window.fail(); return "true"`);
+        await see(
+            `return JSON.stringify(document.querySelector('[data-part="raw-failed"] button') !== null)`,
+            "the failure and Try again",
+        );
+        assert.deepEqual(
+            await inPage<{ loader: boolean; text: boolean; copy: boolean }>(`
+                return JSON.stringify({
+                    loader: document.querySelector('[data-sheet="message"] .loader') !== null,
+                    text: document.querySelector(".raw-text") !== null,
+                    copy: [...document.querySelectorAll(".copy-minor")].some((each) => each.textContent.includes("Copy")),
+                });
+            `),
+            { loader: false, text: false, copy: false },
+        );
+        await page.click({ selector: '[data-part="raw-failed"] button' });
+        await see(`return JSON.stringify(window.asked === 2)`, "asked once more");
         await page.evaluate(`window.release(); return "true"`);
         await see(
             `return JSON.stringify(document.querySelector(".raw-text") !== null)`,

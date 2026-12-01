@@ -220,6 +220,9 @@ export function MessageSheet({ entryId }) {
         view.entries.get(entryId) ?? store.state.history?.find((each) => each.id === entryId);
     // A presented input the view clipped: its whole text, for Copy, Remember, and sending again.
     const [whole, setWhole] = useState(undefined);
+    // Whether asking for it failed, and how many times it was asked for: "Try again" asks once more.
+    const [failed, setFailed] = useState(false);
+    const [attempt, setAttempt] = useState(0);
     const clipped = entry?.kind === "user" && entry.presentation?.clipped !== undefined;
 
     useEffect(() => {
@@ -229,19 +232,30 @@ export function MessageSheet({ entryId }) {
 
         let gone = false;
 
+        setFailed(false);
         actions.fullEntry(entryId).then(
             (full) => {
-                if (!gone && full?.kind === "user") {
+                if (gone) {
+                    return;
+                }
+
+                if (full?.kind === "user") {
                     setWhole({ written: writtenText(full), raw: full.text });
+                } else {
+                    setFailed(true);
                 }
             },
-            () => {},
+            () => {
+                if (!gone) {
+                    setFailed(true);
+                }
+            },
         );
 
         return () => {
             gone = true;
         };
-    }, [entryId, clipped]);
+    }, [entryId, clipped, attempt]);
 
     if (entry?.kind !== "user" && entry?.kind !== "assistant") {
         return html`<${Sheet} title="Message" size="dialog" onClose=${closeSheet}>
@@ -269,6 +283,8 @@ export function MessageSheet({ entryId }) {
             entry=${entry}
             text=${whole?.raw ?? entry.text}
             waiting=${clipped && whole === undefined}
+            failed=${failed}
+            retry=${() => setAttempt((count) => count + 1)}
         />`;
     }
 
@@ -283,9 +299,9 @@ export function MessageSheet({ entryId }) {
 /**
  * Show raw, on a message from an agent or the app: the whole text exactly as Pi received it, its marker, envelope, and
  * tags too, in a box of its own that scrolls, with how long it is, and Copy. A clipped one shows only once its whole
- * text came.
+ * text came; when asking for it failed, it says so, with Try again, and never shows the clipped text as the whole.
  */
-function RawSheet({ entry, text, waiting }) {
+function RawSheet({ entry, text, waiting, failed, retry }) {
     const lines = text.split("\n").length;
     const size = `${text.length.toLocaleString()} characters · ${lines.toLocaleString()} ${lines === 1 ? "line" : "lines"}`;
 
@@ -296,9 +312,14 @@ function RawSheet({ entry, text, waiting }) {
         actions=${!waiting && html`<span class="raw-size" data-part="raw-size">${size}</span>`}
     >
         ${
-            waiting
-                ? html`<${Loader} label="Loading the whole text" />`
-                : html`<pre class="raw-text" data-part="raw-text" tabindex="0">${text}</pre>`
+            waiting && failed
+                ? html`<div class="error-box raw-failed" data-part="raw-failed" role="alert">
+                      <span>The whole text could not be loaded.</span>
+                      <button class="button small" onClick=${retry}>Try again</button>
+                  </div>`
+                : waiting
+                  ? html`<${Loader} label="Loading the whole text" />`
+                  : html`<pre class="raw-text" data-part="raw-text" tabindex="0">${text}</pre>`
         }
         ${entry.presentation && html`<${PresentationChoice} presentation=${entry.presentation} />`}
         <div class="copy-minors">

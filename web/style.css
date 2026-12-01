@@ -12568,6 +12568,14 @@ div.group-head {
     flex: none;
 }
 
+.raw-failed {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
 .raw-size {
     flex: 1;
     min-width: 0;
