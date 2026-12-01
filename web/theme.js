@@ -38,7 +38,7 @@ export function textSizeOf(value) {
     return Math.min(MAX_TEXT, Math.max(MIN_TEXT, Math.round(size / STEP_TEXT) * STEP_TEXT));
 }
 
-export const SIDEBAR_WIDTH = 432;
+export const SIDEBAR_WIDTH = 312;
 
 const DEFAULTS = {
     /**
@@ -69,7 +69,7 @@ const DEFAULTS = {
     width: "comfortable",
     /** The sidebar on wide screens: "open", or "rail" (icons and numbered sessions only). */
     sidebar: "open",
-    /** A labeled rail and a readable session list. A saved width still wins. */
+    /** The open sidebar's width: the rail, its borders, and the list, which keeps one line per session. A saved width still wins. */
     sidebarWidth: SIDEBAR_WIDTH,
     /**
      * How sessions are switched: false for the sidebar's list; true for tabs, a strip of the numbered sessions above the

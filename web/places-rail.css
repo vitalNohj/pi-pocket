@@ -1,8 +1,9 @@
+/* On a desktop the rail is as narrow as 0.30's (56 px), so the sidebar's 312 px leaves the list 0.30's room. */
 .places-rail {
-    --place-rail-width: 64px;
+    --place-rail-width: 56px;
     width: var(--place-rail-width);
     gap: calc(4px * var(--space-y));
-    padding-inline: calc(6px * var(--space-x));
+    padding-inline: calc(4px * var(--space-x));
     background: var(--bg);
 }
 
@@ -30,11 +31,17 @@
     justify-content: center;
     gap: calc(2px * var(--space-y));
     width: 100%;
-    min-height: calc(32px + 12px * var(--space-y));
+    min-height: calc(30px + 6px * var(--space-y));
     height: auto;
     border-radius: var(--r-control);
     color: var(--muted);
     font: 500 11px/1.3 var(--sans);
+}
+
+/* A smaller label fits the narrow side rail; the bar along the bottom of a phone keeps 11 px. */
+.places-rail.desktop-rail .rail-place {
+    font-size: 10px;
+    line-height: 1.2;
 }
 
 .places-rail .rail-place.on {
@@ -45,7 +52,7 @@
 .places-rail .rail-place.on::before {
     content: "";
     position: absolute;
-    left: calc(-6px * var(--space-x));
+    left: calc(-4px * var(--space-x));
     height: 16px;
     width: 3px;
     border-radius: 0 var(--r-pill) var(--r-pill) 0;
@@ -74,48 +81,20 @@
 
 @media (min-width: 960px) {
     .sidebar {
-        width: min(var(--sidebar-w, 432px), max(432px, 40vw));
+        width: min(var(--sidebar-w, 312px), max(312px, 40vw));
     }
 
-    /* A saved narrower width still gives the list all of the room next to the new rail. */
+    /* A saved narrower width still gives the list all of the room next to the rail. */
     .sidebar-clip > .sessions {
-        min-width: min(204px, calc(var(--sidebar-w, 432px) - 64px - 2 * var(--border)));
+        min-width: min(204px, calc(var(--sidebar-w, 312px) - 56px - 2 * var(--border)));
     }
 
     :root[data-rail="on"] .sidebar {
-        width: calc(65px + env(safe-area-inset-left));
+        width: calc(57px + env(safe-area-inset-left));
     }
 
     :root[data-tiling="on"][data-rail="on"] .sidebar {
-        width: calc(64px + 2 * var(--border));
-    }
-}
-
-/* Leave chip and approval rows at their measured heights. Fixed space for two lines keeps
-   adjacent rows still when keyboard or hover actions temporarily narrow a title. */
-@container sessions (min-width: 280px) {
-    :root[data-density="comfortable"] .sidebar .session-row:not(.with-chips, .needs-you) {
-        --row-line: 48px;
-        contain-intrinsic-size: auto 48px;
-    }
-
-    :root[data-density="comfortable"]
-        .sidebar
-        .session-row:not(.with-chips, .needs-you)
-        > .session {
-        height: 48px;
-    }
-
-    :root[data-density="comfortable"]
-        .sidebar
-        .session-row:not(.with-chips, .needs-you)
-        .session-title:not(.with-hit, .with-crumb) {
-        display: -webkit-box;
-        -webkit-box-orient: vertical;
-        -webkit-line-clamp: 2;
-        white-space: normal;
-        overflow-wrap: anywhere;
-        line-height: 1.4;
+        width: calc(56px + 2 * var(--border));
     }
 }
 
@@ -198,9 +177,9 @@
     flex-direction: column;
     align-items: center;
     gap: inherit;
-    width: calc(100% + 12px * var(--space-x));
-    margin: calc(4px * var(--space-y)) calc(-6px * var(--space-x)) 0;
-    padding: calc(8px * var(--space-y)) calc(6px * var(--space-x)) 0;
+    width: calc(100% + 8px * var(--space-x));
+    margin: calc(4px * var(--space-y)) calc(-4px * var(--space-x)) 0;
+    padding: calc(8px * var(--space-y)) calc(4px * var(--space-x)) 0;
     border-top: 1px solid var(--hair);
     flex: 0 1 auto;
     min-height: 0;

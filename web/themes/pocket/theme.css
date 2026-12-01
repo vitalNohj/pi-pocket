@@ -251,11 +251,11 @@
 
 /* The rail is the darkest plane, the list one step up, the conversation the lightest. */
 :root {
-    --place-rail-width: 72px;
+    --place-rail-width: 56px;
 }
 
 .places-rail {
-    --place-rail-width: 72px;
+    --place-rail-width: 56px;
     background: var(--desk);
     border-right: 0;
 }
@@ -263,29 +263,29 @@
 /* Only the side rail is spaced and sized here. The bar along the bottom of a phone keeps the app's own padding, which
    clears a notch and the home bar, and its 44px buttons. */
 .places-rail.desktop-rail {
-    gap: 8px;
-    padding-inline: 8px;
+    gap: 4px;
+    padding-inline: 4px;
 }
 
 .places-rail.desktop-rail .rail-pins {
-    width: calc(100% + 16px);
-    margin-inline: -8px;
-    padding-inline: 8px;
+    width: calc(100% + 8px);
+    margin-inline: -4px;
+    padding-inline: 4px;
 }
 
-/* The folded sidebar holds the whole rail, which is slightly wider here than the app's 64 px: nothing of a label or a
-   badge is cut off, and a saved narrower width still gives the list the room beside it. */
+/* The folded sidebar holds the whole rail, the app's 56 px: nothing of a label or a badge is cut off, and a saved
+   narrower width still gives the list the room beside it. */
 @media (min-width: 960px) {
     .sidebar-clip > .sessions {
-        min-width: min(204px, calc(var(--sidebar-w, 432px) - 72px - 2 * var(--border)));
+        min-width: min(204px, calc(var(--sidebar-w, 312px) - 56px - 2 * var(--border)));
     }
 
     :root[data-rail="on"] .sidebar {
-        width: calc(73px + env(safe-area-inset-left));
+        width: calc(57px + env(safe-area-inset-left));
     }
 
     :root[data-tiling="on"][data-rail="on"] .sidebar {
-        width: calc(72px + 2 * var(--border));
+        width: calc(56px + 2 * var(--border));
     }
 }
 
@@ -301,7 +301,7 @@
 }
 
 .places-rail.desktop-rail .rail-place {
-    min-height: 52px;
+    min-height: 44px;
 }
 
 .places-rail .rail-place {
@@ -329,7 +329,7 @@
 }
 
 .places-rail .rail-place.on::before {
-    left: -8px;
+    left: -4px;
     top: 10px;
     bottom: 10px;
     height: auto;
@@ -550,31 +550,6 @@
     font-size: 13.5px;
     font-weight: 400;
     color: var(--text);
-}
-
-@media (pointer: fine) {
-    :root[data-density="comfortable"] .sidebar .session-row:not(.with-chips, .needs-you) {
-        --row-line: calc(22px + 14px * var(--space-y));
-        contain-intrinsic-size: auto calc(22px + 14px * var(--space-y));
-    }
-
-    :root[data-density="comfortable"]
-        .sidebar
-        .session-row:not(.with-chips, .needs-you)
-        > .session {
-        height: calc(22px + 14px * var(--space-y));
-    }
-
-    :root[data-density="comfortable"]
-        .sidebar
-        .session-row:not(.with-chips, .needs-you)
-        .session-title:not(.with-hit, .with-crumb) {
-        display: block;
-        -webkit-line-clamp: unset;
-        white-space: nowrap;
-        overflow-wrap: normal;
-        line-height: normal;
-    }
 }
 
 .session-row.active .session {

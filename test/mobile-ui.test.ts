@@ -290,41 +290,80 @@ test("back closes the open file, then the Files tile, then leaves the session", 
 });
 
 test(
-    "Places navigation: desktop menu docks beside the session and keeps its draft",
+    "Places navigation: the desktop menu is a dropdown over the session that keeps the chat's width and its draft",
     real,
     async () => {
         await fresh();
-        await page.setViewport({ ...VIEWPORTS.desktop, width: 1920, height: 1080 });
+        await page.setViewport({ ...VIEWPORTS.desktop, width: 1440, height: 900 });
         await goTo(first);
         const box = ".pane .composer textarea";
         const menu = '.topbar [aria-label="Menu"]';
+        const paneWidth = () =>
+            inPage<number>(
+                `return JSON.stringify(document.querySelector(".pane").getBoundingClientRect().width)`,
+            );
 
         assert.ok(await page.waitFor({ selector: box }));
         await page.type({ selector: box }, "Navigation draft");
+        // The sidebar's width eases in after a resize: measure once the pane holds still.
+        let closed = 0;
+
+        await until(async () => {
+            const last = closed;
+
+            closed = await paneWidth();
+            await new Promise((resolve) => setTimeout(resolve, 100));
+
+            return closed === last && closed === (await paneWidth());
+        }, "the pane's width settled");
+        const button = await inPage<{ width: number; height: number; label: string }>(`
+            const button = document.querySelector('${menu}');
+            const rect = button.getBoundingClientRect();
+            return JSON.stringify({ width: Math.round(rect.width), height: Math.round(rect.height), label: button.innerText.trim() });
+        `);
+
+        assert.deepEqual(
+            button,
+            { width: 36, height: 36, label: "" },
+            "the menu button is an icon",
+        );
         await page.click({ selector: menu });
         await reach({ sheet: "menu" }, "the session menu");
-        const layout = await inPage<{ nav: string[]; quick: string[]; adjacent: boolean }>(`
-        const tile = document.querySelector('.place[data-place="files"]');
-        const panel = tile.closest('.sheet, [role="region"]');
-        const area = panel.getBoundingClientRect();
-        const pane = document.querySelector('.pane').getBoundingClientRect();
-        const list = document.querySelector('.sidebar').getBoundingClientRect();
-        return JSON.stringify({
-            nav: [...document.querySelectorAll('.desktop-rail [data-nav]')].map(el => el.dataset.nav),
-            quick: [...panel.querySelectorAll('.place')].map(el => el.dataset.place),
-            adjacent: list.width > 0 && pane.left >= list.right - 2 &&
-                area.left >= pane.right - 2 && Math.abs(area.right - innerWidth) <= 24,
-        });
-    `);
+        const layout = await inPage<{
+            nav: string[];
+            quick: string[];
+            menu: { left: number; top: number; width: number; right: number };
+            button: { bottom: number; right: number };
+            modal: boolean;
+        }>(`
+            const tile = document.querySelector('.place[data-place="files"]');
+            const panel = tile.closest('.sheet');
+            const area = panel.getBoundingClientRect();
+            const button = document.querySelector('${menu}').getBoundingClientRect();
+            return JSON.stringify({
+                nav: [...document.querySelectorAll('.desktop-rail [data-nav]')].map(el => el.dataset.nav),
+                quick: [...panel.querySelectorAll('.place')].map(el => el.dataset.place),
+                menu: { left: area.left, top: area.top, width: area.width, right: area.right },
+                button: { bottom: button.bottom, right: button.right },
+                modal: panel.matches('[role="dialog"][aria-modal="true"]'),
+            });
+        `);
 
         assert.deepEqual(layout.nav, ["sessions", "activity", "tools", "account"]);
         assert.deepEqual(layout.quick, ["files", "changes", "find"]);
-        assert.ok(layout.adjacent, "the drawer does not cover the list or conversation");
-        assert.ok(await page.waitFor({ selector: '.nav-menu[role="region"]' }));
-        await page.setViewport({ ...VIEWPORTS.desktop, width: 1024 });
-        assert.ok(await page.waitFor({ selector: '.nav-menu[role="dialog"][aria-modal="true"]' }));
-        await page.setViewport({ ...VIEWPORTS.desktop, width: 1920, height: 1080 });
-        assert.ok(await page.waitFor({ selector: '.nav-menu[role="region"]' }));
+        assert.equal(Math.round(layout.menu.width), 360, "a 360 px dropdown");
+        assert.equal(
+            Math.round(layout.menu.top),
+            Math.round(layout.button.bottom + 6),
+            "under its button",
+        );
+        assert.equal(
+            Math.round(layout.menu.right),
+            Math.round(layout.button.right),
+            "lined up with it",
+        );
+        assert.ok(layout.modal);
+        assert.equal(await paneWidth(), closed, "the open menu takes no width from the chat");
         await clickNavigation(page, { selector: ".nav-menu .menu-all" });
         assert.ok(await page.waitFor({ selector: '.place[data-place="artifacts"]' }));
         await page.press("Escape");
@@ -347,7 +386,76 @@ test(
             await inPage(`return JSON.stringify(document.querySelector('${box}').value)`),
             "Navigation draft",
         );
+
+        // A click outside the dropdown, on the conversation, closes it, and the button has the focus again. The menu
+        // first finishes closing: a click that lands on a layer as it moves is let go (`back.js`, 280 ms).
+        await until(
+            () => inPage<boolean>(`return JSON.stringify(!document.querySelector(".sheet-host"))`),
+            "the menu closed",
+        );
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        await page.click({ selector: menu });
+        await reach({ sheet: "menu" }, "the session menu again");
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        await page.click({ x: 700, y: 450 });
+        await reach({ sheet: null }, "the conversation after a click outside");
+        await until(
+            () =>
+                inPage<boolean>(`return JSON.stringify(document.activeElement.matches('${menu}'))`),
+            "focus returns to Menu after a click outside",
+        );
+        assert.equal(await paneWidth(), closed);
         await page.type({ selector: box }, "");
+    },
+);
+
+test(
+    "Places navigation: a 390x844 phone keeps its layout: the list, the bottom rail, the menu button, and the menu sheet",
+    real,
+    async () => {
+        // The boxes 0.31.2 drew, to the pixel, measured before the desktop's spacing went back to 0.30's: a phone keeps every one.
+        await fresh();
+        await page.setViewport({ ...VIEWPORTS.mobile, width: 390, height: 844 });
+        const boxes = (selector: string) =>
+            inPage<number[][]>(`
+                return JSON.stringify([...document.querySelectorAll(${JSON.stringify(selector)})]
+                    .filter((el) => el.getClientRects().length)
+                    .map((el) => {
+                        const rect = el.getBoundingClientRect();
+                        return [rect.x, rect.y, rect.width, rect.height].map(Math.round);
+                    }));
+            `);
+
+        assert.deepEqual(
+            (await boxes(".home-list .session-row > .session"))[0],
+            [12, 187, 366, 40],
+        );
+        assert.deepEqual(await boxes(".mobile-rail .rail-place"), [
+            [8, 796, 91, 44],
+            [103, 796, 91, 44],
+            [197, 796, 91, 44],
+            [292, 796, 91, 44],
+        ]);
+        await goTo(first);
+        await reach({ path: `/s/${first}` }, "the session");
+        assert.ok(await page.waitFor({ selector: '.topbar [aria-label="Menu"]' }));
+        assert.deepEqual(await boxes('.topbar [aria-label="Menu"]'), [[340, 7, 44, 44]]);
+        assert.equal(
+            await inPage<string>(
+                `return JSON.stringify(document.querySelector('.topbar [aria-label="Menu"]').innerText.trim())`,
+            ),
+            "",
+        );
+        assert.deepEqual(await boxes(".pane"), [[0, 0, 390, 791]]);
+        await tap('.topbar [aria-label="Menu"]');
+        await reach({ sheet: "menu" }, "the menu");
+        // A bottom sheet over the whole width, once it has risen.
+        await until(
+            async () => JSON.stringify(await boxes(".sheet-host .sheet")) === "[[0,118,390,726]]",
+            "the menu's bottom sheet in place",
+        );
+        assert.deepEqual(await boxes(".pane"), [[0, 0, 390, 791]]);
+        await page.evaluate(`(await import("/store.js")).closeSheet()`);
     },
 );
 
@@ -369,7 +477,7 @@ async function withoutTheme(t: { after: (hook: () => Promise<void>) => void }): 
 }
 
 test(
-    "Places navigation: with no theme, rail and menu use the app's row scale at every density",
+    "Places navigation: with no theme, rail and menu keep their scale at every density",
     real,
     async (t) => {
         await fresh();
@@ -382,10 +490,12 @@ test(
         await reach({ sheet: "menu" }, "the menu");
 
         try {
-            for (const [density, height] of [
-                ["comfortable", "44px"],
-                ["compact", "40.4px"],
-                ["tight", "37.4px"],
+            // The desktop rail's buttons are as compact as 0.30's 36 px ones, and at least 32 px at every density; the
+            // menu's rows keep their 44 px scale.
+            for (const [density, height, menuRow] of [
+                ["comfortable", "36px", 44],
+                ["compact", "34.2px", 40.4],
+                ["tight", "32.7px", 37.4],
             ] as const) {
                 await page.evaluate(`
                     (await import("/theme.js")).setPrefs({ density: ${JSON.stringify(density)} });
@@ -420,12 +530,12 @@ test(
                     });
                 `);
 
-                assert.ok(Math.abs(scale.rail - 64) < 0.1);
-                assert.ok(Math.abs(scale.drawer - 320) < 0.1);
+                assert.ok(Math.abs(scale.rail - 56) < 0.1);
+                assert.ok(Math.abs(scale.drawer - 360) < 0.1, "the session menu's dropdown");
                 assert.ok(Math.abs(scale.brand - 32) < 0.1);
-                assert.equal(scale.row, parseFloat(height));
+                assert.equal(scale.row, menuRow);
                 assert.equal(scale.title, 16);
-                assert.equal(scale.label, 11);
+                assert.equal(scale.label, 10);
             }
         } finally {
             await page.evaluate(
@@ -517,7 +627,7 @@ test(
 );
 
 test(
-    "Places navigation: Pocket's own look has a 72 px side rail of 52 px buttons, and 44 px buttons on a phone",
+    "Places navigation: Pocket's own look has a 56 px side rail of 44 px buttons, and 44 px buttons on a phone",
     real,
     async () => {
         await fresh();
@@ -541,8 +651,8 @@ test(
             });
         `);
 
-        assert.equal(side.rail, 72);
-        assert.equal(side.button, 52);
+        assert.equal(side.rail, 56);
+        assert.equal(side.button, 44);
         assert.ok(side.brand >= 32);
 
         for (const [width, height] of [

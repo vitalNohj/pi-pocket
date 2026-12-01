@@ -50,7 +50,7 @@ import { WorktreeSheet } from "./sheets/worktree.js";
 import { TrustSheet } from "./trust.js";
 import { addLayer, goBack, removeLayer } from "./back.js";
 import { actions, openSheet, store } from "./store.js";
-import { Boundary, html, NAV_BESIDE, SheetBack, SheetInfo, usePresence } from "./ui.js";
+import { Boundary, html, SheetBack, SheetInfo, usePresence } from "./ui.js";
 
 // ─── Back ─────────────────────────────────────────────────────────────────────────
 
@@ -229,7 +229,7 @@ export function SidebarNavigation() {
  * The open sheet, if any. A sheet that closes stays a moment longer, marked as leaving, so it can animate out; one sheet
  * replacing another swaps at once.
  */
-export function Sheets({ sideOccupied, sidebarOpen = false }) {
+export function Sheets({ sidebarOpen = false }) {
     const activeSheet =
         sidebarOpen && isRailNavigation(store.state.sheet) ? null : store.state.sheet;
     const [sheet, leaving] = usePresence(activeSheet, 200);
@@ -244,11 +244,9 @@ export function Sheets({ sideOccupied, sidebarOpen = false }) {
         ? "extension-hub"
         : `${sheet.type}:${sheet.section ?? sheet.entryId ?? sheet.id ?? sheet.pipId ?? ""}`;
     const navigationTrail = trail.some((step) => isNavigation(step.sheet));
-    const navigation = isNavigation(sheet)
-        ? NAV_BESIDE.matches && !sideOccupied
-            ? "beside"
-            : "over"
-        : undefined;
+    // Navigation floats over the app and never takes the layout's width: the session menu as a dropdown under its button
+    // on a desktop (`navigation-layout.css`), a drawer or a bottom sheet on narrower screens.
+    const navigation = isNavigation(sheet) ? "over" : undefined;
     const navRoot = trail.find((step) => isNavigation(step.sheet))?.sheet ?? sheet;
     const navigationSide = navigation
         ? leaving

@@ -320,9 +320,70 @@ function menuKeys(event) {
     }
 }
 
+/** The button that opens the session menu: the top bar's, or the home screen's. */
+const menuButton = () => document.querySelector('.topbar [aria-label="Menu"], .splash-menu');
+
+/**
+ * On a desktop the session menu is a 360 px dropdown under its button (`navigation-layout.css`): where it goes, as
+ * `--menu-left`, `--menu-top`, and `--menu-height` on the frame, again as the window changes. Narrower, the frame is a
+ * drawer or a bottom sheet, which reads none of them. A click outside closes it on the scrim's press, and the press then
+ * drops the focus on the page: once the menu is gone, its button (or what opened it) has the focus again.
+ */
+function useDropdown(ref) {
+    useLayoutEffect(() => {
+        const host = ref.current;
+        const active = document.activeElement;
+        const opener = active && active !== document.body ? active : menuButton();
+
+        const place = () => {
+            const rect = menuButton()?.getBoundingClientRect();
+            const top = (rect?.bottom ?? 58) + 6;
+            const bottom =
+                (visualViewport?.offsetTop ?? 0) + (visualViewport?.height ?? innerHeight);
+            const left = Math.max(
+                8,
+                Math.min((rect?.right ?? innerWidth - 8) - 360, innerWidth - 368),
+            );
+
+            host.style.setProperty("--menu-left", `${left}px`);
+            host.style.setProperty("--menu-top", `${top}px`);
+            host.style.setProperty("--menu-height", `${Math.max(100, bottom - top - 8)}px`);
+        };
+
+        place();
+        addEventListener("resize", place);
+        visualViewport?.addEventListener("resize", place);
+
+        return () => {
+            removeEventListener("resize", place);
+            visualViewport?.removeEventListener("resize", place);
+
+            const back = opener?.isConnected ? opener : menuButton();
+            const focused = document.activeElement;
+
+            // As sheets.js does: not behind a sheet the menu opened, and not into a text field on a touch screen,
+            // where its keyboard would pop up.
+            if (
+                !store.state.sheet &&
+                (focused === null || focused === document.body || host.contains(focused)) &&
+                back?.isConnected &&
+                !back.closest(".sheet-host") &&
+                !(
+                    matchMedia("(pointer: coarse)").matches &&
+                    back.matches("input, textarea, [contenteditable]")
+                )
+            ) {
+                back.focus({ preventScroll: true });
+            }
+        };
+    }, []);
+}
+
 export function MenuFrame({ title, eyebrow = "Pi Pocket", children }) {
     const ref = useRef(null);
     const sheet = store.state.sheet;
+
+    useDropdown(ref);
 
     useLayoutEffect(() => {
         if (!sheet) {
