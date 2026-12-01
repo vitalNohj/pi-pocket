@@ -3967,12 +3967,21 @@ pre.diff .del {
     }
 }
 
-/* The way back to the newest message: right above the end of the message box, beside the conversation's rows, not at
- * the far edge of a wide pane. A margin's percentage is of the scroller's width, as the column's width is. */
-.jump {
+/* Keep the button above the message box without changing the scroll distance to the end of the transcript. */
+.jump-rail {
     position: sticky;
     bottom: 0.8rem;
-    left: 100%;
+    height: 0;
+    display: flex;
+    align-items: flex-end;
+    justify-content: flex-end;
+    pointer-events: none;
+}
+
+/* Beside the conversation's rows, not at the far edge of a wide pane. The margin is relative to the scroller. */
+.jump {
+    position: relative;
+    pointer-events: auto;
     margin-right: max(
         0.8rem,
         calc((100% - min(100%, var(--composer-width))) / 2 + 24px * var(--space-x))
@@ -3986,7 +3995,6 @@ pre.diff .del {
     color: var(--body);
     display: grid;
     place-items: center;
-    float: right;
     animation: popin var(--t-in) var(--ease-out);
     transition:
         border-color var(--t-hover) var(--ease-out),
@@ -20580,7 +20588,7 @@ textarea.notes {
         inset: -8px 0;
     }
     /* Over them, as they scroll by: the way to the bottom keeps its taps. */
-    .jump {
+    .jump-rail {
         z-index: 2;
     }
     .code-head .copy::after,
@@ -27191,10 +27199,6 @@ button.live-why.open {
     align-items: center;
     gap: 0.65rem;
     margin-bottom: 0.35rem;
-}
-
-.jump {
-    position: sticky;
 }
 
 .jump.jump-pill {

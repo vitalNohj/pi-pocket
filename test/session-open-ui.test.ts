@@ -703,14 +703,24 @@ test(
         await until(async () => (await shown(`${phrase} 47`)).rows, "warm return");
         closeTo((await first()).gap, 0, "bottom on the warm return");
 
+        const atBottom = await position();
+
         await inPage(`
         const box = document.querySelector('.pane > .scroller');
         box.scrollTop -= 680;
         box.dispatchEvent(new Event('scroll'));
         return 'null';
     `);
+        await until(
+            () =>
+                inPage<boolean>(
+                    `return JSON.stringify(document.querySelector('.scroller .jump') !== null);`,
+                ),
+            "the button back to the bottom",
+        );
         const reading = await position();
 
+        assert.equal(reading.height, atBottom.height, "the button does not extend the transcript");
         assert.ok(reading.top > 0 && reading.gap >= 650, "clearly neither end");
         await to(other);
         await until(

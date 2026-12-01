@@ -4815,39 +4815,41 @@ export function Transcript() {
         </div>
         ${
             showJump &&
-            html`<button
-                class=${`jump ${approvals.length > 0 ? "jump-pill jump-approval" : `${busy ? "jump-busy" : ""} ${newWhileAway ? "jump-new" : ""}`}`}
-                aria-label=${
-                    approvals.length > 0
-                        ? "Approval needed, jump to bottom"
-                        : newWhileAway
-                          ? "New messages, jump to bottom"
-                          : "To the bottom"
-                }
-                onClick=${() => {
-                    stick.current = true;
-                    jumping.current = false;
-                    keep.current = null;
-                    earlyPlace.current = null;
-                    restoredTop.current = null;
-                    toBottom(scroller.current);
-                    place(scroller.current, "bottom");
-                    setShowJump(false);
-                    setNewWhileAway(false);
-                }}
-            >
-                ${
-                    approvals.length > 0
-                        ? html`<span>Approval needed ↓</span>`
-                        : html`<${Icon} name="down" />${
-                              (busy || newWhileAway) &&
-                              html`<span
-                                  class=${`jump-dot ${busy ? "pulse" : ""}`}
-                                  aria-hidden="true"
-                              ></span>`
-                          }`
-                }
-            </button>`
+            html`<div class="jump-rail">
+                <button
+                    class=${`jump ${approvals.length > 0 ? "jump-pill jump-approval" : `${busy ? "jump-busy" : ""} ${newWhileAway ? "jump-new" : ""}`}`}
+                    aria-label=${
+                        approvals.length > 0
+                            ? "Approval needed, jump to bottom"
+                            : newWhileAway
+                              ? "New messages, jump to bottom"
+                              : "To the bottom"
+                    }
+                    onClick=${() => {
+                        stick.current = true;
+                        jumping.current = false;
+                        keep.current = null;
+                        earlyPlace.current = null;
+                        restoredTop.current = null;
+                        toBottom(scroller.current);
+                        place(scroller.current, "bottom");
+                        setShowJump(false);
+                        setNewWhileAway(false);
+                    }}
+                >
+                    ${
+                        approvals.length > 0
+                            ? html`<span>Approval needed ↓</span>`
+                            : html`<${Icon} name="down" />${
+                                  (busy || newWhileAway) &&
+                                  html`<span
+                                      class=${`jump-dot ${busy ? "pulse" : ""}`}
+                                      aria-hidden="true"
+                                  ></span>`
+                              }`
+                    }
+                </button>
+            </div>`
         }
     </main>`;
 }
