@@ -21,19 +21,19 @@ import {
 } from "../ui.js";
 
 /**
- * Over the message box on a wide screen the picker is as wide as its content (style.css's `.model-menu.fit`), at least
- * 330px; on a phone it is the width `popAnchor` gives.
+ * Over the message box the picker is 310px wide: a little more than the least (300px) at which every thinking level,
+ * off to max, shows in one row. Longer model names wrap and a long provider name ends in an ellipsis, rather than
+ * widening it. On a phone, the width `popAnchor` gives.
  */
-const FITS = matchMedia("(min-width: 700px)");
+const MENU_WIDTH = 310;
+
+const widthOf = (anchor) =>
+    matchMedia("(min-width: 700px)").matches ? Math.min(anchor.width, MENU_WIDTH) : anchor.width;
 
 const coarsePointer = matchMedia("(pointer: coarse)").matches;
 
-/**
- * Where the picker opens: above the message box's model chip (`popAnchor`). On a wide screen `box` is the picker as
- * wide as its content, and it moves left as far as that width needs to stay on the screen.
- */
-const modelAnchor = (box) =>
-    FITS.matches && box ? popAnchor(".model-chip", box.offsetWidth) : popAnchor(".model-chip");
+/** Where the picker opens: above the message box's model chip (`popAnchor`). */
+const modelAnchor = () => popAnchor(".model-chip");
 
 /** Whether the server keeps a default model: one started before it did sends none, and would ignore one. */
 export const defaultsKept = () => store.state.server?.defaultModel !== undefined;
@@ -103,7 +103,7 @@ function UsageRow() {
         data-state=${state}
         onClick=${() => openUsage("model")}
     >
-        <span class="model-usage-name">${view.provider.name}</span>
+        <span class="model-usage-name" title=${view.provider.name}>${view.provider.name}</span>
         <span class="model-usage-what">
             ${state === "limited" && html`<${Icon} name="clock" size=${12} />`}
             ${state === "low" && html`<${Icon} path=${USAGE_ICONS.warn} size=${12} />`}
@@ -112,26 +112,6 @@ function UsageRow() {
         </span>
         <span class="model-usage-all">All providers <${Icon} name="chevron" size=${12} /></span>
     </button>`;
-}
-
-/**
- * Every model's row, unseen and no taller than nothing, so that a picker as wide as its content is as wide as its
- * widest model's row whatever the search, scope, or filter shows: its width does not jump while they change. Each row
- * has the room of a real one (style.css's `.model-sizer`): its name as bold as the current model's, and room for the
- * check and the star.
- */
-function Sizer({ models, sub }) {
-    return html`<div class="model-sizer" aria-hidden="true">
-        ${models.map(
-            (model) =>
-                html`<div class="model-sizer-row" key=${`${model.provider}/${model.id}`}>
-                    <span class="pop-menu-row-text">
-                        <span class="pop-menu-row-name">${model.name}</span>
-                        <span class="pop-menu-row-sub">${sub(model)}</span>
-                    </span>
-                </div>`,
-        )}
-    </div>`;
 }
 
 /**
@@ -180,10 +160,8 @@ export function ModelPicker() {
     const [picked, setPicked] = useState(0);
     // The default's picker and the copy sheet's have no chip to open from: they stay in the middle.
     const free = forDefault || choosing || pipId !== undefined;
-    const [anchor, setAnchor] = useState(() => (free ? null : modelAnchor(null)));
+    const [anchor, setAnchor] = useState(() => (free ? null : modelAnchor()));
     const box = useRef(null);
-    // Content sized: over the chip, on a wide screen.
-    const fit = anchor !== null && FITS.matches;
     const search = useRef(null);
     const list = useRef(null);
     const alive = useRef(true);
@@ -239,10 +217,6 @@ export function ModelPicker() {
             ? "Loading PiP — model and thinking controls will unlock in a moment."
             : "PiP is working — wait for it to finish before changing model or thinking.";
     const busy = saving !== null;
-    // The line under a model's name: its provider, and whether it is the default (or can be made it, `asDefault`) or
-    // needs a sign-in.
-    const sub = (model, asDefault = false) =>
-        `${model.provider}${!forDefault && (asDefault || isDefault(model)) ? " · default" : ""}${model.signIn ? " · needs sign-in" : ""}`;
     // The list can change while the picker is open.
     const active = Math.max(0, Math.min(picked, shown.length - 1));
     // The session's model and level are the default already.
@@ -260,29 +234,10 @@ export function ModelPicker() {
             }),
         );
 
-    // Content sized, the picker moves left as far as its width needs, before it paints: when it opens, and when that
-    // width changes (more models, new usage words, a font that loads). Typing a search does not change it (`Sizer`).
-    useEffect(() => {
-        if (free) {
-            return;
-        }
-
-        const sized = new ResizeObserver(() => {
-            const placed = modelAnchor(box.current);
-
-            setAnchor((was) =>
-                was?.width === placed?.width && was?.left === placed?.left ? was : placed,
-            );
-        });
-
-        sized.observe(box.current);
-
-        return () => sized.disconnect();
-    }, []);
     useEffect(() => {
         alive.current = true;
         // The default's picker has no chip to open from: it stays in the middle.
-        const place = () => setAnchor(free ? null : modelAnchor(box.current));
+        const place = () => setAnchor(free ? null : modelAnchor());
         const onKey = (event) => event.key === "Escape" && close();
 
         addEventListener("resize", place);
@@ -420,8 +375,8 @@ export function ModelPicker() {
         onMouseDown=${scrimPress(close)}
     >
         <section
-            class=${`pop-menu model-menu ${anchor ? (anchor.down ? "down" : "") : "free"} ${fit ? "fit" : ""}`}
-            style=${anchorStyle(anchor && (fit ? { ...anchor, width: undefined } : anchor))}
+            class=${`pop-menu model-menu ${anchor ? (anchor.down ? "down" : "") : "free"}`}
+            style=${anchorStyle(anchor && { ...anchor, width: widthOf(anchor) })}
             ref=${box}
             role="dialog"
             aria-modal="true"
@@ -570,7 +525,9 @@ export function ModelPicker() {
                         >
                             <span class="pop-menu-row-text">
                                 <span class="pop-menu-row-name">${model.name}</span>
-                                <span class="pop-menu-row-sub">${sub(model)}</span>
+                                <span class="pop-menu-row-sub">
+                                    ${model.provider}${!forDefault && isDefault(model) ? " · default" : ""}${model.signIn ? " · needs sign-in" : ""}
+                                </span>
                             </span>
                             ${pending ? html`<${Spinner} />` : isCurrent(model) && html`<${Icon} name="check" size=${14} />`}
                         </button>
@@ -595,14 +552,6 @@ export function ModelPicker() {
                         </button>
                     </div>`;
                 })}
-                ${
-                    // Make default can add " · default" under the current model: room for it from the start.
-                    fit &&
-                    html`<${Sizer}
-                        models=${models}
-                        sub=${(model) => sub(model, isCurrent(model))}
-                    />`
-                }
             </div>
             ${
                 reasoning &&

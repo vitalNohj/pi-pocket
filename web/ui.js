@@ -2209,10 +2209,9 @@ addEventListener("keydown", (event) => {
  * Where a menu opens from the control `selector` names: above it and aligned with it, or below it for a control near the
  * top of the screen, within what shows of the page (a phone's keyboard can cover it), and as tall as its rows need up to
  * a menu's height. Null, for the middle of the screen, when the control is gone or scrolled away, or has too little
- * room on either side. A menu as wide as its content gives its `width`, which must fit the screen: it moves left as
- * far as it must to keep that width on the screen.
+ * room on either side.
  */
-export function popAnchor(selector, width = Math.min(420, innerWidth - 16)) {
+export function popAnchor(selector) {
     const rect = document.querySelector(selector)?.getBoundingClientRect();
 
     if (!rect || rect.width === 0) {
@@ -2227,6 +2226,7 @@ export function popAnchor(selector, width = Math.min(420, innerWidth - 16)) {
         return null;
     }
 
+    const width = Math.min(420, innerWidth - 16);
     const left = Math.max(8, Math.min(rect.left, innerWidth - width - 8));
     const at = Math.min(rect.top, bottom - 8);
     const above = at - top - 14;
@@ -2242,10 +2242,10 @@ export function popAnchor(selector, width = Math.min(420, innerWidth - 16)) {
         : null;
 }
 
-/** A `popAnchor` as a menu's style: nothing for the middle of the screen, and no width for one its CSS sizes. */
+/** A `popAnchor` as a menu's style: nothing for the middle of the screen. */
 export const anchorStyle = (anchor) =>
     anchor
-        ? `left:${anchor.left}px;${anchor.down ? `top:${anchor.top}px` : `bottom:${anchor.bottom}px`};${anchor.width === undefined ? "" : `width:${anchor.width}px;`}max-height:${anchor.height}px`
+        ? `left:${anchor.left}px;${anchor.down ? `top:${anchor.top}px` : `bottom:${anchor.bottom}px`};width:${anchor.width}px;max-height:${anchor.height}px`
         : "";
 
 /** The short name of a model for chips: "Claude Opus 5.5" stays, long ids lose their date suffix. */

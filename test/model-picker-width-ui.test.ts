@@ -1,5 +1,6 @@
-// The model picker over the message box's model chip, in a real Chromium: on a wide screen it is as wide as its
-// content (a long provider name, its usage, every thinking level, long model names), and no wider than the screen.
+// The model picker over the message box's model chip, in a real Chromium: 310px wide on a wide screen and the width
+// `popAnchor` gives on a phone, with a long provider name, its usage, every thinking level, and long model names, none
+// of them cut short or running into another.
 import { cleanUp, home, root, work } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync } from "node:fs";
@@ -17,7 +18,7 @@ const { PocketApp } = await import("../src/server/app.ts");
 const real = {
     skip: findBrowser() === undefined ? "no Chromium-based browser on this machine" : false,
 } as const;
-const DESKTOP = { width: 1280, height: 800, scale: 1, mobile: false };
+const DESKTOP = { width: 1440, height: 900, scale: 1, mobile: false };
 const PROVIDER = "Codex LB (1M context) through the office gateway";
 const MODELS = [
     "Claude Opus 5.5 (1M context) extended preview",
@@ -88,26 +89,36 @@ type Layout = {
     clipped: string[];
     overlaps: string[];
     levels: string[];
+    nameTitle: string | null;
 };
 
-/** The picker's width, whether it is on the screen, and which of its words are cut short or run into each other. */
+/**
+ * The picker's width, whether it is on the screen, which of its words are cut short (the provider's name may be: its
+ * title has it whole), and which parts of the usage row run into each other.
+ */
 const layout = () =>
     ev<Layout>(`
     const menu = document.querySelector(".model-menu");
     const box = menu.getBoundingClientRect();
+    const row = menu.querySelector(".model-usage");
     const words = [
-        ...menu.querySelectorAll(".model-usage > *, .model-usage-what > *"),
+        row,
+        row.querySelector(".model-usage-all"),
+        ...row.querySelectorAll(".model-usage-what, .model-usage-what > *"),
         ...menu.querySelectorAll(".model-levels button"),
         ...menu.querySelectorAll(".pop-menu-row .pop-menu-row-name, .pop-menu-row .pop-menu-row-sub"),
     ];
     const clipped = words
-        .filter((el) => el.scrollWidth > el.clientWidth)
+        .filter((el) => el.scrollWidth > el.clientWidth || el.scrollHeight > el.clientHeight + 1)
         .map((el) => el.innerText.trim() || el.className);
-    const [name, what, all] = [...menu.querySelectorAll(".model-usage > *")].map((el) => el.getBoundingClientRect());
+    const rect = (selector) => row.querySelector(selector).getBoundingClientRect();
+    const [name, what, all] = [".model-usage-name", ".model-usage-what", ".model-usage-all"].map(rect);
+    const meet = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
     const overlaps = [];
 
-    if (name.right + 4 > what.left) overlaps.push("name and usage");
-    if (what.right + 4 > all.left) overlaps.push("usage and All providers");
+    if (meet(name, all)) overlaps.push("name and All providers");
+    if (meet(what, all)) overlaps.push("usage and All providers");
+    if (meet(name, what)) overlaps.push("name and usage");
 
     return {
         width: Math.round(box.width),
@@ -115,6 +126,7 @@ const layout = () =>
         clipped,
         overlaps,
         levels: [...menu.querySelectorAll(".model-levels button")].map((el) => el.innerText.trim()),
+        nameTitle: row.querySelector(".model-usage-name").getAttribute("title"),
     };
 `);
 
@@ -190,31 +202,43 @@ after(async () => {
     cleanUp();
 });
 
+/** What every width shares: every level whole, nothing cut short, nothing running into anything, on the screen. */
+function assertWhole(seen: Layout, where: string) {
+    assert.deepEqual(seen.levels, ["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
+    assert.deepEqual(seen.clipped, [], `no word cut short (${where})`);
+    assert.deepEqual(seen.overlaps, [], `the usage row's parts keep apart (${where})`);
+    assert.equal(seen.inside, true, `on the screen (${where})`);
+    assert.equal(seen.nameTitle, PROVIDER, "the provider's whole name in its title");
+}
+
 test(
-    "on a wide screen the picker is as wide as its content: no word is cut short, and it stays on the screen",
+    "on a wide screen the picker is 310px wide, and nothing in it is cut short",
     real,
     async () => {
         await openPicker(DESKTOP);
-
         await shoot("desktop-dark.jpg");
 
         const opened = await layout();
 
-        assert.deepEqual(opened.levels, [
-            "off",
-            "minimal",
-            "low",
-            "medium",
-            "high",
-            "xhigh",
-            "max",
-        ]);
-        assert.deepEqual(opened.clipped, [], "no word cut short");
-        assert.deepEqual(opened.overlaps, [], "the usage row's parts keep apart");
-        assert.equal(opened.inside, true, "on the screen");
-        assert.ok(opened.width >= 330, `at least 330px wide, not ${opened.width}`);
+        assertWhole(opened, "desktop");
+        assert.equal(opened.width, 310);
 
-        // Typing a search shows fewer models; the width stays.
+        // A long model name wraps to a second line; the check stays beside its first.
+        assert.equal(
+            await ev<boolean>(`
+        const row = document.querySelector(".pop-menu-row.current");
+        const name = row.querySelector(".pop-menu-row-name");
+        const check = row.querySelector(":scope > .icon").getBoundingClientRect();
+        const line = parseFloat(getComputedStyle(name).lineHeight);
+
+        return name.getBoundingClientRect().height > line * 1.5 &&
+            check.top < name.getBoundingClientRect().top + line;
+    `),
+            true,
+            "the long name wraps, the check by its first line",
+        );
+
+        // Typing a search changes nothing of the width.
         await page.press("G");
         await page.press("r");
         await page.press("o");
@@ -222,10 +246,7 @@ test(
             `return document.querySelectorAll(".pop-menu-list .pop-menu-row").length === 1`,
             "one match",
         );
-        assert.equal((await layout()).width, opened.width, "the same width while searching");
-        await page.press("z");
-        await wait(`return document.querySelector(".model-empty")`, "no match");
-        assert.equal((await layout()).width, opened.width, "the same width with no match");
+        assert.equal((await layout()).width, 310, "the same width while searching");
         await closePicker();
 
         if (shots) {
@@ -237,47 +258,37 @@ test(
             await ev<void>(
                 `import("/theme.js").then((theme) => theme.setPrefs({ theme: "pocket-neutral" }))`,
             );
-            assert.deepEqual((await layout()).clipped, []);
+            assertWhole(await layout(), "desktop, light");
             await closePicker();
         }
     },
 );
 
-test("in a window too narrow for its content the picker stays on the screen", real, async () => {
-    for (const width of [720, 420]) {
-        await openPicker({ width, height: 800, scale: 1, mobile: false });
+test("near the right edge the picker moves left to stay on the screen", real, async () => {
+    await openPicker({ width: 720, height: 800, scale: 1, mobile: false });
 
-        const narrow = await layout();
+    const narrow = await layout();
 
-        assert.equal(narrow.inside, true, `on the screen at ${width}px`);
-        assert.ok(narrow.width <= width - 16, `at most ${width - 16}px wide, not ${narrow.width}`);
-
-        if (width >= 700) {
-            // As wide as the screen allows, and only the longest name, too long for it, is cut short.
-            assert.equal(narrow.width, width - 16);
-            assert.deepEqual(narrow.clipped, [MODELS[8]]);
-        }
-
-        // Below 700px the picker has the phone's layout, which this change leaves as it was.
-        if (width >= 700) {
-            assert.deepEqual(narrow.overlaps, [], `the usage row's parts keep apart at ${width}px`);
-        }
-
-        await closePicker();
-    }
-});
-
-test("on a phone the picker keeps the width it had", real, async () => {
-    await openPicker(VIEWPORTS.mobile);
-    await shoot("phone-390.jpg");
-
-    const phone = await layout();
-
-    assert.equal(phone.inside, true);
-    assert.equal(
-        phone.width,
-        Math.min(420, VIEWPORTS.mobile.width - 16),
-        "the width popAnchor gives",
-    );
+    assertWhole(narrow, "720px");
+    assert.equal(narrow.width, 310);
     await closePicker();
 });
+
+test(
+    "on a phone the picker keeps the width it had, and nothing in it is cut short",
+    real,
+    async () => {
+        await openPicker(VIEWPORTS.mobile);
+        await shoot("phone-390.jpg");
+
+        const phone = await layout();
+
+        assertWhole(phone, "phone");
+        assert.equal(
+            phone.width,
+            Math.min(420, VIEWPORTS.mobile.width - 16),
+            "the width popAnchor gives",
+        );
+        await closePicker();
+    },
+);

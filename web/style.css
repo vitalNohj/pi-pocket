@@ -5382,15 +5382,23 @@ pre.diff .del {
     }
 }
 
-/* The model sheet's first row: the session's provider and what is left, with the way to all of them. */
+/*
+ * The model sheet's first row: the session's provider and the way to all of them on one line, what is left under them.
+ * A long provider name ends in an ellipsis (its title has it whole); All providers and the usage never meet.
+ */
 .model-usage {
-    display: flex;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+        "name all"
+        "what what";
     align-items: center;
-    gap: 8px;
+    flex: none;
+    gap: 2px 8px;
     width: calc(100% - 12px);
     min-height: 36px;
     margin: 0 6px 4px;
-    padding: 4px 10px;
+    padding: 6px 10px;
     border-radius: var(--r-row);
     background: var(--card-2);
     box-shadow: inset 0 0 0 1px var(--hair);
@@ -5406,6 +5414,7 @@ pre.diff .del {
 }
 
 .model-usage-name {
+    grid-area: name;
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -5414,21 +5423,12 @@ pre.diff .del {
 }
 
 .model-usage-what {
+    grid-area: what;
     display: inline-flex;
     align-items: center;
     gap: 6px;
     min-width: 0;
     white-space: nowrap;
-}
-
-/* In a picker as wide as its content, short of room, the words end in an ellipsis, not under All providers. */
-.model-menu.fit .model-usage-what {
-    overflow: hidden;
-}
-
-.model-menu.fit .model-usage-what > span:last-child {
-    overflow: hidden;
-    text-overflow: ellipsis;
 }
 
 .model-usage[data-state="low"] .model-usage-what {
@@ -5440,10 +5440,10 @@ pre.diff .del {
 }
 
 .model-usage-all {
+    grid-area: all;
     display: inline-flex;
     align-items: center;
     gap: 2px;
-    margin-left: auto;
     white-space: nowrap;
     color: var(--accent);
 }
@@ -10563,8 +10563,25 @@ div.group-head {
     line-height: 1.35;
 }
 
+/* A long name wraps rather than ending in an ellipsis; the check and the star stay beside its first line. */
+.model-menu .pop-menu-row {
+    align-items: flex-start;
+}
+
+.model-menu .pop-menu-row > .icon,
+.model-menu .pop-menu-row > .spinner {
+    margin-top: 2px;
+}
+
+.model-menu .model-row-star {
+    align-self: flex-start;
+    margin-top: 3px;
+}
+
 .model-menu .pop-menu-row-name {
     font-size: 13.5px;
+    white-space: normal;
+    overflow-wrap: anywhere;
 }
 
 .model-menu .pop-menu-row.current .pop-menu-row-name {
@@ -10574,6 +10591,7 @@ div.group-head {
 .model-menu .pop-menu-row-sub {
     font: 11px var(--mono);
     color: var(--faint);
+    overflow-wrap: anywhere;
 }
 
 .model-menu .pop-menu-foot {
@@ -10627,48 +10645,13 @@ div.group-head {
 }
 
 /*
- * Over the model chip on a wide screen (`.fit`): as wide as its content needs, at least 330px, and no wider than the
- * screen; the picker places itself so it stays on it (model.js). Under the rows, `.model-sizer` holds every model's
- * row with no height, so the widest model sets the width whatever the search shows: it does not jump while typing.
- * Each sizer row leaves the room a real row has beside its text: the row's padding and gap, the check, the star.
+ * Thinking: the levels in one track, the chosen one raised, each word whole: each level as wide as its word, the spare
+ * room shared, and on a screen too narrow for all of them, a second row. Past the general segmented rules, which come
+ * later.
  */
-.pop-menu.model-menu.fit {
-    width: max-content;
-    min-width: min(330px, calc(100vw - 16px));
-    max-width: calc(100vw - 16px);
-}
-
-.model-sizer {
-    height: 0;
-    overflow: hidden;
-    visibility: hidden;
-}
-
-.model-sizer-row {
-    display: flex;
-    padding: 0 calc(10px + 10px + 14px + 2px + 28px) 0 10px;
-    white-space: nowrap;
-}
-
-.model-sizer .pop-menu-row-name {
-    font-weight: 500;
-}
-
-/* The list keeps its scrollbar's room when a search leaves too few rows to scroll: the width does not change. */
-.model-menu.fit .pop-menu-list {
-    scrollbar-gutter: stable;
-}
-
-/* A line about no match is as wide as the picker, never wider: a long search does not widen it. */
-.model-menu.fit .model-empty {
-    contain: inline-size;
-}
-
-/* Thinking: the levels in one track, the chosen one raised. Past the general segmented rules, which come later. */
 .segmented.model-levels {
-    display: grid;
-    grid-auto-flow: column;
-    grid-auto-columns: 1fr;
+    display: flex;
+    flex-wrap: wrap;
     gap: 0;
     padding: 3px;
     border: 0;
@@ -10677,11 +10660,11 @@ div.group-head {
 }
 
 .segmented.model-levels button {
+    flex: 1 1 auto;
     height: 26px;
     min-width: 0;
-    padding: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    padding: 0 5px;
+    white-space: nowrap;
     border: 0;
     border-radius: var(--r-seg);
     background: none;
@@ -10699,12 +10682,6 @@ div.group-head {
     .segmented.model-levels button:not(.on):hover {
         color: var(--text);
     }
-}
-
-/* As wide as the picker's content: the levels stay as wide as each other, each as wide as the longest word needs. */
-.model-menu.fit .segmented.model-levels button {
-    padding: 0 6px;
-    white-space: nowrap;
 }
 
 /* ─── Sheet parts and controls ───────────────────────────────── */
