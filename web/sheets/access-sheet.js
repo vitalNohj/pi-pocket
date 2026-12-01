@@ -42,6 +42,7 @@ import {
     ComputerDot,
     computers as allComputers,
     inCharge,
+    inSentence,
     loadComputers,
     loadProjects,
     loadSharings,
@@ -62,6 +63,7 @@ import {
     LinkLocks,
     LinkSteps,
     RunnerSettings,
+    ServerName,
     status,
     system,
     Tools,
@@ -408,7 +410,7 @@ function ComputerNotes({ computer }) {
             !mine &&
             !computer.blocked &&
             html`<div class="runner-note" data-part="read-only">
-                ${server ? `${owner} is in charge of This server` : linked}: only they choose its people and change its settings.${
+                ${server ? `${owner} is in charge of ${computer.name}` : linked}: only they choose its people and change its settings.${
                     hasRight("reshares", computer.id) === true
                         ? " You share your sessions here, and give the folders given to you."
                         : " You share the sessions you started here."
@@ -944,12 +946,15 @@ function ComputerSettings({ computer }) {
         ${
             server
                 ? html`<div class="sheet-pane">
+                      <${ServerName} computer=${computer} />
                       <${Downloads} computer=${computer} />
-                      <div class="muted small">Browsers of its sessions use this server's own network.</div>
+                      <div class="muted small">
+                          Browsers of its sessions use ${inSentence(computer)}'s own network.
+                      </div>
                   </div>`
                 : html`<${RunnerSettings} runner=${computer} />`
         }
-        ${(server ? tools?.tools : computer.tools) && html`<div class="group-title">Tools on this computer</div>`}
+        ${(server ? tools?.tools : computer.tools) && html`<div class="group-title">Tools on ${inSentence(computer)}</div>`}
         <${Tools} runner=${server ? (tools ?? {}) : computer} />
         ${computer.fingerprint && html`<div class="muted small runner-key">Key: <code>${computer.fingerprint}</code></div>`}
     </div>`;

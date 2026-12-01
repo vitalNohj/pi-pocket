@@ -27,6 +27,7 @@ import {
     heir,
     homeOf,
     InfoTip,
+    inSentence,
     LevelMenu,
     levelFor,
     levelsFor,
@@ -53,7 +54,8 @@ import { isOwner } from "../roles.js";
 /** The explanations of the grid's column heads, and of the people columns (in the key row). */
 export const TIPS = {
     first: "A project is a git repository with its worktrees. Access to a project covers its subfolders and worktrees.",
-    trust: "A trusted folder loads its own skills and its own model defaults in every session there. Trust is saved for a folder and covers every folder in it, for everyone on this computer. Only who is in charge of the computer changes it.",
+    trust: (computer) =>
+        `A trusted folder loads its own skills and its own model defaults in every session there. Trust is saved for a folder and covers every folder in it, for everyone on ${inSentence(computer)}. Only who is in charge of ${inSentence(computer)} changes it.`,
     people: "Each column is 1 person. A cell is what that person has in that project or folder. A user starts sessions in the folders they have. A viewer reads the sessions they have and starts none, so a viewer has no Start level.",
 };
 
@@ -1190,7 +1192,7 @@ export function ComputerGrid({
                         trustColumn &&
                         html`<div class="ag-trust-cell ag-trust-head" role="columnheader">
                             <span>Project trust</span>
-                            <${InfoTip} about="Project trust" text=${TIPS.trust} />
+                            <${InfoTip} about="Project trust" text=${TIPS.trust(source)} />
                         </div>`
                     }
                     ${people.map(

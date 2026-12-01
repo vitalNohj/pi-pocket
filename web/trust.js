@@ -4,7 +4,16 @@
 // charge hears of it once (`src/server/trust-requests.ts`).
 // Trusting model defaults affects only later new sessions, never the open session.
 import { useEffect, useRef } from "preact/hooks";
-import { actions, attempt, canSteer, closeSheet, notify, openSheet, store } from "./store.js";
+import {
+    actions,
+    attempt,
+    canSteer,
+    closeSheet,
+    notify,
+    openComputer,
+    openSheet,
+    store,
+} from "./store.js";
 import { html, Icon, Loader, Sheet, shortPath } from "./ui.js";
 
 /**
@@ -321,7 +330,7 @@ export function TrustSheet() {
     if (wait) {
         return html`<${Sheet} title="Project trust" onClose=${closeSheet}>
             <p>
-                ${wait.by} is in charge of this computer, and decides which projects Pi trusts on it.
+                ${wait.by} is in charge of ${openComputer()}, and decides which projects Pi trusts on it.
                 ${wait.waiting ? ` This project waits for that: until then, its own skills and model defaults stay off.` : ""}
             </p>
         <//>`;
@@ -356,7 +365,7 @@ export function TrustSheet() {
         ${
             !trustAvailable()
                 ? html`<p class="muted small">
-                      Only whoever is in charge of this computer can change this.
+                      Only whoever is in charge of ${openComputer()} can change this.
                   </p>`
                 : !info.unreadable &&
                   html`<div class="group">

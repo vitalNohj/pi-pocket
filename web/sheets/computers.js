@@ -4,7 +4,7 @@
 // again, unlink it, and the limits on linking.
 // A runner trusts its server after the link: its settings are kept here and sent to it.
 import { useState } from "preact/hooks";
-import { api, attempt, notify, store } from "../store.js";
+import { api, attempt, notify, serverInSentence, store } from "../store.js";
 import { copyText, html, Icon, Loader, Switch, timeAgo } from "../ui.js";
 import { inCharge, keep, THIS_SERVER } from "./access.js";
 
@@ -288,6 +288,39 @@ export function RunnerSettings({ runner }) {
 }
 
 /**
+ * This server's name (`POST /api/runners/this-server/settings`, `app.ts` `nameServer`): the name it was given, or none,
+ * and then it shows as This server. An empty answer takes the name away. The view the server answers is shown at once.
+ */
+export function ServerName({ computer }) {
+    const mine = inCharge(computer);
+
+    const change = () => {
+        const typed = prompt(
+            "Name of this server, up to 60 characters; empty for no name",
+            computer.named ?? "",
+        );
+
+        if (typed !== null) {
+            void attempt(async () =>
+                keep(
+                    await api("runners/this-server/settings", {
+                        name: typed === "" ? null : typed,
+                    }),
+                ),
+            );
+        }
+    };
+
+    return html`<div class=${`setting wrap ${mine ? "" : "disabled"}`} data-part="server-name">
+        <div class="grow">
+            <div class="small">Name</div>
+            <div class="muted small">${computer.named ?? "Not named. It shows as This server."}</div>
+        </div>
+        <button class="button small ghost" disabled=${!mine} onClick=${change}>Change</button>
+    </div>`;
+}
+
+/**
  * Where the browser downloads of a computer's sessions go (`POST /api/runners/:id/settings`): a runner's folder there,
  * or this server's on this machine; else its temporary folder. The view the server answers is shown at once.
  */
@@ -297,7 +330,7 @@ export function Downloads({ computer }) {
     const change = () => {
         const typed = prompt(
             computer.id === THIS_SERVER
-                ? "Downloads folder on this server, absolute; empty for its temporary folder"
+                ? `Downloads folder on ${serverInSentence()}, absolute; empty for its temporary folder`
                 : "Downloads folder there, absolute; empty for its temporary folder",
             computer.downloads ?? "",
         );

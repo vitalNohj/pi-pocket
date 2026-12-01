@@ -42,6 +42,7 @@ import {
     navigate,
     noteTabPlace,
     notify,
+    openComputer,
     openSheet,
     scheduleAheadIdle,
     store,
@@ -2282,7 +2283,7 @@ function ApprovalCard({ approval }) {
                   ${
                       notMine &&
                       html`<div class="muted small">
-                          ${`Only whoever is in charge of this computer can allow ${mine ? "your command" : "someone else's command"}. You can deny it.`}
+                          ${`Only whoever is in charge of ${openComputer()} can allow ${mine ? "your command" : "someone else's command"}. You can deny it.`}
                       </div>`
                   }
                 <div class="approval-actions">

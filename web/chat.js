@@ -25,6 +25,7 @@ import {
     openSheet,
     peopleDocked,
     revealEntry,
+    serverTitle,
     store,
     typing,
 } from "./store.js";
@@ -498,7 +499,7 @@ function ProjectLabel({ chat }) {
     const local = chat.computer === "this-server";
     const runner = runners.find((each) => each.id === chat.computer);
     const name = local
-        ? "This server"
+        ? serverTitle()
         : (runner?.name ?? view.conversation?.runnerName ?? chat.computer);
     const folder = shortPath(chat.folder, local ? server?.home : runner?.home);
 

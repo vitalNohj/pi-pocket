@@ -8,6 +8,7 @@ import {
     navigate,
     notify,
     openSheet,
+    serverInSentence,
     store,
 } from "../store.js";
 import { html, Icon, Loader, Sheet, shortPath, timeAgo } from "../ui.js";
@@ -118,13 +119,16 @@ export function PiSessionsSheet({ runner }) {
         }
     }, [any]);
 
+    // The computer inside a sentence: a linked computer's name, or this server's.
+    const where = runner ? (computer?.name ?? "another computer") : serverInSentence();
+
     return html`<${Sheet} title="Continue a Pi session" onClose=${closeSheet}>
         <p class="muted small">
-            ${`Sessions of Pi in the terminal on ${runner ? (computer?.name ?? "another computer") : "this computer"}. One continues here as a new session; its file stays as it is.`}
+            ${`Sessions of Pi in the terminal on ${where}. One continues here as a new session; its file stays as it is.`}
         </p>
         ${problem && html`<div class="error-box small">${problem}</div>`}
         ${sessions === null && problem === null && html`<${Loader} label="Finding Pi's sessions" />`}
-        ${any === false && html`<p class="muted">Pi has no sessions on this computer yet.</p>`}
+        ${any === false && html`<p class="muted">Pi has no sessions on ${where} yet.</p>`}
         ${
             any === true &&
             html`<input
