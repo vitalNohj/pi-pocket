@@ -156,7 +156,12 @@ function delivery(kind: Delivery) {
                     inCommit = false;
                 }
             },
-            submission: () => ({ id: 1, wait: async () => ({ status: "answered" }) }),
+            submission: () => ({
+                id: 1,
+                wait: async () => ({ status: "answered" }),
+                // Where the message is, for the tab that sent it (`Commands.submit` answers with it).
+                status: async () => ({ status: "placed", entry: 1 }),
+            }),
         },
         conversation: (id: ConversationId) => ({
             id,

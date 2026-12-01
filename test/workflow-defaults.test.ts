@@ -122,16 +122,7 @@ test("upgrades keep legacy implicit off, explicit on, explicit off, and mixed ch
         mkdirSync(data);
         writeFileSync(join(data, "config.json"), saved);
         new ConfigStore(data);
-        // The access upgrade records itself once (`config.ts` `#migrate`). Nothing else is written: no workflow choice
-        // is migrated.
-        const written = JSON.parse(readFileSync(join(data, "config.json"), "utf8")) as Record<
-            string,
-            unknown
-        >;
-
-        delete written.accessUpgrade;
-        delete written.access;
-        assert.deepEqual(written, JSON.parse(saved), "no migration write");
+        assert.equal(readFileSync(join(data, "config.json"), "utf8"), saved, "no migration write");
 
         for (let restart = 0; restart < 2; restart++) {
             const app = await openApp(scriptedModel(), data);

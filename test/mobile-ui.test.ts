@@ -1460,6 +1460,8 @@ test(
         await page.setViewport(VIEWPORTS.desktop);
         await page.evaluate(`
         (await import("/person-storage.js")).personStorage.set("pip.draft", "a draft");
+        // Not tried again here: as after its 90 seconds, the words are given back.
+        (await import("/outbox.js")).sendLimits.waits = [1e6];
         const fetched = window.fetch;
         window.fetch = (url, init) =>
             String(url).endsWith("/submit") ? Promise.reject(new TypeError("offline")) : fetched(url, init);

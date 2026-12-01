@@ -353,7 +353,10 @@ test(
             await attach("picker", [{ name: "recover.png", image: true }, { name: "recover.txt" }]);
             await uploaded(2);
             await text("recover these words");
-            await page.evaluate(`window.pipTestFail = 'submit'`);
+            // Not tried again here: as after its 90 seconds, the box has its words back.
+            await page.evaluate(
+                `window.pipTestFail = 'submit'; (await import('/outbox.js')).sendLimits.waits = [1e6]`,
+            );
             await enter();
             await see(
                 `(await import('/store.js')).store.state.notices.some((notice) => notice.message.includes('test offline'))`,
