@@ -738,7 +738,9 @@ describe("review drill fixes for people on a computer", () => {
                 );
 
                 assert.equal(refused.status, 403, `${path} ${JSON.stringify(body)}`);
-                assert.match(refused.body.error, /Only whoever is in charge of this computer/);
+                // By its name: the owner lists it, so they are told what it is called (`access.ts` `lists`), as the
+                // row above says. Someone who does not list it reads "this computer" (`server-name-words.test.ts`).
+                assert.match(refused.body.error, /^Only whoever is in charge of Lina's laptop /);
             }
 
             assert.deepEqual(
