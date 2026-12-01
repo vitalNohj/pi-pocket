@@ -14,6 +14,7 @@ import { findBrowser } from "../src/server/browser/discovery.ts";
 import { BrowserPage } from "../src/server/browser/page.ts";
 import { VIEWPORTS } from "../src/server/browser/viewport.ts";
 import { createHandler } from "../src/server/http.ts";
+import { SCROLL_MAX } from "../src/server/http/artifact-inspect.ts";
 import { publishDesign } from "./design-fixtures.ts";
 
 const executable = findBrowser();
@@ -451,3 +452,37 @@ test("Comment and Edit text do not pan: there a tap picks", real, async () => {
     `);
     await until(async () => (await canvas()).pan === "ready", "Preview pans again", SLOW);
 });
+
+test(
+    "a pan's moves and Space do not crowd out each other or the page's reports at the bridge",
+    real,
+    async () => {
+        const heard = await run<Record<string, number>>(`
+        const { messageBudget, LIMITS } = await import("/artifact-bridge.js");
+        const budget = messageBudget();
+        const count = { scroll: 0, down: 0, up: 0, size: 0, later: 0 };
+
+        // One second: a Space down, 240 moves (a 240 Hz screen), 70 more downs, Space up, and a report.
+        budget.hear({ type: "pocket-space", down: true }, 0) && (count.down += 1);
+        for (let at = 0; at < 240; at++) budget.hear({ type: "pocket-scroll", dx: 1, dy: 0 }, at) && (count.scroll += 1);
+        for (let at = 0; at < 70; at++) budget.hear({ type: "pocket-space", down: true }, 500) && (count.down += 1);
+        budget.hear({ type: "pocket-space", down: false }, 600) && (count.up += 1);
+        budget.hear({ type: "pocket-size", height: 321 }, 700) && (count.size += 1);
+        // The reports keep their own budget of 60: the 61st in a second is not heard; the next second hears again.
+        for (let at = 0; at < 60; at++) budget.hear({ type: "pocket-size", height: at }, 800);
+        budget.hear({ type: "pocket-size", height: 1 }, 1702) && (count.later += 1);
+
+        return JSON.stringify({ ...count, limit: LIMITS.scroll });
+    `);
+
+        // The page splits a big move at the bridge's limit, which it is built with.
+        assert.deepEqual(heard, {
+            scroll: 240,
+            down: 60,
+            up: 1,
+            size: 1,
+            later: 1,
+            limit: SCROLL_MAX,
+        });
+    },
+);

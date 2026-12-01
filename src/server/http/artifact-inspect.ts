@@ -15,6 +15,8 @@
 
 /** Deck slides are laid out at this size (16:9) and scaled to fit; `<meta name="pocket-slide-size" content="1280x720">` changes it. */
 export const DECK_SLIDE_SIZE = { width: 1920, height: 1080 };
+/** The most a `pocket-scroll` moves the canvas in one message: `LIMITS.scroll` in `web/artifact-bridge.js`. */
+export const SCROLL_MAX = 20_000;
 
 export const ARTIFACT_INSPECT = String.raw`(send, standalone) => {
     "use strict";
@@ -905,21 +907,33 @@ export const ARTIFACT_INSPECT = String.raw`(send, standalone) => {
     let spaceDown = false;
     let middle = null;
     let gesture = { at: -1e9, held: null };
-    // What goes to the canvas, added up and sent once a frame.
+    // What goes to the canvas, added up and sent once a frame, at most the bridge's limit at a time (the rest goes next).
+    const SCROLL_MAX = ${SCROLL_MAX};
     let owed = null;
+
+    const flushScroll = () => {
+        const clamp = (value) => Math.max(-SCROLL_MAX, Math.min(SCROLL_MAX, Math.round(value)));
+        const dx = clamp(owed.dx);
+        const dy = clamp(owed.dy);
+
+        owed.dx -= dx;
+        owed.dy -= dy;
+
+        if (dx !== 0 || dy !== 0) {
+            send({ type: "pocket-scroll", dx, dy });
+        }
+
+        if (Math.abs(owed.dx) >= 1 || Math.abs(owed.dy) >= 1) {
+            raf(flushScroll);
+        } else {
+            owed = null;
+        }
+    };
 
     const scrollCanvas = (dx, dy) => {
         if (owed === null) {
             owed = { dx: 0, dy: 0 };
-            raf(() => {
-                const out = owed;
-
-                owed = null;
-
-                if (out.dx !== 0 || out.dy !== 0) {
-                    send({ type: "pocket-scroll", dx: Math.round(out.dx), dy: Math.round(out.dy) });
-                }
-            });
+            raf(flushScroll);
         }
 
         owed.dx += dx;
