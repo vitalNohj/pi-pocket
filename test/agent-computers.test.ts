@@ -1,0 +1,614 @@
+// Pi starts a linked session on another computer (`src/server/linked-sessions.ts`: `computer` in a start, and the list
+// `computers`). A linked session is a new session of the person Pi works for, on its computer: each rule here has one
+// start that goes through and one that is refused. The "other computer" is this one, through a real runner, in a folder
+// of its own (as in `remote-sessions.test.ts`).
+import assert from "node:assert/strict";
+import { mkdirSync, realpathSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { join } from "node:path";
+import { after, before, describe, it } from "node:test";
+import type { ConversationId } from "@earendil-works/pi-durable";
+import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
+import { Runner, type RunnerOptions } from "../packages/runner/src/runner.ts";
+import { THIS_SERVER } from "../src/server/access.ts";
+import type { User } from "../src/server/config.ts";
+import { ExtensionRequest } from "../src/server/extension-request.ts";
+import type { FolderRequestView } from "../src/server/folder-requests.ts";
+import { createHandler } from "../src/server/http.ts";
+import { linkInProcess } from "../src/server/runner-link/secure-link.ts";
+import {
+    addPerson,
+    answerRequests,
+    type App,
+    cleanUp,
+    context,
+    home,
+    openApp,
+    owner,
+    root,
+    scriptedModel,
+    until,
+    work,
+} from "./helpers.ts";
+
+/** The other computer's folder: the server's own sessions work in `work`, never here. */
+const there = join(root, "there");
+/** A second folder there, given to nobody. */
+const thereToo = join(root, "there-too");
+/** A folder on this server outside the one every added person is given (`root`). */
+const apart = join(home, "apart");
+let app: App;
+let server: Server;
+let runner: Runner;
+let runnerOptions: RunnerOptions;
+let laptop: string;
+/** Chosen for the other computer, with `there` given: asked for an approval at each start there. */
+let gale: User;
+/** Chosen for this server only. */
+let sam: User;
+
+/** The approvals the server asked for, and how the owner answers them: yes, unless a test says otherwise. */
+const asked: FolderRequestView[] = [];
+let answer: (request: FolderRequestView) => boolean | undefined = () => true;
+
+let stopAnswering: () => void = () => {};
+
+/** A session of `person` on `computer`, where Pi works for them: they sent its last message. */
+async function sourceOf(person: User, computer = THIS_SERVER, cwd?: string) {
+    const { id } = await app.commands.createSession(person, {
+        cwd: cwd ?? (computer === THIS_SERVER ? work : there),
+        ...(computer === THIS_SERVER ? {} : { runner: computer }),
+    });
+
+    await app.commands.configure(id, person, {
+        model: { provider: "faux", modelId: "faux-1" },
+        thinkingLevel: "off",
+    });
+
+    const { submissionId } = await app.commands.submit(id, person, {
+        text: "hello",
+        requestId: crypto.randomUUID(),
+    });
+
+    await (await app.harness.submission(submissionId, context))!.wait(context);
+
+    return id;
+}
+
+const start = (
+    source: ConversationId,
+    request: { computer?: string; cwd?: string },
+    signal?: AbortSignal,
+) =>
+    app.linkedSessions.start(
+        source,
+        { message: "a task", ...request },
+        crypto.randomUUID(),
+        signal,
+    );
+
+/** Every session there is, whoever started it: the owner's list. */
+const made = () => app.sessions(owner(app)).length;
+
+const idle = () =>
+    until(
+        () => app.sessions(owner(app)).every((each) => each.busy !== true),
+        "every session to be idle",
+    );
+
+/** The refusal for a computer that is not the person's to start on, or is no computer. */
+const noSuch = (name: string) => ({
+    status: 404,
+    message: `No computer named "${name}" is one this person can start sessions on.`,
+});
+
+const listed = async (source: ConversationId, name: string) =>
+    (await app.linkedSessions.computers(source)).find((each) => each.name === name);
+
+before(async () => {
+    for (const folder of [there, thereToo, apart]) {
+        mkdirSync(folder, { recursive: true });
+    }
+
+    app = await openApp(scriptedModel());
+    app.config.lastModel ??= { provider: "faux", modelId: "faux-1", thinkingLevel: "off" };
+
+    server = createServer(
+        createHandler({ app, listen: { host: "127.0.0.1", port: 0 }, restart: () => {} }),
+    );
+    server.on("upgrade", (request, socket, head) => {
+        if (!app.runners.upgrade(request, socket, head)) {
+            socket.destroy();
+        }
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+
+    const { port } = server.address() as AddressInfo;
+    const { code } = app.runners.makeCode("Laptop", owner(app).id);
+    const linked = linkInProcess((request) => app.runners.redeem(request), code);
+
+    laptop = linked.id;
+    runnerOptions = {
+        link: { server: `http://127.0.0.1:${port}`, ...linked },
+        version: "test",
+        cwd: there,
+        log: () => {},
+        retryMs: [50, 100, 200],
+    };
+    runner = new Runner(runnerOptions);
+    stopAnswering = answerRequests(app, (request) => answer(request), asked);
+    runner.start();
+    await until(() => app.runners.list()[0]?.online === true, "the runner to connect");
+
+    // Before any session of these tests: `addPerson` shares every session that is here with whom it adds.
+    gale = (await addPerson(app, "Gale", "guest")).user;
+    sam = (await addPerson(app, "Sam", "guest")).user;
+
+    // `addPerson` lets each see every session in the test folder. Not here: a session is seen by its starter, by who is
+    // in charge, and by whom it is shared with, so each test says who reads what Pi is told.
+    for (const person of [gale, sam]) {
+        app.config.setSeenFolder(THIS_SERVER, person.id, realpathSync(root), false);
+    }
+
+    // Gale's requests wait for an answer: an approval time, not "never".
+    app.config.updateUser(gale.id, { approvalDays: 7 });
+    app.config.setUsers(laptop, [gale.id]);
+    app.config.setGivenFolders(laptop, gale.id, [there]);
+});
+
+after(async () => {
+    stopAnswering();
+    await runner?.stop();
+    await app?.close();
+    server?.closeAllConnections();
+    await new Promise((resolve) => server?.close(resolve));
+    cleanUp();
+});
+
+describe("the list of computers", () => {
+    it("names each computer the person may start on, with where a session starts there", async () => {
+        const source = await sourceOf(owner(app));
+        const view = app.runners.list(owner(app)).find((each) => each.id === laptop)!;
+
+        assert.deepEqual(await app.linkedSessions.computers(source), [
+            {
+                here: true,
+                online: true,
+                name: "This server",
+                os: "linux",
+                home: app.home,
+                folders: "any",
+            },
+            {
+                here: false,
+                online: true,
+                name: "Laptop",
+                os: view.os,
+                home: view.home,
+                folders: "any",
+            },
+        ]);
+
+        // From a session there, that computer is the one a start without a name goes to.
+        const remote = await sourceOf(owner(app), laptop);
+
+        assert.deepEqual(
+            (await app.linkedSessions.computers(remote)).map((each) => [each.name, each.here]),
+            [
+                ["This server", false],
+                ["Laptop", true],
+            ],
+        );
+    });
+
+    it("gives a guest their folders there, and leaves out a computer they are not chosen for", async () => {
+        const source = await sourceOf(gale);
+
+        assert.deepEqual((await listed(source, "This server"))?.folders, [realpathSync(root)]);
+        assert.deepEqual((await listed(source, "Laptop"))?.folders, [there]);
+
+        // Sam is chosen for this server alone: the other computer is not in their list at all.
+        const theirs = await app.linkedSessions.computers(await sourceOf(sam));
+
+        assert.deepEqual(
+            theirs.map((each) => each.name),
+            ["This server"],
+        );
+        assert.ok(!JSON.stringify(theirs).includes("Laptop"));
+    });
+
+    it("says of a computer only what everyone who sees the session may know", async () => {
+        const source = await sourceOf(gale);
+
+        app.config.setGivenFolders(THIS_SERVER, gale.id, [realpathSync(root), apart]);
+
+        try {
+            // Alone with whoever is in charge: all of it.
+            assert.deepEqual((await listed(source, "This server"))?.folders, [
+                realpathSync(root),
+                apart,
+            ]);
+            assert.equal((await listed(source, "This server"))?.hiddenFolders, undefined);
+            assert.ok(await listed(source, "Laptop"));
+
+            // Shared with Sam, who is not told of the other computer, and holds one of Gale's two folders here.
+            await app.commands.shareSession(source, owner(app), [sam.id]);
+
+            const shared = await app.linkedSessions.computers(source);
+
+            assert.deepEqual(shared, [
+                {
+                    here: true,
+                    online: true,
+                    name: "This server",
+                    os: "linux",
+                    home: app.home,
+                    folders: [realpathSync(root)],
+                    hiddenFolders: 1,
+                },
+                { here: false, online: true },
+            ]);
+            assert.ok(!JSON.stringify(shared).includes("Laptop"));
+            assert.ok(!JSON.stringify(shared).includes(there));
+            assert.ok(!JSON.stringify(shared).includes(apart));
+
+            // Gale's start there still goes through: Pi can be told the name, and the rights are Gale's.
+            const { session } = await start(source, { computer: "Laptop", cwd: there });
+
+            assert.equal(app.runnerOf(session), laptop);
+            assert.equal(app.canSee(sam, session), false, "linking does not share");
+        } finally {
+            await app.commands.shareSession(source, owner(app), []);
+            app.config.setGivenFolders(THIS_SERVER, gale.id, [realpathSync(root)]);
+        }
+    });
+
+    it("names a computer that a reader lists but does not use, and says no more of it", async () => {
+        // Gale's own computer, not connected yet. The owner of Pi Pocket lists it, to unlink it, and does not use it.
+        app.accessChanges.setRight(owner(app), {
+            person: gale.id,
+            right: "linksRunners",
+            on: true,
+        });
+
+        const { code } = app.runners.makeCode("Tablet", gale.id);
+        const tablet = linkInProcess((request) => app.runners.redeem(request), code).id;
+
+        try {
+            assert.equal(app.policy.lists(owner(app), tablet), true);
+            assert.equal(app.policy.mayUse(owner(app), tablet), false);
+
+            // A session the owner reads too: it is on the server they are in charge of.
+            const source = await sourceOf(gale);
+
+            assert.equal(app.canSee(owner(app), source), true);
+            assert.deepEqual(await listed(source, "Tablet"), {
+                here: false,
+                online: false,
+                name: "Tablet",
+            });
+
+            // On her own computer nobody reads along: all of it. She is in charge there, so any folder.
+            assert.equal(app.policy.inCharge(gale, tablet), true);
+            assert.equal(app.policy.givenFolders(gale, tablet), undefined);
+        } finally {
+            await app.unlinkRunner(tablet);
+            app.accessChanges.setRight(owner(app), {
+                person: gale.id,
+                right: "linksRunners",
+                on: false,
+            });
+        }
+    });
+});
+
+describe("a start on another computer", () => {
+    it("runs there as a new session of the person Pi works for, with what works there", async () => {
+        const source = await sourceOf(owner(app));
+        const view = app.runners.list(owner(app)).find((each) => each.id === laptop)!;
+
+        asked.length = 0;
+
+        const { session } = await start(source, { computer: "Laptop", cwd: there });
+        const meta = app.sessionMeta(session)!;
+
+        assert.equal(app.runnerOf(session), laptop);
+        assert.equal(app.cwdOf(session), there);
+        assert.equal(meta.createdBy, owner(app).id);
+        assert.equal(meta.linkedFrom?.id, Number(source));
+        assert.equal(typeof meta.runnerPermission, "string");
+        assert.deepEqual((await app.agentState(session))?.extensions, app.remoteExtensions());
+        assert.equal(asked.length, 0, "who is in charge of the computer is not asked");
+        assert.equal(app.runnerOf(source), undefined, "the source stays where it is");
+
+        // A folder there with the path of the source's folder here is another folder: the new session asks its
+        // computer for a permission of its own, and does not use its source's.
+        const samePath = await start(source, { computer: "Laptop", cwd: work });
+
+        assert.equal(app.cwdOf(samePath.session), work);
+        assert.notEqual(app.sessionMeta(samePath.session)?.runnerPermission, String(source));
+        assert.match(app.sessionMeta(samePath.session)?.runnerPermission ?? "", /^[0-9a-f-]{36}$/);
+
+        // Without a folder it starts where a new session starts there: the home folder.
+        const bare = await start(source, { computer: "Laptop" });
+
+        assert.equal(app.runnerOf(bare.session), laptop);
+        assert.equal(app.cwdOf(bare.session), realpathSync(view.home!));
+
+        // By its id, and by its name in another case.
+        assert.equal(
+            app.runnerOf((await start(source, { computer: laptop, cwd: there })).session),
+            laptop,
+        );
+        assert.equal(
+            app.runnerOf((await start(source, { computer: " laptop ", cwd: there })).session),
+            laptop,
+        );
+
+        // No computer named: the source's own, as before.
+        const beside = await start(source, {});
+
+        assert.equal(app.runnerOf(beside.session), undefined);
+        assert.equal(app.cwdOf(beside.session), app.cwdOf(source));
+    });
+
+    it("comes back to this server from a session on another computer, with every extension again", async () => {
+        const source = await sourceOf(owner(app), laptop);
+
+        assert.deepEqual((await app.agentState(source))?.extensions, app.remoteExtensions());
+
+        const { session } = await start(source, { computer: "This server" });
+        const meta = app.sessionMeta(session)!;
+
+        assert.equal(meta.runner, undefined);
+        assert.equal(meta.runnerPermission, undefined);
+        assert.equal(app.cwdOf(session), work, "this server's default folder");
+        assert.equal((await app.agentState(session))?.extensions, undefined);
+
+        // A folder named is one on the computer named: this server's, not the source's.
+        const named = await start(source, { computer: "This server", cwd: apart });
+
+        assert.equal(app.runnerOf(named.session), undefined);
+        assert.equal(app.cwdOf(named.session), apart);
+
+        // No computer named: the source's own, the other computer.
+        assert.equal(app.runnerOf((await start(source, {})).session), laptop);
+    });
+
+    it("knows this server by the name it was given, and still as This server", async () => {
+        const source = await sourceOf(owner(app), laptop);
+
+        app.nameServer(owner(app), "Opti two");
+
+        try {
+            assert.ok(await listed(source, "Opti two"));
+            assert.equal(await listed(source, "This server"), undefined);
+
+            for (const computer of ["Opti two", "This server"]) {
+                assert.equal(
+                    app.runnerOf((await start(source, { computer })).session),
+                    undefined,
+                    computer,
+                );
+            }
+        } finally {
+            app.nameServer(owner(app), null);
+        }
+    });
+
+    it("refuses a name that is no computer and a computer that is not the person's, in the same words", async () => {
+        const source = await sourceOf(sam);
+        const before = made();
+
+        asked.length = 0;
+        // Sam is not chosen for the other computer; "Nowhere" is no computer.
+        await assert.rejects(start(source, { computer: "Laptop", cwd: there }), noSuch("Laptop"));
+        await assert.rejects(start(source, { computer: laptop, cwd: there }), noSuch(laptop));
+        await assert.rejects(start(source, { computer: "Nowhere" }), noSuch("Nowhere"));
+        await assert.rejects(
+            app.linkedSessions.start(
+                source,
+                { message: "a task", computer: 7 as never },
+                crypto.randomUUID(),
+            ),
+            { status: 400, message: "The computer must be a name." },
+        );
+        assert.equal(asked.length, 0, "nobody was asked");
+        assert.equal(made(), before, "no session was made");
+
+        // Chosen for it, the same start goes through.
+        app.config.setUsers(laptop, [gale.id, sam.id]);
+        app.config.setGivenFolders(laptop, sam.id, [there]);
+
+        try {
+            assert.equal(
+                app.runnerOf((await start(source, { computer: "Laptop", cwd: there })).session),
+                laptop,
+            );
+        } finally {
+            app.config.setGivenFolders(laptop, sam.id, []);
+            app.config.setUsers(laptop, [gale.id]);
+        }
+    });
+
+    it("asks for the approval a new session of a guest needs there, and starts nothing when it is denied", async () => {
+        const source = await sourceOf(gale);
+
+        asked.length = 0;
+
+        const { session } = await start(source, { computer: "Laptop", cwd: there });
+
+        assert.deepEqual(
+            asked.map((each) => [each.kind, each.name, each.computer]),
+            [["new", "Gale", laptop]],
+        );
+        assert.equal(app.runnerOf(session), laptop);
+        assert.equal(app.sessionMeta(session)?.createdBy, gale.id);
+        assert.equal(app.folderApprovals.live(String(session)), true);
+        assert.equal(app.canSee(sam, session), false, "private to its starter");
+
+        const before = made();
+
+        asked.length = 0;
+        answer = () => false;
+
+        try {
+            await assert.rejects(
+                start(source, { computer: "Laptop", cwd: there }),
+                /was not allowed/,
+            );
+            assert.equal(asked.length, 1);
+            assert.equal(made(), before, "no session was made");
+        } finally {
+            answer = () => true;
+        }
+    });
+
+    it("goes only to a folder given to the person there", async () => {
+        const source = await sourceOf(gale);
+        const before = made();
+
+        asked.length = 0;
+        // A folder there that is not Gale's, the home folder (no folder named), and a folder that is not there at all.
+        await assert.rejects(
+            start(source, { computer: "Laptop", cwd: thereToo }),
+            /not given this folder/,
+        );
+        await assert.rejects(start(source, { computer: "Laptop" }), /not given this folder/);
+        await assert.rejects(
+            start(source, { computer: "Laptop", cwd: join(there, "missing") }),
+            /missing is not a folder on Laptop/,
+        );
+        assert.equal(asked.length, 0, "a folder that is not theirs asks nobody");
+        assert.equal(made(), before, "no session was made");
+
+        // The same folder, once given.
+        app.config.setGivenFolders(laptop, gale.id, [there, thereToo]);
+
+        try {
+            const { session } = await start(source, { computer: "Laptop", cwd: thereToo });
+
+            assert.equal(app.cwdOf(session), thereToo);
+        } finally {
+            app.config.setGivenFolders(laptop, gale.id, [there]);
+        }
+    });
+
+    it("stops waiting for the approval when the call is stopped", async () => {
+        const source = await sourceOf(gale);
+        const before = made();
+        const stop = new AbortController();
+
+        asked.length = 0;
+        // Whoever is in charge leaves the request waiting.
+        answer = () => undefined;
+
+        try {
+            const started = start(source, { computer: "Laptop", cwd: there }, stop.signal);
+            const refused = assert.rejects(started, { status: 409, message: "Cancelled." });
+
+            await until(() => asked.length === 1, "the request to reach who is in charge");
+            stop.abort();
+            await refused;
+            assert.deepEqual(app.folderRequests.list(owner(app)), [], "the request is withdrawn");
+            assert.equal(made(), before, "no session was made");
+        } finally {
+            answer = () => true;
+        }
+    });
+
+    it("keeps a person's own request on the session's computer", async () => {
+        const source = await sourceOf(owner(app));
+        const actor = new ExtensionRequest(app, owner(app).id, "owner", source);
+
+        actor.bindSource((await app.agentState(source))!);
+
+        try {
+            // Only Pi names a computer: a request from a page has no such field, and one sent anyway moves nothing.
+            const { session } = await app.linkedSessions
+                .forRequest(source, actor)
+                .start({ message: "hello", computer: "Laptop" } as never, crypto.randomUUID());
+
+            assert.equal(app.runnerOf(session), undefined);
+            assert.equal(app.cwdOf(session), app.cwdOf(source));
+        } finally {
+            actor.close();
+        }
+    });
+
+    it("is refused from an isolated sandbox, which may still start one beside itself", async () => {
+        const backing = join(root, "sandbox-backing");
+
+        mkdirSync(backing, { recursive: true });
+
+        const remove = app.registerWorkspaceProvider("sandbox", {
+            isolated: true as const,
+            env: () => new NodeExecutionEnv({ cwd: backing }),
+            resolveCwd: async (cwd: string) => cwd,
+        });
+
+        try {
+            const source = await sourceOf(owner(app), THIS_SERVER, "sandbox://box/workspace");
+            const before = made();
+
+            await assert.rejects(start(source, { computer: "Laptop", cwd: there }), {
+                status: 403,
+                message:
+                    "Isolated sandbox sessions cannot start linked sessions on another computer.",
+            });
+            assert.equal(made(), before, "no session was made");
+
+            // Its own computer, named or not, is no other computer.
+            const { session } = await start(source, { computer: "This server" });
+
+            assert.equal(app.runnerOf(session), undefined);
+            assert.equal(app.cwdOf(session), app.cwdOf(source));
+            await idle();
+        } finally {
+            remove();
+        }
+    });
+
+    // Last: it takes the other computer away.
+    it("is refused at once while the computer is offline, and nothing starts anywhere else", async () => {
+        const source = await sourceOf(owner(app));
+
+        await idle();
+        await runner.stop();
+        await until(
+            () => app.runners.list().find((each) => each.id === laptop)?.online === false,
+            "the runner to go",
+        );
+
+        try {
+            const before = made();
+            const offline = {
+                status: 409,
+                message:
+                    "Laptop is offline, so nothing was started there. Start it on another computer, or try again when it is back.",
+            };
+
+            assert.equal((await listed(source, "Laptop"))?.online, false);
+            await assert.rejects(start(source, { computer: "Laptop", cwd: there }), offline);
+            await assert.rejects(start(source, { computer: "Laptop" }), offline);
+            assert.equal(made(), before, "no session was made, here or there");
+
+            // This server is not offline: a start here goes on.
+            assert.equal(app.runnerOf((await start(source, {})).session), undefined);
+        } finally {
+            runner = new Runner(runnerOptions);
+            runner.start();
+            await until(
+                () => app.runners.list().find((each) => each.id === laptop)?.online === true,
+                "the runner to be back",
+            );
+        }
+
+        assert.equal(
+            app.runnerOf((await start(source, { computer: "Laptop", cwd: there })).session),
+            laptop,
+        );
+        await idle();
+    });
+});

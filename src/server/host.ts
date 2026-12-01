@@ -61,6 +61,27 @@ export interface LinkedSession {
     failed?: string;
 }
 
+/**
+ * A computer the person Pi works for in a session may start sessions on, as `host.linkedSessions.computers` gives it to
+ * that session. Everyone who sees the session reads it, so each fact is there only when all of them may know it.
+ */
+export interface LinkedComputer {
+    /** The asking session's own computer: where a start without `computer` goes. */
+    here: boolean;
+    /** Connected now. A start on a computer that is not is refused at once. */
+    online: boolean;
+    /** Its name, to give `start` as `computer`. Only when everyone who sees the asking session is told of it. */
+    name?: string;
+    /** Its system: "linux", "macos", or "windows". With `home` and `folders`, only when all of them may use it. */
+    os?: string;
+    /** Its home folder: where a start there without a folder goes on a linked computer. */
+    home?: string;
+    /** The folders the person may start in there: "any" for who is in charge of it, else the ones given to them. */
+    folders?: "any" | string[];
+    /** How many more folders they were given there that not everyone who sees the asking session holds. */
+    hiddenFolders?: number;
+}
+
 /** A linked session at work, as a stall watch sees it (`LinkedSessionsApi.activity`). */
 export interface LinkedActivity {
     address: string;
@@ -97,10 +118,19 @@ export interface LinkedSessionsApi {
             model?: string;
             thinking?: string;
             cwd?: string;
+            /**
+             * Another computer to start it on, by its name in `computers` (or its id): one the person Pi works for may
+             * start sessions on, with their folders and approval there, as a new session of theirs. Left out: the
+             * source's. Without `cwd` it starts where a new session does there. Refused at once while that computer is
+             * offline, and for a source in an isolated sandbox.
+             */
+            computer?: string;
             /** Automatic end-of-run reports to the source: all (default), or none. Kept across restarts. */
             report?: "all" | "none";
         },
         key: string,
+        /** Ends the wait for an approval on another computer (the person's code, or Allow by who is in charge). */
+        signal?: AbortSignal,
     ): Promise<{ session: ConversationId; address: string; answers?: boolean }>;
     /**
      * Send `message` to the linked session at address `to`: at its next pause, or with `steer: false` after its run.
@@ -138,6 +168,8 @@ export interface LinkedSessionsApi {
     ): Promise<{ take: boolean }>;
     /** The sessions linked to `source`, at any distance, that the person Pi works for there sees. */
     list(source: ConversationId): Promise<LinkedSession[]>;
+    /** The computers the person Pi works for in `source` may start sessions on. Absent on an older server. */
+    computers?(source: ConversationId): Promise<LinkedComputer[]>;
     /** The sessions `source` started and takes the answers of, while they are at work: for a stall watch. */
     activity?(source: ConversationId): Promise<LinkedActivity[]>;
     /** Stop one stuck call of a session `source` leads; its run goes on. False when no such call runs. */

@@ -17,10 +17,11 @@ import {
     type Tx,
 } from "@earendil-works/pi-durable";
 import type { PocketApp } from "./app.ts";
-import type { User } from "./config.ts";
+import { UNNAMED_SERVER, type User } from "./config.ts";
 import type {
     HumanLinkedSessions,
     LinkedActivity,
+    LinkedComputer,
     LinkedSession,
     LinkedSessionsApi,
 } from "./host.ts";
@@ -352,8 +353,9 @@ export class LinkedSessions implements LinkedSessionsApi {
                     app.spend.check(current, source);
                     app.spend.check(current, target);
 
+                    // Named by the linked session's own computer: it is where that session runs.
                     if (
-                        !app.policy.mayStart(current, app.runnerOf(source) ?? THIS_SERVER) ||
+                        !app.policy.mayStart(current, app.runnerOf(target) ?? THIS_SERVER) ||
                         app.sessionMeta(source)?.linkedFrom !== undefined ||
                         app.sessionMeta(target)?.linkedFrom?.id !== Number(source)
                     ) {
@@ -727,6 +729,112 @@ export class LinkedSessions implements LinkedSessionsApi {
         });
     }
 
+    /** The computers `user` may start sessions on: this server first, then the linked ones in their stored order. */
+    #startable(user: User): string[] {
+        const app = this.#app;
+
+        return [THIS_SERVER, ...app.config.runners.map((each) => each.id)].filter((id) =>
+            app.policy.mayStart(user, id),
+        );
+    }
+
+    /**
+     * The computers the person Pi works for in `source` may start sessions on, for Pi to name one in `start`. What it
+     * returns is read by everyone who sees `source`, so it says of a computer only what all of them may know: its name
+     * when each of them is told of it (`AccessPolicy.lists`); its system, home folder, and the person's folders there
+     * when each of them may use it, and of those folders only the ones each of them holds too.
+     */
+    async computers(source: ConversationId): Promise<LinkedComputer[]> {
+        const app = this.#app;
+        const user = this.#person(source);
+        const own = app.runnerOf(source) ?? THIS_SERVER;
+        const audience = app.config.users.filter((each) => app.canSee(each, source));
+        const linked = new Map(app.runners.list(user).map((each) => [each.id, each]));
+
+        return this.#startable(user).map((id) => {
+            const told = audience.every((each) => app.policy.lists(each, id));
+            const used = told && audience.every((each) => app.policy.mayUse(each, id));
+            const given = app.policy.givenFolders(user, id);
+            const shown = (given ?? []).filter((folder) =>
+                audience.every((each) => app.policy.holdsFolder(each, id, folder)),
+            );
+            // A linked computer names its system as pi-env's hello does; this server's is named the same way.
+            const system =
+                id === THIS_SERVER
+                    ? {
+                          os:
+                              process.platform === "darwin"
+                                  ? "macos"
+                                  : process.platform === "win32"
+                                    ? "windows"
+                                    : "linux",
+                          // The home the app itself reads (`PocketApp.home`), as its folder picker shows it.
+                          home: app.home,
+                      }
+                    : { os: linked.get(id)?.os, home: linked.get(id)?.home };
+
+            return {
+                here: id === own,
+                online: id === THIS_SERVER || linked.get(id)?.online === true,
+                ...(told ? { name: app.computerTitle(id) } : {}),
+                ...(used
+                    ? {
+                          ...(system.os === undefined ? {} : { os: system.os }),
+                          ...(system.home === undefined ? {} : { home: system.home }),
+                          folders: given === undefined ? ("any" as const) : shown,
+                          ...(given === undefined || shown.length === given.length
+                              ? {}
+                              : { hiddenFolders: given.length - shown.length }),
+                      }
+                    : {}),
+            };
+        });
+    }
+
+    /**
+     * The computer a start names, for `user`: one of those they may start sessions on (`#startable`), by the name the
+     * list of computers gives it (`computers`) or by its id; "This server" names this server also once it has a name of
+     * its own. Not named: `own`, the source's. One refusal for a name that is no computer and for a computer that is
+     * not theirs, so a refusal tells nobody that a computer exists.
+     */
+    #target(user: User, own: string, named: unknown): string {
+        const app = this.#app;
+
+        if (named === undefined || named === null) {
+            return own;
+        }
+
+        if (typeof named !== "string") {
+            throw new HttpError(400, "The computer must be a name.");
+        }
+
+        const wanted = named.trim();
+
+        if (wanted === "") {
+            return own;
+        }
+
+        const open = this.#startable(user);
+        const fold = (text: string) => text.toLowerCase();
+        // Two computers can have names that differ only in case: then only the exact name finds one.
+        const alike = open.filter((id) => fold(app.computerTitle(id)) === fold(wanted));
+        const found =
+            open.find((id) => id === wanted || app.computerTitle(id) === wanted) ??
+            (alike.length === 1 ? alike[0] : undefined) ??
+            (fold(wanted) === fold(UNNAMED_SERVER.name) && open.includes(THIS_SERVER)
+                ? THIS_SERVER
+                : undefined);
+
+        if (found === undefined) {
+            throw new HttpError(
+                404,
+                `No computer named "${wanted.replace(INVISIBLE, "").slice(0, 80)}" is one this person can start sessions on.`,
+            );
+        }
+
+        return found;
+    }
+
     #family(source: ConversationId, user: User) {
         const sessions = this.#app.sessions(user);
         const found = new Set([Number(source)]);
@@ -770,11 +878,13 @@ export class LinkedSessions implements LinkedSessionsApi {
             model?: string;
             thinking?: string;
             cwd?: string;
+            computer?: string;
             report?: "all" | "none";
         },
         key: string,
+        signal?: AbortSignal,
     ): Promise<{ session: ConversationId; address: string; answers: boolean }> {
-        return this.#start(source, request, key);
+        return this.#start(source, request, key, undefined, signal);
     }
 
     async #start(
@@ -785,10 +895,12 @@ export class LinkedSessions implements LinkedSessionsApi {
             model?: string;
             thinking?: string;
             cwd?: string;
+            computer?: string;
             report?: "all" | "none";
         },
         key: string,
         actor?: RequestActor,
+        signal?: AbortSignal,
     ): Promise<{ session: ConversationId; address: string; answers: boolean }> {
         const app = this.#app;
 
@@ -833,7 +945,13 @@ export class LinkedSessions implements LinkedSessionsApi {
             const selected = this.#selection(agent, request, true);
 
             approved = {
-                cwd: await this.#directory(source, user, agent, request.cwd),
+                cwd: await this.#directory(
+                    source,
+                    user,
+                    agent,
+                    request.cwd,
+                    app.runnerOf(source) ?? THIS_SERVER,
+                ),
                 model: selected.model,
                 thinkingLevel: selected.thinking,
             };
@@ -841,7 +959,15 @@ export class LinkedSessions implements LinkedSessionsApi {
 
         const session =
             previous?.conversationId === undefined
-                ? await this.#create(source, user, { ...request, title }, token, actor, approved)
+                ? await this.#create(
+                      source,
+                      user,
+                      { ...request, title },
+                      token,
+                      actor,
+                      approved,
+                      signal,
+                  )
                 : (previous.conversationId as unknown as ConversationId);
         const address = await this.#address(source, Number(session), actor);
 
@@ -861,36 +987,61 @@ export class LinkedSessions implements LinkedSessionsApi {
         return { session, address, answers: this.#leads(source, session) };
     }
 
-    /** Use the source computer's folder-picker validation for an explicit working directory. */
+    /**
+     * The folder a linked session starts in on computer `target`, checked as that computer's folder picker checks one.
+     * No folder named: the source's own on its computer, and on another computer where a new session starts there (its
+     * home folder; this server's default folder).
+     */
     async #directory(
         source: ConversationId,
         user: User,
         agent: AgentState,
-        cwd?: string,
+        cwd: string | undefined,
+        target: string,
     ): Promise<string> {
         const inherited = agent.cwd ?? this.#app.cwdOf(source);
         const sourceIsolated =
             this.#app.isIsolatedWorkspace(inherited) || this.#app.isIsolatedConversation(source);
+        const elsewhere = target !== (this.#app.runnerOf(source) ?? THIS_SERVER);
+
+        if (cwd !== undefined && typeof cwd !== "string") {
+            throw new HttpError(400, "The working directory must be a folder path.");
+        }
+
+        // A sandbox keeps its work inside itself: no other folder (below), and no other computer.
+        if (elsewhere && sourceIsolated) {
+            throw new HttpError(
+                403,
+                "Isolated sandbox sessions cannot start linked sessions on another computer.",
+            );
+        }
 
         // A blank field (an empty form input) is no folder, not the home folder.
-        if (cwd === undefined || (typeof cwd === "string" && cwd.trim() === "")) {
+        const named = cwd === undefined || cwd.trim() === "" ? undefined : cwd;
+
+        if (named === undefined && !elsewhere) {
             this.#app.requireWorkspaceOwner(user, inherited);
 
             return inherited;
         }
 
-        if (typeof cwd !== "string") {
-            throw new HttpError(400, "The working directory must be a folder path.");
+        // An offline computer refuses here, at once: nothing waits for it, and nothing goes to another computer instead.
+        if (target !== THIS_SERVER) {
+            // Said for a start: the link's own words are for work that goes on when the computer is back.
+            if (elsewhere && !this.#app.runners.link(target).online) {
+                throw new HttpError(
+                    409,
+                    `${this.#app.computerTitle(target)} is offline, so nothing was started there. Start it on another computer, or try again when it is back.`,
+                );
+            }
+
+            return this.#app.runners.checkFolder(target, named ?? "~");
         }
 
-        const runner = this.#app.runnerOf(source);
+        const requested = named ?? this.#app.defaultCwd;
 
-        if (runner !== undefined) {
-            return this.#app.runners.checkFolder(runner, cwd);
-        }
-
-        this.#app.requireWorkspaceOwner(user, cwd);
-        const resolved = await this.#app.resolveCwd(cwd);
+        this.#app.requireWorkspaceOwner(user, requested);
+        const resolved = await this.#app.resolveCwd(requested);
 
         if (sourceIsolated && resolved !== inherited) {
             throw new HttpError(
@@ -986,18 +1137,24 @@ export class LinkedSessions implements LinkedSessionsApi {
             model?: string;
             thinking?: string;
             cwd?: string;
+            computer?: string;
             report?: "all" | "none";
         },
         token: string,
         actor?: RequestActor,
         approved?: StartSettings,
+        signal?: AbortSignal,
     ): Promise<ConversationId> {
         const app = this.#app;
         const title = request.title;
-        const runner = app.runnerOf(source);
+        const own = app.runnerOf(source) ?? THIS_SERVER;
+        // Only Pi names a computer (`LinkedSessionsApi.start`): a person's request starts on the source's own.
+        const target = actor === undefined ? this.#target(user, own, request.computer) : own;
+        const runner = target === THIS_SERVER ? undefined : target;
 
-        // A linked session is a new session on the source's computer: it has its starter's rights there, not more.
-        app.policy.requireStart(user, runner ?? THIS_SERVER);
+        // A linked session is a new session on its computer, the source's unless another is named: it has its starter's
+        // rights there, not more.
+        app.policy.requireStart(user, target);
 
         if (app.sessionMeta(source)?.linkedFrom !== undefined) {
             throw new HttpError(403, "A linked session cannot start sessions.");
@@ -1017,9 +1174,10 @@ export class LinkedSessions implements LinkedSessionsApi {
             throw new HttpError(400, `The model ${spec} cannot be used now: ${problem}.`);
         }
 
-        const cwd = approved?.cwd ?? (await this.#directory(source, user, agent, request.cwd));
+        const cwd =
+            approved?.cwd ?? (await this.#directory(source, user, agent, request.cwd, target));
 
-        const sameFolder = cwd === (agent.cwd ?? app.cwdOf(source));
+        const sameFolder = target === own && cwd === (agent.cwd ?? app.cwdOf(source));
         // A linked session in the same folder shares its source's permission and starts without a question.
         const runnerPermission =
             runner === undefined
@@ -1029,10 +1187,12 @@ export class LinkedSessions implements LinkedSessionsApi {
                   : randomUUID();
 
         // A linked session inherits its source's approval: Pi's work from a live run asks no one. Another folder must be
-        // one given to its starter: an agent gets no more than they have.
+        // one given to its starter: an agent gets no more than they have. On another computer it starts as a new session
+        // of theirs there would (`approveFrom`): who is in charge is not asked; anyone else gives their code, or gets the
+        // Allow of who is in charge, and `signal` (Stop) ends that wait.
         const folderApproval =
             app.workspaceScheme(cwd) === undefined
-                ? await app.approveFrom(user, source, cwd, runner)
+                ? await app.approveFrom(user, source, cwd, runner, signal)
                 : undefined;
         const base = actor?.context ?? context;
 
@@ -1058,7 +1218,7 @@ export class LinkedSessions implements LinkedSessionsApi {
                         }
 
                         if (
-                            !app.policy.mayStart(user, app.runnerOf(source) ?? THIS_SERVER) ||
+                            !app.policy.mayStart(user, target) ||
                             app.sessionMeta(source)?.linkedFrom !== undefined
                         ) {
                             throw new HttpError(
@@ -1097,8 +1257,13 @@ export class LinkedSessions implements LinkedSessionsApi {
                         thinkingLevel: thinking,
                     });
 
+                    // It runs with what works on its computer: on a linked one the extensions that work there, and
+                    // here all of them again, also when its source runs elsewhere (the inherited short list goes), as
+                    // a copy does (`commands.ts` `#initFork`).
                     if (runner !== undefined) {
                         childAgent.extensions = app.remoteExtensions();
+                    } else if (own !== THIS_SERVER) {
+                        delete childAgent.extensions;
                     }
 
                     sessions.items[String(child.id)] = {
