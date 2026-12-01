@@ -58,8 +58,20 @@ let answer: (request: FolderRequestView) => boolean | undefined = () => true;
 
 let stopAnswering: () => void = () => {};
 
-/** The newest request PiP sent the model, as JSON: what its prompt says. */
+/** The newest request PiP, and a session's Pi, sent the model, as JSON: what each prompt says. */
 let pipPrompt = "";
+let sessionPrompt = "";
+
+/** A section of a prompt as it stands: a changed section comes as a later system message, so the last one of each. */
+function sectionOf(prompt: string, name: string): string | undefined {
+    const sections: Record<string, string | null> = {};
+
+    for (const message of JSON.parse(prompt) as { sections?: object }[]) {
+        Object.assign(sections, message.sections);
+    }
+
+    return sections[name] || undefined;
+}
 
 /**
  * The agent calls a tool when a person's message says so, and answers anything else in a line: `TEAM {…}` the team
@@ -70,6 +82,8 @@ const route: FauxResponseStep = (request) => {
 
     if (all.includes("You are PiP")) {
         pipPrompt = all;
+    } else {
+        sessionPrompt = all;
     }
 
     const { role, text } = lastText(request as never);
@@ -437,6 +451,23 @@ describe("the team tool", () => {
         await idle();
     });
 
+    it("tells Pi of other computers only when the person has one to start on", async () => {
+        const words =
+            /The person has more than one computer here\. start runs on this session's computer\./;
+        const told = () => sectionOf(sessionPrompt, "agent-teams") ?? "";
+
+        // The owner has the other computer; Sam is chosen for this server alone.
+        await sourceOf(owner(app));
+        assert.match(told(), words);
+        await sourceOf(sam);
+        assert.match(
+            told(),
+            /^<agent-teams>\nUse the team tool for work that needs a session of its own/,
+        );
+        assert.doesNotMatch(told(), words);
+        assert.doesNotMatch(told(), /Laptop/);
+    });
+
     it("says of a computer only what everyone in the session may know", async () => {
         const source = await sourceOf(gale);
 
@@ -703,16 +734,7 @@ describe("PiP", () => {
     it("is told of computers only when its person has more than this server", async () => {
         const id = await pip();
 
-        // A changed section comes as a later system message: what PiP's prompt says now is the last one of each.
-        const told = () => {
-            const sections: Record<string, string | null> = {};
-
-            for (const message of JSON.parse(pipPrompt) as { sections?: object }[]) {
-                Object.assign(sections, message.sections);
-            }
-
-            return sections.pip_computers || undefined;
-        };
+        const told = () => sectionOf(pipPrompt, "pip_computers");
 
         await toolAnswer(id, owner(app), "hello");
         assert.match(

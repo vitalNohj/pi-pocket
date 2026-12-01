@@ -8,8 +8,10 @@ import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai/providers/
  * Opus 5.5), not 4. A guard against a prompt that grows by accident, not a squeeze: a rule that makes the work better
  * is worth its tokens, and the pull request that needs more raises it.
  */
-// Agent Teams is now on for new profiles, including its tool schema and guide.
-const LIMIT = 15_000;
+// Agent Teams is now on for new profiles, including its tool schema and guide. Its tool also takes a folder and a
+// computer, and lists the computers (about 300 characters); what the guide says of them comes only to a person who has
+// more than one computer.
+const LIMIT = 15_300;
 /** Pi's own tools, and the owner's AGENTS.md and skills: not Pi Pocket's to count. */
 const NOT_OURS = new Set(["read", "bash", "edit", "write", "project_context", "skills"]);
 
