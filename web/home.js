@@ -4,6 +4,7 @@ import { isOwner } from "./roles.js";
 import { folderColor } from "./avatar.js";
 import { useEffect, useRef } from "preact/hooks";
 import { sessionMark } from "./sessions.js";
+import { markOf, StateMark } from "./state-mark.js";
 import {
     canStart,
     canSteer,
@@ -182,12 +183,12 @@ export function Splash() {
                         onClick=${() => navigate(session.id)}
                     >
                         <span class="splash-key" data-part="home-recent-key">${index + 1}</span>
-                        <span
-                            class=${`state-mark ${session.runner ? "remote " : ""}${sessionMark(session).shape}`}
-                            data-part="session-mark"
-                            style=${`--folder:${folderColor(session.cwd, session.runner)}`}
-                            aria-hidden="true"
-                        ></span>
+                        <${StateMark}
+                            ...${markOf(session)}
+                            state=${sessionMark(session).shape}
+                            color=${folderColor(session.cwd, session.runner)}
+                            part="session-mark"
+                        />
                         <span class="splash-title">${session.title ?? "New session"}</span>
                         <span class="splash-meta">
                             ${session.waiting ? html`<span class="session-needs">${canSteer() ? "needs you" : "waiting"}</span>` : session.busy ? "working · " : ""}

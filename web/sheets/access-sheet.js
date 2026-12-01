@@ -57,6 +57,7 @@ import {
 import { ApprovalTime } from "./approvals.js";
 import {
     AboutRunners,
+    ComputerShape,
     details,
     Downloads,
     LinkComputer,
@@ -947,6 +948,7 @@ function ComputerSettings({ computer }) {
             server
                 ? html`<div class="sheet-pane">
                       <${ServerName} computer=${computer} />
+                      <${ComputerShape} computer=${computer} />
                       <${Downloads} computer=${computer} />
                       <div class="muted small">
                           Browsers of its sessions use ${inSentence(computer)}'s own network.

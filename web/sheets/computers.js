@@ -1,9 +1,11 @@
 // Runners (`src/server/runners.ts`): this server and other computers that run sessions' tools. The parts of the
 // Access sheet (`access-sheet.js`) about a computer itself, not about who has what there: link one with a one-time
 // code, its state and tools, its browser settings (network and downloads; this server's downloads alone), link it
-// again, unlink it, and the limits on linking.
+// again, unlink it, the shape its sessions are marked with, and the limits on linking.
 // A runner trusts its server after the link: its settings are kept here and sent to it.
 import { useState } from "preact/hooks";
+import { COMPUTER_SHAPES, defaultShape } from "../computer-shapes.js";
+import { StateMark } from "../state-mark.js";
 import { api, attempt, notify, serverInSentence, store } from "../store.js";
 import { copyText, html, Icon, Loader, Switch, timeAgo } from "../ui.js";
 import { inCharge, keep, THIS_SERVER } from "./access.js";
@@ -276,6 +278,7 @@ export function RunnerSettings({ runner }) {
             hint=${`On: sessions' browsers reach what ${runner.name} reaches, such as its local servers and home network.`}
             on=${runner.network}
         />
+        <${ComputerShape} computer=${runner} />
         <${Downloads} computer=${runner} />
         <div class="muted small">
             ${
@@ -318,6 +321,71 @@ export function ServerName({ computer }) {
         </div>
         <button class="button small ghost" disabled=${!mine} onClick=${change}>Change</button>
     </div>`;
+}
+
+/**
+ * The shape a computer's sessions are marked with, wherever a session's state mark is drawn
+ * (`POST /api/runners/:id/settings`, `shape`). Change opens the shapes; a tap on one saves it at once, and every
+ * session's mark follows. Two computers can have the same shape. The view the server answers is shown at once.
+ */
+export function ComputerShape({ computer }) {
+    const mine = inCharge(computer);
+    const [open, setOpen] = useState(false);
+    const linked = computer.id !== THIS_SERVER;
+    const current = computer.shape ?? defaultShape(linked);
+    const name = COMPUTER_SHAPES.find((shape) => shape.id === current)?.name ?? current;
+
+    const choose = (id) =>
+        attempt(async () =>
+            keep(
+                await api(`runners/${encodeURIComponent(computer.id)}/settings`, {
+                    // The default of its kind is kept as no choice.
+                    shape: id === defaultShape(linked) ? null : id,
+                }),
+            ),
+        );
+
+    return html`<div class=${`setting wrap ${mine ? "" : "disabled"}`} data-part="computer-shape">
+            <div class="grow">
+                <div class="small">Shape</div>
+                <div class="muted small shape-now">
+                    <${StateMark} shape=${current} remote=${linked} state="fresh" color="var(--text)" />
+                    <span>${name}. It marks this computer's sessions.</span>
+                </div>
+            </div>
+            <button
+                class="button small ghost"
+                disabled=${!mine}
+                aria-expanded=${open}
+                onClick=${() => setOpen(!open)}
+            >
+                ${open ? "Done" : "Change"}
+            </button>
+        </div>
+        ${
+            open &&
+            mine &&
+            html`<div class="shape-grid" role="group" aria-label="Shape of this computer's sessions">
+                ${COMPUTER_SHAPES.map(
+                    (shape) => html`<button
+                        key=${shape.id}
+                        class="shape-option"
+                        data-shape=${shape.id}
+                        aria-pressed=${shape.id === current}
+                        onClick=${() => choose(shape.id)}
+                    >
+                        <${StateMark}
+                            shape=${shape.id}
+                            remote=${linked}
+                            state="fresh"
+                            color="var(--text)"
+                            big=${true}
+                        />
+                        <span>${shape.name}</span>
+                    </button>`,
+                )}
+            </div>`
+        }`;
 }
 
 /**

@@ -256,6 +256,7 @@ import { Watches } from "./watches.ts";
 import { Workspace } from "./workspace.ts";
 import { WorkMaps } from "./work-map.ts";
 import { REMOTE_EXTENSIONS, REMOTE_SUBAGENT_WITHOUT, Runners } from "./runners.ts";
+import { defaultShape, SERVER_SHAPE } from "../../web/computer-shapes.js";
 import { AccessPolicy, inFolder, THIS_SERVER } from "./access.ts";
 import { realFolder } from "./runner-link/folders.ts";
 import { FolderRequests } from "./folder-requests.ts";
@@ -421,6 +422,8 @@ export type ServerView = {
     name: string;
     /** The name it was given (`nameServer`); absent while it is not named. */
     named?: string;
+    /** The shape its sessions are marked with, left out when it is this server's default, the square. */
+    shape?: string;
     /** Its linker: the owner. */
     createdBy: string;
     /** Its chosen people, each with their role as a page is told it (`access.ts` `said`). */
@@ -4062,6 +4065,9 @@ export class PocketApp {
             name: this.computerTitle(THIS_SERVER),
             // The name it was given, for the field that changes it; left out while it is not named.
             ...(this.config.serverName === undefined ? {} : { named: this.config.serverName }),
+            ...(this.config.computerShape(THIS_SERVER) === SERVER_SHAPE
+                ? {}
+                : { shape: this.config.computerShape(THIS_SERVER) }),
             createdBy: this.ownerId(),
             users: (server.users ?? []).flatMap((id) => {
                 const person = this.config.userById(id);
@@ -5710,6 +5716,7 @@ export class PocketApp {
                         ? []
                         : this.policy.sharedNow(meta.runner ?? THIS_SERVER, saved);
                 const used = user === undefined ? undefined : this.usedAt(id, user.id);
+                const shape = this.config.computerShape(meta.runner ?? THIS_SERVER);
                 // Linking does not share the origin: do not leak its id to someone who only sees the new chat.
                 const origin =
                     linkedFrom === undefined ? undefined : this.#sessions[String(linkedFrom.id)];
@@ -5747,6 +5754,12 @@ export class PocketApp {
                     ...(meta.runner !== undefined && !this.runners.link(meta.runner).online
                         ? { offline: true }
                         : {}),
+                    // The shape its computer's sessions are marked with, when it is not the default of its kind (this
+                    // server's square, a linked computer's triangle). It goes with the session, so whoever sees the
+                    // session draws its mark right, also when they are not told of its computer.
+                    ...(shape === defaultShape(meta.runner !== undefined)
+                        ? {}
+                        : { computerShape: shape }),
                     ...(limited.has(id) ? { limited: limited.get(id)! } : {}),
                     ...(endedAt === undefined ? {} : { endedAt }),
                     ...(failure === undefined ? {} : { failed: true, failure }),

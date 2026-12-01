@@ -21,6 +21,7 @@ import {
     quickTunnelHost,
     SIGN_IN_LINK_MS,
 } from "../auth.ts";
+import { isShapeId } from "../../../web/computer-shapes.js";
 import { inFolder, THIS_SERVER } from "../access.ts";
 import type { ComputerSettings, User } from "../config.ts";
 import { MAX_AVATAR, readAvatar } from "../avatars.ts";
@@ -1455,8 +1456,14 @@ export function createApi(options: HttpOptions, auth: Auth) {
                 network?: unknown;
                 downloads?: unknown;
                 name?: unknown;
+                shape?: unknown;
             } | null>(request);
             const change: ComputerSettings = {};
+
+            // The shape its sessions are marked with: one of the shapes, or null for the default of its kind.
+            if (body?.shape !== undefined && body.shape !== null && !isShapeId(body.shape)) {
+                throw new HttpError(400, "shape must be one of the computer shapes, or null.");
+            }
 
             // This server's name: a string, or null to take it away. A linked computer is named when it is linked.
             // Checked here and saved below, after everything else in the request was checked.
@@ -1509,11 +1516,16 @@ export function createApi(options: HttpOptions, auth: Auth) {
 
             app.config.setComputerSettings(second, change);
 
+            if (body?.shape !== undefined) {
+                app.config.setComputerShape(second, body.shape as string | null);
+            }
+
             if (second !== THIS_SERVER) {
                 app.runners.link(second).sendSettings();
                 app.runners.changed();
             }
 
+            // Also sends every session list again: each session says its computer's shape (`computerShape`).
             app.accessChanged();
 
             return json(

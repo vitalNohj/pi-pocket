@@ -6,6 +6,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { nowDoing } from "./agent-now.js";
 import { AgentTile } from "./agent-tile.js";
+import { markOf } from "./state-mark.js";
 import { folderColor } from "./avatar.js";
 import { useBack } from "./back.js";
 import { useOnScreen } from "./peeks.js";
@@ -472,6 +473,7 @@ export function SubagentsBoard() {
     const titles = new Map(sessions.map((session) => [session.id, session.title ?? "New session"]));
     const cwds = new Map(sessions.map((session) => [session.id, session.cwd]));
     const runners = new Map(sessions.map((session) => [session.id, session.runner]));
+    const shapes = new Map(sessions.map((session) => [session.id, markOf(session).shape]));
     const known = new Map(sessions.map((session) => [session.id, session.subagents]));
     const needle = query.trim().toLowerCase();
     const matches = (agent) =>
@@ -776,6 +778,7 @@ export function SubagentsBoard() {
                             agent=${agent}
                             folder=${folder}
                             runner=${runner}
+                            shape=${shapes.get(id)}
                             selected=${agent.conversationId === selected}
                             onActivate=${() => pick(agent.conversationId)}
                             onOpen=${() => open(agent)}

@@ -1362,6 +1362,7 @@ test(
             ),
             [
                 ["Name", "Not named. It shows as This server.", "Change"],
+                ["Shape", "Square. It marks this computer's sessions.", "Change"],
                 [
                     "Downloads",
                     "Temporary folder, which can be cleared when the computer restarts",

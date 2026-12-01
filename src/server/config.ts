@@ -3,6 +3,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSy
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { defaultShape, freeShape, isShapeId } from "../../web/computer-shapes.js";
 import { THIS_SERVER } from "./access.ts";
 import type { AuthenticatorStore, StoredAuthenticator } from "./approval-methods.ts";
 import type { AccountMinutes } from "./auth.ts";
@@ -314,6 +315,11 @@ export interface StoredRunner extends ComputerAccess {
      * false, its sessions' browsers do not use its network; `downloads`, an absolute folder there for their downloads.
      */
     settings?: { network?: false; downloads?: string };
+    /**
+     * The shape its sessions are marked with (an id of `web/computer-shapes.js`). Given when it is linked: the first
+     * shape no computer has. Absent (linked before shapes): a linked computer's default, the triangle.
+     */
+    shape?: string;
 }
 
 /**
@@ -327,6 +333,8 @@ export interface StoredServer extends ComputerAccess {
      * named, and shown as "This server" (`ConfigStore.serverName`).
      */
     name?: string;
+    /** The shape its sessions are marked with, once someone chose one (`StoredRunner.shape`). Absent: the square. */
+    shape?: string;
     /**
      * Tasks that run on their own (webhooks, schedules, watches) stop with their session's approval: a week after it
      * ends, with reminders, until someone renews it. Off (absent): they run for good once set up.
@@ -1834,7 +1842,10 @@ export class ConfigStore {
         return runner;
     }
 
-    /** Add a computer with its runner's public key; its private key stays on that computer. */
+    /**
+     * Add a computer with its runner's public key; its private key stays on that computer. Its sessions are marked
+     * with the first shape no computer has yet, so a new computer is told apart at once; who is in charge can change it.
+     */
     addRunner(name: string, createdBy: string, publicKey: string): StoredRunner {
         const runner: StoredRunner = {
             id: randomUUID(),
@@ -1842,6 +1853,11 @@ export class ConfigStore {
             publicKey,
             createdAt: Date.now(),
             createdBy,
+            shape: freeShape(
+                [THIS_SERVER, ...this.runners.map((each) => each.id)].map((id) =>
+                    this.computerShape(id),
+                ),
+            ),
         };
 
         this.#config.runners = [...(this.#config.runners ?? []), runner];
@@ -2294,6 +2310,55 @@ export class ConfigStore {
 
             return true;
         });
+    }
+
+    /**
+     * The shape computer `id`'s sessions are marked with: the one kept for it, else the default of its kind (this
+     * server's square, a linked computer's triangle). Also for a computer that is no longer linked, and for a kept
+     * shape this version does not draw.
+     */
+    computerShape(id: string): string {
+        const kept = id === THIS_SERVER ? this.#config.server?.shape : this.runnerById(id)?.shape;
+
+        return isShapeId(kept) ? kept : defaultShape(id !== THIS_SERVER);
+    }
+
+    /**
+     * Choose the shape of computer `id`'s sessions, or with null go back to the default of its kind. The caller checked
+     * that `shape` is a shape's id. Whether it changed.
+     */
+    setComputerShape(id: string, shape: string | null): boolean {
+        if (id === THIS_SERVER) {
+            if ((this.#config.server?.shape ?? null) === shape) {
+                return false;
+            }
+
+            return this.#changeServer((server) => {
+                if (shape === null) {
+                    delete server.shape;
+                } else {
+                    server.shape = shape;
+                }
+
+                return true;
+            });
+        }
+
+        const runner = this.runnerById(id);
+
+        if (runner === undefined || (runner.shape ?? null) === shape) {
+            return false;
+        }
+
+        if (shape === null) {
+            delete runner.shape;
+        } else {
+            runner.shape = shape;
+        }
+
+        this.save();
+
+        return true;
     }
 
     /** This server's folder for its sessions' browser downloads, when who is in charge named one. */

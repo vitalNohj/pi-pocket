@@ -74,6 +74,7 @@ import { isOwner, roleSaid, type RoleSaid } from "./roles.ts";
 import { limitParallel } from "./folder-access.ts";
 import { LinkLimits, type LinkLocks, WRONG_CODE } from "./link-limits.ts";
 import { runnerPin } from "./versions.ts";
+import { RUNNER_SHAPE } from "../../web/computer-shapes.js";
 
 /**
  * The built-in extensions a session on another computer runs with: exactly these, in order. Drop-ins that say they work
@@ -156,6 +157,11 @@ type WebSocket = ServerLinkSocket;
 export type RunnerView = {
     id: string;
     name: string;
+    /**
+     * The shape its sessions are marked with (`ConfigStore.computerShape`), left out when it is a linked computer's
+     * default, the triangle. For everyone it is listed for: each of its sessions says the same.
+     */
+    shape?: string;
     online: boolean;
     /** Linked before the secure link: it must link again, with a code made for it (`makeCode` with its id). */
     relink?: true;
@@ -1598,9 +1604,12 @@ export class Runners {
                 // may use it. The owner lists a computer someone else linked only to unlink it, and learns none of it.
                 const uses = user === undefined || this.#mayUse(runner.id, user);
 
+                const shape = this.#config.computerShape(runner.id);
+
                 return {
                     id: runner.id,
                     name: runner.name,
+                    ...(shape === RUNNER_SHAPE ? {} : { shape }),
                     createdBy: runner.createdBy,
                     ...(user !== undefined && this.#mayUnlink(runner.id, user)
                         ? { mayUnlink: true as const }

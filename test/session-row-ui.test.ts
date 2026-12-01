@@ -645,22 +645,25 @@ test(
     },
 );
 
-test("runner marks keep each state and the computer's folder color", real, async () => {
-    await fresh();
+test(
+    "marks are drawn in their computer's shape, in each state and the folder's color",
+    real,
+    async () => {
+        await fresh();
 
-    const [other] = folderSessions as [ConversationId];
-    const cases = [
-        { shape: "seen", state: "idle" },
-        { shape: "fresh", state: "done", unread: true },
-        { shape: "working", state: "working", busy: true },
-        { shape: "waiting", state: "waiting", waiting: true },
-        { shape: "limited", state: "limited", limited: Date.now() + 60_000 },
-        { shape: "failed", state: "failed", failed: true, unread: true },
-        { shape: "failed seen", state: "failed", failed: true },
-    ];
-
-    for (const each of cases) {
-        await page.evaluate(`
+        const [other] = folderSessions as [ConversationId];
+        const cases = [
+            { shape: "seen", state: "idle" },
+            { shape: "fresh", state: "done", unread: true },
+            { shape: "working", state: "working", busy: true },
+            { shape: "waiting", state: "waiting", waiting: true },
+            { shape: "limited", state: "limited", limited: Date.now() + 60_000 },
+            { shape: "failed", state: "failed", failed: true, unread: true },
+            { shape: "failed seen", state: "failed", failed: true },
+        ];
+        /** The sessions as the list has them: `active` on a linked computer, `other` on this server, in one folder. */
+        const show = (each: Record<string, unknown>, computerShape?: string) =>
+            page.evaluate(`
             const { store } = await import("/store.js");
             const ids = [${Number(active)}, ${Number(other)}];
             const each = ${JSON.stringify(each)};
@@ -670,6 +673,7 @@ test("runner marks keep each state and the computer's folder color", real, async
                     ...session,
                     cwd: "/project/shared",
                     runner: session.id === ${Number(active)} ? "test-computer" : undefined,
+                    computerShape: session.id === ${Number(active)} ? ${JSON.stringify(computerShape)} : undefined,
                     busy: false,
                     waiting: false,
                     limited: undefined,
@@ -680,55 +684,100 @@ test("runner marks keep each state and the computer's folder color", real, async
                 } : session),
             });
         `);
-        await until(
-            async () =>
-                (await inPage<string>(`
-                    return JSON.stringify(document.querySelector(${JSON.stringify(`${row(active)} .state-mark`)})?.className);
-                `)) === `state-mark remote ${each.shape}`,
-            `the runner's ${each.shape} triangle`,
-        );
-        const shown = await inPage<{
+
+        type Drawn = {
             state: string;
-            local: string;
-            remoteColor: string;
-            localColor: string;
+            className: string;
+            shape: string;
+            color: string;
             dimensions: string[];
             box: number[];
-            clip: string;
-            shadow: string;
-        }>(`
-            const { folderColor } = await import("/avatar.js");
-            const row = document.querySelector(${JSON.stringify(row(active))});
+            mask: string;
+            opacity: string;
+            fill: string;
+        };
+        const drawn = (id: ConversationId) =>
+            inPage<Drawn>(`
+            const row = document.querySelector(${JSON.stringify(row(id))});
             const mark = row.querySelector(".state-mark");
             const style = getComputedStyle(mark);
-            const local = document.querySelector(${JSON.stringify(`${row(other)} .state-mark`)});
             return JSON.stringify({
                 state: row.dataset.state,
-                local: local.className,
-                remoteColor: mark.style.getPropertyValue("--folder"),
-                localColor: local.style.getPropertyValue("--folder"),
+                className: mark.className,
+                shape: mark.dataset.computerShape,
+                color: mark.style.getPropertyValue("--folder"),
                 dimensions: [style.width, style.height],
-                // What it takes in the row: the square's 8px, so names line up.
+                // What it takes in the row: 8px whatever its shape, so names line up.
                 box: [
                     parseFloat(style.width) + parseFloat(style.marginLeft) + parseFloat(style.marginRight),
                     parseFloat(style.height) + parseFloat(style.marginTop) + parseFloat(style.marginBottom),
                 ],
-                clip: style.clipPath,
-                shadow: style.boxShadow,
+                mask: style.maskImage || style.webkitMaskImage,
+                opacity: style.opacity,
+                fill: style.backgroundColor,
             });
         `);
+        const forms = new Map<string, string>();
 
-        assert.equal(shown.state, each.state, "data-state does not depend on the computer");
-        assert.equal(shown.local, `state-mark ${each.shape}`, "the server keeps its square");
-        // Larger than the square, which it would look smaller than, in the square's room.
-        assert.deepEqual(shown.dimensions, ["11px", "10px"]);
-        assert.deepEqual(shown.box, [8, 8]);
-        assert.equal(shown.clip, "polygon(50% 0px, 100% 100%, 0px 100%)");
-        assert.equal(shown.shadow, "none", "an inset shadow cannot follow the triangle");
-        assert.notEqual(shown.remoteColor, shown.localColor);
-    }
+        for (const each of cases) {
+            await show(each);
+            await until(
+                async () =>
+                    (await inPage<string>(`
+                    return JSON.stringify(document.querySelector(${JSON.stringify(`${row(active)} .state-mark`)})?.className);
+                `)) === `state-mark remote ${each.shape}`,
+                `the linked computer's ${each.shape} mark`,
+            );
 
-    const colors = await inPage<{ actual: string[]; expected: string[] }>(`
+            const remote = await drawn(active);
+            const local = await drawn(other);
+
+            assert.equal(remote.state, each.state, "data-state does not depend on the computer");
+            assert.equal(local.className, `state-mark ${each.shape}`);
+            // Each kind of computer keeps the shape it always had, until someone chooses another.
+            assert.equal(remote.shape, "triangle");
+            assert.equal(local.shape, "square");
+            // Each shape at its own size, on whole pixels, in the same room.
+            assert.deepEqual(remote.dimensions, ["12px", "11px"]);
+            assert.deepEqual(local.dimensions, ["9px", "9px"]);
+            assert.deepEqual(remote.box, [8, 8]);
+            assert.deepEqual(local.box, [8, 8]);
+            // The form is a mask over the folder's color: a hole in it shows the row behind.
+            assert.match(remote.mask, /^url\("data:image\/svg\+xml,/);
+            assert.notEqual(remote.mask, local.mask, "each shape has its own masks");
+            assert.notEqual(remote.fill, "rgba(0, 0, 0, 0)");
+            assert.equal(remote.opacity, each.shape.endsWith("seen") ? "0.55" : "1");
+            assert.notEqual(remote.color, local.color);
+            forms.set(each.shape, remote.mask);
+        }
+
+        // Six forms for seven states: a failed session that was read keeps its cross, and only dims.
+        assert.equal(forms.get("failed seen"), forms.get("failed"));
+        assert.equal(new Set(forms.values()).size, 6);
+
+        // A computer someone chose a shape for: the session says it, and the mark follows. A shape this page does not
+        // know (a newer server's) is drawn as the default of its kind.
+        for (const [said, shape, dimensions] of [
+            ["star", "star", ["12px", "11px"]],
+            ["pill", "pill", ["12px", "7px"]],
+            ["tesseract", "triangle", ["12px", "11px"]],
+        ] as const) {
+            await show({ shape: "fresh", state: "done", unread: true }, said);
+            await until(async () => (await drawn(active)).shape === shape, `the ${said} mark`);
+
+            const chosen = await drawn(active);
+
+            assert.deepEqual(chosen.dimensions, dimensions);
+            assert.deepEqual(chosen.box, [8, 8]);
+            assert.equal(chosen.className, "state-mark remote fresh");
+            assert.equal(
+                (await drawn(other)).shape,
+                "square",
+                "another computer's sessions keep theirs",
+            );
+        }
+
+        const colors = await inPage<{ actual: string[]; expected: string[] }>(`
         const { folderColor } = await import("/avatar.js");
         const palette = ["blue", "green", "magenta", "cyan", "orange", "fg-bright"];
         const inputs = [
@@ -748,15 +797,17 @@ test("runner marks keep each state and the computer's folder color", real, async
         return JSON.stringify({ actual: inputs.map(([path, runner]) => folderColor(path, runner)), expected });
     `);
 
-    assert.deepEqual(colors.actual, colors.expected, "the cache keeps computers separate");
+        assert.deepEqual(colors.actual, colors.expected, "the cache keeps computers separate");
 
-    const tile = await inPage<{
-        shape: string;
-        dimensions: string[];
-        animation: string[];
-        corners: string[];
-        reduced: string;
-    }>(`
+        const tile = await inPage<{
+            className: string;
+            shape: string;
+            dimensions: string[];
+            animation: string[];
+            quarters: string[];
+            reduced: string;
+            still: string;
+        }>(`
         const { h, render } = await import("preact");
         const { AgentTile } = await import("/agent-tile.js");
         const host = document.body.appendChild(document.createElement("div"));
@@ -765,28 +816,33 @@ test("runner marks keep each state and the computer's folder color", real, async
         try {
             render(h(AgentTile, {
                 agent: { conversationId: 99999, name: "Runner agent", state: "working" },
-                runner: "test-computer", folder: "var(--o-blue)", onActivate: () => {},
+                runner: "test-computer", shape: "hexagon", folder: "var(--o-blue)", onActivate: () => {},
             }), host);
             const mark = host.querySelector(".state-mark");
             const style = getComputedStyle(mark);
             const animation = mark.getAnimations({ subtree: true })[0];
             animation.pause();
-            const corners = [0, 500, 900].map((time) => {
+            const quarters = [0, 500, 900, 1300].map((time) => {
                 animation.currentTime = time;
-                return getComputedStyle(mark, "::before").transform;
+                return getComputedStyle(mark, "::before").clipPath;
             });
             const result = {
-                shape: mark.className,
+                className: mark.className,
+                shape: mark.dataset.computerShape,
                 dimensions: [style.width, style.height],
                 animation: [
                     getComputedStyle(mark, "::before").animationName,
                     getComputedStyle(mark, "::before").animationDuration,
                     getComputedStyle(mark, "::before").animationTimingFunction,
                 ],
-                corners,
+                quarters,
             };
             document.documentElement.dataset.motion = "reduced";
-            return JSON.stringify({ ...result, reduced: getComputedStyle(mark, "::before").animationName });
+            return JSON.stringify({
+                ...result,
+                reduced: getComputedStyle(mark, "::before").animationName,
+                still: getComputedStyle(mark, "::before").clipPath,
+            });
         } finally {
             render(null, host);
             host.remove();
@@ -798,18 +854,30 @@ test("runner marks keep each state and the computer's folder color", real, async
         }
     `);
 
-    assert.equal(tile.shape, "state-mark remote working");
-    assert.deepEqual(tile.dimensions, ["12px", "11px"]);
-    assert.deepEqual(tile.animation, ["state-corner", "1.2s", "steps(1)"]);
-    // The lit corner moves from the top to the bottom right and bottom left corners of the 12 × 11 triangle.
-    assert.deepEqual(tile.corners, [
-        "matrix(1, 0, 0, 1, 0, 0)",
-        "matrix(1, 0, 0, 1, 3.3, 6.16)",
-        "matrix(1, 0, 0, 1, -3.3, 6.16)",
-    ]);
-    assert.equal(tile.reduced, "none", "reduced motion holds the top corner lit");
-    await fresh();
-});
+        assert.equal(tile.className, "state-mark remote working");
+        assert.equal(tile.shape, "hexagon", "a subagent's tile has its session's computer's shape");
+        // The same size as in the list: a larger one would not sit on whole pixels.
+        assert.deepEqual(tile.dimensions, ["10px", "11px"]);
+        assert.deepEqual(tile.animation, ["state-quarter", "1.6s", "steps(1)"]);
+        // The lit quarter steps round the shape's center: top left, top right, bottom right, bottom left.
+        // A browser writes a zero inset as 0px or as 0%, by how it came to it: the same edge.
+        const insets = (clip: string) => clip.replace(/(?<![\d.])0(px|%)/g, "0");
+
+        assert.deepEqual(tile.quarters.map(insets), [
+            "inset(0 50% 50% 0)",
+            "inset(0 0 50% 50%)",
+            "inset(50% 0 0 50%)",
+            "inset(50% 50% 0 0)",
+        ]);
+        assert.equal(tile.reduced, "none");
+        assert.equal(
+            insets(tile.still),
+            "inset(0 50% 50% 0)",
+            "reduced motion holds the top left quarter lit",
+        );
+        await fresh();
+    },
+);
 
 test(
     "dragging the sidebar's edge changes nothing on the page's root until it ends",

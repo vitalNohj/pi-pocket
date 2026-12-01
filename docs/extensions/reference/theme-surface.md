@@ -118,7 +118,7 @@ Each is a `data-part` attribute. Some elements have two (`data-part="composer-bu
 | `session-group-name`, `session-group-count`                            | The head's name, and its count                                                                                                                                                                 |
 | `session-row`                                                          | One session's line                                                                                                                                                                             |
 | `session-button`                                                       | The row's button: its square, title, and what is on its right                                                                                                                                  |
-| `session-mark`                                                         | A session's square, in its folder's color, in the shape of its state (the home screen's too)                                                                                                   |
+| `session-mark`                                                         | A session's mark: its computer's shape, in its folder's color, in the form of its state (the home screen's too)                                                                                |
 | `session-limit`                                                        | In Priority's Working group, the clock pill with the time a usage limit clears (since 0.27.0)                                                                                                  |
 | `session-quick`, `session-review`, `session-dismiss`                   | In Priority, the button at the right of a row: Review (a call waits) and Dismiss (a failure) (since 0.27.0)                                                                                    |
 | `session-ask`, `session-ask-command`, `session-ask-reason`             | The call open in a row of Needs you, its command, and why the guard asks (since 0.27.0)                                                                                                        |
@@ -233,7 +233,7 @@ Each is a `data-part` attribute. Some elements have two (`data-part="composer-bu
 
 ## States
 
-A session on a linked computer has the class `remote` on its mark and a triangle shape; `data-state` stays the same.
+A session's mark has its computer's shape in `data-computer-shape` (`square`, `triangle`, `circle`, and so on: the ids of `web/computer-shapes.js`), and the class `remote` when the session is on a linked computer; `data-state` stays the same. The app draws the mark as a mask over its `background`, which is `currentColor`: a theme changes its `color`, and not its `width`, `height`, `background` image, or `mask`, which the shape sets.
 
 | Where                                              | Attribute                                        | Values                                                                                                                                         |
 | -------------------------------------------------- | ------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -279,7 +279,7 @@ A part's `::before` and `::after` are a theme's to use, except these, which the 
 | Part                                           | The app's                                                                   |
 | ---------------------------------------------- | --------------------------------------------------------------------------- |
 | `session-group-head`                           | `::after`: its tap area on touch screens                                    |
-| `session-mark`                                 | `::before`: the square that steps while the session works                   |
+| `session-mark`                                 | `::before`: the lit quarter that steps while the session works              |
 | `session-review`, `session-dismiss`            | `::before`: their tap areas (since 0.27.0)                                  |
 | `session-group-action`                         | `::before`: its tap area on touch screens (since 0.27.0)                    |
 | `timeline`                                     | `::before`: the rule                                                        |

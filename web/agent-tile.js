@@ -1,8 +1,10 @@
-// One subagent at work, as a sub-tile: the state square in its session's folder color, its name and state, and what it
+// One subagent at work, as a sub-tile: the state mark of its session's computer in its folder color, its name and state, and what it
 // does this moment, from its own peek (or, until that arrives, what it was asked). Peek tiles nest these in a session's
 // tile; the subagents board shows them under a session's row.
 import { useRef } from "preact/hooks";
 import { nowDoing } from "./agent-now.js";
+import { defaultShape } from "./computer-shapes.js";
+import { StateMark } from "./state-mark.js";
 import { store } from "./store.js";
 import { modelText } from "./subagents.js";
 import { html } from "./ui.js";
@@ -32,10 +34,11 @@ function doingOf(agent, peek) {
 }
 
 /**
- * A subagent's sub-tile. `folder` and `runner` come from its session; `selected` marks the one the board shows.
+ * A subagent's sub-tile. `folder`, `runner`, and `shape` (its computer's, `state-mark.js` `markOf`) come from its
+ * session; `selected` marks the one the board shows.
  * `onActivate` takes a click (a peek tile opens it; the board picks it), and `onOpen` a double click or tap.
  */
-export function AgentTile({ agent, folder, runner, selected = false, onActivate, onOpen }) {
+export function AgentTile({ agent, folder, runner, shape, selected = false, onActivate, onOpen }) {
     const peek = agent.peek ?? store.state.peeks?.[agent.conversationId];
     const waiting = waitingOf(agent, peek);
     const state = waiting ? "waiting" : "working";
@@ -67,11 +70,12 @@ export function AgentTile({ agent, folder, runner, selected = false, onActivate,
         onClick=${activate}
     >
         <span class="agent-tile-head">
-            <span
-                class=${`state-mark ${runner ? "remote " : ""}${state}`}
-                style=${`--folder:${waiting ? "var(--warn)" : (folder ?? "var(--muted)")}`}
-                aria-hidden="true"
-            ></span>
+            <${StateMark}
+                shape=${shape ?? defaultShape(Boolean(runner))}
+                remote=${Boolean(runner)}
+                state=${state}
+                color=${waiting ? "var(--warn)" : (folder ?? "var(--muted)")}
+            />
             <span class="agent-tile-name">${agent.name}</span>
             <span class="agent-tile-state">
                 ${waiting ? "needs approval" : modelText(agent, { thinking: false }) || "working"}

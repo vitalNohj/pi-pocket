@@ -6956,256 +6956,140 @@ pre.diff .del {
 }
 
 /*
- * A session's square: its folder's color (--folder), 8px with softly rounded corners, in the shape of its state. Solid:
- * finished, not read yet. Hollow and dim: read, or never run. Quadrants with one lit: working. Two bars: waiting for
- * you. A hollow square with a dot: waiting for a provider's limit to clear. A cross: failed, cut out of a solid square while not read, drawn once read.
+ * A session's state mark: its computer's shape, in its folder's color (--folder), in the form of its state. Solid:
+ * finished, not read yet. An outline, dim: read, or never run. Quarters with one lit: working. Two bars: waiting for
+ * you. An outline with a dot: waiting for a provider's limit to clear. A cross cut out: failed, dim once read.
+ *
+ * One drawing for every shape. The color is the background, and a mask gives the form: state-mark.js makes the masks
+ * of each shape (computer-shapes.js) and sets them, with its size, on `[data-computer-shape]`. A mask cuts a true hole,
+ * so an outline shows the row's normal, selected, or hovered background. A shape is drawn at its own size (12px at
+ * most) on whole pixels; its margins keep its layout box at 8px, so names line up from row to row.
  */
 .state-mark {
-    --line-w: 1.5px;
-    --cut: 2px;
-    --q: 3.5px;
     position: relative;
     flex: none;
-    width: 8px;
-    height: 8px;
-    border-radius: calc(var(--r-mark) - 0.5px);
+    width: var(--mark-w);
+    height: var(--mark-h);
+    margin: var(--mark-margin);
     color: var(--folder, var(--muted));
+    background: currentColor;
+    -webkit-mask: var(--mark-form, var(--mark-fresh)) 0 0 / 100% 100% no-repeat;
+    mask: var(--mark-form, var(--mark-fresh)) 0 0 / 100% 100% no-repeat;
 }
 
-.state-mark.fresh {
-    background: currentColor;
+/* In a picker: twice its size, with no margins, since nothing lines up with it there. */
+.state-mark.big {
+    width: calc(var(--mark-w) * 2);
+    height: calc(var(--mark-h) * 2);
+    margin: 0;
 }
 
 .state-mark.seen {
-    box-shadow: inset 0 0 0 var(--line-w) currentColor;
+    --mark-form: var(--mark-seen);
     opacity: 0.55;
 }
 
-/* Pi Pocket's spinner, in the folder's color: one lit quadrant stepping around the four. */
-.state-mark.working {
-    overflow: hidden;
-    --dim: color-mix(in oklab, currentColor 28%, transparent);
-    background:
-        linear-gradient(var(--dim), var(--dim)) 0 0 / var(--q) var(--q) no-repeat,
-        linear-gradient(var(--dim), var(--dim)) 100% 0 / var(--q) var(--q) no-repeat,
-        linear-gradient(var(--dim), var(--dim)) 0 100% / var(--q) var(--q) no-repeat,
-        linear-gradient(var(--dim), var(--dim)) 100% 100% / var(--q) var(--q) no-repeat;
-}
-
-/* Still (reduced motion), the top left quadrant stays lit. */
-.state-mark.working::before {
-    content: "";
-    position: absolute;
-    left: 0;
-    top: 0;
-    width: var(--q);
-    height: var(--q);
-    background: currentColor;
-    animation: state-quadrant 1.6s steps(1, end) infinite;
-}
-
-@keyframes state-quadrant {
-    0% {
-        transform: translate(0, calc(var(--q) + 1px));
-    }
-    25% {
-        transform: translate(0, 0);
-    }
-    50% {
-        transform: translate(calc(var(--q) + 1px), 0);
-    }
-    75% {
-        transform: translate(calc(var(--q) + 1px), calc(var(--q) + 1px));
-    }
-}
-
-.state-mark.waiting {
-    background: linear-gradient(90deg, currentColor 0 3px, transparent 0 5px, currentColor 0);
-}
-
-/* Pi waits for the provider's limit to clear: a hollow square, not dimmed, with a dot at its center. */
-.state-mark.limited {
-    box-shadow: inset 0 0 0 var(--line-w) currentColor;
-    background: radial-gradient(circle at center, currentColor 0 1.25px, transparent 1.5px);
-}
-
-.state-mark.failed {
-    background: currentColor;
-    -webkit-mask:
-        linear-gradient(
-            45deg,
-            #000 calc(50% - var(--cut) / 2),
-            transparent 0 calc(50% + var(--cut) / 2),
-            #000 0
-        ),
-        linear-gradient(
-            135deg,
-            #000 calc(50% - var(--cut) / 2),
-            transparent 0 calc(50% + var(--cut) / 2),
-            #000 0
-        );
-    -webkit-mask-composite: source-in;
-    mask:
-        linear-gradient(
-            45deg,
-            #000 calc(50% - var(--cut) / 2),
-            transparent 0 calc(50% + var(--cut) / 2),
-            #000 0
-        ),
-        linear-gradient(
-            135deg,
-            #000 calc(50% - var(--cut) / 2),
-            transparent 0 calc(50% + var(--cut) / 2),
-            #000 0
-        );
-    mask-composite: intersect;
-}
-
-.state-mark.failed.seen {
-    box-shadow: none;
-    background:
-        linear-gradient(
-            45deg,
-            transparent calc(50% - var(--line-w) / 2),
-            currentColor 0 calc(50% + var(--line-w) / 2),
-            transparent 0
-        ),
-        linear-gradient(
-            135deg,
-            transparent calc(50% - var(--line-w) / 2),
-            currentColor 0 calc(50% + var(--line-w) / 2),
-            transparent 0
-        );
-    -webkit-mask: none;
-    mask: none;
-}
-
 /*
- * A linked computer's session: the same states as the square, in an upward triangle. A triangle in the square's box
- * has half its area and looks a size smaller, so it is drawn larger (11 × 10 beside the 8px square, 12 × 11 beside a
- * peek tile's 9px one) with negative margins: its layout box stays the square's, and names line up from row to row.
- * It sits on whole pixels, a pixel high, as its weight sits low. Masks cut transparent holes, so outlines keep the row's
- * normal, selected, or hovered background. Three small corner triangles, with one lit, replace the working square's
- * four quadrants. Every inner size follows --tw and --th.
+ * Pi Pocket's spinner, in the folder's color: the shape in four quarters round its center, one lit, stepping around
+ * them. The quarters are dim; `::before` is the lit one, cut to its quarter here and to the shape by the mark's mask.
  */
-.state-mark.remote {
-    --triangle: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 2 2'%3E%3Cpath fill='white' d='M1 0 2 2H0Z'/%3E%3C/svg%3E");
-    --tw: 11px;
-    --th: 10px;
-    /*
-     * The outline: the triangle minus one inset by 1.5px on every side, in one image, so the hole cannot round to a
-     * different pixel than the triangle around it.
-     */
-    --hollow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 11 10' preserveAspectRatio='none'%3E%3Cpath fill='white' fill-rule='evenodd' d='M5.5 0 11 10H0ZM5.5 3.112 8.463 8.5H2.537Z'/%3E%3C/svg%3E");
-    /* A working corner: a little under half the triangle, and where the lit one moves. */
-    --cw: calc(var(--tw) * 0.45);
-    --ch: calc(var(--th) * 0.44);
-    width: var(--tw);
-    height: var(--th);
-    /* On whole pixels (8 − 11 and 8 − 10, split unevenly): half-pixel edges blur the cross inside to a blob. */
-    margin: -1px -2px -1px -1px;
-    border-radius: 0;
-    clip-path: polygon(50% 0, 100% 100%, 0 100%);
-    box-shadow: none;
+.state-mark.working {
+    --mark-form: var(--mark-working);
+    background: color-mix(in oklab, currentColor 32%, transparent);
 }
 
-.agent-tile .state-mark.remote {
-    --tw: 12px;
-    --th: 11px;
-    width: var(--tw);
-    height: var(--th);
-    margin: -1px -2px -1px -1px;
-}
-
-.state-mark.remote.seen:not(.failed) {
-    background: none;
-}
-
-/* A true transparent outline, not a background-colored fill. */
-.state-mark.remote.seen::after,
-.state-mark.remote.limited::after {
+/* Still (reduced motion), the top left quarter stays lit. */
+.state-mark.working::before {
     content: "";
     position: absolute;
     inset: 0;
     background: currentColor;
-    -webkit-mask: var(--hollow) 0 0 / 100% 100% no-repeat;
-    mask: var(--hollow) 0 0 / 100% 100% no-repeat;
+    clip-path: inset(0 calc(100% - var(--mark-cx)) calc(100% - var(--mark-cy)) 0);
+    animation: state-quarter 1.6s steps(1, end) infinite;
 }
 
-/* Working triangles: their corners are smaller than the square's quadrants, so the unlit ones are a little brighter. */
-.state-mark.remote.working {
-    --dim: color-mix(in oklab, currentColor 42%, transparent);
-    background: var(--dim);
-    -webkit-mask:
-        var(--triangle) 50% 0 / var(--cw) var(--ch) no-repeat,
-        var(--triangle) 100% 100% / var(--cw) var(--ch) no-repeat,
-        var(--triangle) 0 100% / var(--cw) var(--ch) no-repeat;
-    mask:
-        var(--triangle) 50% 0 / var(--cw) var(--ch) no-repeat,
-        var(--triangle) 100% 100% / var(--cw) var(--ch) no-repeat,
-        var(--triangle) 0 100% / var(--cw) var(--ch) no-repeat;
-}
-
-/* Still (reduced motion), the top corner stays lit. Each corner lasts as long as one square quadrant. */
-.state-mark.remote.working::before {
-    left: calc((var(--tw) - var(--cw)) / 2);
-    width: var(--cw);
-    height: var(--ch);
-    animation: state-corner 1.2s steps(1, end) infinite;
-}
-
-@keyframes state-corner {
+@keyframes state-quarter {
     0% {
-        transform: translate(0, 0);
+        clip-path: inset(0 calc(100% - var(--mark-cx)) calc(100% - var(--mark-cy)) 0);
     }
-    33.333333% {
-        transform: translate(calc((var(--tw) - var(--cw)) / 2), calc(var(--th) - var(--ch)));
+    25% {
+        clip-path: inset(0 0 calc(100% - var(--mark-cy)) var(--mark-cx));
     }
-    66.666667% {
-        transform: translate(calc((var(--cw) - var(--tw)) / 2), calc(var(--th) - var(--ch)));
+    50% {
+        clip-path: inset(var(--mark-cy) 0 0 var(--mark-cx));
+    }
+    75% {
+        clip-path: inset(var(--mark-cy) calc(100% - var(--mark-cx)) 0 0);
     }
 }
 
-/*
- * Failed: a cross cut through the solid triangle, its two lines crossing at the triangle's center (5.5, 6.75 of the
- * 11 × 10 box) and running out past its sides, as the square's cross runs corner to corner. A cross inside the
- * triangle is too small to read at this size. Once read, the same triangle dimmed, as read marks are.
- */
-.state-mark.remote.failed {
-    --cross: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 11 10' preserveAspectRatio='none'%3E%3Cpath d='M-2.5 -1.25 13.5 14.75M-2.5 14.75 13.5 -1.25' stroke='white' stroke-width='1.5'/%3E%3C/svg%3E");
-    background: currentColor;
-    box-shadow: none;
-    -webkit-mask:
-        linear-gradient(#000, #000),
-        var(--cross) 0 0 / 100% 100% no-repeat;
-    -webkit-mask-composite: xor;
-    mask:
-        linear-gradient(#000, #000),
-        var(--cross) 0 0 / 100% 100% no-repeat;
-    mask-composite: exclude;
-}
-
-.state-mark.remote.failed.seen::after {
-    content: none;
-}
-
-:root[data-motion="reduced"] .state-mark.remote.working::before {
+:root[data-motion="reduced"] .state-mark.working::before {
     animation: none;
 }
 
-.state-mark.remote.waiting {
-    background: linear-gradient(
-        90deg,
-        currentColor 0 22%,
-        transparent 0 39%,
-        currentColor 0 61%,
-        transparent 0 78%,
-        currentColor 0
-    );
+.state-mark.waiting {
+    --mark-form: var(--mark-waiting);
 }
 
-.state-mark.remote.limited {
-    background: radial-gradient(circle at 50% 64%, currentColor 0 0.9px, transparent 1.15px);
+/* Pi waits for the provider's limit to clear: the outline, not dimmed, with a dot at its center. */
+.state-mark.limited {
+    --mark-form: var(--mark-limited);
+}
+
+/* After `.seen`: a failed session that was read keeps the cross, and only dims. */
+.state-mark.failed {
+    --mark-form: var(--mark-failed);
+}
+
+/*
+ * A computer's shape in its settings (sheets/computers.js): the one it has, beside its name, and the shapes to choose
+ * from, each a button a finger can hit. In a picker the Pocket look's state colors do not apply: the mark is the text's.
+ */
+.shape-now {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.shape-now .state-mark,
+.shape-option .state-mark {
+    color: var(--text);
+}
+
+.shape-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(84px, 1fr));
+    gap: 6px;
+}
+
+/* The mark has a row of its own, as high as the tallest shape: the names line up whatever the shape's height. */
+.shape-option {
+    display: grid;
+    grid-template-rows: 24px auto;
+    place-items: center;
+    align-content: center;
+    gap: 6px;
+    min-height: 60px;
+    padding: 8px 4px;
+    border: 1px solid var(--hair);
+    border-radius: var(--r-control);
+    color: var(--muted);
+    font-size: 12px;
+    transition:
+        background-color var(--t-hover) var(--ease-out),
+        border-color var(--t-hover) var(--ease-out);
+}
+
+.shape-option[aria-pressed="true"] {
+    border-color: var(--accent-line);
+    background: var(--accent-soft);
+    color: var(--text);
+}
+
+@media (hover: hover) {
+    .shape-option:hover {
+        background: var(--hover);
+    }
 }
 
 .folder-mark {
@@ -17468,14 +17352,6 @@ textarea.notes {
     align-items: center;
     gap: 6px;
     min-width: 0;
-}
-
-/* The session list's square, in its folder's color, a step larger here. */
-.agent-tile .state-mark {
-    width: 9px;
-    height: 9px;
-    --q: 4px;
-    --cut: 2px;
 }
 
 .agent-tile-name {
