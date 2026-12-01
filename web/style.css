@@ -4168,6 +4168,20 @@ pre.diff .del {
     opacity: 0.5;
 }
 
+/* A message sent from here that the server's row has not replaced yet (`sendCards`): quietly so, unless it failed. */
+.queued-note {
+    flex: none;
+    font-size: 12px;
+}
+
+.queued.failed {
+    border-color: var(--err-line);
+}
+
+.queued.failed > .queued-note {
+    color: var(--err);
+}
+
 .queued-text {
     flex: 1;
     min-width: 0;

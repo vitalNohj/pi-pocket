@@ -1023,7 +1023,11 @@ test("the queue is sent only when it changes, with full drafts only for the send
         await app.attach(older.client);
         assert.deepEqual(queue(late), queue());
 
-        const previews = queue().map(({ draft: _draft, ...row }) => row);
+        // Only the sender's tab gets the key it gave its message, which hands its own card over to the row.
+        assert.equal(typeof (paste as { request?: unknown }).request, "string");
+        const previews = queue().map(
+            ({ draft: _draft, request: _request, ...row }: Row & { request?: string }) => row,
+        );
 
         assert.deepEqual(queue(reader), previews);
         assert.deepEqual(queue(older), previews);
