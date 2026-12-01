@@ -484,13 +484,13 @@ export function MemorySheet({ draft: initial = "", conversationId, pendingOnly =
     const title = pendingOnly ? "Pending memories" : "Memory";
 
     if (pendingOnly && !managesServer()) {
-        return html`<${Sheet} title=${title} onClose=${closeSheet} wide=${true}>
+        return html`<${Sheet} title=${title} onClose=${closeSheet}>
             <p class="muted">Only someone who manages Pi Pocket can review pending memories.</p>
         <//>`;
     }
 
     if (!data) {
-        return html`<${Sheet} title=${title} onClose=${closeSheet} wide=${true}>
+        return html`<${Sheet} title=${title} onClose=${closeSheet}>
             ${
                 error
                     ? html`<div class="error-box small">
@@ -503,7 +503,7 @@ export function MemorySheet({ draft: initial = "", conversationId, pendingOnly =
     }
 
     if (pendingOnly && data.restartRequired) {
-        return html`<${Sheet} title=${title} onClose=${closeSheet} wide=${true}>
+        return html`<${Sheet} title=${title} onClose=${closeSheet}>
             <p class="muted">
                 Restart the server from Menu → Restart server to review pending memories across projects.
             </p>
@@ -563,7 +563,7 @@ export function MemorySheet({ draft: initial = "", conversationId, pendingOnly =
         return html`<${Sheet}
             title=${title}
             onClose=${closeSheet}
-            wide=${true}
+           
             className="pending-memories"
         >
             <p class="muted small">
@@ -582,7 +582,7 @@ export function MemorySheet({ draft: initial = "", conversationId, pendingOnly =
         <//>`;
     }
 
-    return html`<${Sheet} title=${title} onClose=${closeSheet} wide=${true}>
+    return html`<${Sheet} title=${title} onClose=${closeSheet}>
         <p class="muted small">
             Short lessons Pi keeps across sessions: how to build and test, gotchas, conventions, preferences. ${project ? html`Those for <b>${project.name}</b> go to every session in it, worktrees too; the rest go everywhere.` : "PiP keeps lessons for everywhere."} ${own} Pi proposes one only when asked, or when sure it will help in many later sessions, and someone who manages Pi Pocket approves; ${data.owner ? "yours count at once" : "yours wait for approval too"}.
         </p>

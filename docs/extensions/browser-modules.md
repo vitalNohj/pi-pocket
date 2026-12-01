@@ -96,7 +96,7 @@ App menu rows show in the menu without a session. Session menu rows show only in
 - On a narrow touch screen ([limits](reference/limits.md#browser-modules)), a swipe to the right on the page goes back. A swipe in a field or in a sideways scroller does not. In an app on an iPhone's or iPad's home screen, a swipe in from the left edge also goes back.
 - `swipe: false` starts no back swipe on the page, at the edge too. A `data-no-swipe` attribute on an element starts no swipe on it or in it: use it on a slider, or a canvas that people draw on.
 
-**`sheet({ id, title, component, wide })`** adds a sheet like the app's own.
+**`sheet({ id, title, component })`** adds a sheet like the app's own, of the app's standard size (`wide` is still accepted and changes nothing).
 
 The components of pages and sheets get `pocket` and `close`. A sheet's component also gets the `props` that it was opened with (`pocket.openSheet(id, props)`).
 

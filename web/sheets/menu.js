@@ -259,6 +259,7 @@ export function PlacesSheet() {
     return html`<${Sheet}
         title=${conversation?.title ?? "Open"}
         onClose=${closeSheet}
+        size="dialog"
         className="places-sheet"
     >
         <${Places} />

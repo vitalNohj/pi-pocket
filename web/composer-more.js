@@ -217,7 +217,7 @@ export function ComposerMoreSheet() {
         return null;
     }
 
-    return html`<${Sheet} title="More actions" onClose=${close} className="more-sheet">
+    return html`<${Sheet} title="More actions" size="dialog" onClose=${close} className="more-sheet">
         <p class="muted small more-lead">From the message box, in its order.</p>
         <div class="more-list" data-part="composer-more-sheet">
             ${entries.map(

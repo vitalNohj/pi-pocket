@@ -9884,9 +9884,6 @@ div.group-head {
         box-shadow: var(--pop);
         animation: pop 0.28s var(--ease-out);
     }
-    .sheet.wide {
-        max-width: 760px;
-    }
     /* Pending memories (PiP's strip): as tall as a full Memory sheet (its 86dvh, inside the overlay's 7vh and 16px), not
        a short card high on the screen. */
     .sheet.pending-memories {
@@ -9894,6 +9891,37 @@ div.group-head {
     }
     .leaving .sheet {
         animation: pop-out var(--t-out) linear forwards;
+    }
+}
+
+/*
+ * Sheet sizes (`Sheet`'s `size`, as `data-size`): two for every sheet. Standard, 860 by 720 px on a desktop, is the
+ * least a sheet takes: one whose content needs more (`.pages-sheet`, Access, Providers, Extensions) keeps its own wider
+ * or taller rule, which wins over these. Dialog, 440 px wide and as tall as what it holds, is for a short form or a
+ * question. On a phone a standard sheet is 92% of the screen's height, and a dialog as tall as it needs. `:where` keeps
+ * them at one class's weight, so a sheet's own rule wins wherever it stands.
+ */
+:root {
+    --sheet-standard-w: 860px;
+    --sheet-standard-h: 720px;
+    --sheet-dialog-w: 440px;
+    --sheet-phone-h: 92dvh;
+}
+
+@media (max-width: 699px) {
+    .sheet:where([data-size="standard"]) {
+        height: var(--sheet-phone-h);
+        max-height: var(--sheet-phone-h);
+    }
+}
+
+@media (min-width: 700px) {
+    .sheet:where([data-size="standard"]) {
+        max-width: var(--sheet-standard-w);
+        height: min(var(--sheet-standard-h), 86dvh);
+    }
+    .sheet:where([data-size="dialog"]) {
+        max-width: var(--sheet-dialog-w);
     }
 }
 
@@ -11828,12 +11856,6 @@ div.group-head {
  * Wide screens: provider controls on the left, a full-height model library on the right.
  * Each side scrolls on its own. Narrower: the model library comes first, as on a phone.
  */
-@media (min-width: 700px) {
-    .sheet.providers-sheet.with-side {
-        max-width: 760px;
-    }
-}
-
 @media (min-width: 1000px) {
     .sheet.providers-sheet.with-side {
         max-width: 1280px;
@@ -12562,6 +12584,57 @@ div.group-head {
     color: var(--body);
     font-size: 13.5px;
     font-weight: 500;
+}
+
+/*
+ * Show raw (`RawSheet`): the whole text as Pi received it, in a box that takes the sheet's height and scrolls on its
+ * own, every space and line break kept and long lines wrapped. Its length sits in the head, after the title.
+ */
+.raw-sheet .sheet-body {
+    overflow: hidden;
+}
+
+.raw-sheet .raw-text {
+    flex: 1 1 auto;
+    min-height: 0;
+    margin: 0;
+    overflow: auto;
+    overscroll-behavior: contain;
+    border-radius: var(--r-card);
+    background: var(--card);
+    padding: calc(10px * var(--space-y)) calc(14px * var(--space-x));
+    color: var(--body);
+    font: 12.5px / 1.55 var(--mono);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    tab-size: 4;
+}
+
+.raw-sheet .raw-text:focus-visible {
+    outline: 2px solid var(--accent-line);
+    outline-offset: -2px;
+}
+
+.raw-sheet .sheet-head h2 {
+    flex: none;
+}
+
+.raw-failed {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.raw-size {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--muted);
+    font-size: 12px;
+    white-space: nowrap;
+    text-overflow: ellipsis;
 }
 
 /* Two lines of a reply, clipped by a clear border: the clamp cuts at the padding's edge. */
@@ -17029,8 +17102,10 @@ textarea.notes {
     overflow: hidden;
 }
 
-.people-sheet {
-    height: 86dvh;
+@media (min-width: 700px) {
+    .people-sheet {
+        height: 86dvh;
+    }
 }
 
 .people-sheet .sheet-head h2 {
@@ -22618,16 +22693,14 @@ textarea.notes {
 
 /*
  * Keep warm: three tabs (When, Limits, Models) above one scrolling panel each. The sheet is a container: at 700px and
- * wider (the 760px sheet of wide screens) When and Limits take two columns.
+ * wider (the standard sheet of wide screens) When and Limits take two columns.
  */
 .sheet.keep-warm-sheet {
     container: keep-warm / inline-size;
-    height: 88dvh;
 }
 
 @media (min-width: 1000px) {
     .sheet.keep-warm-sheet {
-        max-width: 760px;
         height: 86dvh;
     }
 }
