@@ -16,8 +16,9 @@ import {
     type ModelRef,
     type Tx,
 } from "@earendil-works/pi-durable";
+import { computerNamed, computersFor, requireOnline } from "./agent-computers.ts";
 import type { PocketApp } from "./app.ts";
-import { UNNAMED_SERVER, type User } from "./config.ts";
+import type { User } from "./config.ts";
 import type {
     HumanLinkedSessions,
     LinkedActivity,
@@ -729,110 +730,21 @@ export class LinkedSessions implements LinkedSessionsApi {
         });
     }
 
-    /** The computers `user` may start sessions on: this server first, then the linked ones in their stored order. */
-    #startable(user: User): string[] {
-        const app = this.#app;
-
-        return [THIS_SERVER, ...app.config.runners.map((each) => each.id)].filter((id) =>
-            app.policy.mayStart(user, id),
-        );
-    }
-
     /**
-     * The computers the person Pi works for in `source` may start sessions on, for Pi to name one in `start`. What it
-     * returns is read by everyone who sees `source`, so it says of a computer only what all of them may know: its name
-     * when each of them is told of it (`AccessPolicy.lists`); its system, home folder, and the person's folders there
-     * when each of them may use it, and of those folders only the ones each of them holds too.
+     * The computers the person Pi works for in `source` may start sessions on, for Pi to name one in `start`
+     * (`agent-computers.ts`). Everyone who sees `source` reads what it returns, so it says of a computer only what all
+     * of them may know.
      */
     async computers(source: ConversationId): Promise<LinkedComputer[]> {
         const app = this.#app;
         const user = this.#person(source);
-        const own = app.runnerOf(source) ?? THIS_SERVER;
-        const audience = app.config.users.filter((each) => app.canSee(each, source));
-        const linked = new Map(app.runners.list(user).map((each) => [each.id, each]));
 
-        return this.#startable(user).map((id) => {
-            const told = audience.every((each) => app.policy.lists(each, id));
-            const used = told && audience.every((each) => app.policy.mayUse(each, id));
-            const given = app.policy.givenFolders(user, id);
-            const shown = (given ?? []).filter((folder) =>
-                audience.every((each) => app.policy.holdsFolder(each, id, folder)),
-            );
-            // A linked computer names its system as pi-env's hello does; this server's is named the same way.
-            const system =
-                id === THIS_SERVER
-                    ? {
-                          os:
-                              process.platform === "darwin"
-                                  ? "macos"
-                                  : process.platform === "win32"
-                                    ? "windows"
-                                    : "linux",
-                          // The home the app itself reads (`PocketApp.home`), as its folder picker shows it.
-                          home: app.home,
-                      }
-                    : { os: linked.get(id)?.os, home: linked.get(id)?.home };
-
-            return {
-                here: id === own,
-                online: id === THIS_SERVER || linked.get(id)?.online === true,
-                ...(told ? { name: app.computerTitle(id) } : {}),
-                ...(used
-                    ? {
-                          ...(system.os === undefined ? {} : { os: system.os }),
-                          ...(system.home === undefined ? {} : { home: system.home }),
-                          folders: given === undefined ? ("any" as const) : shown,
-                          ...(given === undefined || shown.length === given.length
-                              ? {}
-                              : { hiddenFolders: given.length - shown.length }),
-                      }
-                    : {}),
-            };
-        });
-    }
-
-    /**
-     * The computer a start names, for `user`: one of those they may start sessions on (`#startable`), by the name the
-     * list of computers gives it (`computers`) or by its id; "This server" names this server also once it has a name of
-     * its own. Not named: `own`, the source's. One refusal for a name that is no computer and for a computer that is
-     * not theirs, so a refusal tells nobody that a computer exists.
-     */
-    #target(user: User, own: string, named: unknown): string {
-        const app = this.#app;
-
-        if (named === undefined || named === null) {
-            return own;
-        }
-
-        if (typeof named !== "string") {
-            throw new HttpError(400, "The computer must be a name.");
-        }
-
-        const wanted = named.trim();
-
-        if (wanted === "") {
-            return own;
-        }
-
-        const open = this.#startable(user);
-        const fold = (text: string) => text.toLowerCase();
-        // Two computers can have names that differ only in case: then only the exact name finds one.
-        const alike = open.filter((id) => fold(app.computerTitle(id)) === fold(wanted));
-        const found =
-            open.find((id) => id === wanted || app.computerTitle(id) === wanted) ??
-            (alike.length === 1 ? alike[0] : undefined) ??
-            (fold(wanted) === fold(UNNAMED_SERVER.name) && open.includes(THIS_SERVER)
-                ? THIS_SERVER
-                : undefined);
-
-        if (found === undefined) {
-            throw new HttpError(
-                404,
-                `No computer named "${wanted.replace(INVISIBLE, "").slice(0, 80)}" is one this person can start sessions on.`,
-            );
-        }
-
-        return found;
+        return computersFor(
+            app,
+            user,
+            app.runnerOf(source) ?? THIS_SERVER,
+            app.config.users.filter((each) => app.canSee(each, source)),
+        );
     }
 
     #family(source: ConversationId, user: User) {
@@ -1025,14 +937,10 @@ export class LinkedSessions implements LinkedSessionsApi {
             return inherited;
         }
 
-        // An offline computer refuses here, at once: nothing waits for it, and nothing goes to another computer instead.
         if (target !== THIS_SERVER) {
-            // Said for a start: the link's own words are for work that goes on when the computer is back.
-            if (elsewhere && !this.#app.runners.link(target).online) {
-                throw new HttpError(
-                    409,
-                    `${this.#app.computerTitle(target)} is offline, so nothing was started there. Start it on another computer, or try again when it is back.`,
-                );
+            // A start on the source's own computer keeps the link's words: its work goes on when the computer is back.
+            if (elsewhere) {
+                requireOnline(this.#app, target);
             }
 
             return this.#app.runners.checkFolder(target, named ?? "~");
@@ -1149,7 +1057,7 @@ export class LinkedSessions implements LinkedSessionsApi {
         const title = request.title;
         const own = app.runnerOf(source) ?? THIS_SERVER;
         // Only Pi names a computer (`LinkedSessionsApi.start`): a person's request starts on the source's own.
-        const target = actor === undefined ? this.#target(user, own, request.computer) : own;
+        const target = actor === undefined ? computerNamed(app, user, own, request.computer) : own;
         const runner = target === THIS_SERVER ? undefined : target;
 
         // A linked session is a new session on its computer, the source's unless another is named: it has its starter's

@@ -6,6 +6,7 @@ const LABELS = {
     start: "start session",
     send: "message session",
     list: "list sessions",
+    computers: "list computers",
 };
 
 const text = (value) => (typeof value === "string" ? value : "");
@@ -16,7 +17,14 @@ export default function setup(pocket) {
         icon: "fork",
         label: (args) => LABELS[args.action] ?? "linked sessions",
         subject: (args) =>
-            [args.action === "start" ? text(args.title) : "", text(args.message)]
+            [
+                args.action === "start" ? text(args.title) : "",
+                // Where it runs, when Pi named another computer.
+                args.action === "start" && text(args.computer).trim() !== ""
+                    ? `on ${text(args.computer).trim()}`
+                    : "",
+                text(args.message),
+            ]
                 .filter((part) => part !== "")
                 .join(" · "),
         summary: (args) =>
@@ -24,6 +32,8 @@ export default function setup(pocket) {
                 ? { verb: "started", noun: "session" }
                 : args.action === "send"
                   ? { verb: "messaged", noun: "session", by: "to" }
-                  : { verb: "checked linked sessions" },
+                  : args.action === "computers"
+                    ? { verb: "checked computers" }
+                    : { verb: "checked linked sessions" },
     });
 }

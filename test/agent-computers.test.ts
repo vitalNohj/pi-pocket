@@ -8,6 +8,8 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
+import type { FauxResponseStep } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { Runner, type RunnerOptions } from "../packages/runner/src/runner.ts";
@@ -24,6 +26,7 @@ import {
     cleanUp,
     context,
     home,
+    lastText,
     openApp,
     owner,
     root,
@@ -53,6 +56,39 @@ const asked: FolderRequestView[] = [];
 let answer: (request: FolderRequestView) => boolean | undefined = () => true;
 
 let stopAnswering: () => void = () => {};
+
+/** Pi calls the team tool with what follows `TEAM` in a person's message, and answers anything else in a line. */
+const route: FauxResponseStep = (request) => {
+    const { role, text } = lastText(request as never);
+    const asked = role === "user" ? /TEAM (\{.*\})/.exec(text) : null;
+
+    return asked === null
+        ? fauxAssistantMessage([fauxText(role === "toolResult" ? "Read." : `echo: ${text}`)])
+        : fauxAssistantMessage(
+              [fauxToolCall("team", JSON.parse(asked[1]!) as Parameters<typeof fauxToolCall>[1])],
+              { stopReason: "toolUse" },
+          );
+};
+
+/** What the team tool answered Pi in `source`, when `person` asked for a call of it with `args`. */
+async function team(source: ConversationId, person: User, args: Record<string, unknown>) {
+    const { submissionId } = await app.commands.submit(source, person, {
+        text: `TEAM ${JSON.stringify(args)}`,
+        requestId: crypto.randomUUID(),
+    });
+
+    await (await app.harness.submission(submissionId, context))!.wait(context);
+
+    const view = await (await app.harness.conversation(source, context))!.context(context);
+    const result = view.messages.findLast((message) => message.role === "toolResult");
+
+    return (result?.content as { type: string; text?: string }[])
+        .map((part) => part.text ?? "")
+        .join("\n");
+}
+
+/** A refusal of the tool, as Pi reads it: the harness marks a failed call's words as an error. */
+const refusal = (words: string) => `<harness>\n[error] ${words}\n</harness>`;
 
 /** A session of `person` on `computer`, where Pi works for them: they sent its last message. */
 async function sourceOf(person: User, computer = THIS_SERVER, cwd?: string) {
@@ -111,7 +147,7 @@ before(async () => {
         mkdirSync(folder, { recursive: true });
     }
 
-    app = await openApp(scriptedModel());
+    app = await openApp(scriptedModel(route));
     app.config.lastModel ??= { provider: "faux", modelId: "faux-1", thinkingLevel: "off" };
 
     server = createServer(
@@ -303,6 +339,174 @@ describe("the list of computers", () => {
     });
 });
 
+describe("the team tool", () => {
+    it("lists the computers in lines, and starts a session on the one Pi names", async () => {
+        const source = await sourceOf(owner(app));
+        const view = app.runners.list(owner(app)).find((each) => each.id === laptop)!;
+
+        assert.equal(
+            await team(source, owner(app), { action: "computers" }),
+            [
+                `“This server” · this session's computer · online · linux · home “${app.home}” · folders: any`,
+                `“Laptop” · online · ${view.os!} · home “${view.home!}” · folders: any`,
+            ].join("\n"),
+        );
+
+        const before = made();
+        const said = await team(source, owner(app), {
+            action: "start",
+            title: "Over there",
+            message: "a task",
+            computer: "Laptop",
+            folder: there,
+        });
+        const started = app
+            .sessions(owner(app))
+            .find((each) => each.linkedFrom?.id === Number(source))!;
+
+        assert.match(said, /^Started linked session session-\S+ and sent its first message\./);
+        assert.equal(made(), before + 1);
+        assert.equal(app.runnerOf(started.id as unknown as ConversationId), laptop);
+        assert.equal(app.cwdOf(started.id as unknown as ConversationId), there);
+        assert.equal(started.title, "Over there");
+        await idle();
+
+        // A folder alone stays on the session's computer.
+        await team(source, owner(app), { action: "start", message: "a task", folder: apart });
+
+        const beside = app
+            .sessions(owner(app))
+            .find(
+                (each) =>
+                    each.linkedFrom?.id === Number(source) &&
+                    app.cwdOf(each.id as unknown as ConversationId) === apart,
+            );
+
+        assert.ok(beside, "a linked session in the folder named");
+        assert.equal(app.runnerOf(beside.id as unknown as ConversationId), undefined);
+        await idle();
+    });
+
+    it("says of a computer only what everyone in the session may know", async () => {
+        const source = await sourceOf(gale);
+
+        app.config.setGivenFolders(THIS_SERVER, gale.id, [realpathSync(root), apart]);
+        await app.commands.shareSession(source, owner(app), [sam.id]);
+
+        try {
+            const said = await team(source, gale, { action: "computers" });
+
+            assert.equal(
+                said,
+                [
+                    `“This server” · this session's computer · online · linux · home “${app.home}” · folders: “${realpathSync(root)}”, and 1 more that not everyone in this session holds`,
+                    "… and 1 more that not everyone in this session may know of: the person can name it.",
+                ].join("\n"),
+            );
+            assert.ok(!said.includes("Laptop"));
+            assert.ok(!said.includes(apart));
+        } finally {
+            await app.commands.shareSession(source, owner(app), []);
+            app.config.setGivenFolders(THIS_SERVER, gale.id, [realpathSync(root)]);
+        }
+    });
+
+    it("tells Pi what to do with a computer it cannot start on", async () => {
+        const source = await sourceOf(sam);
+        const before = made();
+
+        assert.equal(
+            await team(source, sam, {
+                action: "start",
+                message: "a task",
+                computer: "Laptop",
+                folder: there,
+            }),
+            refusal(
+                'No computer named "Laptop" is one this person can start sessions on. List them with team computers. If it is not there, stop and tell the person.',
+            ),
+        );
+        assert.equal(made(), before, "no session was made");
+
+        // Any other refusal there is not Pi's to work around: here, a folder that is not Gale's.
+        const theirs = await sourceOf(gale);
+
+        assert.match(
+            await team(theirs, gale, {
+                action: "start",
+                message: "a task",
+                computer: "Laptop",
+                folder: thereToo,
+            }),
+            /^<harness>\n\[error\] .*not given this folder.* Do not look for a way around it: stop and tell the person\.\n<\/harness>$/,
+        );
+    });
+
+    it("ends the wait for an approval there when the person stops Pi", async () => {
+        const source = await sourceOf(gale);
+        const before = made();
+
+        asked.length = 0;
+        // Whoever is in charge leaves the request waiting.
+        answer = () => undefined;
+
+        try {
+            const { submissionId } = await app.commands.submit(source, gale, {
+                text: `TEAM ${JSON.stringify({ action: "start", message: "a task", computer: "Laptop", folder: there })}`,
+                requestId: crypto.randomUUID(),
+            });
+
+            await until(() => asked.length === 1, "the request to reach who is in charge");
+            await app.commands.abort(source, gale);
+            await (await app.harness.submission(submissionId, context))!.wait(context);
+            await until(
+                () => app.folderRequests.list(owner(app)).length === 0,
+                "the request to be withdrawn",
+            );
+            assert.equal(made(), before, "no session was made");
+        } finally {
+            answer = () => true;
+        }
+    });
+
+    it("refuses a computer's name on a server that cannot start there yet, and starts nothing here instead", async () => {
+        const source = await sourceOf(owner(app));
+        const before = made();
+        const restart =
+            "Starting a session on another computer needs a restart of the server (menu → Restart server). Nothing was started.";
+
+        // A module reloaded into a server started before this: its linked sessions have no list of computers.
+        Object.defineProperty(app.linkedSessions, "computers", {
+            value: undefined,
+            configurable: true,
+        });
+
+        try {
+            assert.equal(
+                await team(source, owner(app), {
+                    action: "start",
+                    message: "a task",
+                    computer: "Laptop",
+                }),
+                refusal(restart),
+            );
+            assert.equal(await team(source, owner(app), { action: "computers" }), refusal(restart));
+            assert.equal(made(), before, "no session was made");
+
+            // Without a computer's name it starts as it always did.
+            assert.match(
+                await team(source, owner(app), { action: "start", message: "a task" }),
+                /^Started linked session/,
+            );
+        } finally {
+            delete (app.linkedSessions as { computers?: unknown }).computers;
+        }
+
+        assert.equal(typeof app.linkedSessions.computers, "function");
+        await idle();
+    });
+});
+
 describe("a start on another computer", () => {
     it("runs there as a new session of the person Pi works for, with what works there", async () => {
         const source = await sourceOf(owner(app));
@@ -343,6 +547,11 @@ describe("a start on another computer", () => {
         );
         assert.equal(
             app.runnerOf((await start(source, { computer: " laptop ", cwd: there })).session),
+            laptop,
+        );
+        // And as the list shows it to Pi: in quotes.
+        assert.equal(
+            app.runnerOf((await start(source, { computer: "“Laptop”", cwd: there })).session),
             laptop,
         );
 
@@ -592,6 +801,21 @@ describe("a start on another computer", () => {
             assert.equal((await listed(source, "Laptop"))?.online, false);
             await assert.rejects(start(source, { computer: "Laptop", cwd: there }), offline);
             await assert.rejects(start(source, { computer: "Laptop" }), offline);
+            assert.equal(
+                await team(source, owner(app), {
+                    action: "start",
+                    message: "a task",
+                    computer: "Laptop",
+                    folder: there,
+                }),
+                refusal(
+                    `${offline.message} If the person named this computer, tell them instead of choosing another.`,
+                ),
+            );
+            assert.match(
+                await team(source, owner(app), { action: "computers" }),
+                /^“Laptop” · offline · /m,
+            );
             assert.equal(made(), before, "no session was made, here or there");
 
             // This server is not offline: a start here goes on.
