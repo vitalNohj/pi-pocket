@@ -590,7 +590,9 @@ test("Sending… shows in the status line from Send until the message shows", re
             "Sending… where Thinking shows",
         );
         assert.equal(await inPage(`document.querySelector('${BOX}').value`), "show me going");
-        // Another message shows first, someone else's: it is not this one, so the line still says Sending….
+        // Another message shows first, someone else's: it is not this one, so the send is still on its way, and the
+        // box still its own. That message starts a run, and while it works the line is the run's; idle again, it
+        // says Sending… as before.
         await app.commands.submit(background, owner(app), {
             text: "someone else's words",
             requestId: crypto.randomUUID(),
@@ -599,12 +601,18 @@ test("Sending… shows in the status line from Send until the message shows", re
             `[...${STORE}.store.state.view.entries.values()].some((entry) => entry.kind === 'user' && entry.text === "someone else's words")`,
             "the other message shows",
         );
-        assert.equal(
+        assert.deepEqual(
             await inPage(
-                `document.querySelector('.pane .live-line .live-state')?.textContent.trim()`,
+                `[(await import('/outbox.js')).sendStatus(${STORE}.store.state.view.conversation.id) !== undefined,
+                    document.querySelector('${BOX}').value, document.querySelector('${BOX}').readOnly]`,
             ),
-            "Sending…",
+            [true, "show me going", true],
             "still on its way",
+        );
+        await see(
+            `!${STORE}.store.state.view.live.busy &&
+                document.querySelector('.pane .live-line .live-state')?.textContent.trim() === 'Sending…'`,
+            "Sending… again once that run ended",
         );
         await page.evaluate(`window.release()`);
     });
@@ -614,6 +622,51 @@ test("Sending… shows in the status line from Send until the message shows", re
         "the line moves on once the message shows",
     );
 });
+
+test(
+    "While Pi works, the status line stays the run's: Sending… shows only while Pi is idle",
+    real,
+    async () => {
+        const state = () =>
+            inPage<string>(
+                `document.querySelector('.pane .live-line .live-state')?.textContent.trim()`,
+            );
+        /** Pi works, or not, as this tab sees it: nothing comes from the server while the send is held. */
+        const working = (on: boolean) =>
+            page.evaluate(`${STORE}.store.set((state) => ({
+            view: { ...state.view, live: { ...state.view.live, busy: ${on} } },
+        }))`);
+
+        await fresh("board");
+        await holdingSends(async () => {
+            await working(true);
+            await see(
+                `document.querySelector('.pane .live-line .live-state')?.textContent.trim() === 'Thinking'`,
+                "the run's line",
+            );
+            await type(BOX, "steer while it works");
+            await page.evaluate(`document.querySelector('${BOX}').focus()`);
+            await page.press("Enter");
+            await see(`window.sends === 1`, "the send on its way");
+            // The box shows the send; the line still says what Pi does.
+            assert.deepEqual(
+                await inPage(
+                    `[document.querySelector('${BOX}').value, document.querySelector('${BOX}').readOnly]`,
+                ),
+                ["steer while it works", true],
+            );
+            assert.equal(await state(), "Thinking", "the line is the run's");
+            // The run ends before the message went: now the line says Sending….
+            await working(false);
+            await see(
+                `document.querySelector('.pane .live-line .live-state')?.textContent.trim() === 'Sending…'`,
+                "Sending… once Pi is idle",
+            );
+            await page.evaluate(`window.release()`);
+        });
+        await see(`document.querySelector('${BOX}').value === ''`, "the box empties once it went");
+    },
+);
 
 test(
     "A send the server did not answer goes again by itself, as the same message",

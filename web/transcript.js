@@ -3501,7 +3501,6 @@ function LiveLine({ live, approvals, start, entries, conversationId, sending }) 
     const waiting = approvals.length > 0;
     const seconds = retry ? Math.ceil((fromServer(retry.at) - Date.now()) / 1000) : 0;
     let state;
-    let trying;
 
     if (waiting) {
         // Questions from extensions (`host.ask`) wait for an answer, not an approval.
@@ -3520,17 +3519,19 @@ function LiveLine({ live, approvals, start, entries, conversationId, sending }) 
         state = "Retrying";
     } else if ((live.compactions ?? []).length > 0) {
         state = "Compacting context";
-    } else if (sending) {
-        // A message on its way (`outbox.js`): until it shows, this line says so, where Thinking will.
+    } else if (sending && !live.busy) {
+        // A message on its way (`outbox.js`) while Pi is idle: until it shows, this line says so, where Thinking
+        // will. While Pi works, the line stays the run's: the message box alone shows the send.
         state = "Sending…";
-        // Its last try did not go: the next one comes by itself, and this says why meanwhile.
-        trying = sending.error;
     } else if (working || (partial.length > 0 && partial.at(-1).type !== "thinking")) {
         state = "Working";
     } else {
         state = "Thinking";
     }
 
+    // The message's last try did not go: the next one comes by itself, and the line says why meanwhile, beside what
+    // Pi does when it works.
+    const trying = sending?.error;
     const thoughtId = `live-thought-${conversationId}`;
 
     return html`${
@@ -3568,7 +3569,7 @@ function LiveLine({ live, approvals, start, entries, conversationId, sending }) 
         ${
             trying !== undefined &&
             html`<span class="live-why" data-part="live-sending" title=${`Trying again, after: ${trying}`}>
-                Trying again: ${trying}
+                ${live.busy ? "Your message: trying again" : "Trying again"}: ${trying}
             </span>`
         }
         ${
