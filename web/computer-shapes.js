@@ -6,13 +6,23 @@
 // center of mass (`cx`, `cy`), which the states are drawn around. All are filled to about the same area (70 px²; the
 // square is 9 × 9), so no computer's mark looks a size larger than another's.
 //
-// The order is the picker's order, and the order a newly linked computer takes a free shape in: the look-alikes
-// (heptagon, octagon: close to a circle at this size) come last.
+// The order is the picker's order, and the order a newly linked computer takes a free shape in. The circle is first:
+// it is this server's until someone chooses another (`SERVER_SHAPE`). The look-alikes (heptagon, octagon: close to a
+// circle at this size) come last.
 
 /** @typedef {{ id: string, name: string, w: number, h: number, cx: number, cy: number, d: string }} ComputerShape */
 
 /** @type {readonly ComputerShape[]} */
 export const COMPUTER_SHAPES = Object.freeze([
+    {
+        id: "circle",
+        name: "Circle",
+        w: 10,
+        h: 10,
+        cx: 5,
+        cy: 5,
+        d: "M9.722 5A4.722 4.722 0 0 1 0.278 5A4.722 4.722 0 0 1 9.722 5Z",
+    },
     {
         id: "square",
         name: "Square",
@@ -30,15 +40,6 @@ export const COMPUTER_SHAPES = Object.freeze([
         cx: 6,
         cy: 6.912,
         d: "M7.093 1.279L11.297 8.847Q12.329 10.704 10.204 10.704L1.796 10.704Q-0.329 10.704 0.703 8.847L4.907 1.279Q6 -0.688 7.093 1.279Z",
-    },
-    {
-        id: "circle",
-        name: "Circle",
-        w: 10,
-        h: 10,
-        cx: 5,
-        cy: 5,
-        d: "M9.722 5A4.722 4.722 0 0 1 0.278 5A4.722 4.722 0 0 1 9.722 5Z",
     },
     {
         id: "diamond",
@@ -199,7 +200,7 @@ export const COMPUTER_SHAPES = Object.freeze([
 export const SHAPE_IDS = Object.freeze(COMPUTER_SHAPES.map((shape) => shape.id));
 
 /** The shape of this server's sessions until someone chooses another. */
-export const SERVER_SHAPE = "square";
+export const SERVER_SHAPE = "circle";
 
 /** The shape of a linked computer's sessions until someone chooses another. */
 export const RUNNER_SHAPE = "triangle";
@@ -209,7 +210,7 @@ export function isShapeId(value) {
     return typeof value === "string" && SHAPE_IDS.includes(value);
 }
 
-/** The shape a computer has when none is stored for it: the server's square, a linked computer's triangle. */
+/** The shape a computer has when none is stored for it: the server's circle, a linked computer's triangle. */
 export function defaultShape(linked) {
     return linked ? RUNNER_SHAPE : SERVER_SHAPE;
 }

@@ -6,7 +6,7 @@
 // state, are svg images made here once from the shapes' data and kept as CSS variables on `[data-computer-shape]`; the
 // rules that use them are in style.css (`.state-mark`). A mask cuts a true hole, so an outline shows the row's own
 // background, whatever it is.
-import { COMPUTER_SHAPES, defaultShape, isShapeId } from "./computer-shapes.js";
+import { COMPUTER_SHAPES, defaultShape, isShapeId, SERVER_SHAPE } from "./computer-shapes.js";
 import { html } from "./ui.js";
 
 /** The outline's width in the read and limit-wait states. */
@@ -82,12 +82,12 @@ function variables(shape) {
 
 /**
  * The style sheet of every shape, in the app's own layer, so a theme's rules still win. A mark without a shape (one an
- * extension or an older page drew) gets the first shape's, the square.
+ * extension or an older page drew) gets the one a computer has when nobody chose: this server's, the circle.
  */
 export function shapeStyles() {
     return `@layer pocket{${COMPUTER_SHAPES.map(
-        (shape, index) =>
-            `${index === 0 ? ".state-mark," : ""}.state-mark[data-computer-shape="${shape.id}"]{${variables(shape)}}`,
+        (shape) =>
+            `${shape.id === SERVER_SHAPE ? ".state-mark," : ""}.state-mark[data-computer-shape="${shape.id}"]{${variables(shape)}}`,
     ).join("")}}`;
 }
 

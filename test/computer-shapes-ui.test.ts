@@ -198,31 +198,31 @@ test(
     real,
     async () => {
         await load();
-        assert.equal(await marked(), "square");
+        assert.equal(await marked(), "circle");
         await settings(THIS_SERVER);
 
         const shown = await row();
 
-        assert.equal(shown.name, "Square");
+        assert.equal(shown.name, "Circle");
         assert.equal(shown.note, "This computer's shape");
-        assert.equal(shown.mark, "square");
+        assert.equal(shown.mark, "circle");
         assert.deepEqual(shown.states, [
-            ["Not read", "square", "fresh"],
-            ["Read", "square", "seen"],
-            ["Working", "square", "working"],
-            ["Waiting", "square", "waiting"],
-            ["Failed", "square", "failed"],
+            ["Not read", "circle", "fresh"],
+            ["Read", "circle", "seen"],
+            ["Working", "circle", "working"],
+            ["Waiting", "circle", "waiting"],
+            ["Failed", "circle", "failed"],
         ]);
         // Every shape is there at once, by its name, with no step to open them.
         assert.deepEqual(
             shown.options.map((each) => [each.id, each.name]),
             COMPUTER_SHAPES.map((each) => [each.id, each.name]),
         );
-        assert.deepEqual(await checked(), ["square"]);
+        assert.deepEqual(await checked(), ["circle"]);
         // One stop for Tab: the chosen shape. The arrow keys reach the others.
         assert.deepEqual(
             shown.options.filter((each) => each.tab === 0).map((each) => each.id),
-            ["square"],
+            ["circle"],
         );
 
         // Each is a button a finger can hit, and they fill whole rows.
@@ -259,13 +259,13 @@ test("a look at a shape shows it before it is chosen, and changes nothing", real
         looked.states.map(([, shape]) => shape),
         ["star", "star", "star", "star", "star"],
     );
-    assert.deepEqual(await checked(), ["square"], "the square is still the chosen one");
-    assert.equal(app.config.computerShape(THIS_SERVER), "square");
-    assert.equal(await marked(), "square", "the session's mark did not change");
+    assert.deepEqual(await checked(), ["circle"], "the circle is still the chosen one");
+    assert.equal(app.config.computerShape(THIS_SERVER), "circle");
+    assert.equal(await marked(), "circle", "the session's mark did not change");
 
     // The pointer away: the computer's own shape again.
     await page.hover({ selector: ".pages-detail .shape-name" });
-    await until(async () => (await row()).name === "Square", "the square again");
+    await until(async () => (await row()).name === "Circle", "the circle again");
     assert.equal((await row()).note, "This computer's shape");
 });
 
@@ -295,16 +295,16 @@ test(
         await focused("ArrowUp", COMPUTER_SHAPES[0]!.id);
         await focused("End", COMPUTER_SHAPES.at(-1)!.id);
         await focused("Home", COMPUTER_SHAPES[0]!.id);
-        assert.equal(app.config.computerShape(THIS_SERVER), "square", "moving chooses nothing");
+        assert.equal(app.config.computerShape(THIS_SERVER), "circle", "moving chooses nothing");
 
-        await focused("ArrowRight", "triangle");
+        await focused("ArrowRight", "square");
         await page.press("Enter");
         await until(
-            async () => app.config.computerShape(THIS_SERVER) === "triangle",
-            "Enter to save the triangle",
+            async () => app.config.computerShape(THIS_SERVER) === "square",
+            "Enter to save the square",
         );
-        await until(async () => (await marked()) === "triangle", "the session's mark");
-        assert.deepEqual(await checked(), ["triangle"]);
+        await until(async () => (await marked()) === "square", "the session's mark");
+        assert.deepEqual(await checked(), ["square"]);
         assert.equal((await row()).note, "This computer's shape");
     },
 );
@@ -330,11 +330,11 @@ test(
         assert.equal(app.config.computerShape(THIS_SERVER), "star");
         await until(async () => (await marked()) === "star", "the session's mark, with no reload");
 
-        // The square again: the default of its kind is kept as no choice.
-        await press('.shape-option[data-shape="square"]');
-        await until(async () => (await row()).mark === "square", "the card with the square");
+        // The circle again: the default of its kind is kept as no choice.
+        await press('.shape-option[data-shape="circle"]');
+        await until(async () => (await row()).mark === "circle", "the card with the circle");
         assert.equal(app.config.server.shape, undefined);
-        await until(async () => (await marked()) === "square", "the session's mark");
+        await until(async () => (await marked()) === "circle", "the session's mark");
 
         // After a reload the page draws what the server kept.
         await press('.shape-option[data-shape="hexagon"]');
@@ -376,9 +376,9 @@ test("a save the server refuses shows the saved shape again, with the reason", r
             ),
         "the reason",
     );
-    await until(async () => (await checked())[0] === "square", "the square chosen again");
-    assert.equal(app.config.computerShape(THIS_SERVER), "square");
-    assert.equal(await marked(), "square");
+    await until(async () => (await checked())[0] === "circle", "the circle chosen again");
+    assert.equal(app.config.computerShape(THIS_SERVER), "circle");
+    assert.equal(await marked(), "circle");
 
     // The next tap goes through.
     await press('.shape-option[data-shape="star"]');
@@ -397,13 +397,13 @@ test(
         await press('.shape-option[data-shape="diamond"]');
         await until(async () => (await row()).mark === "diamond", "the card with the diamond");
         assert.equal(app.config.computerShape(laptop), "diamond");
-        assert.equal(app.config.computerShape(THIS_SERVER), "square");
-        assert.equal(await marked(), "square", "this server's session is not the laptop's");
+        assert.equal(app.config.computerShape(THIS_SERVER), "circle");
+        assert.equal(await marked(), "circle", "this server's session is not the laptop's");
 
         // The same shape as another computer has is allowed.
-        await press('.shape-option[data-shape="square"]');
-        await until(async () => (await row()).mark === "square", "the card with the square");
-        assert.equal(app.config.computerShape(laptop), "square");
+        await press('.shape-option[data-shape="circle"]');
+        await until(async () => (await row()).mark === "circle", "the card with the circle");
+        assert.equal(app.config.computerShape(laptop), "circle");
     },
 );
 
@@ -422,7 +422,7 @@ test("a second person's open tab draws the new shape with no reload", real, asyn
 
         const ginas = page;
 
-        assert.equal(await marked(), "square");
+        assert.equal(await marked(), "circle");
 
         // The owner chooses in their own tab; Gina's tab stays open, and is not loaded again.
         page = owners;

@@ -169,11 +169,11 @@ describe("the shapes", () => {
         }
     });
 
-    it("start with the two every server had: the square for this server, the triangle for a linked computer", () => {
-        assert.deepEqual(SHAPE_IDS.slice(0, 2), ["square", "triangle"]);
-        assert.equal(SERVER_SHAPE, "square");
+    it("start with the circle, this server's until someone chooses; a linked computer's is the triangle", () => {
+        assert.deepEqual(SHAPE_IDS.slice(0, 3), ["circle", "square", "triangle"]);
+        assert.equal(SERVER_SHAPE, "circle");
         assert.equal(RUNNER_SHAPE, "triangle");
-        assert.equal(defaultShape(false), "square");
+        assert.equal(defaultShape(false), "circle");
         assert.equal(defaultShape(true), "triangle");
     });
 
@@ -186,17 +186,18 @@ describe("the shapes", () => {
     });
 
     it("give the first one nobody has, and the triangle when all are taken", () => {
-        assert.equal(freeShape([]), "square");
-        assert.equal(freeShape(["square"]), "triangle");
-        assert.equal(freeShape(["triangle", "square", "square"]), "circle");
+        assert.equal(freeShape([]), "circle");
+        assert.equal(freeShape(["circle"]), "square");
+        assert.equal(freeShape(["square", "circle", "circle"]), "triangle");
+        assert.equal(freeShape(["triangle", "circle"]), "square");
         assert.equal(freeShape(SHAPE_IDS.filter((id) => id !== "plus")), "plus");
         assert.equal(freeShape(SHAPE_IDS), "triangle");
     });
 });
 
 describe("a server from before shapes", () => {
-    it("keeps its marks: the square here, the triangle on a linked computer, and nothing new is said or stored", () => {
-        assert.equal(app.config.computerShape(THIS_SERVER), "square");
+    it("has the shapes of its kind: the circle here, the triangle on a linked computer, and nothing new is said or stored", () => {
+        assert.equal(app.config.computerShape(THIS_SERVER), "circle");
         assert.equal(app.config.computerShape(laptop), "triangle");
         assert.equal(app.config.runnerById(laptop)?.shape, undefined);
         assert.equal(saved().server?.shape, undefined);
@@ -257,7 +258,7 @@ describe("choosing a computer's shape", () => {
             assert.equal(answer.body.shape, undefined);
         }
 
-        assert.equal(app.config.computerShape(THIS_SERVER), "square");
+        assert.equal(app.config.computerShape(THIS_SERVER), "circle");
         assert.equal(app.config.computerShape(laptop), "triangle");
         assert.equal(saved().server?.shape, undefined);
     });
@@ -277,7 +278,7 @@ describe("choosing a computer's shape", () => {
             assert.equal(answer.body.error, "shape must be one of the computer shapes, or null.");
         }
 
-        assert.equal(app.config.computerShape(THIS_SERVER), "square");
+        assert.equal(app.config.computerShape(THIS_SERVER), "circle");
         assert.equal(app.config.serverDownloads, undefined, "the folder beside it was not saved");
     });
 
@@ -287,7 +288,7 @@ describe("choosing a computer's shape", () => {
 
         assert.equal((await choose(owner(app), null)).status, 200);
         assert.equal((await choose(owner(app), null, laptop)).status, 200);
-        assert.equal(app.config.computerShape(THIS_SERVER), "square");
+        assert.equal(app.config.computerShape(THIS_SERVER), "circle");
         assert.equal(app.config.computerShape(laptop), "triangle");
         assert.equal(saved().server?.shape, undefined);
         assert.equal("shape" in saved().runners!.find((each) => each.id === laptop)!, false);
@@ -404,12 +405,12 @@ describe("who is told a computer's shape", () => {
 
 describe("a newly linked computer", () => {
     it("takes the first shape no computer has, and keeps it", async () => {
-        // This server has the square, the laptop the triangle.
+        // This server has the circle, the laptop the triangle.
         const first = app.config.addRunner("Desk", owner(app).id, newIdentity().publicKey);
 
         try {
-            assert.equal(first.shape, "circle");
-            assert.equal(saved().runners?.find((each) => each.id === first.id)?.shape, "circle");
+            assert.equal(first.shape, "square");
+            assert.equal(saved().runners?.find((each) => each.id === first.id)?.shape, "square");
 
             // A shape someone chose counts as taken too.
             await choose(owner(app), "diamond");
@@ -417,10 +418,10 @@ describe("a newly linked computer", () => {
             const second = app.config.addRunner("Tower", owner(app).id, newIdentity().publicKey);
 
             try {
-                // The square is free again, since this server left it.
-                assert.equal(second.shape, "square");
+                // The circle is free again, since this server left it.
+                assert.equal(second.shape, "circle");
                 // What an older computer took does not move when a shape frees up.
-                assert.equal(app.config.computerShape(first.id), "circle");
+                assert.equal(app.config.computerShape(first.id), "square");
             } finally {
                 app.config.removeRunner(second.id);
             }
@@ -429,20 +430,22 @@ describe("a newly linked computer", () => {
         }
     });
 
-    it("takes the triangle on a server that has no linked computer yet, and each next one another shape", () => {
+    it("takes the square on a server that has no linked computer yet, and each next one another shape", () => {
         // A server of its own: no computer linked, nothing chosen.
         const config = new ConfigStore(join(root, "shapes-alone"));
         const boss = config.linkerOf(THIS_SERVER)!;
         const add = (name: string) => config.addRunner(name, boss, newIdentity().publicKey);
 
-        assert.equal(add("First").shape, "triangle");
-        assert.equal(add("Second").shape, "circle");
+        // This server has the circle, the first shape.
+        assert.equal(config.computerShape(THIS_SERVER), "circle");
+        assert.equal(add("First").shape, "square");
+        assert.equal(add("Second").shape, "triangle");
         assert.equal(add("Third").shape, "diamond");
 
         // Read again from its file, each keeps its shape.
         assert.deepEqual(
             new ConfigStore(join(root, "shapes-alone")).runners.map((each) => each.shape),
-            ["triangle", "circle", "diamond"],
+            ["square", "triangle", "diamond"],
         );
 
         // More computers than shapes: the rest share the triangle.

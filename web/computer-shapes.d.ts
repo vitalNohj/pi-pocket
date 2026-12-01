@@ -11,7 +11,7 @@ export interface ComputerShape {
 }
 export declare const COMPUTER_SHAPES: readonly ComputerShape[];
 export declare const SHAPE_IDS: readonly string[];
-export declare const SERVER_SHAPE: "square";
+export declare const SERVER_SHAPE: "circle";
 export declare const RUNNER_SHAPE: "triangle";
 export declare function isShapeId(value: unknown): value is string;
 export declare function defaultShape(linked: boolean): string;

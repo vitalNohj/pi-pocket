@@ -233,7 +233,7 @@ Each is a `data-part` attribute. Some elements have two (`data-part="composer-bu
 
 ## States
 
-A session's mark has its computer's shape in `data-computer-shape` (`square`, `triangle`, `circle`, and so on: the ids of `web/computer-shapes.js`), and the class `remote` when the session is on a linked computer; `data-state` stays the same. The app draws the mark as a mask over its `background`, which is `currentColor`: a theme changes its `color`, and not its `width`, `height`, `background` image, or `mask`, which the shape sets.
+A session's mark has its computer's shape in `data-computer-shape` (`circle`, `square`, `triangle`, and so on: the ids of `web/computer-shapes.js`), and the class `remote` when the session is on a linked computer; `data-state` stays the same. The app draws the mark as a mask over its `background`, which is `currentColor`: a theme changes its `color`, and not its `width`, `height`, `background` image, or `mask`, which the shape sets.
 
 | Where                                              | Attribute                                        | Values                                                                                                                                         |
 | -------------------------------------------------- | ------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------- |

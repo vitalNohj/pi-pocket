@@ -333,7 +333,7 @@ export interface StoredServer extends ComputerAccess {
      * named, and shown as "This server" (`ConfigStore.serverName`).
      */
     name?: string;
-    /** The shape its sessions are marked with, once someone chose one (`StoredRunner.shape`). Absent: the square. */
+    /** The shape its sessions are marked with, once someone chose one (`StoredRunner.shape`). Absent: the circle. */
     shape?: string;
     /**
      * Tasks that run on their own (webhooks, schedules, watches) stop with their session's approval: a week after it
@@ -2314,7 +2314,7 @@ export class ConfigStore {
 
     /**
      * The shape computer `id`'s sessions are marked with: the one kept for it, else the default of its kind (this
-     * server's square, a linked computer's triangle). Also for a computer that is no longer linked, and for a kept
+     * server's circle, a linked computer's triangle). Also for a computer that is no longer linked, and for a kept
      * shape this version does not draw.
      */
     computerShape(id: string): string {

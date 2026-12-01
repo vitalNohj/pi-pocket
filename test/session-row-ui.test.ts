@@ -953,12 +953,12 @@ test(
 
             assert.equal(remote.state, each.state, "data-state does not depend on the computer");
             assert.equal(local.className, `state-mark ${each.shape}`);
-            // Each kind of computer keeps the shape it always had, until someone chooses another.
+            // Each kind of computer has its own shape until someone chooses another.
             assert.equal(remote.shape, "triangle");
-            assert.equal(local.shape, "square");
+            assert.equal(local.shape, "circle");
             // Each shape at its own size, on whole pixels, in the same room.
             assert.deepEqual(remote.dimensions, ["12px", "11px"]);
-            assert.deepEqual(local.dimensions, ["9px", "9px"]);
+            assert.deepEqual(local.dimensions, ["10px", "10px"]);
             assert.deepEqual(remote.box, [8, 8]);
             assert.deepEqual(local.box, [8, 8]);
             // The form is a mask over the folder's color: a hole in it shows the row behind.
@@ -991,7 +991,7 @@ test(
             assert.equal(chosen.className, "state-mark remote fresh");
             assert.equal(
                 (await drawn(other)).shape,
-                "square",
+                "circle",
                 "another computer's sessions keep theirs",
             );
         }
