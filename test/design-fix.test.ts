@@ -333,7 +333,7 @@ test("broken and hostile pages are read safely", () => {
     assert.match(refused.skipped[0]!.reason, /too large/);
 });
 
-test("a large page with many findings is fixed in time: each declaration is read once", () => {
+test("fixing a large page with many findings stays within the CPU budget", () => {
     const hex = (index: number) =>
         `#${(index * 40_503 + 4_097).toString(16).padStart(6, "0").slice(-6)}`;
     const many = {
@@ -359,12 +359,15 @@ test("a large page with many findings is fixed in time: each declaration is read
             selector: `.r${index}`,
         }),
     );
-    const start = performance.now();
+    // The fix is synchronous. Count its work, not the time other tests spend on the CPU.
+    const start = process.cpuUsage();
     const result = applyExactFixes(content, findings, many);
+    const used = process.cpuUsage(start);
+    const ms = (used.user + used.system) / 1000;
 
     assert.equal(result.skipped.length, 0);
     assert.equal(result.applied, 300);
-    assert.ok(performance.now() - start < 1500, `took ${performance.now() - start} ms`);
+    assert.ok(ms < 1500, `used ${ms} ms of CPU time`);
 });
 
 test("a fix is idempotent: the second call finds nothing to do", () => {

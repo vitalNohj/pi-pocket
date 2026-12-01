@@ -573,11 +573,12 @@ test(
             `${buttons}.some(b => b.textContent.trim() === 'Turn on')`,
             "gallery activation action",
         );
-        assert.equal(
-            await inPage<number>(
-                `return JSON.stringify(${buttons}.filter(b => b.getAttribute('role') === 'switch' || b.textContent.trim() === 'Turn on').length)`,
+        assert.deepEqual(
+            await inPage<string[]>(
+                `return JSON.stringify(${buttons}.filter(b => b.textContent.trim() === 'Turn on' || b.getAttribute('role') === 'switch').map(b => b.getAttribute('aria-label') ?? b.textContent.trim()))`,
             ),
-            1,
+            ["Turn on", "May give extra folders and files to sessions it starts"],
+            "the extra-folders switch is a separate permission, not a second activation control",
         );
         await hub.settle();
         await page.click({ selector: ".library-detail .ext-actions .primary" });

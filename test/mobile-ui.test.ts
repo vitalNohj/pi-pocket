@@ -410,10 +410,10 @@ test(
 );
 
 test(
-    "Places navigation: a 390x844 phone keeps its layout: the list, the bottom rail, the menu button, and the menu sheet",
+    "Places navigation: a 390x844 phone has the bottom rail on the list and a full-height session with its menu",
     real,
     async () => {
-        // The boxes 0.31.2 drew, to the pixel, measured before the desktop's spacing went back to 0.30's: a phone keeps every one.
+        // Keep the list and menu's phone layout to the pixel. Inside a session the rail has no space of its own.
         await fresh();
         await page.setViewport({ ...VIEWPORTS.mobile, width: 390, height: 844 });
         // Measured at rest: once the fonts are in, and a row that just arrived has risen into its place (a pulse that never
@@ -455,7 +455,8 @@ test(
             ),
             "",
         );
-        assert.deepEqual(await boxes(".pane"), [[0, 0, 390, 791]]);
+        assert.deepEqual(await boxes(".mobile-rail"), []);
+        assert.deepEqual(await boxes(".pane"), [[0, 0, 390, 844]]);
         await tap('.topbar [aria-label="Menu"]');
         await reach({ sheet: "menu" }, "the menu");
         // A bottom sheet over the whole width, once it has risen.
@@ -463,7 +464,8 @@ test(
             async () => JSON.stringify(await boxes(".sheet-host .sheet")) === "[[0,118,390,726]]",
             "the menu's bottom sheet in place",
         );
-        assert.deepEqual(await boxes(".pane"), [[0, 0, 390, 791]]);
+        assert.deepEqual(await boxes(".mobile-rail"), []);
+        assert.deepEqual(await boxes(".pane"), [[0, 0, 390, 844]]);
         await page.evaluate(`(await import("/store.js")).closeSheet()`);
     },
 );
