@@ -638,6 +638,16 @@ Lets a tool start sessions from the session that it runs in, send messages betwe
 
 Each call acts as the person that Pi works for in `source`, and that person's checks apply. Give each call a `key` that stays the same when the call runs again, such as `${api.taskId}:${api.callId}`. A second call with the same `key` does nothing again: it returns what the first call returned.
 
+#### `linkedSessions.extraFoldersVersion`
+
+```ts
+readonly extraFoldersVersion?: 1;
+```
+
+Since next · Experimental
+
+`1` when the server accepts `extraFolders` on [`linkedSessions.start`](#linkedsessionsstart). The owner must still turn on **May give extra folders to sessions it starts** for this extension. An older server does not have this property and may ignore the option.
+
 #### `linkedSessions.start`
 
 ```ts
@@ -649,6 +659,7 @@ start(
         model?: string;
         thinking?: string;
         cwd?: string;
+        extraFolders?: readonly { path: string; access: "read" | "read-write" }[];
         report?: "all" | "none";
     },
     key: string,

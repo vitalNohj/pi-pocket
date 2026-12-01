@@ -11,8 +11,9 @@ import type { AddressInfo } from "node:net";
 import { delimiter, join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import type { ConversationId } from "@earendil-works/pi-durable";
+import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import { err, FileError, type FileInfo, ok } from "@earendil-works/pi-durable/env";
-import { Runner } from "../packages/runner/src/runner.ts";
+import { Runner, type RunnerOptions } from "../packages/runner/src/runner.ts";
 import { HttpError } from "../src/server/errors.ts";
 import {
     addPerson,
@@ -38,6 +39,7 @@ let app: App;
 let server: Server;
 let port = 0;
 let runner: Runner;
+let runnerOptions: RunnerOptions;
 let id: ConversationId;
 
 const git = (...args: string[]) =>
@@ -109,13 +111,14 @@ before(async () => {
     const { code } = app.runners.makeCode("Laptop", owner(app).id);
     const linked = linkInProcess((request) => app.runners.redeem(request), code);
 
-    runner = new Runner({
+    runnerOptions = {
         link: { server: `http://127.0.0.1:${port}`, ...linked },
         version: "test",
         cwd: there,
         log: () => {},
         retryMs: [50, 100, 200],
-    });
+    };
+    runner = new Runner(runnerOptions);
     runner.start();
     await until(() => app.runners.list()[0]?.online === true, "the runner to connect");
     id = (await app.commands.createSession(owner(app), { cwd: there, runner: linked.id })).id;
@@ -433,6 +436,37 @@ describe("a session's folder on another computer", () => {
         } finally {
             await app.removeUser(owner(app), guest.id);
         }
+    });
+
+    it("sends extra folders after the runner reconnects, and drops them from live sessions when removed", async () => {
+        const extra = join(root, "reference");
+        const file = join(extra, "note.txt");
+        const computer = app.runnerOf(id)!;
+        const env = app.runners.env(computer, there, app.runnerScope(id));
+
+        mkdirSync(extra);
+        writeFileSync(file, "on the runner");
+        assert.equal((await env.readTextFile(file, context)).ok, false);
+        const { extraFolders } = await app.commands.extraFolders(id, owner(app), {
+            add: { path: extra, access: "read" },
+        });
+
+        assert.equal(extraFolders[0]?.access, "read");
+        const read = await env.readTextFile(file, context);
+
+        assert.ok(read.ok);
+        assert.equal(read.value, "on the runner");
+        assert.equal((await env.writeFile(file, "not allowed", context)).ok, false);
+        await runner.stop();
+        await until(() => !app.runners.link(computer).online, "the runner to disconnect");
+        runner = new Runner(runnerOptions);
+        runner.start();
+        await app.runners.link(computer).whenOnline();
+        assert.equal((await env.readTextFile(file, context)).ok, true);
+        assert.equal((await env.writeFile(file, "still not allowed", context)).ok, false);
+        assert.equal(readFileSync(file, "utf8"), "on the runner");
+        await app.commands.extraFolders(id, owner(app), { remove: extraFolders[0]!.path });
+        assert.equal((await env.readTextFile(file, context)).ok, false);
     });
 
     it("says the computer is offline, and never reads this server's disk instead", async () => {

@@ -100,6 +100,71 @@ function refused(outcome: Outcome, message: RegExp): void {
 }
 
 describe("runner RequestGate", () => {
+    it("opens files in a read-only extra folder but refuses writes and write use of readers", async (t) => {
+        const { a, gate, request, outside } = await fixture(t);
+        const scope: SessionScope = { ...a, extra: [{ path: outside, access: "read" }] };
+        const path = join(outside, "file.txt");
+        const opened = await request({ op: "open", path }, scope);
+
+        assert.equal(opened.route, "send");
+        gate.output(frame(FRAME.result, opened.id, { handle: 123 }));
+        assert.equal((await request({ op: "pread", handle: 123 }, scope)).route, "send");
+        refused(await request({ op: "pread", handle: 123 }, a), /outside/);
+        refused(await request({ op: "write", path }, scope), /read-only/);
+        refused(await request({ op: "truncate", handle: 123 }, scope), /read-only/);
+        assert.equal((await request({ op: "close", handle: 123 }, a)).route, "send");
+    });
+
+    it("grants read-write file operations and checks both ends of a rename", async (t) => {
+        const { a, request, folder, outside } = await fixture(t);
+        const scope: SessionScope = { ...a, extra: [{ path: outside, access: "read-write" }] };
+        const path = join(outside, "file.txt");
+        const made = join(outside, "made");
+        const other = join(dirname(folder), "not-granted");
+
+        for (const json of [
+            { op: "write", path },
+            { op: "mkdir", path: made },
+            { op: "rename", path, to: made },
+            { op: "rm", path },
+        ]) {
+            assert.equal((await request(json, scope)).route, "send", json.op);
+        }
+
+        refused(await request({ op: "rename", path, to: other }, scope), /outside/);
+        refused(await request({ op: "rename", path: other, to: path }, scope), /outside/);
+        refused(await request({ op: "open", path: other }, scope), /outside/);
+        refused(await request({ op: "opendir", path: other }, scope), /outside/);
+        refused(await request({ op: "exec", cwd: outside }, scope), /outside/);
+    });
+
+    it("refuses to remove or rename a link in a read-only extra folder", async (t) => {
+        const { a, request, folder, outside } = await fixture(t);
+        const link = join(outside, "read-only-link");
+        const file = join(folder, "file.txt");
+        const scope: SessionScope = { ...a, extra: [{ path: outside, access: "read" }] };
+
+        writeFileSync(file, "in the session folder");
+        symlinkSync(file, link);
+        refused(await request({ op: "rm", path: link }, scope), /read-only/);
+        refused(await request({ op: "rename", path: file, to: link }, scope), /read-only/);
+    });
+
+    it("does not follow a link from an extra folder outside the allowed roots", async (t) => {
+        const { a, request, folder, outside } = await fixture(t);
+        const other = join(dirname(folder), "not-granted");
+        const link = join(outside, "link");
+        const missing = join(outside, "missing-link");
+        const scope: SessionScope = { ...a, extra: [{ path: outside, access: "read-write" }] };
+
+        mkdirSync(other);
+        writeFileSync(join(other, "file.txt"), "not granted");
+        symlinkSync(other, link, "dir");
+        symlinkSync(join(other, "missing.txt"), missing);
+        refused(await request({ op: "open", path: join(link, "file.txt") }, scope), /outside/);
+        refused(await request({ op: "write", path: missing }, scope), /link/);
+    });
+
     it("refuses a request without its session field", async (t) => {
         const { request, folder, sent } = await fixture(t);
         const outcome = await request({ op: "open", path: join(folder, "file.txt") }, null);

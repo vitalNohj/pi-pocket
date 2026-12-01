@@ -689,6 +689,7 @@ export class Runner {
                     received: this.#session.inbox.received,
                     version: this.#options.version,
                     tools,
+                    extraFolders: 1,
                     ...(this.#options.daemon === undefined ? { readSnapshot: true } : {}),
                     ...(allowHttp ? { allowHttp: true } : {}),
                 } satisfies ControlMessage),

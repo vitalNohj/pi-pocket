@@ -6,14 +6,23 @@
  * The server names the session of each request in `SESSION_FIELD`, which is removed here. Without one, only `hello`
  * and folder listing (`lstat`, `realpath`, `opendir`, and `readdir` and `close` on a listed folder) pass. Every
  * other request must name a session, and each path it carries must be in that session's folder or below it, or in the
- * runner's own folders for attached files and browser downloads. Pi's context files above the folder and its skills
- * there and in the home folder can also be read (`piReads`).
+ * runner's own folders for attached files and browser downloads. File requests can also name a path in one of the
+ * session's extra folders. Pi's context files above the folder and its skills there and in the home folder can also
+ * be read (`piReads`).
  */
-import { realpath } from "node:fs/promises";
+import { lstat, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { folderContains, realFolder } from "./folders.ts";
-import { FRAME, frame, readFrame, SESSION_FIELD, type SessionScope } from "./protocol.ts";
+import {
+    type ExtraFolder,
+    extraFoldersOf,
+    FRAME,
+    frame,
+    readFrame,
+    SESSION_FIELD,
+    type SessionScope,
+} from "./protocol.ts";
 import { captureSnapshot, READ_SNAPSHOT, snapshotCandidate } from "./read-snapshot.ts";
 
 type Request = {
@@ -94,6 +103,18 @@ const CHECK_LIMIT = 16;
 
 /** What only reads a file opened with `open`. */
 const READING = new Set(["pread", "fstat", "scanLines", "close"]);
+const METADATA = new Set(["lstat", "realpath", "opendir", "readdir"]);
+const FILE_WRITES = new Set([
+    "write",
+    "writeChunk",
+    "truncate",
+    "fsync",
+    "rename",
+    "mkdir",
+    "rm",
+    "mkdtemp",
+]);
+const ENTRY_WRITES = new Set(["rename", "rm", "mkdir"]);
 
 /** Pi's context files, as `remote-context.ts` on the server looks for them. */
 const CONTEXT_FILES = new Set([
@@ -148,7 +169,18 @@ export async function canonical(path: string): Promise<string> {
                 throw error;
             }
 
-            tail.unshift(at.slice(parent.length).replace(/^[/\\]/, ""));
+            // realpath also returns ENOENT for a dangling link. A write could follow it and create its target.
+            const link = await lstat(at).catch((error: NodeJS.ErrnoException) => {
+                if (error.code !== "ENOENT" && error.code !== "ENOTDIR") {
+                    throw error;
+                }
+            });
+
+            if (link?.isSymbolicLink()) {
+                throw new Error(`Cannot resolve the link at ${at}`);
+            }
+
+            tail.unshift(basename(at));
             at = parent;
         }
     }
@@ -174,7 +206,11 @@ export function sessionScope(value: unknown): SessionScope | undefined {
 
     const scope = value as Record<string, unknown>;
 
-    return permissionId(scope.id) && typeof scope.folder === "string" && isAbsolute(scope.folder)
+    return permissionId(scope.id) &&
+        typeof scope.folder === "string" &&
+        isAbsolute(scope.folder) &&
+        (scope.extra === undefined ||
+            (extraFoldersOf(scope.extra) && scope.extra.every(({ path }) => isAbsolute(path))))
         ? (scope as SessionScope)
         : undefined;
 }
@@ -239,7 +275,7 @@ export class RequestGate {
     /** A background task of session `scope`, as the server named it: its folder must be in the session's folder. */
     async task(scope: SessionScope, cwd?: string): Promise<() => void> {
         const folder = await realFolder(scope.folder);
-        const paths = await this.#paths(cwd === undefined ? {} : { cwd });
+        const paths = await this.#paths(cwd === undefined ? {} : { cwd }, "exec");
 
         if (!(await this.#inside(scope.id, folder, paths))) {
             throw new Error(`The path is outside the session's folder on ${this.#options.name()}`);
@@ -300,6 +336,15 @@ export class RequestGate {
         }
 
         const named = sessionScope(json[SESSION_FIELD]);
+
+        if (named === undefined && Object.hasOwn(json, SESSION_FIELD)) {
+            this.#options.reply(
+                frame(FRAME.error, id, { code: "EACCES", message: "Invalid session scope" }),
+            );
+
+            return;
+        }
+
         const op = String(json.op);
         const request: Request = {
             ...(named === undefined ? {} : { scope: named }),
@@ -453,12 +498,15 @@ export class RequestGate {
             throw new Error(`A file snapshot is not available on ${this.#options.name()}`);
         }
 
-        // Directory-handle listings (readdir and close) are not checked ahead of their turn.
+        // Only the picker may list without a scope. Do not let it borrow a scoped directory handle.
         const listing =
-            LISTING.has(request.op) ||
-            (["readdir", "close"].includes(request.op) &&
-                typeof json.handle === "number" &&
-                this.#handles.get(json.handle)?.directory === true);
+            request.op === "hello" ||
+            (request.scope === undefined &&
+                (LISTING.has(request.op) ||
+                    (["readdir", "close"].includes(request.op) &&
+                        typeof json.handle === "number" &&
+                        this.#handles.get(json.handle)?.directory === true &&
+                        this.#handles.get(json.handle)?.scope === undefined)));
 
         if (listing) {
             const path = json.path;
@@ -477,7 +525,7 @@ export class RequestGate {
             throw new Error(`A session on ${this.#options.name()} is required`);
         }
 
-        return { scope: request.scope, paths: await this.#paths(json) };
+        return { scope: request.scope, paths: await this.#paths(json, request.op) };
     }
 
     /** Check live authorization; on success, count this work for the session until its result (`activity.ts`). */
@@ -492,20 +540,35 @@ export class RequestGate {
 
         const { scope } = prepared;
         const handle = typeof json.handle === "number" ? this.#handles.get(json.handle) : undefined;
-        const paths = handle === undefined ? prepared.paths : [handle.path, ...prepared.paths];
-        // The session's folder can move or become a symlink. Do not use a cached folder to grant access.
-        const folder = await realFolder(scope.folder);
-
-        // A command runs in a folder of its session: with none named, the session's folder, never the runner's own.
-        if ((request.op === "exec" || request.op === "pty") && typeof json.cwd !== "string") {
-            json.cwd = folder;
-        }
 
         if (
             typeof json.handle === "number" &&
             (handle === undefined || handle.scope?.id !== scope.id)
         ) {
             throw new Error("The handle belongs to another session");
+        }
+
+        if (handle !== undefined) {
+            // Closing does not access the file. A session can release a handle after its grant is removed.
+            if (request.op === "close") {
+                return;
+            }
+
+            if (handle.readOnly && !READING.has(request.op)) {
+                throw new Error("The handle is read-only");
+            }
+        }
+
+        const paths =
+            handle === undefined
+                ? prepared.paths
+                : [handle.path, await this.#resolvePath(handle.path), ...prepared.paths];
+        // The session's folder can move or become a symlink. Do not use a cached folder to grant access.
+        const folder = await realFolder(scope.folder);
+
+        // A command runs in a folder of its session: with none named, the session's folder, never the runner's own.
+        if ((request.op === "exec" || request.op === "pty") && typeof json.cwd !== "string") {
+            json.cwd = folder;
         }
 
         if (typeof json.target === "number") {
@@ -522,29 +585,47 @@ export class RequestGate {
             paths.length === 1 &&
             dirname(paths[0]!) === (await this.#options.tmpdir());
 
-        // Pi's context files and skills: read only, in a file opened to read.
+        const metadata = METADATA.has(request.op);
         const reading =
+            metadata ||
             request.op === READ_SNAPSHOT ||
             request.op === "open" ||
+            request.op === "listFiles" ||
+            request.op === "watch" ||
             (handle?.readOnly === true && READING.has(request.op));
-        let allowed = temporary || (await this.#inside(scope.id, folder, paths));
+        // Extra folders are file grants. They do not change where commands can start.
+        const extras = reading || FILE_WRITES.has(request.op) ? scope.extra : undefined;
+        let allowed = temporary || (await this.#inside(scope.id, folder, paths, extras, reading));
 
-        if (!allowed && reading) {
+        if (!allowed && reading && request.op !== "listFiles" && request.op !== "watch") {
             const home = await realFolder(homedir());
             const extra = this.#extraReads.get(scope.id);
 
-            allowed =
-                paths.every((path) => piReads(folder, home, path)) ||
-                (extra !== undefined &&
-                    paths.length > 0 &&
-                    paths.every((path) => (extra.get(path) ?? 0) > Date.now()));
+            // The context scan lists ancestors to identify context files, skills, and repository boundaries.
+            allowed = paths.every(
+                (path) =>
+                    (metadata && folderContains(path, folder)) ||
+                    piReads(folder, home, path) ||
+                    (extra?.get(path) ?? 0) > Date.now(),
+            );
         }
 
         if (!allowed) {
+            if (
+                !reading &&
+                extras?.some(
+                    (extra) =>
+                        extra.access === "read" &&
+                        paths.some((path) => folderContains(extra.path, path)),
+                )
+            ) {
+                throw new Error("An extra folder in this request is read-only");
+            }
+
             throw new Error(`The path is outside the session's folder on ${this.#options.name()}`);
         }
 
-        // Use the checked path, without a second lookup. A snapshot uses the first path the gate checked.
+        // Track the checked path for handle use. A snapshot reads the first checked path directly.
         const real = request.op === READ_SNAPSHOT ? paths[0] : prepared.paths[0];
 
         if (typeof json.path === "string" && real !== undefined) {
@@ -557,7 +638,7 @@ export class RequestGate {
     }
 
     /** Each path a request names, made absolute and real. A relative or non-text path is refused. */
-    async #paths(json: Record<string, unknown>): Promise<string[]> {
+    async #paths(json: Record<string, unknown>, op: string): Promise<string[]> {
         const given: unknown[] = [json.path, json.cwd, json.to];
 
         if (Array.isArray(json.targets)) {
@@ -577,6 +658,11 @@ export class RequestGate {
                 throw new Error("A request path must be absolute");
             }
 
+            // A parent component after a symlink can mean a different path to the daemon than to resolve().
+            if (path.split(process.platform === "win32" ? /[/\\\\]/ : "/").includes("..")) {
+                throw new Error("A request path cannot contain a parent component");
+            }
+
             absolute.push(path);
         }
 
@@ -585,7 +671,18 @@ export class RequestGate {
         // A watch can name many paths. Bound each group, and wait for every lookup in it even on error.
         for (let i = 0; i < absolute.length; i += CHECK_LIMIT) {
             const group = await Promise.allSettled(
-                absolute.slice(i, i + CHECK_LIMIT).map(async (path) => this.#resolvePath(path)),
+                absolute.slice(i, i + CHECK_LIMIT).map(async (path) => {
+                    const real = await this.#resolvePath(path);
+
+                    if (ENTRY_WRITES.has(op) && real !== resolve(path)) {
+                        // Removing or renaming a symlink changes its directory entry, not only the path it names.
+                        const entry = join(await this.#resolvePath(dirname(path)), basename(path));
+
+                        return [real, entry];
+                    }
+
+                    return [real];
+                }),
             );
 
             for (const result of group) {
@@ -593,14 +690,20 @@ export class RequestGate {
                     throw result.reason;
                 }
 
-                paths.push(result.value);
+                paths.push(...result.value);
             }
         }
 
         return paths;
     }
 
-    async #inside(session: string, folder: string, paths: readonly string[]): Promise<boolean> {
+    async #inside(
+        session: string,
+        folder: string,
+        paths: readonly string[],
+        extra: readonly ExtraFolder[] = [],
+        reading = false,
+    ): Promise<boolean> {
         if (paths.every((path) => folderContains(folder, path))) {
             return true;
         }
@@ -612,7 +715,14 @@ export class RequestGate {
 
         return paths.every(
             (path) =>
-                folderContains(folder, path) || shared.some((root) => folderContains(root, path)),
+                folderContains(folder, path) ||
+                shared.some((root) => folderContains(root, path)) ||
+                // The server sent canonical roots. Do not follow a symlink that has since replaced one.
+                extra.some(
+                    (root) =>
+                        (reading || root.access === "read-write") &&
+                        folderContains(root.path, path),
+                ),
         );
     }
 

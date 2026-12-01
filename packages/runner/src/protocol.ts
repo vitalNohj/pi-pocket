@@ -74,7 +74,10 @@ export type RunnerTools = { git: boolean; gh: boolean; github: boolean };
  * the computer. The server decided that the person it works for may use this folder (`src/server/access.ts`); the runner
  * keeps the request inside it (`request-gate.ts`).
  */
-export type SessionScope = { id: string; folder: string };
+export type ExtraFolder = { path: string; access: "read" | "read-write" };
+export const MAX_EXTRA_FOLDERS = 16;
+
+export type SessionScope = { id: string; folder: string; extra?: readonly ExtraFolder[] };
 
 /** Removed by the runner before a request reaches pi-env: the request's `SessionScope`. */
 export const SESSION_FIELD = "_pocketSession";
@@ -166,6 +169,8 @@ export type Hello = {
     tools: RunnerTools;
     /** The runner can answer a scoped `pocket-read-snapshot` request itself. */
     readSnapshot?: true;
+    /** This runner checks extra folder grants on scoped file requests. */
+    extraFolders?: 1;
     /** Plain HTTP to this server is allowed on this computer (`pi-pocket-runner link --allow-http`), for the sheet. */
     allowHttp?: boolean;
 };
@@ -259,6 +264,21 @@ function piSession(value: unknown): value is RunnerPiSession {
     );
 }
 
+/** The shape on the wire; only the computer that owns the paths can check that they are absolute. */
+export function extraFoldersOf(value: unknown): value is ExtraFolder[] {
+    return (
+        Array.isArray(value) &&
+        value.length <= MAX_EXTRA_FOLDERS &&
+        value.every(
+            (entry) =>
+                typeof entry?.path === "string" &&
+                bounded(entry.path) &&
+                !entry.path.includes("\0") &&
+                (entry.access === "read" || entry.access === "read-write"),
+        )
+    );
+}
+
 function scopeOf(value: unknown): value is SessionScope {
     const scope = value as Record<string, unknown> | null;
 
@@ -266,7 +286,8 @@ function scopeOf(value: unknown): value is SessionScope {
         typeof scope === "object" &&
         scope !== null &&
         typeof scope.id === "string" &&
-        typeof scope.folder === "string"
+        typeof scope.folder === "string" &&
+        (scope.extra === undefined || extraFoldersOf(scope.extra))
     );
 }
 

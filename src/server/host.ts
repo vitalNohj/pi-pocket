@@ -85,6 +85,8 @@ export interface LinkedActivity {
  * with their checks; a call made again with the same `key` acts once, and returns what the first did.
  */
 export interface LinkedSessionsApi {
+    /** 1 when the server supports extraFolders. The owner must also allow them for this extension. */
+    readonly extraFoldersVersion?: 1;
     /**
      * Start a session linked to `source`, in `cwd` or its folder, with a copy of its agent settings but not its history,
      * and send it `message` as its first message. `model` is `provider/modelId`; `thinking` any level; one the model lacks becomes its nearest lower one, else its lowest.
@@ -97,6 +99,8 @@ export interface LinkedSessionsApi {
             model?: string;
             thinking?: string;
             cwd?: string;
+            /** Up to 16 folders on the child's computer, with the same approval as a new session there. */
+            extraFolders?: readonly { path: string; access: "read" | "read-write" }[];
             /** Automatic end-of-run reports to the source: all (default), or none. Kept across restarts. */
             report?: "all" | "none";
         },

@@ -44,6 +44,8 @@ const rebasedOnDelete = {
 export type SessionMeta = {
     title?: string;
     cwd: string;
+    /** Canonical paths on this session's computer. Not inherited by copies or linked sessions. */
+    extraFolders?: import("./runner-link/protocol.ts").ExtraFolder[];
     createdAt: number;
     updatedAt: number;
     /** Who started it; absent (sessions from before it was kept): the owner (`access.ts`). */

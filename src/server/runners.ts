@@ -252,10 +252,12 @@ class LinkSession {
     known = false;
     readonly number: number;
     readonly readSnapshot: boolean;
+    readonly extraFolders: boolean;
 
-    constructor(number: number, readSnapshot: boolean) {
+    constructor(number: number, hello: Hello) {
         this.number = number;
-        this.readSnapshot = readSnapshot;
+        this.readSnapshot = hello.readSnapshot === true;
+        this.extraFolders = hello.extraFolders === 1;
     }
 }
 
@@ -303,6 +305,10 @@ export class RunnerLink {
 
     get supportsReadSnapshot(): boolean {
         return this.#session?.readSnapshot === true;
+    }
+
+    get supportsExtraFolders(): boolean {
+        return this.#session?.extraFolders === true;
     }
 
     /** Its system as it last said (`hello`), kept with the computer. */
@@ -448,10 +454,19 @@ export class RunnerLink {
         // Nothing is sent to a blocked computer: every request of a session, a panel, or a task leaves from here.
         this.#refuse();
 
-        // The runner keeps each request inside the folder of the session it names (`request-gate.ts`).
-        if (scope !== undefined) {
-            json = { ...json, [SESSION_FIELD]: scope };
-        }
+        const scoped = (session: LinkSession) => {
+            if (scope === undefined) {
+                return json;
+            }
+
+            // Read the current grants when sending, not before waiting for a connection. Older runners ignore the
+            // extra field and do not check all scoped listings, so do not send this session's requests to them.
+            if (scope.extra?.length && !session.extraFolders) {
+                throw new HttpError(409, `Update the runner on ${this.name} to use extra folders.`);
+            }
+
+            return { ...json, [SESSION_FIELD]: scope };
+        };
 
         if (options.session !== undefined) {
             const current = this.#session;
@@ -460,14 +475,16 @@ export class RunnerLink {
                 throw lost(`${this.name}: its connection was lost`);
             }
 
-            return this.#answer(op, this.#send(current, op, json, options));
+            return this.#answer(op, this.#send(current, op, scoped(current), options));
         }
 
         await this.info();
         // It was blocked while this waited for its daemon.
         this.#refuse();
 
-        return this.#answer(op, this.#send(this.#ready(), op, json, options));
+        const session = this.#ready();
+
+        return this.#answer(op, this.#send(session, op, scoped(session), options));
     }
 
     /** The daemon's answer as the env gets it: a folder's page without entries it could not read. */
@@ -703,7 +720,7 @@ export class RunnerLink {
                 );
             }
 
-            session = new LinkSession(++this.#sessions, hello.readSnapshot === true);
+            session = new LinkSession(++this.#sessions, hello);
             this.#session = session;
             this.#control({
                 type: "welcome",
@@ -1147,6 +1164,10 @@ function toBuffer(data: RawData): Buffer {
     return Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data);
 }
 
+/** Cache real sessions separately, even when they share a permission id. Symbols do not go on the wire. */
+export const SCOPE_CONVERSATION = Symbol("scope conversation");
+type RunnerScope = SessionScope & { [SCOPE_CONVERSATION]?: unknown };
+
 /** A session's environment on a computer: pi-env's, with which computer it is. */
 export class RunnerEnv extends RemoteExecutionEnv {
     readonly runner: string;
@@ -1398,8 +1419,8 @@ export class Runners {
     }
 
     /** The environment of a session that runs in `cwd` on computer `id`. */
-    env(id: string, cwd: string, scope?: SessionScope): RunnerEnv {
-        const key = `${id}\0${cwd}\0${scope?.id ?? ""}\0${scope?.folder ?? ""}`;
+    env(id: string, cwd: string, scope?: RunnerScope): RunnerEnv {
+        const key = `${id}\0${cwd}\0${scope?.id ?? ""}\0${scope?.folder ?? ""}\0${String(scope?.[SCOPE_CONVERSATION] ?? "")}`;
         let env = this.#envs.get(key);
 
         if (env === undefined) {

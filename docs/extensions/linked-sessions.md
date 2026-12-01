@@ -14,7 +14,7 @@ A linked session is an ordinary session. The session list shows it under the ses
 
 ## Start a session
 
-`start(source, { title?, message, model?, thinking?, cwd?, report? }, key)` makes the session, and sends `message` to it as its first message. It returns `{ session, address }`: the id of the new session, and the source's address for it.
+`start(source, { title?, message, model?, thinking?, cwd?, extraFolders?, report? }, key)` makes the session, and sends `message` to it as its first message. It returns `{ session, address }`: the id of the new session, and the source's address for it.
 
 - `cwd` selects an existing working folder using the same path rules as the folder picker (including `~`). Prefer an absolute path. A blank `cwd` counts as no `cwd`. A relative `cwd` resolves against the folder of the server process, not the folder of the source. The child loads that folder's project context and tools; the source stays in its own folder. A missing path or a file is rejected before a session is created. Since 0.19.0: an older Pi Pocket ignores `cwd` and uses the source's folder, so a gallery entry that needs it sets `minPocket` to `0.19.0`.
 - Without `title`, the title is the first line of the message.
@@ -23,6 +23,14 @@ A linked session is an ordinary session. The session list shows it under the ses
 - `thinking` can be any level, also one above the source's. Without it, the session uses the source's level. Pi Pocket lowers it to the highest level that the model has, or uses the lowest level of the model when it has none that low.
 - When a model cannot be used now, Pi Pocket refuses the call before it makes anything.
 - `report` selects automatic end-of-run reports: `"all"` (the default) or `"none"`. With `"none"`, no done, failed, or aborted run sends a report or a fallback notice to the source. The setting stays with the linked session across server restarts and applies to later runs too. A repeated start keeps the first call's setting. The session stays visible and can be opened as before; explicit `send` messages still work. Since 0.29.0: older versions ignore this option, so an extension that needs suppression must check `host.pocketVersion` and set gallery `minPocket` to `0.29.0`.
+
+### Extra folders
+
+Check `host.linkedSessions.extraFoldersVersion === 1` before supplying `extraFolders`. An older server can ignore the option. The owner must turn on **May give extra folders to sessions it starts** in the extension's settings. It is off by default for every extension, including built-ins. A start with the option and no permission fails; it does not start without the folders. Turning the switch off blocks new grants, not grants from earlier starts.
+
+Pass at most 16 entries of the form `{ path: string, access: "read" | "read-write" }`. Each path must be absolute, name an existing directory on the child's computer, and pass the same person's folder checks as starting a session there. Pi Pocket saves the real path, after following links, and refuses paths in its data folder. Linked sessions do not inherit the source's extra folders. The session's settings show the list and let an authorized person remove a grant.
+
+Set these grants in the extension's own code or owner settings, not from a model tool argument or a chat message. The option belongs to `host.linkedSessions.start`, not the human-bound route or any other session start API. See [the runner's file check](../runners.md#what-a-session-can-reach-on-the-computer) for what the grant does on a runner and on the server.
 
 ## Starts from a human page
 
