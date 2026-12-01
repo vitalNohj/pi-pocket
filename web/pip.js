@@ -1553,11 +1553,13 @@ function PipPanel({ leaving, scrim }) {
             }
             ${
                 ready &&
-                ((busy && !speaking && items.at(-1)?.type !== "activity") || sending) &&
+                // While PiP works, the line is the run's (Thinking, or nothing as it speaks or acts): a message on its
+                // way shows there only while PiP is idle, and in the box always.
+                (busy ? !speaking && items.at(-1)?.type !== "activity" : sending) &&
                 html`<div class="pip-steps working">
                     <${Spinner} hidden=${true} />
-                    <span role="status" title=${going?.error}>
-                        ${sending ? (going.error ? "Sending… trying again" : "Sending…") : "Thinking"}
+                    <span role="status" title=${busy ? undefined : going.error}>
+                        ${busy ? "Thinking" : going.error ? "Sending… trying again" : "Sending…"}
                     </span>
                 </div>`
             }

@@ -616,6 +616,51 @@ test("Sending… shows in the status line from Send until the message shows", re
 });
 
 test(
+    "While Pi works, the status line stays the run's: Sending… shows only while Pi is idle",
+    real,
+    async () => {
+        const state = () =>
+            inPage<string>(
+                `document.querySelector('.pane .live-line .live-state')?.textContent.trim()`,
+            );
+        /** Pi works, or not, as this tab sees it: nothing comes from the server while the send is held. */
+        const working = (on: boolean) =>
+            page.evaluate(`${STORE}.store.set((state) => ({
+            view: { ...state.view, live: { ...state.view.live, busy: ${on} } },
+        }))`);
+
+        await fresh("board");
+        await holdingSends(async () => {
+            await working(true);
+            await see(
+                `document.querySelector('.pane .live-line .live-state')?.textContent.trim() === 'Thinking'`,
+                "the run's line",
+            );
+            await type(BOX, "steer while it works");
+            await page.evaluate(`document.querySelector('${BOX}').focus()`);
+            await page.press("Enter");
+            await see(`window.sends === 1`, "the send on its way");
+            // The box shows the send; the line still says what Pi does.
+            assert.deepEqual(
+                await inPage(
+                    `[document.querySelector('${BOX}').value, document.querySelector('${BOX}').readOnly]`,
+                ),
+                ["steer while it works", true],
+            );
+            assert.equal(await state(), "Thinking", "the line is the run's");
+            // The run ends before the message went: now the line says Sending….
+            await working(false);
+            await see(
+                `document.querySelector('.pane .live-line .live-state')?.textContent.trim() === 'Sending…'`,
+                "Sending… once Pi is idle",
+            );
+            await page.evaluate(`window.release()`);
+        });
+        await see(`document.querySelector('${BOX}').value === ''`, "the box empties once it went");
+    },
+);
+
+test(
     "A send the server did not answer goes again by itself, as the same message",
     real,
     async () => {
