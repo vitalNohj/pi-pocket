@@ -5069,10 +5069,15 @@ export const actions = {
             ...(values ? { values } : {}),
         }),
     /** `worktree`: the session works in a git worktree of its own, made from the folder. */
-    createSession: (cwd, { worktree = false, runner } = {}, signal) =>
+    createSession: (cwd, { worktree = false, runner, extraFolders = [] } = {}, signal) =>
         api(
             "sessions",
-            { cwd, ...(worktree ? { worktree } : {}), ...(runner ? { runner } : {}) },
+            {
+                cwd,
+                ...(worktree ? { worktree } : {}),
+                ...(runner ? { runner } : {}),
+                ...(extraFolders.length ? { extraFolders } : {}),
+            },
             { signal },
         ),
     updateSession: (id, patch) => api(`sessions/${id}`, patch),

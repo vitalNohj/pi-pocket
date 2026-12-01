@@ -537,6 +537,15 @@ function workspaceGroups() {
                       () => openSheet({ type: "cwd", mode: "change" }),
                       shortPath(view.agent?.cwd, server?.home),
                   ),
+            conversation?.kind === "session" &&
+                html`<button
+                class="list-item extra-folders-settings"
+                type="button"
+                onClick=${() => openSheet({ type: "extra-folders", id: conversation.id })}
+            >
+                <span>Extra folders</span>
+                <span class="muted small">${conversation.extraFolders?.length ?? 0}</span>
+            </button>`,
             conversation &&
                 trustAvailable() &&
                 item("Project trust", () => openSheet({ type: "trust" }), trustHint()),

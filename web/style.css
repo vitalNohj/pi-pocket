@@ -11362,7 +11362,7 @@ div.group-head {
 /* Where a new session runs, under the places: it does not scroll with them, and scrolls by itself past many computers. */
 .fp-runs {
     flex: none;
-    max-height: 45%;
+    max-height: clamp(4.75rem, 45%, 100%);
     display: flex;
     flex-direction: column;
     gap: 1px;
@@ -11555,6 +11555,57 @@ div.group-head {
     padding: 0.8rem;
     font-size: 0.82rem;
     color: var(--muted);
+}
+
+.extra-folders {
+    flex: none;
+    display: grid;
+    gap: 0.4rem;
+}
+
+.folder-sheet .extra-folders {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    border-top: 1px solid var(--line);
+    padding-top: 0.3rem;
+}
+
+.folder-sheet .extra-folder-list {
+    order: 1;
+    flex-basis: 100%;
+}
+
+.folder-sheet .extra-folder-controls {
+    margin-left: auto;
+}
+
+.extra-folders h3 {
+    margin: 0;
+    font-size: 0.85rem;
+}
+
+.extra-folder-controls,
+.extra-folder-list li {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.25rem 0.6rem;
+}
+
+.extra-folder-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    max-height: 8rem;
+    overflow: auto;
+}
+
+.extra-folder-list .mono {
+    flex: 1 1 8rem;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    font-size: 0.82rem;
 }
 
 /* The bottom: the folder Open takes, the options, then Cancel and Open, as a file dialog's. */

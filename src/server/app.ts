@@ -6,7 +6,7 @@
  * What people ask of Pi lives in `commands.ts`, the people's side of a session in `collab.ts`, push notifications in
  * `alerts.ts`, provider sign-ins in `providers.ts`, and each conversation's shared live view in `room.ts`.
  */
-import { realpath, stat } from "node:fs/promises";
+import { lstat, realpath, stat } from "node:fs/promises";
 import { type ManagedFolderProof, ManagedStorage } from "./managed-storage.ts";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
@@ -229,7 +229,12 @@ import {
 import { whyUnanswered } from "./subagent-runs.ts";
 import { Schedules } from "./schedules.ts";
 import { CoreSecrets } from "./secrets.ts";
-import type { RunnerTools } from "./runner-link/protocol.ts";
+import {
+    type ExtraPath,
+    extraPathsOf,
+    MAX_EXTRA_PATHS,
+    type RunnerTools,
+} from "./runner-link/protocol.ts";
 import { ServerTools } from "./server-tools.ts";
 import { BackgroundTasks } from "./background.ts";
 import { readJobSupervision } from "./job-supervision.ts";
@@ -240,7 +245,7 @@ import { CommandEnvs, HiddenValues, wrapEnv } from "./hidden.ts";
 import { TurnNotes } from "./turn-notes.ts";
 import { withQuietLimit } from "./deadline.ts";
 import { AppEventBus } from "./app-events.ts";
-import { changeSettings, shownSettings } from "./extension-settings.ts";
+import { changeSettings, EXTRA_FOLDERS_PERMISSION, shownSettings } from "./extension-settings.ts";
 import { ask, browserFor, checkValues } from "./extension-points.ts";
 import { PublicLinks } from "./public-links.ts";
 import { Shell } from "./shell.ts";
@@ -261,7 +266,12 @@ import { Transcripts } from "./transcripts.ts";
 import { Watches } from "./watches.ts";
 import { Workspace } from "./workspace.ts";
 import { WorkMaps } from "./work-map.ts";
-import { REMOTE_EXTENSIONS, REMOTE_SUBAGENT_WITHOUT, Runners } from "./runners.ts";
+import {
+    REMOTE_EXTENSIONS,
+    REMOTE_SUBAGENT_WITHOUT,
+    Runners,
+    SCOPE_CONVERSATION,
+} from "./runners.ts";
 import { AccessPolicy, forgetPerson, inFolder, noteShares, THIS_SERVER } from "./access.ts";
 import { realFolder } from "./runner-link/folders.ts";
 import { FolderRequests } from "./folder-requests.ts";
@@ -1647,6 +1657,12 @@ export class PocketApp {
             // What a module's load says can name the server's folders, or quote a provider: the owner's to read.
             {
                 webs: this.webs,
+                hostFor: (file) => ({
+                    ...host,
+                    linkedSessions: this.linkedSessions.forExtension(
+                        () => this.loader.enabled(file) && this.#extensionExtraFolders(file),
+                    ),
+                }),
                 notify: (level, message) => this.ownerNotice(level, message),
                 // A drop-in that says `remoteSessions` came or went: sessions on other computers get it, or lose it.
                 onChange: () => this.#tuneRemoteSoon(),
@@ -2676,10 +2692,20 @@ export class PocketApp {
             !relative.startsWith(".." + path.sep) &&
             !path.isAbsolute(relative);
 
+        const app = this;
+
         return {
+            [SCOPE_CONVERSATION]: root,
             id: meta?.runnerPermission ?? String(root),
             folder: inWorktree ? meta!.worktree!.source : folder,
             person: this.config.userById(meta?.createdBy ?? "")?.name ?? "The owner",
+            // RunnerEnv can outlive a settings change or a reconnect. Read the grants at each send.
+            get extra() {
+                return app.#sessions[String(root)]?.extraFolders;
+            },
+            get extraFiles() {
+                return app.#sessions[String(root)]?.extraFiles;
+            },
         };
     }
 
@@ -4144,6 +4170,146 @@ export class PocketApp {
                     user,
                 ),
         };
+    }
+
+    /** Extra folders must pass exactly the checks for starting a session in each directory. */
+    async approveExtraFolders(
+        user: User,
+        runner: string | undefined,
+        given: unknown,
+        signal?: AbortSignal,
+    ) {
+        const { paths: folders, check } = await this.#approveExtraPaths(
+            user,
+            runner,
+            given,
+            "folder",
+            signal,
+        );
+
+        return { folders, check };
+    }
+
+    /** Extra files use the same check on their real parent, but only the exact file is granted. */
+    async approveExtraFiles(
+        user: User,
+        runner: string | undefined,
+        given: unknown,
+        signal?: AbortSignal,
+    ) {
+        const { paths: files, check } = await this.#approveExtraPaths(
+            user,
+            runner,
+            given,
+            "file",
+            signal,
+        );
+
+        return { files, check };
+    }
+
+    async #approveExtraPaths(
+        user: User,
+        runner: string | undefined,
+        given: unknown,
+        kind: "folder" | "file",
+        signal?: AbortSignal,
+    ) {
+        if (given !== undefined && !extraPathsOf(given)) {
+            throw new HttpError(
+                400,
+                `Give up to ${MAX_EXTRA_PATHS} extra ${kind}s, each with a path and read or read-write access.`,
+            );
+        }
+
+        const paths: ExtraPath[] = [];
+        const approvals: Approved[] = [];
+        const computer = runner ?? THIS_SERVER;
+
+        if (given !== undefined && given.length > 0) {
+            this.policy.requireStart(user, computer);
+            const link = runner === undefined ? undefined : this.runners.link(runner);
+            const info = await link?.infoNow();
+            const path = (info === undefined ? process.platform === "win32" : info.os === "windows")
+                ? win32
+                : posix;
+
+            if (given.some((entry) => !path.isAbsolute(entry.path))) {
+                throw new HttpError(
+                    400,
+                    `Give each extra ${kind}'s absolute path on this computer.`,
+                );
+            }
+
+            if (
+                link !== undefined &&
+                !(kind === "folder" ? link.supportsExtraFolders : link.supportsExtraFiles)
+            ) {
+                throw new HttpError(
+                    409,
+                    `Update the runner on ${link.name} to use extra ${kind}s.`,
+                );
+            }
+
+            const data =
+                runner === undefined
+                    ? await realFolder(this.dataDir)
+                    : await this.runners.realPath(runner, path.join(info!.home, ".pi-pocket"));
+
+            for (const entry of given) {
+                const real = await this.#checkExtraPath(runner, entry.path, kind);
+
+                if (data !== undefined && inFolder(real, data)) {
+                    throw new HttpError(
+                        400,
+                        `An extra ${kind} cannot be inside Pi Pocket's data folder.`,
+                    );
+                }
+
+                if (paths.some((each) => each.path === real)) {
+                    throw new HttpError(400, `An extra ${kind} can be added only once.`);
+                }
+
+                paths.push({ path: real, access: entry.access });
+            }
+
+            const folders = new Set(
+                paths.map((entry) => (kind === "folder" ? entry.path : path.dirname(entry.path))),
+            );
+
+            for (const folder of folders) {
+                approvals.push(await this.approveStart(user, folder, signal, computer));
+            }
+        }
+
+        return { paths, check: () => approvals.forEach((approval) => approval.check()) };
+    }
+
+    async #checkExtraPath(
+        runner: string | undefined,
+        path: string,
+        kind: "folder" | "file",
+    ): Promise<string> {
+        if (kind === "folder") {
+            return runner === undefined
+                ? this.workspace.checkDirectory(path)
+                : this.runners.checkFolder(runner, path);
+        }
+
+        if (runner !== undefined) {
+            return this.runners.checkFile(runner, path);
+        }
+
+        const real = await realpath(path).catch(() => undefined);
+
+        if (real === undefined || !(await lstat(real).catch(() => undefined))?.isFile()) {
+            throw new HttpError(
+                400,
+                `${path} must name an existing regular file on this computer.`,
+            );
+        }
+
+        return real;
     }
 
     /**
@@ -6979,6 +7145,13 @@ export class PocketApp {
                 room.subagentName ??
                 (meta === undefined ? `Conversation ${String(room.id)}` : "New session"),
             cwd: agent.cwd ?? meta?.cwd ?? this.defaultCwd,
+            ...(meta?.extraFolders === undefined ? {} : { extraFolders: meta.extraFolders }),
+            ...(meta !== undefined &&
+            viewer !== undefined &&
+            this.policy.maySteer(viewer, String(room.id)) &&
+            this.policy.mayStartThere(viewer, String(room.id))
+                ? { canChangeFolders: true }
+                : {}),
             archived: meta?.archived === true,
             // PiP's own conversation, opened as a page: some session things (a PR to watch) are not for it.
             ...(meta?.pip === undefined ? {} : { pip: true }),
@@ -8608,9 +8781,46 @@ export class PocketApp {
         }
     }
 
+    #extensionExtraFolders(file: string): boolean {
+        return (
+            this.config.extensionSettings(file.replace(/\.ts$/, ""))[
+                EXTRA_FOLDERS_PERMISSION.key
+            ] === true
+        );
+    }
+
+    /** Only the owner can authorize a module to give folder grants. */
+    setExtensionExtraFolders(user: User, file: string, enabled: unknown): void {
+        if (!this.policy.isOwner(user)) {
+            throw new HttpError(
+                403,
+                "Only the owner can allow an extension to give extra folders.",
+            );
+        }
+
+        if (typeof enabled !== "boolean") {
+            throw new HttpError(400, "enabled must be true or false");
+        }
+
+        if (!this.loader.files().includes(file)) {
+            throw new HttpError(404, `There is no extension module ${file}`);
+        }
+
+        const module = file.replace(/\.ts$/, "");
+        const settings = this.config.extensionSettings(module);
+
+        if (enabled) {
+            settings[EXTRA_FOLDERS_PERMISSION.key] = true;
+        } else {
+            delete settings[EXTRA_FOLDERS_PERMISSION.key];
+        }
+
+        this.config.setExtensionSettings(module, settings);
+    }
+
     /** The extension modules, as this person may see them: only server managers see where the files are. */
     async extensions(user: User): Promise<{
-        modules: (ExtensionInfo & { canManage: boolean })[];
+        modules: (ExtensionInfo & { canManage: boolean; extraFolders?: boolean })[];
         guard: GuardStatus;
         dropIns?: string;
     }> {
@@ -8622,6 +8832,9 @@ export class PocketApp {
                 ? {
                       ...module,
                       canManage: this.#managesExtension(user, module.file),
+                      ...(this.policy.isOwner(user)
+                          ? { extraFolders: this.#extensionExtraFolders(module.file) }
+                          : {}),
                       ...(path === undefined ? {} : { path }),
                       ...(web === undefined ? {} : { web }),
                       ...(error === undefined ? {} : { error }),

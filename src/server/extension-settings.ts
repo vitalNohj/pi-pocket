@@ -19,6 +19,11 @@ export type SettingValue = string | number | boolean;
 /** The most settings one module declares, and the longest text value. */
 export const MAX_SETTINGS = 30;
 export const MAX_SETTING_TEXT = 4096;
+/** Core-only setting: a module cannot declare or change it through web.settings. */
+export const EXTRA_FOLDERS_PERMISSION = {
+    key: "$extraFolders",
+    label: "May give extra folders and files to sessions it starts",
+} as const;
 const NAME = /^[A-Za-z][A-Za-z0-9_]{0,39}$/;
 
 function line(value: unknown, what: string, max: number): string {
@@ -257,7 +262,7 @@ export function changeSettings(
 
     // What the module no longer declares goes.
     for (const name of Object.keys(next)) {
-        if (!fields.some((field) => field.name === name)) {
+        if (name !== EXTRA_FOLDERS_PERMISSION.key && !fields.some((field) => field.name === name)) {
             delete next[name];
         }
     }

@@ -21,6 +21,7 @@ import {
 } from "./sheets/gallery.js";
 import { ForkSessionSheet } from "./sheets/copy.js";
 import { CwdSheet } from "./sheets/folder.js";
+import { ExtraFoldersSheet } from "./sheets/extra-folders.js";
 import { KeepWarmSheet } from "./sheets/keep-warm.js";
 import { MemorySheet } from "./sheets/memory.js";
 import { MenuSheet, PlacesSheet } from "./sheets/menu.js";
@@ -307,6 +308,12 @@ function sheetBody(sheet) {
                 start=${sheet.start ?? null}
                 title=${sheet.title ?? null}
             />`;
+            break;
+        case "extra-folders":
+            body =
+                view.conversation?.id === sheet.id
+                    ? html`<${ExtraFoldersSheet} key=${sheet.id} conversation=${view.conversation} />`
+                    : null;
             break;
         case "artifacts":
             body = html`<${ArtifactsSheet} />`;

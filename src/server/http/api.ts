@@ -1721,12 +1721,14 @@ export function createApi(options: HttpOptions, auth: Auth) {
                 title?: string;
                 worktree?: unknown;
                 runner?: unknown;
+                extraFolders?: unknown;
             }>(request);
 
             return json(
                 response,
                 200,
                 await app.commands.createSession(user, body, {
+                    extraFolders: body.extraFolders,
                     signal: controller.signal,
                 }),
             );
@@ -2065,6 +2067,20 @@ export function createApi(options: HttpOptions, auth: Auth) {
                     app.setExtensionSettings(user, second, await readJson(request)),
                 );
             }
+        }
+
+        if (
+            first === "extensions" &&
+            second !== undefined &&
+            third === "extra-folders" &&
+            fourth === undefined &&
+            method === "PUT"
+        ) {
+            const body = await readJson<{ enabled?: unknown }>(request);
+
+            app.setExtensionExtraFolders(user, second, body?.enabled);
+
+            return json(response, 200, { ok: true });
         }
 
         if (first === "extensions" && second === undefined && method === "GET") {
