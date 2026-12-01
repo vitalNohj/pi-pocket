@@ -1052,6 +1052,12 @@ export class Room {
         const fields: Record<string, unknown> = {
             // A turn's updates would repeat it, and a waiting paste or batch of reports can be large.
             inbox: queue,
+            // The keys of this person's newest messages that are no longer queued: a card on its way gives way to
+            // the transcript (`web/composer.js` `pendingSends`).
+            taken:
+                (client.protocol ?? 1) >= 7
+                    ? this.#app.attribution.takenBy(this.id, client.user.id)
+                    : undefined,
             artifacts: Object.entries(this.artifacts).map(([id, meta]) => ({
                 id,
                 title: meta.title,
@@ -1525,6 +1531,11 @@ export class Room {
                 this.#app.policy.prompts(draftsFor)
                     ? (queued.draft ??= this.#app.commands.queuedDraft(item.content, item.entry))
                     : undefined;
+            // Its sender's tab hands its own card for the message over to this row by the key it gave it.
+            const request =
+                draftsFor !== undefined && submitter.by === draftsFor.id
+                    ? this.#app.attribution.keyOf(id)
+                    : undefined;
             const presented = queuePresentation(
                 item.entry?.kind,
                 queuedText(item.content),
@@ -1537,6 +1548,7 @@ export class Room {
                 id,
                 mode: item.mode,
                 ...submitter,
+                ...(request === undefined ? {} : { request }),
                 ...(draft === undefined ? {} : { draft }),
                 ...(presented === undefined
                     ? {

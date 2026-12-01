@@ -89,6 +89,8 @@ const emptyView = () => ({
     order: [],
     live: { busy: false },
     inbox: [],
+    /** The keys of this person's newest messages that left the queue (`web/composer.js` `handedOver`). */
+    taken: [],
     agent: null,
     stats: { cost: 0 },
     clients: 0,
@@ -2407,6 +2409,7 @@ function mergeView(current, data, repairLive = true) {
         approvals: data.approvals,
         // The server sends these again only when they change: a missing one keeps its last value.
         inbox: data.inbox ?? base.inbox,
+        taken: data.taken ?? base.taken,
         artifacts: data.artifacts ?? base.artifacts,
         artifactsEnded: data.artifactsEnded ?? base.artifactsEnded,
         surfaces: mergeSurfaces(base.surfaces, data),
@@ -4842,7 +4845,10 @@ const answered = (key) => (answer) => {
 export const actions = {
     /** `inlineFiles`: the files the message mentions with @ go along with it. */
     submit: (text, attachments, mode, inlineFiles = false, requestId = uid()) =>
-        api(`c/${current()}/submit`, {
+        actions.submitTo(current(), text, attachments, mode, inlineFiles, requestId),
+    /** `submit` to conversation `id`, which the tab may have left meanwhile. */
+    submitTo: (id, text, attachments, mode, inlineFiles, requestId) =>
+        api(`c/${id}/submit`, {
             text,
             attachments,
             mode,

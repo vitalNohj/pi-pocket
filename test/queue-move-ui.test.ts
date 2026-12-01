@@ -269,6 +269,11 @@ async function startQueued(
     }
 
     await until(async () => (await textOf(mode)).startsWith(label), `a ${label} card`);
+    // The server's row, which took the place of this tab's card for the message on its way.
+    await until(
+        async () => (await page.evaluate(`!!document.querySelector(".sending-card")`)) === "false",
+        "the server's row",
+    );
     await click(`${card} .queued-text`);
     await until(async () => (await textOf(edit)) === "Edit", "the queued actions");
 
@@ -481,17 +486,21 @@ for (const sent of [true, false]) {
             const refusal = "The other message could not go.";
             const sendReply = holdReply(t, id, "submit", sent ? undefined : { error: refusal });
 
+            // While Pi works, the message on its way is a card of its own, and the box is free at once.
             await send(outgoing);
             await until(sendReply.ready, "the held send reply");
-            await act(actions[2]);
-            assert.equal(await textOf(card), "", "the card leaves before the reply or view");
-            assert.equal(await boxText(), outgoing, "the box still holds what is on its way");
-            assert.equal(
-                await page.evaluate(
-                    `!!document.querySelector('.send-button .spinner[aria-label="Taking back queued message"]')`,
-                ),
-                "true",
+            await until(
+                async () => (await textOf(".sending-card .queued-text")) === outgoing,
+                "the card of the message on its way",
             );
+            assert.equal(await boxText(), "", "the box gave its words to the card");
+            await act(actions[2]);
+            assert.equal(
+                await textOf(card),
+                `Steer · you${outgoing}`,
+                "the taken-back card leaves before the reply or view, the one on its way stays",
+            );
+            assert.equal(await boxText(), queuedText, "the box shows the Edit at once");
             await page.evaluate('window.queueButton.click(); "repeated"');
             await until(editReply.ready, "the held Edit reply");
             assert.equal(editReply.received(), 1);
@@ -500,27 +509,35 @@ for (const sent of [true, false]) {
                 editReply.release();
                 await posted(id, "edit-queued", 200);
                 await until(
-                    async () =>
-                        (await page.evaluate(
-                            `!!document.querySelector('.send-button .spinner[aria-label="Sending"]')`,
-                        )) === "true",
+                    async () => (await boxText()) === queuedText,
                     "Edit to confirm while the send still waits",
                 );
-                assert.equal(await boxText(), outgoing);
+                assert.equal(await textOf(".sending-card .queued-text"), outgoing);
                 sendReply.release();
                 await posted(id, "submit", 200);
             } else {
                 sendReply.release();
                 await posted(id, "submit", 409);
-                await until(async () => (await textOf(errorNotice)) === refusal, "the send error");
-                assert.equal(await boxText(), outgoing);
+                await until(
+                    async () => (await textOf(errorNotice)) === `Not sent: ${refusal}`,
+                    "the send error",
+                );
+                // The message that did not go stays a card, with Retry and Edit, not mixed into the box.
+                await until(
+                    async () =>
+                        (await page.evaluate(
+                            `document.querySelector(".sending-card")?.dataset.state`,
+                        )) === "failed",
+                    "the card to show it did not send",
+                );
                 editReply.release();
                 await posted(id, "edit-queued", 200);
             }
 
-            const draft = sent ? queuedText : `${queuedText}\n${outgoing}`;
-
-            await until(async () => (await boxText()) === draft, "the confirmed draft in the box");
+            await until(
+                async () => (await boxText()) === queuedText,
+                "the confirmed draft in the box",
+            );
             releaseViews();
             releaseBash();
             await until(() => !app.isBusy(id), "Pi to finish");

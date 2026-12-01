@@ -372,34 +372,186 @@ function endSend(id, record, went) {
     onTheWay.delete(id);
     ended.add(record.requestId);
 
-    // It went: its request id is done with.
-    if (went && keptRequest(id)?.requestId === record.requestId) {
-        personStorage.set(requestKey(id), null);
-    }
-
     if (went) {
-        // The draft held only what went, unless another tab wrote it since: that stays.
-        if (drafts.get(id) === record.text) {
-            drafts.set(id, "");
-            savePastes(id, {});
-        }
-
-        // Its quote strips leave too; one put there meanwhile stays.
-        const strips = loadStrips(id);
-        const sentStrips = record.strips ?? [];
-
-        if (sentStrips.every((strip, index) => sameStrip(strips[index], strip))) {
-            saveStrips(id, strips.slice(sentStrips.length));
-        }
-
-        saveAttached(
-            id,
-            loadAttached(id).filter((file) => !record.files.includes(file.attachment.path)),
-        );
-        sentListeners.forEach((listener) => listener(id, record));
+        leaveBox(id, record);
     }
 
     store.set({});
+}
+
+/** What `record` holds leaves the box of conversation `id`: it went, or its card holds it (`sendCards`). */
+function leaveBox(id, record) {
+    // Its request id is done with.
+    if (keptRequest(id)?.requestId === record.requestId) {
+        personStorage.set(requestKey(id), null);
+    }
+
+    // The draft held only what went, unless another tab wrote it since: that stays.
+    if (drafts.get(id) === record.text) {
+        drafts.set(id, "");
+        savePastes(id, {});
+    }
+
+    // Its quote strips leave too; one put there meanwhile stays.
+    const strips = loadStrips(id);
+    const sentStrips = record.strips ?? [];
+
+    if (sentStrips.every((strip, index) => sameStrip(strips[index], strip))) {
+        saveStrips(id, strips.slice(sentStrips.length));
+    }
+
+    saveAttached(
+        id,
+        loadAttached(id).filter((file) => !record.files.includes(file.attachment.path)),
+    );
+    sentListeners.forEach((listener) => listener(id, record));
+}
+
+/**
+ * The messages sent from here while Pi works, by conversation id, each a card in the queue from the tap until the
+ * server's row for it is drawn (`handedOver`): `{ key, mode, text, attachments, inlineFiles, state }`. `key` is the
+ * send's request id, which the server gives back on its sender's row (`request`) and, once the message left the queue,
+ * in the view's `taken`. `state` is "sending", "slow" (no answer after `SLOW_SEND_MS`), "answered" (the server has it;
+ * its row is on its way), or "failed". The ones the server may not have yet are kept in the person's storage too
+ * (`saveCards`): a reload sends them again with the same request id, which the server takes once.
+ */
+const sendCards = new Map();
+const SLOW_SEND_MS = 3_000;
+const cardsKey = (id) => `sendCards.${id}`;
+/** A request id as the server keeps it in a person's own one (`clientKey` in `src/server/requests.ts`). */
+const serverKey = (requestId) => requestId.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 64);
+
+function saveCards(id) {
+    const open = (sendCards.get(id) ?? [])
+        .filter((card) => card.state !== "answered")
+        .map(({ key, mode, text, attachments, inlineFiles, state, error }) => ({
+            key,
+            mode,
+            text,
+            attachments,
+            inlineFiles,
+            ...(state === "failed" ? { state, error } : {}),
+        }));
+
+    personStorage.set(cardsKey(id), open.length === 0 ? null : JSON.stringify(open));
+}
+
+/**
+ * The cards conversation `id` kept in the person's storage, read once. One whose send was still open is sent again, as it
+ * may not have gone; one that failed stays failed, for the person to Retry or Edit.
+ */
+function restoreCards(id) {
+    // The person's storage is theirs only once they are known.
+    if (sendCards.has(id) || store.state.me == null) {
+        return;
+    }
+
+    let saved;
+
+    try {
+        saved = JSON.parse(personStorage.get(cardsKey(id)) ?? "[]");
+    } catch {
+        saved = [];
+    }
+
+    const cards = (Array.isArray(saved) ? saved : []).filter(
+        (card) => typeof card?.key === "string" && typeof card.text === "string",
+    );
+
+    sendCards.set(id, cards);
+    // Read as a box draws: the sends start after it.
+    queueMicrotask(() =>
+        cards.filter((card) => card.state !== "failed").forEach((card) => void sendCard(id, card)),
+    );
+}
+
+/** Send `card`'s message from conversation `id`, or again with the same request id: the server takes it once. */
+async function sendCard(id, card) {
+    clearTimeout(card.slow);
+    card.state = "sending";
+    card.error = undefined;
+    // No answer for a while: the card says so, and stays.
+    card.slow = setTimeout(() => {
+        if (card.state === "sending") {
+            card.state = "slow";
+            store.set({});
+        }
+    }, SLOW_SEND_MS);
+    saveCards(id);
+    store.set({});
+
+    try {
+        const answer = await actions.submitTo(
+            id,
+            card.text,
+            card.attachments ?? [],
+            card.mode,
+            card.inlineFiles === true,
+            card.key,
+        );
+
+        card.state = "answered";
+        card.submissionId = Number(answer.submissionId);
+        // A view newer than this one that has no row for it shows where it went (`handedOver`).
+        card.answeredView = store.state.view;
+    } catch (error) {
+        card.state = "failed";
+        card.error = error?.message ?? String(error);
+        notify("error", `Not sent: ${card.error}`);
+    } finally {
+        clearTimeout(card.slow);
+        saveCards(id);
+        store.set({});
+    }
+}
+
+/**
+ * Whether the server's view of conversation `view` shows `card`'s message: its row in the queue, or, once it left the
+ * queue, its key in `taken`, or for an answered send a newer view where Pi rests and no row is left for it (a restart
+ * forgets `taken`). The card then gives way in the same render.
+ */
+function handedOver(card, view) {
+    const key = serverKey(card.key);
+
+    return (
+        view.inbox.some(
+            (item) =>
+                item.request === key ||
+                (card.submissionId !== undefined && item.id === card.submissionId),
+        ) ||
+        (view.taken ?? []).includes(key) ||
+        (card.state === "answered" && card.answeredView !== view && !view.live.busy)
+    );
+}
+
+/** The cards of conversation `id` to draw over `view`; the ones it handed over leave. */
+function shownCards(id, view) {
+    restoreCards(id);
+    const cards = sendCards.get(id) ?? [];
+
+    if (view.conversation?.id !== id) {
+        return cards;
+    }
+
+    const shown = cards.filter((card) => !handedOver(card, view));
+
+    if (shown.length !== cards.length) {
+        cards.filter((card) => !shown.includes(card)).forEach((card) => clearTimeout(card.slow));
+        sendCards.set(id, shown);
+        saveCards(id);
+    }
+
+    return shown;
+}
+
+/** Take a card that did not send back into the box (`keepBack`), as Edit does for a queued message. */
+function editCard(id, card) {
+    sendCards.set(
+        id,
+        (sendCards.get(id) ?? []).filter((each) => each !== card),
+    );
+    saveCards(id);
+    keepBack(id, { text: card.text, attachments: card.attachments ?? [] });
 }
 
 /**
@@ -969,6 +1121,9 @@ export function Composer() {
     const going = onTheWay.get(conversationId);
     const sending = going !== undefined;
     const inbox = view.inbox.filter((item) => !queuedChange(item)?.hidden);
+    // This tab's messages on their way while Pi works, each a card until the server's row takes its place.
+    const cards = shownCards(conversationId, view);
+    const waitingCount = inbox.length + cards.length;
     const queuedEdit = queueEdits.get(conversationId);
     const boxWaiting = sending || queuedEdit !== undefined;
     // If the view shows the message as a card again, do not show it in the box too.
@@ -1538,6 +1693,44 @@ export function Composer() {
         const paths = attachments.map((attachment) => attachment.path);
         // The message is its quote strips, its words (its quotes in them), and files, which a reload keeps.
         const message = withQuotes(strips, full);
+        const mode = busy
+            ? other === true && sendMode !== "interrupt"
+                ? sendMode === "steer"
+                    ? "followUp"
+                    : "steer"
+                : sendMode
+            : "followUp";
+
+        // While Pi works, a Steer or Queue is a card in the queue from the tap: the box is free at once, and the card
+        // stays, the same, until the server's row for it is drawn in its place (`sendCards`).
+        if (busy && mode !== "interrupt" && !onTheWay.has(conversationId)) {
+            const record = {
+                text,
+                strips,
+                files: paths,
+                requestId: requestFor(conversationId, ["message", message, paths]),
+            };
+            const card = {
+                key: record.requestId,
+                mode,
+                text: message,
+                attachments,
+                inlineFiles: inlineFiles && mentionsFiles,
+            };
+
+            restoreCards(conversationId);
+            sendCards.set(conversationId, [...(sendCards.get(conversationId) ?? []), card]);
+            leaveBox(conversationId, record);
+            void sendCard(conversationId, card);
+            sent(full);
+
+            if (!coarse) {
+                box.current?.focus();
+            }
+
+            return;
+        }
+
         const record = beginSend(conversationId, { text, strips, files: paths }, [
             "message",
             message,
@@ -1552,13 +1745,7 @@ export function Composer() {
             actions.submit(
                 message,
                 attachments,
-                busy
-                    ? other === true && sendMode !== "interrupt"
-                        ? sendMode === "steer"
-                            ? "followUp"
-                            : "steer"
-                        : sendMode
-                    : "followUp",
+                mode,
                 inlineFiles && mentionsFiles,
                 record.requestId,
             ),
@@ -2264,13 +2451,13 @@ export function Composer() {
             <${HeldBar} blocked=${blocked} onEdit=${editHeld} />
             ${
                 // How many wait: shown when the queue does not show them all (`dock.js`).
-                inbox.length > 0 &&
+                waitingCount > 0 &&
                 html`<div class="inbox-count">
-                    ${inbox.length} ${inbox.length === 1 ? "message" : "messages"} waiting for Pi
+                    ${waitingCount} ${waitingCount === 1 ? "message" : "messages"} waiting for Pi
                 </div>`
             }
             ${
-                inbox.length > 0 &&
+                waitingCount > 0 &&
                 html`<div class="inbox">
                     ${inbox.map((item) => {
                         const change = queuedChange(item);
@@ -2375,6 +2562,45 @@ export function Composer() {
                             }
                         </div>`;
                     })}
+                    ${cards.map(
+                        (card) => html`<div
+                            class=${`queued sending-card ${card.state === "failed" ? "failed" : ""}`}
+                            key=${`send-${card.key}`}
+                            data-state=${card.state}
+                        >
+                            <span class="queued-mode" aria-live="polite">
+                                <span class="queued-kind">
+                                    ${card.mode === "steer" ? "Steer" : "Queue"}
+                                </span>
+                                <span class="muted"> · you</span>
+                            </span>
+                            <button class="queued-text" disabled>
+                                ${card.text.replace(FROM, "")}
+                            </button>
+                            ${
+                                card.state === "slow" &&
+                                html`<span class="queued-note muted">Waiting for the server…</span>`
+                            }
+                            ${
+                                card.state === "failed" &&
+                                html`<span class="queued-note" title=${card.error}>Not sent</span>
+                                    <button
+                                        class="button small"
+                                        title="Send it again: the server takes it only once"
+                                        onClick=${() => void sendCard(conversationId, card)}
+                                    >
+                                        Retry
+                                    </button>
+                                    <button
+                                        class="button small"
+                                        title="Put it back in the message box"
+                                        onClick=${() => editCard(conversationId, card)}
+                                    >
+                                        Edit
+                                    </button>`
+                            }
+                        </div>`,
+                    )}
                 </div>`
             }
             ${collab() && html`<${DriverBar} />`}
