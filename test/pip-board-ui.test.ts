@@ -659,11 +659,13 @@ test("A queued message's Edit during a send: kept through a reload or a move", r
     const back = (words: string, what: string) =>
         see(`document.querySelector('${BOX}').value === '${words}'`, what);
 
+    // Taken back: the row edited is gone. Not "no row says 'tell him'": the last edit sends at once, and its words,
+    // queued again behind the busy Pi, can be back before a look.
     const edit = async (twice = false) => {
-        await page.evaluate(`${queued}.click()`);
+        await page.evaluate(`window.edited = ${queued}; window.edited.click()`);
         await see(EDIT, "its Edit");
         await page.evaluate(`${EDIT}.click()${twice ? `; ${EDIT}.click()` : ""}`);
-        await see(`!${queued}`, "taken back");
+        await see(`!window.edited.isConnected`, "taken back");
     };
 
     let answer = () => {};
