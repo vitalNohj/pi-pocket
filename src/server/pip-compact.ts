@@ -83,6 +83,7 @@ const OWN_TOOLS = new Set([
     "session_schedule",
     "session_watch_pr",
     "approvals",
+    "computers",
     "repo_watch",
     "schedule",
     "memory",

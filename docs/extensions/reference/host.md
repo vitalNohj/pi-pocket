@@ -649,9 +649,11 @@ start(
         model?: string;
         thinking?: string;
         cwd?: string;
+        computer?: string;
         report?: "all" | "none";
     },
     key: string,
+    signal?: AbortSignal,
 ): Promise<{ session: ConversationId; address: string; answers?: boolean }>;
 ```
 
@@ -660,6 +662,7 @@ Since 0.14.0 · Experimental
 Makes a session linked to `source` and sends it `message` as its first message. It returns the new session's id, and the address that `source` uses for it. `answers` (since 0.29.0) says whether its final answer comes back to `source` by itself: it is `false` when `source` turned its answers off with [`linkedSessions.reports`](#linkedsessionsreports). An older Pi Pocket does not return it.
 
 - The new session works in `cwd` when supplied, otherwise the folder of `source`. `cwd` must name an existing folder and uses the normal folder-picker path rules. A blank `cwd` counts as no `cwd`. A relative `cwd` resolves against the folder of the server process, not the folder of the source. `cwd` is since 0.19.0: an older Pi Pocket ignores it and uses the folder of `source`, so a gallery entry that needs it sets `minPocket` to `0.19.0`. It gets a copy of the agent settings of `source`, but not its history.
+- `computer` (not in a release yet) starts the session on another computer: a name from [`linkedSessions.computers`](#linkedsessionscomputers), or a computer's id. It must be a computer where the person Pi works for may start sessions; any other name is refused with a 404 whose error has `computer: "unknown"`. A computer that is not connected is refused at once with a 409 whose error has `computer: "offline"`. `cwd` is then a path on that computer; without it the session starts in the home folder of a linked computer, or in this server's default folder. The session is approved there as a new session of that person is, and `signal` ends the wait for that approval. A source in an isolated workspace is refused with a 403. Without `computer`, the session starts on the computer of `source`. A server that has no `linkedSessions.computers` ignores `computer`: check for that function first, and do not start when it is missing.
 - Without `title`, the title is the first line of `message`.
 - `model` is `provider/modelId`. While the owner's list of models for subagents is empty, it must be the model of `source`. Once the list has models, it must be one of them. Without it, the session uses the model of `source` when the list is empty or has it. Otherwise `start` is refused with an error that names the allowed models.
 - `thinking` can be any level, also one above the level of `source`. Without it, the session uses the level of `source`. Pi Pocket lowers it to the highest level that the model has, or uses the lowest level of the model when it has none that low.
@@ -754,6 +757,40 @@ A linked session, as `list` gives it.
 - `address`: the address that the asking session uses for it. It is never the session's id.
 - `title`, `cwd` (its folder), `busy` (Pi works in it now), `archived`, and `failed`: these are there only when all the people who see the asking session see this session too.
 - `failed` (since 0.28.0): why its last run gave up, the same short line the session list shows. It is there only while that failure stands. A later run clears it, and a run that was stopped leaves none.
+
+#### `linkedSessions.computers`
+
+```ts
+computers?(source: ConversationId): Promise<LinkedComputer[]>;
+```
+
+Not in a release yet · Experimental
+
+The computers where the person Pi works for in `source` may start sessions: this server first, then the linked ones. Give one's `name` to [`linkedSessions.start`](#linkedsessionsstart) as `computer`. An older server has no such function: check `typeof host.linkedSessions.computers === "function"`.
+
+#### `LinkedComputer`
+
+```ts
+interface LinkedComputer {
+    here: boolean;
+    online: boolean;
+    name?: string;
+    os?: string;
+    home?: string;
+    folders?: "any" | string[];
+    hiddenFolders?: number;
+}
+```
+
+Not in a release yet · Experimental
+
+A computer, as `computers` gives it. A tool's result is read by everyone who sees the asking session, so a fact is there only when all of them may know it.
+
+- `here`: it is the asking session's own computer, where a start without `computer` goes.
+- `online`: it is connected now.
+- `name`: there only when everyone who sees the asking session is told of this computer.
+- `os` (`"linux"`, `"macos"`, or `"windows"`), `home` (its home folder), and `folders`: there only when all of them may use this computer.
+- `folders`: `"any"` for the person in charge of the computer, otherwise the folders given to the person, without those that not everyone who sees the asking session holds. `hiddenFolders` counts the ones left out.
 
 ## Types for events
 

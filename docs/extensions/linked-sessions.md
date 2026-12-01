@@ -9,12 +9,13 @@ A tool can start a session from the session that it runs in, send messages betwe
 A linked session is an ordinary session. The session list shows it under the session that started it (the source).
 
 - It works in `cwd` when supplied, otherwise the source's folder. It does not get a worktree of its own.
+- It runs on the source's computer, unless the start names another with `computer` ([Start on another computer](#start-on-another-computer)).
 - It starts with a copy of the source's agent settings. It does not get the source's history, plan mode, or budget. The source's budget covers it (see [Limits of a team](#limits-of-a-team)).
 - The link (`linkedFrom` in its session entry) gives no access, and owns nothing.
 
 ## Start a session
 
-`start(source, { title?, message, model?, thinking?, cwd?, report? }, key)` makes the session, and sends `message` to it as its first message. It returns `{ session, address }`: the id of the new session, and the source's address for it.
+`start(source, { title?, message, model?, thinking?, cwd?, computer?, report? }, key, signal?)` makes the session, and sends `message` to it as its first message. It returns `{ session, address }`: the id of the new session, and the source's address for it.
 
 - `cwd` selects an existing working folder using the same path rules as the folder picker (including `~`). Prefer an absolute path. A blank `cwd` counts as no `cwd`. A relative `cwd` resolves against the folder of the server process, not the folder of the source. The child loads that folder's project context and tools; the source stays in its own folder. A missing path or a file is rejected before a session is created. Since 0.19.0: an older Pi Pocket ignores `cwd` and uses the source's folder, so a gallery entry that needs it sets `minPocket` to `0.19.0`.
 - Without `title`, the title is the first line of the message.
@@ -24,9 +25,36 @@ A linked session is an ordinary session. The session list shows it under the ses
 - When a model cannot be used now, Pi Pocket refuses the call before it makes anything.
 - `report` selects automatic end-of-run reports: `"all"` (the default) or `"none"`. With `"none"`, no done, failed, or aborted run sends a report or a fallback notice to the source. The setting stays with the linked session across server restarts and applies to later runs too. A repeated start keeps the first call's setting. The session stays visible and can be opened as before; explicit `send` messages still work. Since 0.29.0: older versions ignore this option, so an extension that needs suppression must check `host.pocketVersion` and set gallery `minPocket` to `0.29.0`.
 
+## Start on another computer
+
+Not in a release yet. `computers(source)` lists the computers where the person Pi works for may start sessions ([`LinkedComputer`](reference/host.md#linkedcomputer)), and `computer` in `start` names one of them. Agent Teams uses both for `team computers` and `team start`.
+
+```ts
+if (typeof host.linkedSessions.computers !== "function") {
+    throw new Error("Starting on another computer needs a restart of the server.");
+}
+
+const computers = await host.linkedSessions.computers(api.conversationId);
+const laptop = computers.find((each) => each.name === "Laptop" && each.online);
+
+await host.linkedSessions.start(
+    api.conversationId,
+    { message, computer: laptop?.name, cwd: "~/project" },
+    `${api.taskId}:${api.callId}`,
+    context.abortSignal,
+);
+```
+
+- The new session is a new session of that person on that computer. Their folders there apply, and the approval a new session needs there: a person who is not in charge of the computer gives their code, or waits for who is in charge. Pass the tool call's `signal`, so that Stop ends that wait.
+- `cwd` is a path on that computer. Without it, the session starts in the home folder of a linked computer, or in this server's default folder.
+- A name that is no computer, and a computer that is not the person's, get the same 404 (`error.computer === "unknown"`). A computer that is not connected gets a 409 at once (`error.computer === "offline"`). Do not choose another computer for the person then: tell them.
+- A source in an isolated workspace cannot start a session on another computer.
+- Check for `computers` before you pass `computer`. An older server ignores `computer` and starts the session on the source's computer.
+- The list says of a computer only what everyone who sees the source may know. A computer without `name` cannot be named from the list; the person can still name it.
+
 ## Starts from a human page
 
-Since 0.16.0, a [conversation-bound route](routes.md#bind-a-source-conversation) gets `request.linkedSessions.start({ title?, message, model?, thinking?, cwd?, report? }, key)` and `list()`. These methods act as the authenticated person and bound source, not `host.requesterOf(source)`. They have no source-id or actor parameter. They end with the request, so await each start in the handler.
+Since 0.16.0, a [conversation-bound route](routes.md#bind-a-source-conversation) gets `request.linkedSessions.start({ title?, message, model?, thinking?, cwd?, report? }, key)` and `list()`. These methods act as the authenticated person and bound source, not `host.requesterOf(source)`. They have no source-id or actor parameter, and take no `computer`: a person's start stays on the source's computer. They end with the request, so await each start in the handler.
 
 - The same team, source plan, turn, spend, allowed-model, and provider checks apply. No message is added to the source, and its requester is unchanged.
 - Explicit thinking must be a level that the chosen model has. It is rejected rather than silently lowered. Omitted thinking inherits the source's level, which Pi Pocket lowers to a level that the model has. Read `request.conversation.model` and `thinkingLevel`, with `host.modelInfo("provider/modelId")`, to show the effective choices.

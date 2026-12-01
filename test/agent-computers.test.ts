@@ -27,6 +27,7 @@ import {
     context,
     home,
     lastText,
+    modelTexts,
     openApp,
     owner,
     root,
@@ -798,6 +799,35 @@ describe("a start on another computer", () => {
 
         assert.equal(app.runnerOf(beside.session), undefined);
         assert.equal(app.cwdOf(beside.session), app.cwdOf(source));
+    });
+
+    it("reports back to the session that started it, and takes its messages, across computers", async () => {
+        const source = await sourceOf(owner(app));
+        /** What linked sessions sent `id`, as its model read it: the text inside each fence. */
+        const got = async (id: ConversationId, wanted: RegExp) =>
+            (await modelTexts(app, id)).filter(
+                (text) => text.includes("<linked-session-message>") && wanted.test(text),
+            );
+        const finished = /Linked session \S+ finished its run/;
+        const { session, address } = await start(source, { computer: "Laptop", cwd: there });
+
+        assert.equal(app.runnerOf(session), laptop);
+        // Its final answer comes to the source, on this server, by itself.
+        await until(async () => (await got(source, finished)).length === 1, "the report");
+        assert.match((await got(source, finished))[0]!, /echo: .*a task/);
+
+        // A message from the source reaches it there, by its address.
+        await idle();
+        await app.linkedSessions.send(
+            source,
+            { to: address, message: "more work" },
+            crypto.randomUUID(),
+        );
+        await until(async () => (await got(session, /more work/)).length === 1, "the message");
+        await until(async () => (await got(source, finished)).length === 2, "the second report");
+        assert.match((await got(source, finished))[1]!, /more work/);
+        assert.equal(app.runnerOf(source), undefined);
+        await idle();
     });
 
     it("comes back to this server from a session on another computer, with every extension again", async () => {
