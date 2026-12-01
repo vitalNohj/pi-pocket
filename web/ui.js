@@ -2037,12 +2037,17 @@ export const scrimPress = (close) => (event) =>
     event.target === event.currentTarget &&
     close();
 
-/** A bottom sheet on phones, a centered dialog on wide screens. */
+/**
+ * A bottom sheet on phones, a centered dialog on wide screens. `size` is one of two (`style.css`, "Sheet sizes"):
+ * "standard", 860 by 720 px on a desktop (at least: a sheet whose content needs more keeps its own wider size) and
+ * 92% of a phone's height; or "dialog", 440 px wide and as tall as its content, for a short form or a question. The
+ * menu and the rail's pages take none: their navigation frame places them.
+ */
 export function Sheet({
     title,
     onClose,
     children,
-    wide = false,
+    size = "standard",
     actions = null,
     className = "",
     eyebrow = null,
@@ -2102,11 +2107,11 @@ export function Sheet({
         onMouseDown=${scrimPress(onClose)}
     >
         <section
-            class=${`sheet ${wide ? "wide" : ""} ${className}`}
+            class=${`sheet ${className}`}
             style=${style}
             data-part="sheet"
             data-sheet=${info?.type ?? undefined}
-            data-size=${wide ? "wide" : undefined}
+            data-size=${info?.navigation ? undefined : size}
             data-state=${info?.closing ? "closing" : undefined}
             ref=${ref}
             role=${beside ? "region" : "dialog"}

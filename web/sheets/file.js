@@ -328,7 +328,7 @@ function FileActions({ file, shown, previewable, preview, onPreview, running, on
 export function FileSheet({ path, line, refresh }) {
     const [name, setName] = useState(path.replace(/\/$/, "").split("/").pop() || path);
 
-    return html`<${Sheet} title=${name} onClose=${closeSheet} wide=${true}>
+    return html`<${Sheet} title=${name} onClose=${closeSheet}>
         <${FileView}
             path=${path}
             line=${line}

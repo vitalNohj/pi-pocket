@@ -16,7 +16,7 @@ import {
     openSheet,
     store,
 } from "../store.js";
-import { copyText, html, replyText, Sheet, writtenText } from "../ui.js";
+import { copyText, html, Loader, replyText, Sheet, writtenText } from "../ui.js";
 import {
     choosePresentationMode,
     onPresentationMode,
@@ -244,7 +244,7 @@ export function MessageSheet({ entryId }) {
     }, [entryId, clipped]);
 
     if (entry?.kind !== "user" && entry?.kind !== "assistant") {
-        return html`<${Sheet} title="Message" onClose=${closeSheet}>
+        return html`<${Sheet} title="Message" size="dialog" onClose=${closeSheet}>
             <p class="muted">This message is not here anymore.</p>
         <//>`;
     }
@@ -264,13 +264,51 @@ export function MessageSheet({ entryId }) {
             authored: view.authors?.[entry.id] !== undefined,
         }) !== null;
 
+    if (fromAgent) {
+        return html`<${RawSheet}
+            entry=${entry}
+            text=${whole?.raw ?? entry.text}
+            waiting=${clipped && whole === undefined}
+        />`;
+    }
+
     return html`<${OwnMessageSheet}
         entry=${entry}
         canBranch=${canBranch}
-        fromAgent=${fromAgent}
-        text=${fromAgent ? (whole?.raw ?? entry.text) : (whole?.written ?? writtenText(entry))}
+        text=${whole?.written ?? writtenText(entry)}
         waiting=${clipped && whole === undefined}
     />`;
+}
+
+/**
+ * Show raw, on a message from an agent or the app: the whole text exactly as Pi received it, its marker, envelope, and
+ * tags too, in a box of its own that scrolls, with how long it is, and Copy. A clipped one shows only once its whole
+ * text came.
+ */
+function RawSheet({ entry, text, waiting }) {
+    const lines = text.split("\n").length;
+    const size = `${text.length.toLocaleString()} characters · ${lines.toLocaleString()} ${lines === 1 ? "line" : "lines"}`;
+
+    return html`<${Sheet}
+        title="As Pi received it"
+        onClose=${closeSheet}
+        className="copy-sheet raw-sheet"
+        actions=${!waiting && html`<span class="raw-size" data-part="raw-size">${size}</span>`}
+    >
+        ${
+            waiting
+                ? html`<${Loader} label="Loading the whole text" />`
+                : html`<pre class="raw-text" data-part="raw-text" tabindex="0">${text}</pre>`
+        }
+        ${entry.presentation && html`<${PresentationChoice} presentation=${entry.presentation} />`}
+        <div class="copy-minors">
+            ${
+                !waiting &&
+                text.trim() !== "" &&
+                html`<${Minor} label="Copy text" hint="All of it" run=${() => copyAndClose(text)} />`
+            }
+        </div>
+    <//>`;
 }
 
 /** Pi's reply: a short preview, fork from here with its place rows, then Remember and Copy. */
@@ -299,7 +337,7 @@ function ReplySheet({ entry, canBranch }) {
 
     useMainKey("message", go);
 
-    return html`<${Sheet} title="Reply" onClose=${closeSheet} className="copy-sheet">
+    return html`<${Sheet} title="Reply" size="dialog" onClose=${closeSheet} className="copy-sheet">
         <div class="copy-what copy-preview">${empty ? "(no text)" : text}</div>
         ${
             canBranch &&
@@ -334,11 +372,11 @@ function ReplySheet({ entry, canBranch }) {
  * A message to Pi: its text, editable at once, send it again in a new session with its place rows, then Copy. An input
  * a module stored as its own kind is shown and copied, never sent again.
  */
-function OwnMessageSheet({ entry, canBranch, fromAgent, text, waiting }) {
+function OwnMessageSheet({ entry, canBranch, text, waiting }) {
     const { view } = store.state;
     const sessionId = view.conversation.id;
-    const again = canBranch && !fromAgent && resendable(entry) && !waiting;
-    const offer = fromAgent ? null : undoOffer(view, entry);
+    const again = canBranch && resendable(entry) && !waiting;
+    const offer = undoOffer(view, entry);
     // A message of files alone has no words: there is nothing to copy.
     const filesAlone = text.trim() === "";
     const { draft, choices } = usePlace(sessionId, `message:${sessionId}:${entry.id}`, {
@@ -375,7 +413,12 @@ function OwnMessageSheet({ entry, canBranch, fromAgent, text, waiting }) {
 
     useMainKey("message", go);
 
-    return html`<${Sheet} title=${fromAgent ? "As Pi received it" : "Your message"} onClose=${closeSheet} className="copy-sheet">
+    return html`<${Sheet}
+        title="Your message"
+        size="dialog"
+        onClose=${closeSheet}
+        className="copy-sheet"
+    >
         ${
             again && choices.length > 0
                 ? html`<textarea

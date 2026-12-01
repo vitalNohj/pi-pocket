@@ -155,7 +155,7 @@ export function SessionSheet({ id, at = null }) {
         return html`<${SessionMenu} title=${session.title ?? "New session"} groups=${groups} at=${at} />`;
     }
 
-    return html`<${Sheet} title=${session.title ?? "New session"} onClose=${closeSheet}>
+    return html`<${Sheet} title=${session.title ?? "New session"} size="dialog" onClose=${closeSheet}>
         <div class="sheet-list">
             ${groups.flat().map((each) => item(each.label, runItem(each), each.hint))}
         </div>

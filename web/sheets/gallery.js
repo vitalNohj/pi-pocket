@@ -927,7 +927,7 @@ export function GallerySheet({
             eyebrow="Pi Pocket / Settings"
             title="Extensions"
             onClose=${closeSheet}
-            wide=${true}
+           
             className="extension-hub gallery"
             actions=${tabs}
         >
@@ -962,7 +962,7 @@ export function GallerySheet({
         eyebrow="Pi Pocket / Settings"
         title="Extensions"
         onClose=${closeSheet}
-        wide=${true}
+       
         className="extension-hub gallery"
         actions=${tabs}
     >
@@ -1195,7 +1195,7 @@ function EntryFrame({ embedded, title, children }) {
         : html`<${Sheet}
               title=${title}
               onClose=${closeSheet}
-              wide=${true}
+             
               className="gallery extension-detail-sheet"
           >
               ${children}
@@ -1954,7 +1954,7 @@ export function GallerySourceSheet({ name }) {
     return html`<${Sheet}
         title=${data ? `Source: ${data.title}` : "Source"}
         onClose=${closeSheet}
-        wide=${true}
+       
         className="gallery extension-detail-sheet"
     >
         ${problem && html`<div class="error-box small">${problem}</div>`}
@@ -2097,7 +2097,7 @@ export function GalleryUpdateSheet({ name }) {
         return html`<${Sheet}
             title="Update"
             onClose=${closeSheet}
-            wide=${true}
+           
             className="gallery extension-detail-sheet"
         >
             ${
@@ -2114,7 +2114,7 @@ export function GalleryUpdateSheet({ name }) {
     return html`<${Sheet}
         title=${`Update ${data.title}`}
         onClose=${closeSheet}
-        wide=${true}
+       
         className="gallery extension-detail-sheet"
     >
         <dl class="pi-facts">
@@ -2278,7 +2278,7 @@ export function GalleryShareSheet({ file, theme = false }) {
         : file;
 
     if (!data) {
-        return html`<${Sheet} title=${`Share ${shareName}`} onClose=${closeSheet} wide=${true} className="gallery">
+        return html`<${Sheet} title=${`Share ${shareName}`} onClose=${closeSheet} className="gallery">
             ${problem ? html`<div class="error-box small">${problem}</div>` : html`<${Loader} label="Checking it" />`}
         <//>`;
     }
@@ -2320,7 +2320,7 @@ export function GalleryShareSheet({ file, theme = false }) {
     const filled = data.newEntryPage && `${data.newEntryPage}&value=${encodeURIComponent(text)}`;
     const link = filled && filled.length <= LINK_LIMIT ? filled : data.newEntryPage;
 
-    return html`<${Sheet} title=${`Share ${shareName}`} onClose=${closeSheet} wide=${true} className="gallery">
+    return html`<${Sheet} title=${`Share ${shareName}`} onClose=${closeSheet} className="gallery">
         <p class="muted small">
             To share it, add its entry to the gallery's index with a pull request. Pi Pocket makes no GitHub calls: you put its files on GitHub and open the pull request yourself.
         </p>
