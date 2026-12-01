@@ -732,6 +732,102 @@ test(
     },
 );
 
+test(
+    "an expanded linked family draws its lines: a rail down from the parent and a rounded elbow into each child, with one child and with two",
+    real,
+    async () => {
+        const families: [ConversationId, ConversationId[]][] = [];
+
+        for (const count of [1, 2]) {
+            const parent = await newSession(app);
+            const kids: ConversationId[] = [];
+
+            for (let i = 0; i < count; i++) {
+                kids.push(await newSession(app));
+            }
+
+            families.push([parent, kids]);
+        }
+
+        await app.harness.commit(async (tx) => {
+            const sessions = (await tx.doc(SessionsDoc)).items;
+
+            for (const [parent, kids] of families) {
+                for (const kid of kids) {
+                    sessions[String(kid)]!.linkedFrom = { id: Number(parent) };
+                }
+            }
+        }, BACKGROUND_CONTEXT);
+
+        for (const mobile of [false, true]) {
+            await fresh(mobile);
+
+            for (const [parent, kids] of families) {
+                await page.click({ selector: row(parent) + " .session-fold" });
+
+                for (const kid of kids) {
+                    await page.waitFor({ selector: row(kid) });
+                }
+
+                const lines = await inPage<
+                    {
+                        elbows: number;
+                        corner: { width: number; height: number; left: number; bottom: number };
+                        rail: boolean;
+                        top: number;
+                    }[]
+                >(`
+                    return JSON.stringify(${JSON.stringify(kids.map(row))}.map((selector) => {
+                        const elbows = document.querySelectorAll(selector + " .session-branches > .elbow");
+                        const elbow = elbows[0];
+                        const corner = getComputedStyle(elbow, "::after");
+                        const rail = getComputedStyle(elbow, "::before");
+
+                        return {
+                            elbows: elbows.length,
+                            corner: {
+                                width: parseFloat(corner.width),
+                                height: parseFloat(corner.height),
+                                left: parseFloat(corner.borderLeftWidth),
+                                bottom: parseFloat(corner.borderBottomWidth),
+                            },
+                            rail: rail.display !== "none" && parseFloat(rail.borderLeftWidth) >= 1,
+                            top: document.querySelector(selector).getBoundingClientRect().top,
+                        };
+                    }).sort((a, b) => a.top - b.top));
+                `);
+                const where = `${mobile ? "phone" : "desktop"}, ${kids.length} linked`;
+
+                for (const [index, line] of lines.entries()) {
+                    assert.equal(line.elbows, 1, `${where}: one elbow on each child`);
+                    assert.ok(
+                        line.corner.width > 0 && line.corner.height > 0,
+                        `${where}: the elbow has a size: ${JSON.stringify(line.corner)}`,
+                    );
+                    assert.ok(
+                        line.corner.left >= 1 && line.corner.bottom >= 1,
+                        `${where}: the elbow turns down and across in a visible line: ${JSON.stringify(line.corner)}`,
+                    );
+                    // In the list's order: a child with a sibling under it keeps the rail running on to it; the last one stops at its elbow.
+                    assert.equal(
+                        line.rail,
+                        index < lines.length - 1,
+                        `${where}: the rail on child ${index}`,
+                    );
+                }
+
+                await page.click({ selector: row(parent) + " .session-fold" });
+            }
+        }
+
+        for (const [parent, kids] of families) {
+            for (const id of [parent, ...kids]) {
+                await app.commands.updateSession(id, owner(app), { archived: true });
+            }
+        }
+    },
+);
+
 test("runner marks keep each state and the computer's folder color", real, async () => {
     await fresh();
 
