@@ -338,6 +338,8 @@ test(
         }>(`
             const tile = document.querySelector('.place[data-place="files"]');
             const panel = tile.closest('.sheet');
+            // It pops in from 98% of its size: measured once it is whole.
+            await Promise.all(panel.getAnimations().map((each) => each.finished.catch(() => {})));
             const area = panel.getBoundingClientRect();
             const button = document.querySelector('${menu}').getBoundingClientRect();
             return JSON.stringify({
@@ -2978,6 +2980,227 @@ test(
             }
 
             throw error;
+        }
+    },
+);
+
+// iOS 27 blurs the top of a Home Screen web app, past the status bar and over the top bar's title, unless a fixed
+// element with a solid background lies along the screen's top edge (WebKit bug 301994). Each phone screen has one, in
+// the bars' color and no taller than the safe area, so it covers none of the bar; a wide screen has none.
+test(
+    "on a phone the status bar's place is a solid fixed edge in the bars' color, and the title stays clear of it",
+    real,
+    async (t) => {
+        const TOP = 47;
+        const chrome = await Chromium.launch(chromium!, mkdtempSync(join(root, "top-edge-")), []);
+
+        t.after(() => chrome.kill());
+
+        const { connection } = chrome;
+        const { targetId } = await connection.send("Target.createTarget", { url: "about:blank" });
+        const { sessionId } = await connection.send("Target.attachToTarget", {
+            targetId,
+            flatten: true,
+        });
+        const send = (method: string, params: Record<string, unknown> = {}) =>
+            connection.send(method, params, sessionId);
+
+        const run = async <T>(body: string): Promise<T> => {
+            const answer = await send("Runtime.evaluate", {
+                expression: `(async () => { ${body} })().then((value) => JSON.stringify(value ?? null))`,
+                awaitPromise: true,
+                returnByValue: true,
+            });
+
+            return JSON.parse(answer.result.value as string) as T;
+        };
+
+        type Edge =
+            | {
+                  fixed: boolean;
+                  top: number;
+                  bottom: number;
+                  width: number;
+                  color: string;
+                  taps: string;
+              }
+            | string[]
+            | null;
+
+        /**
+         * The fixed element at the middle of the screen's top edge, as WebKit's sampling finds it: its hit test sees
+         * through `pointer-events: none`, which `elementFromPoint` does not, so this looks at the boxes.
+         */
+        const edge = () =>
+            run<Edge>(`
+                const found = [...document.querySelectorAll("body *")].filter((each) => {
+                    const box = each.getBoundingClientRect();
+
+                    return getComputedStyle(each).position === "fixed" && box.width > 0 && box.height > 0
+                        && box.top <= 2 && box.bottom > 2 && box.left <= innerWidth / 2 && box.right > innerWidth / 2;
+                });
+
+                if (found.length !== 1) {
+                    return found.length === 0 ? null : found.map((each) => each.className);
+                }
+
+                const style = getComputedStyle(found[0]);
+                const box = found[0].getBoundingClientRect();
+
+                return {
+                    fixed: true,
+                    top: box.top,
+                    bottom: box.bottom,
+                    width: box.width,
+                    color: style.backgroundColor,
+                    taps: style.pointerEvents,
+                };
+            `);
+
+        /** The color the bar is drawn on (its own, or the nearest painted one under it), and whether its title is drawn
+         * sharp and on top where it is. */
+        const bar = (selector: string, title: string) =>
+            run<{ color: string; top: number; blurred: string[]; hit: boolean }>(`
+                const bar = document.querySelector(${JSON.stringify(selector)});
+                const title = bar.querySelector(${JSON.stringify(title)});
+                const box = title.getBoundingClientRect();
+                const blurred = [];
+
+                for (let each = title; each; each = each.parentElement) {
+                    const style = getComputedStyle(each);
+
+                    if (style.filter !== "none" || style.backdropFilter !== "none") {
+                        blurred.push(each.className);
+                    }
+                }
+
+                const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+                let ground = bar;
+
+                while (ground.parentElement && getComputedStyle(ground).backgroundColor === "rgba(0, 0, 0, 0)") {
+                    ground = ground.parentElement;
+                }
+
+                return {
+                    color: getComputedStyle(ground).backgroundColor,
+                    top: box.top,
+                    blurred,
+                    hit: bar.contains(hit),
+                };
+            `);
+
+        try {
+            await send("Emulation.setDeviceMetricsOverride", {
+                width: 390,
+                height: 844,
+                deviceScaleFactor: 3,
+                mobile: true,
+            });
+            await send("Emulation.setSafeAreaInsetsOverride", {
+                insets: { top: TOP, left: 0, bottom: 34, right: 0 },
+            });
+            await send("Page.navigate", {
+                url: `${base}/login?token=${encodeURIComponent(app.config.ownerToken)}`,
+            });
+            await until(
+                () =>
+                    run<boolean>(`return !!document.querySelector(".mobile-rail")`).catch(
+                        () => false,
+                    ),
+                "the session list",
+                20_000,
+            );
+
+            for (const theme of ["pocket-neutral", "pocket-neutral-light"]) {
+                await run(
+                    `(await import("/theme.js")).setPrefs({ theme: ${JSON.stringify(theme)} })`,
+                );
+                await run(`(await import("/store.js")).navigate(null)`);
+                await until(
+                    () =>
+                        run<boolean>(
+                            `return !!document.querySelector(".home-list .sessions-head")`,
+                        ),
+                    "the session list",
+                );
+
+                const listed = await edge();
+                const list = await bar(".home-list > .sessions", ".sessions-name");
+
+                assert.deepEqual(
+                    listed,
+                    {
+                        fixed: true,
+                        top: 0,
+                        bottom: TOP,
+                        width: 390,
+                        color: list.color,
+                        taps: "none",
+                    },
+                    `${theme}: the session list's top edge`,
+                );
+                assert.ok(list.top >= TOP, `${theme}: the list's name is under the status bar`);
+
+                await run(`(await import("/store.js")).navigate(${Number(first)})`);
+                await until(
+                    () =>
+                        run<boolean>(`
+                        return !!document.querySelector(".topbar .title-main") && !document.querySelector(".mobile-rail")
+                            && document.getAnimations().every((each) => each.effect?.getComputedTiming().iterations === Infinity);
+                    `),
+                    "the conversation",
+                );
+
+                const top = await edge();
+                const session = await bar(".topbar", ".title-main");
+
+                assert.deepEqual(
+                    top,
+                    {
+                        fixed: true,
+                        top: 0,
+                        bottom: TOP,
+                        width: 390,
+                        color: session.color,
+                        taps: "none",
+                    },
+                    `${theme}: the session's top edge`,
+                );
+                assert.ok(
+                    session.top >= TOP,
+                    `${theme}: the title is under the edge: ${session.top}`,
+                );
+                assert.deepEqual(session.blurred, [], `${theme}: nothing blurs the title`);
+                assert.ok(session.hit, `${theme}: nothing lies over the title`);
+            }
+
+            // A wide screen tiles its windows over the desktop: nothing covers its top.
+            await send("Emulation.setSafeAreaInsetsOverride", {
+                insets: { top: 0, left: 0, bottom: 0, right: 0 },
+            });
+            await send("Emulation.setDeviceMetricsOverride", {
+                width: 1440,
+                height: 900,
+                deviceScaleFactor: 1,
+                mobile: false,
+            });
+            await until(
+                () => run<boolean>(`return !!document.querySelector(".sidebar .sessions")`),
+                "the sidebar",
+            );
+            assert.equal(await edge(), null, "a wide screen has no top edge");
+        } catch (error) {
+            if (error instanceof BrowserError) {
+                t.skip("this Chromium cannot fake safe-area insets");
+
+                return;
+            }
+
+            throw error;
+        } finally {
+            await run(`(await import("/theme.js")).setPrefs({ theme: "pocket-neutral" })`).catch(
+                () => undefined,
+            );
         }
     },
 );

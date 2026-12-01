@@ -1174,6 +1174,31 @@ kbd {
     right: 0;
 }
 
+/*
+ * The status bar's place, filled. iOS 27 blurs the top of a Home Screen web app well below the status bar, over the
+ * top bar's title and buttons, unless a fixed element with a solid background lies along the screen's top edge: then
+ * it paints the status bar in that element's color and blurs nothing (WebKit's fixed container edge sampling, bug
+ * 301994). This one is as tall as the safe area, where the bars only pad, in the bars' color, and takes no taps. Wide
+ * screens tile their windows over the desktop, which it would cover: it stays on phones.
+ */
+.status-edge {
+    display: none;
+}
+
+@media (max-width: 959px) {
+    .status-edge {
+        display: block;
+        position: fixed;
+        top: 0;
+        right: 0;
+        left: 0;
+        z-index: 10;
+        height: env(safe-area-inset-top);
+        background: var(--bg);
+        pointer-events: none;
+    }
+}
+
 /* Something over the app (a sheet's scrim, the launcher, a viewer, PiP) takes clicks under the strip too. */
 :is(.overlay, .launcher-overlay, .viewer, .lightbox, .pip-panel, .notices, .sheet-host > *) {
     app-region: no-drag;
