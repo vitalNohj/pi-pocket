@@ -572,7 +572,9 @@ test("Sending… shows in the status line from Send until the message shows", re
             "Sending… where Thinking shows",
         );
         assert.equal(await inPage(`document.querySelector('${BOX}').value`), "show me going");
-        // Another message shows first, someone else's: it is not this one, so the line still says Sending….
+        // Another message shows first, someone else's: it is not this one, so the send is still on its way, and the
+        // box still its own. That message starts a run, and while it works the line is the run's; idle again, it
+        // says Sending… as before.
         await app.commands.submit(background, owner(app), {
             text: "someone else's words",
             requestId: crypto.randomUUID(),
@@ -581,12 +583,18 @@ test("Sending… shows in the status line from Send until the message shows", re
             `[...${STORE}.store.state.view.entries.values()].some((entry) => entry.kind === 'user' && entry.text === "someone else's words")`,
             "the other message shows",
         );
-        assert.equal(
+        assert.deepEqual(
             await inPage(
-                `document.querySelector('.pane .live-line .live-state')?.textContent.trim()`,
+                `[(await import('/outbox.js')).sendStatus(${STORE}.store.state.view.conversation.id) !== undefined,
+                    document.querySelector('${BOX}').value, document.querySelector('${BOX}').readOnly]`,
             ),
-            "Sending…",
+            [true, "show me going", true],
             "still on its way",
+        );
+        await see(
+            `!${STORE}.store.state.view.live.busy &&
+                document.querySelector('.pane .live-line .live-state')?.textContent.trim() === 'Sending…'`,
+            "Sending… again once that run ended",
         );
         await page.evaluate(`window.release()`);
     });
