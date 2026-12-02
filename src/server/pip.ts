@@ -1142,10 +1142,13 @@ export class Pip {
      * `computer` names another computer to start it on, one its person's own New session can go to: it is a session of
      * theirs there, with every check a New session there has (`commands.ts` `createSession`). `signal` (Stop) ends the
      * wait for that computer's answer, and for an approval there.
+     *
+     * Some models fill every parameter and send "" for what they leave out: an empty folder, repository, title, model
+     * or computer is one left out.
      */
     async start(
         pipId: ConversationId,
-        request: {
+        asked: {
             folder?: string;
             repo?: string;
             title?: string;
@@ -1158,10 +1161,16 @@ export class Pip {
     ): Promise<ConversationId> {
         const app = this.#app;
         const user = this.#person(pipId);
-        const named =
-            typeof request.computer === "string" && request.computer.trim() !== ""
-                ? request.computer.trim()
-                : undefined;
+        const given = (value: unknown) =>
+            typeof value === "string" && value.trim() !== "" ? value : undefined;
+        const request = {
+            ...asked,
+            folder: given(asked.folder),
+            repo: given(asked.repo),
+            title: given(asked.title),
+            model: given(asked.model),
+        };
+        const named = given(asked.computer)?.trim();
         // A name that is none of their computers, and a computer that is not connected, are refused before anything is
         // counted or made.
         const computer = named === undefined ? THIS_SERVER : computerNamed(app, user, named);

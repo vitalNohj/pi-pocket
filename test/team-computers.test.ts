@@ -969,6 +969,40 @@ describe("PiP and its person's computers", () => {
         );
         assert.deepEqual(own(), before);
     });
+
+    it("takes an empty folder, repository, title, model and computer as left out", async () => {
+        // What a model that fills every parameter sends for a start on another computer.
+        let before = own();
+
+        assert.match(
+            await pipCall("session_start", {
+                computer: "Laptop",
+                folder: "",
+                repo: "",
+                model: "",
+                title: "Blanks there",
+            }),
+            /^Started session \/s\/\d+\.$/,
+        );
+        assert.equal(app.runnerOf(made(before)), laptop);
+
+        before = own();
+        assert.match(
+            await pipCall("session_start", {
+                computer: "",
+                folder: "",
+                repo: "",
+                model: "",
+                title: "",
+            }),
+            /^Started session \/s\/\d+\.$/,
+        );
+
+        const here = made(before);
+
+        assert.equal(app.runnerOf(here), undefined);
+        assert.equal(app.cwdOf(here), app.defaultCwd);
+    });
 });
 
 describe("a PiP whose person gets a second computer, and loses it", () => {
