@@ -2984,11 +2984,121 @@ test(
     },
 );
 
-// iOS 27 blurs the top of a Home Screen web app, past the status bar and over the top bar's title, unless a fixed
-// element with a solid background lies along the screen's top edge (WebKit bug 301994). Each phone screen has one, in
-// the bars' color and no taller than the safe area, so it covers none of the bar; a wide screen has none.
+// iOS 26 and 27 lay a blurring veil over the top of a Home Screen web app, above the page, that fades out about 100px
+// down; nothing in the page turns it off (a fixed strip at the top edge only tints it). On an upright phone's Home
+// Screen app the bars keep their text 24px past the status bar, out of the veil, and the conversation starts under
+// the bar; a Safari tab, a phone on its side, and a wide screen keep the status bar's room alone. Chromium fakes the
+// status bar's inset; WebKit, through Playwright, cannot, and checks the same with none.
+
+/** Evaluate a function body in the page and read back what it returns. */
+type Run = <T>(body: string) => Promise<T>;
+
+/** Make the next pages a Home Screen app, as iOS does: before any of the page's own scripts. */
+const HOME_SCREEN = `Object.defineProperty(Navigator.prototype, "standalone", { get: () => true, configurable: true });`;
+
+type Top = {
+    mark: string | null;
+    pad: number;
+    title: number;
+    blurred: string[];
+    hit: boolean;
+    alpha: number;
+    under: boolean;
+};
+
+/** Where the text of the bar `selector` starts, and what lies on it or under it. */
+const top = (run: Run, selector: string, title: string) =>
+    run<Top>(`
+        const bar = document.querySelector(${JSON.stringify(selector)});
+        const text = bar.querySelector(${JSON.stringify(title)});
+        const box = text.getBoundingClientRect();
+        const blurred = [];
+
+        for (let each = text; each; each = each.parentElement) {
+            const style = getComputedStyle(each);
+
+            if (style.filter !== "none" || style.backdropFilter !== "none") {
+                blurred.push(each.className);
+            }
+        }
+
+        const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+        let ground = bar;
+
+        while (ground.parentElement && getComputedStyle(ground).backgroundColor === "rgba(0, 0, 0, 0)") {
+            ground = ground.parentElement;
+        }
+
+        const color = getComputedStyle(ground).backgroundColor.match(/[\\d.]+/g).map(Number);
+        const scroller = document.querySelector(".pane > .scroller");
+
+        return {
+            mark: document.documentElement.dataset.homeScreen ?? null,
+            pad: parseFloat(getComputedStyle(bar).paddingTop),
+            title: box.top,
+            blurred,
+            hit: bar.contains(hit),
+            alpha: color.length === 4 ? color[3] : 1,
+            under: !scroller || scroller.getBoundingClientRect().top >= bar.getBoundingClientRect().bottom - 1,
+        };
+    `);
+
+/** The session list, then the conversation, in each theme: the bars start their text `room` px down. */
+async function checkTops(
+    run: Run,
+    inset: number,
+    room: number,
+    homeScreen: boolean,
+): Promise<void> {
+    try {
+        for (const theme of ["pocket-neutral", "pocket-neutral-light"]) {
+            const where = `${homeScreen ? "Home Screen app" : "Safari tab"}, ${theme}`;
+
+            await run(`(await import("/theme.js")).setPrefs({ theme: ${JSON.stringify(theme)} })`);
+            await run(`(await import("/store.js")).navigate(null)`);
+            await until(
+                () => run<boolean>(`return !!document.querySelector(".home-list .sessions-head")`),
+                "the session list",
+            );
+
+            const list = await top(run, ".home-list > .sessions", ".sessions-name");
+
+            assert.equal(list.mark, homeScreen ? "ios" : null, `${where}: the page's mark`);
+            assert.equal(list.pad, inset + room + 14, `${where}: the list's room at the top`);
+            assert.ok(list.title >= inset + room, `${where}: the list's name is at ${list.title}`);
+
+            await run(`(await import("/store.js")).navigate(${Number(first)})`);
+            await until(
+                () =>
+                    run<boolean>(`
+                        return !!document.querySelector(".topbar .title-main") && !document.querySelector(".mobile-rail")
+                            && document.getAnimations().every((each) => each.effect?.getComputedTiming().iterations === Infinity);
+                    `),
+                "the conversation",
+            );
+
+            const session = await top(run, ".topbar", ".title-main");
+
+            assert.equal(session.pad, inset + room, `${where}: the top bar's room at the top`);
+            assert.ok(session.title >= inset + room, `${where}: the title is at ${session.title}`);
+            assert.deepEqual(session.blurred, [], `${where}: nothing blurs the title`);
+            assert.ok(session.hit, `${where}: nothing lies over the title`);
+            assert.equal(
+                session.alpha,
+                1,
+                `${where}: the bar is solid, so the veil over it is even`,
+            );
+            assert.ok(session.under, `${where}: the conversation starts under the bar`);
+        }
+    } finally {
+        await run(`(await import("/theme.js")).setPrefs({ theme: "pocket-neutral" })`).catch(
+            () => undefined,
+        );
+    }
+}
+
 test(
-    "on a phone the status bar's place is a solid fixed edge in the bars' color, and the title stays clear of it",
+    "on an upright phone's Home Screen app the bars' text starts 24px past the status bar (Chromium)",
     real,
     async (t) => {
         const TOP = 47;
@@ -2996,100 +3106,35 @@ test(
 
         t.after(() => chrome.kill());
 
-        const { connection } = chrome;
-        const { targetId } = await connection.send("Target.createTarget", { url: "about:blank" });
-        const { sessionId } = await connection.send("Target.attachToTarget", {
-            targetId,
-            flatten: true,
-        });
-        const send = (method: string, params: Record<string, unknown> = {}) =>
-            connection.send(method, params, sessionId);
-
-        const run = async <T>(body: string): Promise<T> => {
-            const answer = await send("Runtime.evaluate", {
-                expression: `(async () => { ${body} })().then((value) => JSON.stringify(value ?? null))`,
-                awaitPromise: true,
-                returnByValue: true,
+        /** A signed-in phone page with a status bar `TOP` px tall, a Home Screen app or not. */
+        async function visit(homeScreen: boolean) {
+            const { connection } = chrome;
+            const { targetId } = await connection.send("Target.createTarget", {
+                url: "about:blank",
             });
+            const { sessionId } = await connection.send("Target.attachToTarget", {
+                targetId,
+                flatten: true,
+            });
+            const send = (method: string, params: Record<string, unknown> = {}) =>
+                connection.send(method, params, sessionId);
 
-            return JSON.parse(answer.result.value as string) as T;
-        };
-
-        type Edge =
-            | {
-                  fixed: boolean;
-                  top: number;
-                  bottom: number;
-                  width: number;
-                  color: string;
-                  taps: string;
-              }
-            | string[]
-            | null;
-
-        /**
-         * The fixed element at the middle of the screen's top edge, as WebKit's sampling finds it: its hit test sees
-         * through `pointer-events: none`, which `elementFromPoint` does not, so this looks at the boxes.
-         */
-        const edge = () =>
-            run<Edge>(`
-                const found = [...document.querySelectorAll("body *")].filter((each) => {
-                    const box = each.getBoundingClientRect();
-
-                    return getComputedStyle(each).position === "fixed" && box.width > 0 && box.height > 0
-                        && box.top <= 2 && box.bottom > 2 && box.left <= innerWidth / 2 && box.right > innerWidth / 2;
+            const run: Run = async <T>(body: string): Promise<T> => {
+                const answer = await send("Runtime.evaluate", {
+                    expression: `(async () => { ${body} })().then((value) => JSON.stringify(value ?? null))`,
+                    awaitPromise: true,
+                    returnByValue: true,
                 });
 
-                if (found.length !== 1) {
-                    return found.length === 0 ? null : found.map((each) => each.className);
-                }
+                return JSON.parse(answer.result.value as string) as T;
+            };
 
-                const style = getComputedStyle(found[0]);
-                const box = found[0].getBoundingClientRect();
+            await send("Page.enable");
 
-                return {
-                    fixed: true,
-                    top: box.top,
-                    bottom: box.bottom,
-                    width: box.width,
-                    color: style.backgroundColor,
-                    taps: style.pointerEvents,
-                };
-            `);
+            if (homeScreen) {
+                await send("Page.addScriptToEvaluateOnNewDocument", { source: HOME_SCREEN });
+            }
 
-        /** The color the bar is drawn on (its own, or the nearest painted one under it), and whether its title is drawn
-         * sharp and on top where it is. */
-        const bar = (selector: string, title: string) =>
-            run<{ color: string; top: number; blurred: string[]; hit: boolean }>(`
-                const bar = document.querySelector(${JSON.stringify(selector)});
-                const title = bar.querySelector(${JSON.stringify(title)});
-                const box = title.getBoundingClientRect();
-                const blurred = [];
-
-                for (let each = title; each; each = each.parentElement) {
-                    const style = getComputedStyle(each);
-
-                    if (style.filter !== "none" || style.backdropFilter !== "none") {
-                        blurred.push(each.className);
-                    }
-                }
-
-                const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
-                let ground = bar;
-
-                while (ground.parentElement && getComputedStyle(ground).backgroundColor === "rgba(0, 0, 0, 0)") {
-                    ground = ground.parentElement;
-                }
-
-                return {
-                    color: getComputedStyle(ground).backgroundColor,
-                    top: box.top,
-                    blurred,
-                    hit: bar.contains(hit),
-                };
-            `);
-
-        try {
             await send("Emulation.setDeviceMetricsOverride", {
                 width: 390,
                 height: 844,
@@ -3111,84 +3156,30 @@ test(
                 20_000,
             );
 
-            for (const theme of ["pocket-neutral", "pocket-neutral-light"]) {
-                await run(
-                    `(await import("/theme.js")).setPrefs({ theme: ${JSON.stringify(theme)} })`,
-                );
-                await run(`(await import("/store.js")).navigate(null)`);
-                await until(
-                    () =>
-                        run<boolean>(
-                            `return !!document.querySelector(".home-list .sessions-head")`,
-                        ),
-                    "the session list",
-                );
+            return { run, send };
+        }
 
-                const listed = await edge();
-                const list = await bar(".home-list > .sessions", ".sessions-name");
+        try {
+            const installed = await visit(true);
 
-                assert.deepEqual(
-                    listed,
-                    {
-                        fixed: true,
-                        top: 0,
-                        bottom: TOP,
-                        width: 390,
-                        color: list.color,
-                        taps: "none",
-                    },
-                    `${theme}: the session list's top edge`,
-                );
-                assert.ok(list.top >= TOP, `${theme}: the list's name is under the status bar`);
+            await checkTops(installed.run, TOP, 24, true);
 
-                await run(`(await import("/store.js")).navigate(${Number(first)})`);
-                await until(
-                    () =>
-                        run<boolean>(`
-                        return !!document.querySelector(".topbar .title-main") && !document.querySelector(".mobile-rail")
-                            && document.getAnimations().every((each) => each.effect?.getComputedTiming().iterations === Infinity);
-                    `),
-                    "the conversation",
-                );
-
-                const top = await edge();
-                const session = await bar(".topbar", ".title-main");
-
-                assert.deepEqual(
-                    top,
-                    {
-                        fixed: true,
-                        top: 0,
-                        bottom: TOP,
-                        width: 390,
-                        color: session.color,
-                        taps: "none",
-                    },
-                    `${theme}: the session's top edge`,
-                );
-                assert.ok(
-                    session.top >= TOP,
-                    `${theme}: the title is under the edge: ${session.top}`,
-                );
-                assert.deepEqual(session.blurred, [], `${theme}: nothing blurs the title`);
-                assert.ok(session.hit, `${theme}: nothing lies over the title`);
-            }
-
-            // A wide screen tiles its windows over the desktop: nothing covers its top.
-            await send("Emulation.setSafeAreaInsetsOverride", {
-                insets: { top: 0, left: 0, bottom: 0, right: 0 },
+            // On its side the phone draws no veil: the bar keeps only the status bar's room.
+            await installed.send("Emulation.setSafeAreaInsetsOverride", {
+                insets: { top: 0, left: TOP, bottom: 21, right: TOP },
             });
-            await send("Emulation.setDeviceMetricsOverride", {
-                width: 1440,
-                height: 900,
-                deviceScaleFactor: 1,
-                mobile: false,
+            await installed.send("Emulation.setDeviceMetricsOverride", {
+                width: 844,
+                height: 390,
+                deviceScaleFactor: 3,
+                mobile: true,
             });
             await until(
-                () => run<boolean>(`return !!document.querySelector(".sidebar .sessions")`),
-                "the sidebar",
+                async () => (await top(installed.run, ".topbar", ".title-main")).pad === 0,
+                "the top bar on its side",
             );
-            assert.equal(await edge(), null, "a wide screen has no top edge");
+
+            await checkTops((await visit(false)).run, TOP, 0, false);
         } catch (error) {
             if (error instanceof BrowserError) {
                 t.skip("this Chromium cannot fake safe-area insets");
@@ -3197,10 +3188,57 @@ test(
             }
 
             throw error;
-        } finally {
-            await run(`(await import("/theme.js")).setPrefs({ theme: "pocket-neutral" })`).catch(
-                () => undefined,
+        }
+    },
+);
+
+test(
+    "on an upright phone's Home Screen app the bars' text starts 24px past the status bar (WebKit)",
+    real,
+    async (t) => {
+        const { webkit } = await import("playwright-core");
+        const browser = await webkit.launch().catch((error: unknown) => String(error));
+
+        if (typeof browser === "string") {
+            t.skip(
+                `no WebKit browser here (npx playwright-core install webkit): ${browser.split("\n")[0]}`,
             );
+
+            return;
+        }
+
+        t.after(() => browser.close());
+
+        for (const homeScreen of [true, false]) {
+            const context = await browser.newContext({
+                viewport: { width: 390, height: 844 },
+                deviceScaleFactor: 3,
+            });
+
+            if (homeScreen) {
+                await context.addInitScript(HOME_SCREEN);
+            }
+
+            const page = await context.newPage();
+            const run: Run = async <T>(body: string): Promise<T> =>
+                JSON.parse(
+                    await page.evaluate(
+                        `(async () => { ${body} })().then((value) => JSON.stringify(value ?? null))`,
+                    ),
+                ) as T;
+
+            await page.goto(`${base}/login?token=${encodeURIComponent(app.config.ownerToken)}`);
+            await until(
+                () =>
+                    run<boolean>(`return !!document.querySelector(".mobile-rail")`).catch(
+                        () => false,
+                    ),
+                "the session list",
+                20_000,
+            );
+            // WebKit here has no status bar: env(safe-area-inset-top) is 0, and the room is the 24px alone.
+            await checkTops(run, 0, homeScreen ? 24 : 0, homeScreen);
+            await context.close();
         }
     },
 );

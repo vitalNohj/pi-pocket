@@ -67,6 +67,11 @@ jobs:
                   "$browser" --version
                   "$browser" --headless=new --disable-gpu --dump-dom about:blank
 
+            # The iPhone tests load the app in WebKit too, through Playwright: its build of WebKit and what it needs.
+            - name: Install WebKit
+              if: env.RUN_FULL_CHECKS == 'true'
+              run: npx playwright-core install --with-deps webkit
+
             - name: Tests
               if: env.RUN_FULL_CHECKS == 'true'
               timeout-minutes: 50
