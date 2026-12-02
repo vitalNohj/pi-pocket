@@ -855,6 +855,8 @@ button.tile:hover {
     flex: 0 1 120px;
 }
 
+/* An input with no type is a text field too, so one created without a type still looks like the others. */
+input:not([type]),
 input[type="text"],
 input[type="url"],
 input[type="number"],

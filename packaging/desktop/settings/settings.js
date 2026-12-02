@@ -845,6 +845,7 @@
             "https",
         );
         const host = element("input", "", {
+            type: "text",
             spellcheck: false,
             maxLength: 256,
             placeholder: "127.0.0.1",
@@ -855,7 +856,12 @@
             maxLength: 5,
             placeholder: "8787",
         });
-        const path = element("input", "", { placeholder: "/", maxLength: 1024, spellcheck: false });
+        const path = element("input", "", {
+            type: "text",
+            placeholder: "/",
+            maxLength: 1024,
+            spellcheck: false,
+        });
         const parts = element("div", "", { className: "fields", hidden: true });
         const invalid = element("p", "", { className: "error small", role: "alert", hidden: true });
         const controls = element("div", "", { className: "actions" });

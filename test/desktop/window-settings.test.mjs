@@ -22,6 +22,7 @@ async function mountSettings(platform, currentSection) {
             },
             dataset: {},
             add() {},
+            addEventListener() {},
             focus() {},
             append(...items) {
                 this.children.push(...items.filter((item) => item?.children));
@@ -149,6 +150,35 @@ async function recorder(platform) {
         },
     };
 }
+
+// The selectors of the rule that draws Desktop Settings' text fields.
+function textFieldSelectors() {
+    const css = readFileSync(
+        new URL("../../packaging/desktop/settings/settings.css", import.meta.url),
+        "utf8",
+    ).replace(/\/\*[\s\S]*?\*\//g, "");
+    const rule = css.match(/(?:^|})\s*([^{}]*input\[type="text"\][^{}]*)\{/);
+
+    assert.ok(rule, "settings.css has a rule for text fields");
+
+    return rule[1].split(",").map((selector) => selector.trim());
+}
+
+test("the Host and Path fields of Another server are drawn as text fields", async () => {
+    const { elements } = await mountSettings("windows", "home");
+    const remote = elements.filter((element) => element.className === "choice-card")[1];
+
+    remote.onclick();
+    const host = elements.find((element) => element.placeholder === "127.0.0.1");
+    const path = elements.find((element) => element.placeholder === "/");
+    const selectors = textFieldSelectors();
+
+    assert.equal(host?.type, "text");
+    assert.equal(path?.type, "text");
+    assert.ok(selectors.includes('input[type="text"]'));
+    // An input created later with no type still gets the field's look.
+    assert.ok(selectors.includes("input:not([type])"));
+});
 
 test("Windows records the logical letter on an AZERTY keyboard", async () => {
     const shortcut = await recorder("windows");
