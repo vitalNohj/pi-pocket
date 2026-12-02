@@ -386,11 +386,15 @@ function hidden(record: SubagentRecord): boolean {
  */
 export type SubagentModel = { name: string; thinking?: string; other?: true };
 
+/** The computer a subagent runs on, for the web app: its name, and `other` when it is not its session's computer. */
+export type SubagentComputer = { name: string; other?: true };
+
 /**
  * One subagent as the web app shows it, in its parent's subagents bar and on the subagents board: what it was asked and
  * when, whether it works, and how it ended (`stopped` is a `failed` that was stopped; `dealt`, a failure a person
  * dealt with, which needs nobody now), whether a person hid it from the bar (`hidden`), the model it runs on
- * (`runsOn`), and the computer it runs on when that is not its session's (`computer`, `PocketApp.subagentComputer`).
+ * (`runsOn`), and the computer it runs on, once this server has a linked computer (`computer`,
+ * `PocketApp.subagentComputer`).
  */
 export function subagentView(
     name: string,
@@ -399,7 +403,7 @@ export function subagentView(
     reporting: boolean,
     limited?: number,
     runsOn?: SubagentModel,
-    computer?: string,
+    computer?: SubagentComputer,
 ) {
     return {
         name,

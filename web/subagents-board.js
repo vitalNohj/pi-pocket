@@ -16,6 +16,7 @@ import { api, attempt, canSteer, navigate, notify, sessionReadEvents, store } fr
 import {
     dismiss,
     elapsed,
+    computerText,
     modelText,
     ordered,
     seeFailure,
@@ -327,7 +328,7 @@ function Detail({ agent, title }) {
             ${
                 agent.computer &&
                 html`<span>Computer</span>
-                    <span class="board-model board-computer">${agent.computer}</span>`
+                    <span class="board-model board-computer">${computerText(agent)}</span>`
             }
             <span>${now ? "Running" : "Ended"}</span>
             <span class="board-when">${whenOf(agent) || "—"}</span>
@@ -412,7 +413,7 @@ function DetailBar({ agent, title, onClose }) {
         </div>
         <div class="board-bar-session">
             ${title}${agent.runsOn && html`<span class="board-model"> · ${modelText(agent)}</span>`}
-            ${agent.computer && html`<span class="board-model"> · ${agent.computer}</span>`}
+            ${agent.computer && html`<span class="board-model"> · ${computerText(agent)}</span>`}
         </div>
         <div class=${`board-bar-line ${state}`}>${lineOf(agent)}</div>
         <div class="board-bar-actions">

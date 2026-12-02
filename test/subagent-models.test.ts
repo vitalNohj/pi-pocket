@@ -162,6 +162,8 @@ test("with no models allowed, a subagent runs on its session's model, and Pi is 
 
     assert.equal(shown?.runsOn?.name, "mine");
     assert.equal(shown?.runsOn?.other, undefined);
+    // No computer is linked to this server, so the row names none: everything runs here.
+    assert.equal(shown !== undefined && "computer" in shown, false);
     assert.ok(offered !== undefined, "the parent was offered the tool");
     assert.equal("model" in offered, false, "no model parameter");
 

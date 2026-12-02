@@ -218,6 +218,7 @@ import {
     reportingOf,
     Room,
     ROOM_DOCS,
+    type SubagentComputer,
     type SubagentModel,
     subagentView,
 } from "./room.ts";
@@ -2726,16 +2727,23 @@ export class PocketApp {
     }
 
     /**
-     * The name of the computer subagent `id` runs on, when that is not its session's: for the subagents bar and board.
-     * Everyone who sees the session reads it, as they read the session's own computer and the call that named it.
+     * The computer subagent `id` runs on, for the subagents bar and board: its name, and `other` when it is not its
+     * session's. Undefined while no computer is linked: every subagent then runs on this server, and a name on each
+     * row would say nothing. Everyone who sees the session reads it, as they read the session's own computer and the
+     * call that named another.
      */
-    subagentComputer(id: ConversationId): string | undefined {
-        const placed = this.placeOf(id);
-        const session = this.#sessions[String(this.rootOf(id))]?.runner ?? THIS_SERVER;
+    subagentComputer(id: ConversationId): SubagentComputer | undefined {
+        if (this.config.runners.length === 0) {
+            return undefined;
+        }
 
-        return placed === undefined || placed.place.computer === session
-            ? undefined
-            : this.computerTitle(placed.place.computer);
+        const session = this.#sessions[String(this.rootOf(id))]?.runner ?? THIS_SERVER;
+        const computer = this.placeOf(id)?.place.computer ?? session;
+
+        return {
+            name: this.computerTitle(computer),
+            ...(computer === session ? {} : { other: true as const }),
+        };
     }
 
     /** How many sessions have a conversation at work on each computer now, by computer (`THIS_SERVER`, or a runner). */

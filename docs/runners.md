@@ -231,7 +231,7 @@ A subagent that Pi places has the rights that a new session by the person Pi wor
 
 These rights are checked again each time the subagent uses its computer. When the person who started the session, or the person the subagent works for now, loses that computer or that folder, the subagent runs nothing more there. Sharing the session with someone who is not chosen for that computer gives them nothing there.
 
-A subagent on a linked computer runs with the extensions that work there, without the subagent, Agent Teams, and ask tools, and with a permission id of its own. It starts no background tasks, as no subagent does. The subagents bar and the board name its computer when it is not its session's.
+A subagent on a linked computer runs with the extensions that work there, without the subagent, Agent Teams, and ask tools, and with a permission id of its own. It starts no background tasks, as no subagent does. Once a computer is linked, the subagents bar and the board name the computer of every subagent, with "↗" before one that is not its session's.
 
 The switch is not passed on: a subagent and a linked session have it off. A copy of a session keeps it on the same computer, and has it off on another computer.
 

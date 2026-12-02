@@ -258,7 +258,7 @@ test(
 );
 
 test(
-    "the bar and board name a different computer, and leave out the session's own",
+    "the bar and board name each subagent's computer, with an arrow before one that is not its session's",
     real,
     async () => {
         const id = await started(0);
@@ -276,7 +276,7 @@ test(
             };
         }, context);
         await see(
-            `const { store } = await import("/store.js"); return JSON.stringify(store.state.view.conversation?.id === ${Number(id)} && store.state.view.subagents.some((agent) => agent.name === "quick" && agent.computer === "Laptop"))`,
+            `const { store } = await import("/store.js"); return JSON.stringify(store.state.view.conversation?.id === ${Number(id)} && store.state.view.subagents.some((agent) => agent.name === "quick" && agent.computer?.name === "Laptop" && agent.computer.other === true))`,
             "the session view naming the offline computer",
         );
         await page.setViewport({ ...VIEWPORTS.desktop, width: 1280 });
@@ -285,8 +285,8 @@ test(
         const local = `.agent-row[data-peek="${slowId}"]`;
         const pill = `${remote} .agent-model + .agent-computer`;
 
-        await says(pill, /^Laptop$/);
-        assert.equal(await textOf(`${local} .agent-computer`), null);
+        await says(pill, /^↗ Laptop$/);
+        assert.equal(await textOf(`${local} .agent-model + .agent-computer`), "This server");
         assert.equal(
             await inPage<string>(`return JSON.stringify(document.querySelector('${pill}').title)`),
             "Runs on Laptop",
@@ -322,17 +322,17 @@ test(
             const computer = document.querySelector(".board-facts .board-computer");
             return JSON.stringify(computer ? [computer.previousElementSibling.previousElementSibling.textContent.trim(), computer.previousElementSibling.textContent.trim(), computer.textContent.trim()] : []);
         `),
-            ["faux-1", "Computer", "Laptop"],
+            ["faux-1", "Computer", "↗ Laptop"],
             "the computer is after the model in the detail grid",
         );
         await pick(slowId, "slow", ".board-detail");
-        assert.equal(await textOf(".board-facts .board-computer"), null);
+        assert.equal(await textOf(".board-facts .board-computer"), "This server");
 
         await page.setViewport(VIEWPORTS.mobile);
         await pick(quickId, "quick", ".board-bar");
-        assert.equal(await textOf(".board-bar-session .board-model:last-child"), "· Laptop");
+        assert.equal(await textOf(".board-bar-session .board-model:last-child"), "· ↗ Laptop");
         await pick(slowId, "slow", ".board-bar");
-        assert.equal(await textOf(".board-bar-session .board-model:last-child"), "· faux-1");
+        assert.equal(await textOf(".board-bar-session .board-model:last-child"), "· This server");
     },
 );
 

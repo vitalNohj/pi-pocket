@@ -281,7 +281,7 @@ describe("where a subagent runs", () => {
         assert.equal(typeof record.place?.permission, "string");
         assert.equal(app.runnerOf(child), laptop);
         assert.equal(app.cwdOf(child), there);
-        assert.equal(app.subagentComputer(child), "Laptop");
+        assert.deepEqual(app.subagentComputer(child), { name: "Laptop", other: true });
         // A permission of its own there, not its session's: the session has none on that computer.
         assert.equal(app.runnerPermission(child), record.place?.permission);
         assert.deepEqual(
@@ -318,7 +318,8 @@ describe("where a subagent runs", () => {
 
         assert.equal(near.place, undefined);
         assert.equal(app.runnerOf(near.conversationId), undefined);
-        assert.equal(app.subagentComputer(near.conversationId), undefined);
+        // Its session's computer, named too: a computer is linked, so every row says where it runs.
+        assert.deepEqual(app.subagentComputer(near.conversationId), { name: "This server" });
         await idle();
     });
 
@@ -355,7 +356,7 @@ describe("where a subagent runs", () => {
         assert.deepEqual(record.place, { computer: THIS_SERVER });
         assert.equal(app.runnerOf(child), undefined);
         assert.equal(app.cwdOf(child), apart);
-        assert.equal(app.subagentComputer(child), "This server");
+        assert.deepEqual(app.subagentComputer(child), { name: "This server", other: true });
         // This server's own extensions, never the fixed list of its session's computer.
         assert.ok(
             !Array.isArray((await app.harness.snapshot(AgentDoc, child, context))?.extensions),
@@ -374,8 +375,8 @@ describe("where a subagent runs", () => {
         assert.deepEqual(record.place, { computer: THIS_SERVER });
         assert.equal(app.cwdOf(record.conversationId), apart);
         assert.equal(app.runnerOf(record.conversationId), undefined);
-        // Same computer, so the bar names none.
-        assert.equal(app.subagentComputer(record.conversationId), undefined);
+        // Same computer as its session: named, and not marked as another.
+        assert.deepEqual(app.subagentComputer(record.conversationId), { name: "This server" });
 
         // Its session's own computer and folder, named: no place at all.
         assert.equal(await placeFor(app, source, owner(app).id, { folder: work }), undefined);
