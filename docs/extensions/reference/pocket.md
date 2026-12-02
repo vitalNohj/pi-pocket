@@ -880,7 +880,7 @@ A sheet, as the app's own sheets.
 - `id`: the sheet's id in the module.
 - `title`: the sheet's title.
 - `component`: what the sheet shows. It gets [`SheetProps`](#sheetprops).
-- `wide`: with `true`, the sheet is wider.
+- `wide`: still accepted, and changes nothing: every sheet is the app's standard size, 860 by 720 px on a desktop and 92% of a phone's height.
 
 A page or sheet can open with an id that the module never added. Then it says that the module no longer has it.
 

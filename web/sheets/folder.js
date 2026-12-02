@@ -34,6 +34,7 @@ import { AHEAD_CHILDREN } from "../folder-cache.js";
 import { computerStarts, folderListings, HIDDEN_KEY } from "../folder-listings.js";
 import { FolderRows } from "../folder-rows.js";
 import { isOwner } from "../roles.js";
+import { ExtraFolderFields } from "./extra-folder-fields.js";
 /** Whether new sessions always open in the server's default workspace: kept per browser. */
 const ALWAYS_DEFAULT_KEY = "pocket.folderAlwaysDefault";
 /** Touch screens go into a folder on a tap; a mouse selects on a click and goes in on a double click. */
@@ -139,6 +140,8 @@ export function CwdSheet({
     runner: given = null,
     start = null,
     title = null,
+    onPick = null,
+    onCancel = null,
 }) {
     const { view, server, runners } = store.state;
     const changing = mode === "change";
@@ -179,6 +182,8 @@ export function CwdSheet({
     const [selected, setSelected] = useState(null);
     const [hidden, setHidden] = useState(() => localStorage.getItem(HIDDEN_KEY) === "1");
     const [worktree, setWorktree] = useState(false);
+    const [extraFolders, setExtraFolders] = useState([]);
+    const [extraPicker, setExtraPicker] = useState(null);
     // Typing a new folder's name, or a path to go to; and a path typed that is not there yet.
     const [naming, setNaming] = useState(false);
     const [editing, setEditing] = useState(null);
@@ -373,10 +378,14 @@ export function CwdSheet({
             return;
         }
 
-        // Back to the copy sheet with the folder: no session starts or moves.
+        // Return the chosen path without starting or moving a session.
         if (picking) {
-            chooseFolder(path);
-            goBack();
+            if (onPick !== null) {
+                onPick(path);
+            } else {
+                chooseFolder(path);
+                goBack();
+            }
 
             return;
         }
@@ -390,10 +399,11 @@ export function CwdSheet({
                 closeSheet();
             } else {
                 // A new folder waits for its approval in Pi Pocket (`folder-requests.js`), here as on a runner.
-                const created = await actions.createSession(
-                    path,
-                    runner ? { runner, worktree } : { worktree },
-                );
+                const created = await actions.createSession(path, {
+                    runner,
+                    worktree,
+                    extraFolders,
+                });
 
                 if (!created) {
                     return;
@@ -441,7 +451,7 @@ export function CwdSheet({
     // Ctrl/⌘+1…9 starts a session in a favorite, while this is the New session picker on top. Caught before the
     // app's own keys; Alt+1…9 (sessions) has Alt, so it never gets here.
     useEffect(() => {
-        if (changing || picking) {
+        if (changing || picking || extraPicker !== null) {
             return;
         }
 
@@ -475,7 +485,7 @@ export function CwdSheet({
         addEventListener("keydown", shortcut, true);
 
         return () => removeEventListener("keydown", shortcut, true);
-    }, [changing, picking, favorites, worktree]);
+    }, [changing, picking, favorites, worktree, extraFolders, extraPicker]);
 
     const toggleHidden = () => {
         const next = !hidden;
@@ -570,7 +580,8 @@ export function CwdSheet({
             return;
         }
 
-        // Nothing of the computer it leaves stays: its folder, a banner for one not there, a path being typed.
+        // The new computer has its own paths, including any extra folders.
+        setExtraFolders([]);
         setSelected(null);
         setListing(null);
         setFailed(null);
@@ -643,8 +654,26 @@ export function CwdSheet({
         </div>`;
     };
 
-    // A pick goes back to the copy sheet, which keeps its choices.
-    const cancel = picking ? goBack : closeSheet;
+    if (extraPicker !== null) {
+        return html`<${CwdSheet}
+            mode="pick"
+            runner=${runner}
+            start=${folder}
+            title="Choose an extra folder"
+            onCancel=${() => setExtraPicker(null)}
+            onPick=${(path) => {
+                setExtraPicker(null);
+
+                if (!extraFolders.some((each) => each.path === path)) {
+                    setExtraFolders([...extraFolders, { path, access: extraPicker }]);
+                } else {
+                    notify("error", "This extra folder is already added.");
+                }
+            }}
+        />`;
+    }
+
+    const cancel = onCancel ?? (picking ? goBack : closeSheet);
 
     return html`<${Sheet}
         title=${
@@ -653,7 +682,6 @@ export function CwdSheet({
                 (computer ? ` on ${computer}` : "")
         }
         onClose=${cancel}
-        wide=${true}
         className="folder-sheet"
     >
         <div class="fp-bar">
@@ -829,6 +857,16 @@ export function CwdSheet({
                 ${listing && dirs.length === 0 && html`<p class="fp-note">No folders in here.</p>`}
             </div>
         </div>
+        ${
+            !changing &&
+            !picking &&
+            html`<${ExtraFolderFields}
+                folders=${extraFolders}
+                disabled=${busy}
+                onAdd=${setExtraPicker}
+                onRemove=${(path) => setExtraFolders(extraFolders.filter((each) => each.path !== path))}
+            />`
+        }
         <div class="fp-foot">
             <div class="fp-target" title=${target ? shortPath(target, home) : ""}>
                 <span class="muted">Folder:</span>

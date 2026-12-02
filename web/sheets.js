@@ -1,5 +1,6 @@
 // The open sheet: which component shows it. The sheets themselves are in web/sheets/, and a few beside their features
 // (chat.js, share.js).
+import { useRef } from "preact/hooks";
 import { isOwner } from "./roles.js";
 import { ChatSheet } from "./chat.js";
 import { ComposerMoreSheet } from "./composer-more.js";
@@ -7,7 +8,6 @@ import { ExtensionSheet, onExtensionsGone } from "./extension-ui.js";
 import { RailPage } from "./places-rail.js";
 import { ShareSheet } from "./share.js";
 import { AppearanceSheet } from "./sheets/appearance.js";
-import { AllArtifactsSheet } from "./sheets/all-artifacts.js";
 import { BackgroundSheet } from "./sheets/background.js";
 import { ExtensionsContent, ExtensionsSheet } from "./sheets/extensions.js";
 import { FileSheet } from "./sheets/file.js";
@@ -21,6 +21,7 @@ import {
 } from "./sheets/gallery.js";
 import { ForkSessionSheet } from "./sheets/copy.js";
 import { CwdSheet } from "./sheets/folder.js";
+import { ExtraFoldersSheet } from "./sheets/extra-folders.js";
 import { KeepWarmSheet } from "./sheets/keep-warm.js";
 import { MemorySheet } from "./sheets/memory.js";
 import { MenuSheet, PlacesSheet } from "./sheets/menu.js";
@@ -49,15 +50,27 @@ import { WorktreeSheet } from "./sheets/worktree.js";
 import { TrustSheet } from "./trust.js";
 import { addLayer, goBack, removeLayer } from "./back.js";
 import { actions, openSheet, store } from "./store.js";
-import { Boundary, html, NAV_BESIDE, SheetBack, SheetInfo, usePresence } from "./ui.js";
+import { Boundary, html, SheetBack, SheetInfo, usePresence } from "./ui.js";
 
 // ─── Back ─────────────────────────────────────────────────────────────────────────
 
 // Identity must not change when Installed turns the gallery module on or off.
 const isHubDetail = (sheet) => ["gallery-entry", "extension-detail"].includes(sheet.type);
 const isNavigation = (sheet) => ["menu", "activity", "tools", "account"].includes(sheet.type);
+const isRailDestination = (sheet) => ["activity", "tools", "account"].includes(sheet.type);
 const isExtensionHub = (sheet) =>
     ["extensions", "gallery"].includes(sheet.type) || isHubDetail(sheet);
+
+/** True when `sheet` is a navigation view rooted in a left-rail destination (Activity, Tools, Account). */
+export function isRailNavigation(sheet) {
+    if (!sheet || !isNavigation(sheet)) {
+        return false;
+    }
+
+    const navRoot = trail.find((step) => isNavigation(step.sheet))?.sheet ?? sheet;
+
+    return isRailDestination(navRoot);
+}
 
 /** A hub selection is one step back, even when desktop browsing changes the selected entry. */
 const sheetKey = (sheet) =>
@@ -177,11 +190,50 @@ store.subscribe(({ sheet, launcher }) => {
 });
 
 /**
+ * Rail-rooted navigation (Activity, Tools, Account, and sub-sections opened from them) docked inside
+ * the open left sidebar in place of the session list.
+ */
+export function SidebarNavigation() {
+    const sheet = store.state.sheet;
+
+    if (!isRailNavigation(sheet)) {
+        return null;
+    }
+
+    const key = `${sheet.type}:${sheet.section ?? sheet.entryId ?? sheet.id ?? sheet.pipId ?? ""}`;
+    const navigationTrail = trail.some((step) => isNavigation(step.sheet));
+
+    return html`<div
+        class="sheet-host"
+        data-navigation="sidebar"
+        data-navigation-side="left"
+        data-navigation-trail=${navigationTrail || undefined}
+    >
+        <${SheetBack.Provider} value=${trail.length > 1 ? goBack : null}>
+            <${SheetInfo.Provider}
+                value=${{
+                    type: sheet.type,
+                    navigation: "sidebar",
+                    navigationSide: "left",
+                    navigationTrail,
+                    closing: false,
+                }}
+            >
+                <${Boundary} key=${key} reset=${sheet}>${sheetBody(sheet)}<//>
+            <//>
+        <//>
+    </div>`;
+}
+
+/**
  * The open sheet, if any. A sheet that closes stays a moment longer, marked as leaving, so it can animate out; one sheet
  * replacing another swaps at once.
  */
-export function Sheets({ sideOccupied }) {
-    const [sheet, leaving] = usePresence(store.state.sheet, 200);
+export function Sheets({ sidebarOpen = false }) {
+    const activeSheet =
+        sidebarOpen && isRailNavigation(store.state.sheet) ? null : store.state.sheet;
+    const [sheet, leaving] = usePresence(activeSheet, 200);
+    const lastNavSide = useRef(undefined);
     const auth = store.state.auth && sheet?.type !== "providers" ? html`<${AuthDialog} />` : null;
 
     if (!sheet) {
@@ -192,15 +244,26 @@ export function Sheets({ sideOccupied }) {
         ? "extension-hub"
         : `${sheet.type}:${sheet.section ?? sheet.entryId ?? sheet.id ?? sheet.pipId ?? ""}`;
     const navigationTrail = trail.some((step) => isNavigation(step.sheet));
-    const navigation = isNavigation(sheet)
-        ? NAV_BESIDE.matches && !sideOccupied
-            ? "beside"
-            : "over"
+    // Navigation floats over the app and never takes the layout's width: the session menu as a dropdown under its button
+    // on a desktop (`navigation-layout.css`), a drawer or a bottom sheet on narrower screens.
+    const navigation = isNavigation(sheet) ? "over" : undefined;
+    const navRoot = trail.find((step) => isNavigation(step.sheet))?.sheet ?? sheet;
+    const navigationSide = navigation
+        ? leaving
+            ? (lastNavSide.current ?? (isRailDestination(navRoot) ? "left" : "right"))
+            : isRailDestination(navRoot)
+              ? "left"
+              : "right"
         : undefined;
+
+    if (navigationSide !== undefined && !leaving) {
+        lastNavSide.current = navigationSide;
+    }
 
     return html`<div
         class=${`sheet-host ${leaving ? "leaving" : ""}`}
         data-navigation=${navigation}
+        data-navigation-side=${navigationSide}
         data-navigation-trail=${navigationTrail || undefined}
         inert=${leaving}
     >
@@ -209,6 +272,7 @@ export function Sheets({ sideOccupied }) {
                 value=${{
                     type: sheet.type,
                     navigation,
+                    navigationSide,
                     navigationTrail,
                     closing: Boolean(leaving),
                 }}
@@ -243,11 +307,14 @@ function sheetBody(sheet) {
                 title=${sheet.title ?? null}
             />`;
             break;
+        case "extra-folders":
+            body =
+                view.conversation?.id === sheet.id
+                    ? html`<${ExtraFoldersSheet} key=${sheet.id} conversation=${view.conversation} />`
+                    : null;
+            break;
         case "artifacts":
             body = html`<${ArtifactsSheet} />`;
-            break;
-        case "all-artifacts":
-            body = html`<${AllArtifactsSheet} />`;
             break;
         case "viewer":
             body = view.conversation

@@ -119,6 +119,35 @@ export async function conversationRoutes(
         );
     }
 
+    if (third === "extra-folders" && fourth === undefined) {
+        if (method === "GET") {
+            return json(response, 200, await app.commands.extraFolders(id, user));
+        }
+
+        if (method === "POST") {
+            const add = await readJson(request);
+            const controller = new AbortController();
+
+            response.once("close", () => controller.abort());
+
+            return json(
+                response,
+                200,
+                await app.commands.extraFolders(id, user, { add }, controller.signal),
+            );
+        }
+
+        if (method === "DELETE") {
+            const remove = url.searchParams.get("path");
+
+            if (!remove) {
+                throw new HttpError(400, "Give the extra folder path to remove.");
+            }
+
+            return json(response, 200, await app.commands.extraFolders(id, user, { remove }));
+        }
+    }
+
     if (third === "submit" && method === "POST") {
         const body = await readJson<SubmitRequest>(request);
 

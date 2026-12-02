@@ -31,7 +31,7 @@ export function OwnerSetupSheet() {
             }
         });
 
-    return html`<${Sheet} title="Finish setting up your owner account" onClose=${closeSheet}>
+    return html`<${Sheet} title="Finish setting up your owner account" size="dialog" onClose=${closeSheet}>
         <p class="muted small">
             Link an authenticator app to your account. Its codes are for approvals and 2FA sign-in.
         </p>

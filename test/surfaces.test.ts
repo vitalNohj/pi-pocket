@@ -244,6 +244,18 @@ test("show refuses an unknown type, a bad reference, an http link, and a surface
         /must carry confirm/,
     );
     assert.throws(() => check({ type: "Text", text: "x", color: "red" }), /does not take/);
+
+    // The browser tests a pattern with RE2: one that RE2 cannot read is refused, so no field checks nothing.
+    const field = (pattern: string) =>
+        check({ type: "TextField", label: "Code", bind: "/code", pattern }, { code: "" });
+
+    for (const pattern of ["^(?=a)a$", "^(a)\\1$", "^\\u00e9$"]) {
+        assert.throws(() => field(pattern), /not a valid RE2 regular expression/, pattern);
+    }
+
+    // A pattern with no nested quantifier that takes the browser's engine minutes still fits.
+    field("^(a|aa)+$");
+    field("^[A-Z]{3}-\\d{4}$");
     assert.throws(
         () =>
             check({

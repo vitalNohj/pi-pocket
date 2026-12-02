@@ -1202,10 +1202,6 @@ export function createApi(options: HttpOptions, auth: Auth) {
             return json(response, 200, app.sessions(user));
         }
 
-        if (first === "artifacts" && second === undefined && method === "GET") {
-            return json(response, 200, await app.artifactOverview(user));
-        }
-
         // Which sessions worked in which worktrees: every session's history and every repository here, so the owner's.
         if (first === "work-map" && second === undefined && method === "GET") {
             if (!app.policy.reachesMachine(user)) {
@@ -1725,12 +1721,14 @@ export function createApi(options: HttpOptions, auth: Auth) {
                 title?: string;
                 worktree?: unknown;
                 runner?: unknown;
+                extraFolders?: unknown;
             }>(request);
 
             return json(
                 response,
                 200,
                 await app.commands.createSession(user, body, {
+                    extraFolders: body.extraFolders,
                     signal: controller.signal,
                 }),
             );
@@ -2069,6 +2067,20 @@ export function createApi(options: HttpOptions, auth: Auth) {
                     app.setExtensionSettings(user, second, await readJson(request)),
                 );
             }
+        }
+
+        if (
+            first === "extensions" &&
+            second !== undefined &&
+            third === "extra-folders" &&
+            fourth === undefined &&
+            method === "PUT"
+        ) {
+            const body = await readJson<{ enabled?: unknown }>(request);
+
+            app.setExtensionExtraFolders(user, second, body?.enabled);
+
+            return json(response, 200, { ok: true });
         }
 
         if (first === "extensions" && second === undefined && method === "GET") {

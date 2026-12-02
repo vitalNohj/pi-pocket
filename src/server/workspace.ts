@@ -34,7 +34,6 @@ import { filePolicy } from "./file-policy.ts";
 import { FileLists, type FileListing, type FileView, viewFile } from "./files.ts";
 import {
     type FolderAccess,
-    limitParallel,
     localAccess,
     type PathKit,
     remoteAccess,
@@ -190,19 +189,15 @@ export class Workspace {
     /**
      * How a session's folder is reached: this machine's disk, or its computer's daemon. A computer that is offline is a
      * 409 that says so: nothing falls back to this machine.
-     *
-     * `folder`: another folder on its computer, which the caller checked that the person may read (`remoteFile`). The
-     * runner keeps a session's requests inside the folder they name (`request-gate.ts`), so a read there names that
-     * folder, for the same session. Only what the caller does with the result: the session's own tools keep its folder.
      */
-    async #access(id: ConversationId, folder?: string): Promise<FolderAccess> {
+    async #access(id: ConversationId): Promise<FolderAccess> {
         const runner = this.#app.runnerOf(id);
 
         if (runner === undefined) {
             return localAccess;
         }
 
-        return this.#accessOn(id, runner, await this.#remoteInfo(runner), folder);
+        return this.#accessOn(id, runner, await this.#remoteInfo(runner));
     }
 
     #remoteInfo(runner: string): Promise<RemoteInfo> {
@@ -215,6 +210,7 @@ export class Workspace {
             });
     }
 
+    /** `folder`, if given, is a folder `remoteFile` has checked that the person may read, not a grant to Pi. */
     #accessOn(id: ConversationId, runner: string, info: RemoteInfo, folder?: string): FolderAccess {
         const scope = this.#app.runnerScope(id);
 
@@ -673,12 +669,12 @@ export class Workspace {
             return { access, file, home, os };
         }
 
-        // At once, with a limit even if a person was given many folders. A folder that is gone gives nothing.
-        const run = limitParallel(8);
-        const [target, root, ...folders] = await Promise.all([
-            run(() => access.realpath(file)),
-            run(() => access.realpath(cwd)),
-            ...given.map((each) => run(() => access.realpath(each).catch(() => undefined))),
+        // The runner's folder picker can resolve a path before a session may use it. Use it only to get the real
+        // target for this permission check: the session scope cannot resolve ordinary files outside its folder.
+        const lookup = remoteAccess(this.#app.runners.env(runner, home), info);
+        const [target, root] = await Promise.all([
+            lookup.realpath(file),
+            access.realpath(cwd),
         ]).catch((error: unknown) => {
             if (error instanceof Unreachable) {
                 throw new HttpError(409, describe(error));
@@ -690,23 +686,17 @@ export class Workspace {
             target === base ||
             target.startsWith(base.endsWith(paths.sep) ? base : base + paths.sep);
 
-        // Nor the computer's own secrets, even in a session in its home folder: its runner link (its key and
-        // authenticator) and Pi's sign-ins.
-        if (
-            ![root, ...folders].some((base) => base !== undefined && inside(base)) ||
-            runnerSecret(paths, target, home)
-        ) {
+        // The grants are saved as real paths. A link that replaced a given folder grants nothing at its new target.
+        const folder = inside(root) ? root : given.find(inside);
+
+        // Keep the runner's link and Pi's sign-ins private, even if a person was given the home folder.
+        if (folder === undefined || runnerSecret(paths, target, home)) {
             throw new HttpError(404, "Not found");
         }
 
-        // In a folder given to them, outside the session's folder: the runner would refuse it as the session's.
-        const elsewhere = inside(root)
-            ? undefined
-            : folders.find((base) => base !== undefined && inside(base));
-
         return {
-            // Only after the path check may this read name the given folder. Check the link and scope for that read.
-            access: elsewhere === undefined ? access : await this.#access(id, elsewhere),
+            // Only the read of the authorized target uses the given folder. Pi keeps the original session scope.
+            access: folder === root ? access : this.#accessOn(id, runner, info, folder),
             file: target,
             home,
             os,

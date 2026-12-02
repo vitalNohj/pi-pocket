@@ -133,6 +133,39 @@ const codeCard = {
     ],
 };
 
+// A pattern that takes the browser's own engine minutes on a line of a's and a "!" (no quantifier nests in another).
+const slowCard = {
+    ...codeCard,
+    title: "Slow",
+    components: [
+        {
+            type: "Column",
+            children: [
+                { type: "Text", text: { "@path": "/marker" } },
+                { type: "TextField", label: "Code", bind: "/note", pattern: "^(a|aa)+$" },
+                noteCard.components[0]!.children[2]!,
+            ],
+        },
+    ],
+};
+
+// A field with no pattern beside one with a pattern: a press reads both drafts.
+const pairCard = {
+    ...noteCard,
+    title: "Pair",
+    components: [
+        {
+            type: "Column",
+            children: [
+                { type: "Text", text: { "@path": "/marker" } },
+                { type: "TextField", label: "Note", bind: "/note" },
+                { type: "TextField", label: "Code", bind: "/code", pattern: "^[0-9]+$" },
+                noteCard.components[0]!.children[2]!,
+            ],
+        },
+    ],
+};
+
 const controlsCard = {
     action: "show",
     title: "Controls",
@@ -244,6 +277,8 @@ const route: Parameters<typeof scriptedModel>[0] = (request) => {
     for (const [words, card] of [
         ["show the note", noteCard],
         ["show the code", codeCard],
+        ["show the pair", pairCard],
+        ["show the slow", slowCard],
         ["show the controls", controlsCard],
         ["show the layout", layoutCard],
     ] as const) {
@@ -570,6 +605,49 @@ test(
         );
         await until(async () => (await surfaceOf(id)).status === "done", "the card done", SLOW);
         assert.deepEqual((await surfaceOf(id)).final?.values, { note: "1234" });
+    },
+);
+
+test(
+    "a press that another field's unfit draft stops keeps this field's draft for the next press",
+    real,
+    async () => {
+        const { id, page } = await shown("show the pair", "Pair");
+        const field = (label: string, text: string) =>
+            `{ const input = document.querySelector('.surf input[aria-label="${label}"]'); input.focus(); input.value = "${text}"; input.dispatchEvent(new Event("input", { bubbles: true })); }`;
+
+        // The unfit code stays after its blur, and the note is still in its field: the press reads both, and stops.
+        await run(
+            page,
+            `${field("Code", "abc")} ${field("Note", "typed now")} ${SEND}.click(); return null;`,
+        );
+        await waitFor(page, ".surf-why", /does not fit the form/, "the field's note");
+        assert.equal((await surfaceOf(id)).status, "open", "nothing was pressed");
+
+        // The person fixes the code and presses again: the note goes with it.
+        await run(page, `${field("Code", "1234")} ${SEND}.click(); return null;`);
+        await until(async () => (await surfaceOf(id)).status === "done", "the card done", SLOW);
+        assert.deepEqual((await surfaceOf(id)).final?.values, { note: "typed now" });
+        assert.equal((await surfaceOf(id)).data.note, "typed now");
+        assert.equal((await surfaceOf(id)).data.code, "1234");
+    },
+);
+
+test(
+    "a pattern that would hold the browser's own engine for minutes is checked at once",
+    real,
+    async () => {
+        const { id, page } = await shown("show the slow", "Slow");
+        const typed = `${"a".repeat(42)}!`;
+        // Typing, the blur's check, and the press's check, all in one script: it returns only when they are done.
+        const took = (await run(
+            page,
+            `const started = performance.now(); const input = document.querySelector(".surf input[type=text]"); input.focus(); input.value = "${typed}"; input.dispatchEvent(new Event("input", { bubbles: true })); input.blur(); ${SEND}.click(); return performance.now() - started;`,
+        )) as number;
+
+        assert.ok(took < 1000, `the checks took ${took} ms`);
+        await waitFor(page, ".surf-why", /does not fit the form/, "the field's note");
+        assert.equal((await surfaceOf(id)).status, "open", "nothing was pressed");
     },
 );
 

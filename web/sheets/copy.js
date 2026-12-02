@@ -527,7 +527,7 @@ export function ForkSessionSheet({ id }) {
 
     useMainKey("fork", go);
 
-    return html`<${Sheet} title="Fork this session" onClose=${closeSheet} className="copy-sheet">
+    return html`<${Sheet} title="Fork this session" size="dialog" onClose=${closeSheet} className="copy-sheet">
         <div class="copy-what">${session?.title ?? "New session"}</div>
         <${PlaceRows} sessionId=${id} draft=${draft} choices=${choices} verb="Fork" />
         <${CopyAction}

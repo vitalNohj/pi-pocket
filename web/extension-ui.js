@@ -855,7 +855,8 @@ function check(kind, spec, module) {
         throw new Error(`${name} ${spec.id}: tone is "warn", "error", or "muted"`);
     }
 
-    // A page can keep Esc and sideways swipes for itself; a sheet and a panel can be wide.
+    // A page can keep Esc and sideways swipes for itself; a panel can be wide. A sheet's `wide` is still accepted: every
+    // sheet is the standard size now.
     const flags = { page: ["escape", "swipe"], sheet: ["wide"], panel: ["wide"] }[kind] ?? [];
 
     for (const field of flags) {
@@ -2187,11 +2188,32 @@ export function extensionRailItems() {
     );
 
     return available.map(({ record, spec }) => {
+        const id = `ext:${record.module}:${spec.id}`;
         const open = opened(record, spec);
         const toggles = spec.page !== undefined || spec.panel !== undefined;
         const badge = badgeFor(spec);
+        const iconPath = pathOf(spec);
+
+        const onClick = () => {
+            if (spec.sheet === undefined) {
+                closeSheet();
+            }
+
+            if (open) {
+                closeOf(spec);
+            } else {
+                activate(record, spec);
+            }
+        };
 
         return {
+            id,
+            title: spec.title,
+            iconPath,
+            badge,
+            open,
+            toggles,
+            onClick,
             panelPlace: spec.panel === undefined ? null : itemId(record, { id: spec.panel }),
             node: html`<button
                 key=${`${record.module}:${spec.id}`}
@@ -2201,19 +2223,9 @@ export function extensionRailItems() {
                 title=${spec.title}
                 aria-label=${badge === "" ? spec.title : `${spec.title}, ${badge}`}
                 aria-pressed=${toggles ? open : undefined}
-                onClick=${() => {
-                    if (spec.sheet === undefined) {
-                        closeSheet();
-                    }
-
-                    if (open) {
-                        closeOf(spec);
-                    } else {
-                        activate(record, spec);
-                    }
-                }}
+                onClick=${onClick}
             >
-                <${Icon} path=${pathOf(spec)} size=${18} />
+                <${Icon} path=${iconPath} size=${18} />
                 <span class="tool-label">${spec.title}</span>
                 ${badge !== "" && html`<span class="rail-count">${badge}</span>`}
             </button>`,
@@ -3098,7 +3110,7 @@ export function ExtensionSheet({ sheet }) {
     const title = spec?.title ?? record?.title ?? "Extension";
     const close = useMemo(() => sheetCloser(record, sheet.sheetId), [record, sheet.sheetId]);
 
-    return html`<${Sheet} title=${title} onClose=${closeSheet} wide=${spec?.wide === true}>
+    return html`<${Sheet} title=${title} onClose=${closeSheet}>
         <${Body}
             record=${record}
             spec=${spec}

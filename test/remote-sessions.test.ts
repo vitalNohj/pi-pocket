@@ -453,10 +453,19 @@ describe("a session on another computer", () => {
             let found: FolderRequestView | undefined;
 
             await until(() => {
-                found = app.folderRequests.list(person).find((each) => each.person === person.id);
+                const pending = app.folderRequests
+                    .list(person)
+                    .find((each) => each.person === person.id);
 
-                return found !== undefined;
-            }, `${person.name}'s request`);
+                // Do not finish the request before the simulated owner has seen it too.
+                if (pending === undefined || !asked.some((each) => each.id === pending.id)) {
+                    return false;
+                }
+
+                found = pending;
+
+                return true;
+            }, `${person.name}'s request to reach both people`);
 
             return found!;
         };

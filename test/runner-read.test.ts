@@ -187,6 +187,10 @@ test("the runner snapshot and the existing path give Pi the same results", async
 
             if (snapshot) {
                 assert.deepEqual(ops, [READ_SNAPSHOT]);
+            } else if (path === outside || path === "outside-link.txt") {
+                // The scoped metadata request now refuses the path too, before fallback can open it.
+                assert.ok(ops.includes("lstat"), ops.join(", "));
+                assert.equal(ops.includes("open"), false);
             } else {
                 assert.ok(ops.includes("open"), ops.join(", "));
             }

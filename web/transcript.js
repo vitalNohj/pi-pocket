@@ -43,8 +43,10 @@ import {
     noteTabPlace,
     notify,
     openSheet,
+    scheduleAheadIdle,
     store,
     TRANSCRIPT_ROWS,
+    viewReadAhead,
     viewSynced,
 } from "./store.js";
 import { openSubagent, stateOf } from "./subagents.js";
@@ -3811,12 +3813,12 @@ export function Transcript() {
         keep.current = store.state.transcriptPlace?.keep ?? null;
     }
 
-    // Opened by a route on a phone, the scroller slides in with it: the column does not rise in as well, unless it comes
-    // after the slide (a slow connection). Chosen as the column first draws, so a draw after does not start it.
+    // Choose the fade as the column first draws. On a phone the route slide is enough, unless the transcript comes
+    // after it on a slow connection.
     const entrance = useRef(null);
 
     if (entrance.current === null && view.conversation && !missing && !held) {
-        entrance.current = routeSliding() ? "" : "rising";
+        entrance.current = routeSliding() ? "" : "appearing";
     }
 
     // When the catch-up began, or 0. It begins with the first view after `due`, however late that view comes.
@@ -3921,13 +3923,22 @@ export function Transcript() {
     );
     // Defer only an older prefix of the normal window. Once filled, never defer these rows again in this open session.
     const nearHead = useRef(undefined);
+    const fromGuess = useRef(false);
     const [, fill] = useState(false);
     const expansion = useRef(null);
     const { nearRows, look } = prefs();
-    const near = nearRows === true && look === BASE_LOOK;
-    const canDefer = near && !rows.some((row) => row.presentation !== undefined);
+    const firstRows = nearHead.current === undefined && !held && !missing && items.length > 0;
 
-    if (nearHead.current === undefined && !held && !missing && items.length > 0) {
+    if (firstRows) {
+        fromGuess.current = viewReadAhead(view);
+    }
+
+    const canDefer =
+        (nearRows === true || fromGuess.current) &&
+        look === BASE_LOOK &&
+        !rows.some((row) => row.presentation !== undefined);
+
+    if (firstRows) {
         const index =
             canDefer && CSS.supports("overflow-anchor", "auto")
                 ? firstNear(items, keep.current, innerHeight)
@@ -4395,6 +4406,24 @@ export function Transcript() {
         };
     }, [view.conversation?.id, held]);
 
+    // A guess can put the end on screen in the click itself. Give the browser that paint before it lays out the
+    // older rows, unless the reader asks for them sooner. Near rows, when enabled in Appearance, keeps its own policy.
+    useEffect(() => {
+        if (!fromGuess.current || nearRows === true || skip === 0) {
+            return;
+        }
+
+        let cancel;
+        const timer = setTimeout(() => {
+            cancel = scheduleAheadIdle(() => showAll());
+        }, 250);
+
+        return () => {
+            clearTimeout(timer);
+            cancel?.();
+        };
+    }, [skip > 0, nearRows]);
+
     // A jump needs its target before chat.js's next frame. Native selection and keyboard focus need a continuous DOM.
     useLayoutEffect(() => {
         if (skip === 0) {
@@ -4786,39 +4815,41 @@ export function Transcript() {
         </div>
         ${
             showJump &&
-            html`<button
-                class=${`jump ${approvals.length > 0 ? "jump-pill jump-approval" : `${busy ? "jump-busy" : ""} ${newWhileAway ? "jump-new" : ""}`}`}
-                aria-label=${
-                    approvals.length > 0
-                        ? "Approval needed, jump to bottom"
-                        : newWhileAway
-                          ? "New messages, jump to bottom"
-                          : "To the bottom"
-                }
-                onClick=${() => {
-                    stick.current = true;
-                    jumping.current = false;
-                    keep.current = null;
-                    earlyPlace.current = null;
-                    restoredTop.current = null;
-                    toBottom(scroller.current);
-                    place(scroller.current, "bottom");
-                    setShowJump(false);
-                    setNewWhileAway(false);
-                }}
-            >
-                ${
-                    approvals.length > 0
-                        ? html`<span>Approval needed ↓</span>`
-                        : html`<${Icon} name="down" />${
-                              (busy || newWhileAway) &&
-                              html`<span
-                                  class=${`jump-dot ${busy ? "pulse" : ""}`}
-                                  aria-hidden="true"
-                              ></span>`
-                          }`
-                }
-            </button>`
+            html`<div class="jump-rail">
+                <button
+                    class=${`jump ${approvals.length > 0 ? "jump-pill jump-approval" : `${busy ? "jump-busy" : ""} ${newWhileAway ? "jump-new" : ""}`}`}
+                    aria-label=${
+                        approvals.length > 0
+                            ? "Approval needed, jump to bottom"
+                            : newWhileAway
+                              ? "New messages, jump to bottom"
+                              : "To the bottom"
+                    }
+                    onClick=${() => {
+                        stick.current = true;
+                        jumping.current = false;
+                        keep.current = null;
+                        earlyPlace.current = null;
+                        restoredTop.current = null;
+                        toBottom(scroller.current);
+                        place(scroller.current, "bottom");
+                        setShowJump(false);
+                        setNewWhileAway(false);
+                    }}
+                >
+                    ${
+                        approvals.length > 0
+                            ? html`<span>Approval needed ↓</span>`
+                            : html`<${Icon} name="down" />${
+                                  (busy || newWhileAway) &&
+                                  html`<span
+                                      class=${`jump-dot ${busy ? "pulse" : ""}`}
+                                      aria-hidden="true"
+                                  ></span>`
+                              }`
+                    }
+                </button>
+            </div>`
         }
     </main>`;
 }

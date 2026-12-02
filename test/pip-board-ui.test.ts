@@ -653,48 +653,69 @@ test("Text put in the box during a send waits for its own session, all of it", r
 });
 
 test("A queued message's Edit during a send: kept through a reload or a move", real, async () => {
-    const queued = `[...document.querySelectorAll('.pane .queued-text')]
+    // Only a server row can be opened for Edit, not the card that shows while a send is pending.
+    const queued = `[...document.querySelectorAll('.pane .queued-text[aria-expanded]')]
         .find((each) => each.textContent.includes('tell him'))`;
     const EDIT = "document.querySelector('.pane .queued-actions .button')";
     const back = (words: string, what: string) =>
         see(`document.querySelector('${BOX}').value === '${words}'`, what);
 
+    // Taken back: the row edited is gone. Not "no row says 'tell him'": the last edit sends at once, and its words,
+    // queued again behind the busy Pi, can be back before a look.
     const edit = async (twice = false) => {
-        await page.evaluate(`${queued}.click()`);
+        await page.evaluate(`window.edited = ${queued}; window.edited.click()`);
         await see(EDIT, "its Edit");
         await page.evaluate(`${EDIT}.click()${twice ? `; ${EDIT}.click()` : ""}`);
-        await see(`!${queued}`, "taken back");
+        await see(`!window.edited.isConnected`, "taken back");
     };
+
+    await fresh("board");
+    await see(
+        `${STORE}.store.state.view.conversation?.id === ${Number(background)} &&
+            !${STORE}.store.state.view.live.busy`,
+        "idle before sending",
+    );
 
     let answer = () => {};
 
     thinking = new Promise((resolve) => (answer = resolve));
-    await fresh("board");
 
     try {
-        for (const words of ["start", "tell him hello from me"]) {
-            await type(BOX, words);
-            await page.press("Enter");
-            await back("", `"${words}" went`);
-        }
-
-        // Edit while "hello" reaches the server, its answer lost; then a reload. The message waits
-        // until "hello", sent again, is known to have gone: it goes once.
+        // Send from idle so "hello" holds the box. Start a run before the request arrives so the
+        // server queues "hello", then lose its answer. Steer or Queue from a busy box would make
+        // a card and free the box immediately.
         await type(BOX, "hello");
         await page.evaluate(`const real = window.fetch;
             window.fetch = async (url, init) => {
-                if (!String(url).includes('/submit')) {
+                if (!String(url).endsWith('/submit')) {
                     return real(url, init);
                 }
 
                 window.fetch = real;
+                await new Promise((resolve) => { window.deliverHello = resolve; });
                 await real(url, init);
                 window.reached = true;
 
                 return new Promise(() => {});
             };`);
         await page.press("Enter");
+        await see(`window.deliverHello`, "sent from idle, its request held");
+
+        for (const text of ["start", "tell him hello from me"]) {
+            await app.commands.submit(background, owner(app), {
+                text,
+                requestId: crypto.randomUUID(),
+            });
+        }
+
+        await page.evaluate(`window.deliverHello()`);
         await see(`window.reached`, "on the server, its answer lost");
+        await see(
+            `${queued} && ${STORE}.store.state.view.inbox.some((item) => item.text === 'hello')`,
+            "both server rows before Edit",
+        );
+
+        // The edited message waits until "hello" is sent again with the same request id.
         await edit(true);
         await see(`Object.keys(localStorage).some((key) => key.includes(':takenBack.'))`, "kept");
         await page.reload();
@@ -708,10 +729,12 @@ test("A queued message's Edit during a send: kept through a reload or a move", r
         await page.press("Enter");
         await see(queued, "queued again");
 
-        // Edit, tapped twice, while "hello" goes and fails; the box shown again meanwhile.
+        // Interrupt still holds the box while busy. Fail it before it reaches the server,
+        // and tap Edit twice while the answer waits. Show the box again before the failure arrives.
         await type(BOX, "hello");
+        await page.click({ selector: ".pane .mode-switch .interrupt" });
         await holdingSends(async () => {
-            await page.press("Enter");
+            await page.click({ selector: '.pane .send-button[aria-label="Interrupt and send"]' });
             await see(`window.sends === 1`, "on its way");
             await edit(true);
             await page.press("Alt+a");
@@ -849,11 +872,11 @@ test("Floating PiP stays under the menu: a tool row takes the click", real, asyn
     await floating("PiP floating over the session");
     await settle();
 
-    await clickNavigation(page, { selector: '.desktop-rail [data-nav="tools"]' });
-    assert.ok(await page.waitFor({ selector: ".nav-menu .rail-pip" }), "the Tools drawer");
+    // The top-right Menu drawer opens on the right and stays above floating PiP where they overlap.
+    await clickNavigation(page, { selector: ".topbar .navigation-trigger" });
+    assert.ok(await page.waitFor({ selector: ".nav-menu" }), "the Menu drawer");
     await settle();
 
-    // The drawer is over PiP where they overlap. Beside it, its rows are under PiP's own box, which takes the click.
     const over = await inPage<boolean>(`(() => {
         const sheet = document.querySelector(".nav-menu")?.closest(".sheet");
         const pip = document.querySelector(".pip-panel:not(.leaving)");
@@ -873,11 +896,44 @@ test("Floating PiP stays under the menu: a tool row takes the click", real, asyn
         return hit !== null && sheet.contains(hit);
     })()`);
 
-    assert.ok(over, "the drawer is over floating PiP, where they overlap");
+    assert.ok(over, "the right-side Menu drawer is over floating PiP, where they overlap");
+
+    // Close the right-side Menu overlay, then verify Tools in the left rail takes clicks cleanly beside PiP.
+    await page.press("Escape");
+    await settle();
+    await clickNavigation(page, { selector: '.desktop-rail [data-nav="tools"]' });
+    assert.ok(await page.waitFor({ selector: ".nav-menu .rail-pip" }), "the Tools sidebar");
+    await settle();
 
     // A real click on a row of the drawer reaches that row, and PiP stays as it was.
-    await clickNavigation(page, { row: "All artifacts" });
-    await see(`${STORE}.store.state.sheet?.type === 'all-artifacts'`, "the artifacts drawer");
+    await clickNavigation(page, { selector: '.nav-menu [data-place="artifacts"]' });
+    await see(`${STORE}.store.state.sheet?.type === 'artifacts'`, "the session artifacts drawer");
     await floating("PiP still floating");
     await page.evaluate(`${PIP}.closePip()`);
+});
+
+test("A saved All artifacts pin renders nothing and logs no error", real, async () => {
+    const after = page.logSeq;
+
+    await page.evaluate(
+        `(await import('/theme.js')).setPrefs({ railPins: ['core:all-artifacts'] })`,
+    );
+
+    try {
+        await fresh("floating");
+        await see(`document.querySelector('.desktop-rail [data-nav="tools"]')`, "the desktop rail");
+        assert.deepEqual(await inPage(`(await import('/theme.js')).railPins()`), [
+            "core:all-artifacts",
+        ]);
+        assert.equal(
+            await inPage(`Boolean(document.querySelector('.desktop-rail .rail-pins'))`),
+            false,
+        );
+        assert.deepEqual(
+            page.logs(after).filter((entry) => entry.level === "error"),
+            [],
+        );
+    } finally {
+        await page.evaluate(`(await import('/theme.js')).setPrefs({ railPins: [] })`);
+    }
 });

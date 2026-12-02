@@ -220,7 +220,7 @@ Registers the execution environment for a URI scheme such as `ssh`. `resolveCwd`
 
 `WorkspaceProvider` has `env(cwd: string): ExecutionEnv` and `resolveCwd(cwd: string, signal?: AbortSignal): Promise<string>`. `env` returns promptly. It receives the canonical workspace address. `resolveCwd` can check and canonicalize the address. `signal` is optional: in 0.28, session creation and settings do not pass one yet.
 
-Since 0.31.0 · Experimental: `WorkspaceProvider` also accepts `isolated?: boolean`, `disposeWorkspace?(cwd: string): Promise<void> | void`, and `unavailable?(cwd: string): string | undefined`. Setting `isolated: true` tells core to enforce sandbox boundaries on sessions using that scheme: host-reaching tools (host browser, MCP, host-only extension tools, project/global memory writes, and cross-boundary linked sessions) are blocked, host `commandEnv` variables are not injected, and sessions cannot be moved across the isolation boundary. An unregistered URI scheme fails closed as isolated. `disposeWorkspace` is called when no active session remains on `cwd` (after archive or removal). `unavailable` returns a human-readable reason when a workspace is gone (for example, a deleted sandbox) so Pi Pocket locks the session read-only and refuses new messages.
+Since 0.31.0 · Experimental: `WorkspaceProvider` also accepts `isolated?: boolean`, `disposeWorkspace?(cwd: string): Promise<void> | void`, and `unavailable?(cwd: string): string | undefined`. Setting `isolated: true` tells core to enforce sandbox boundaries on sessions using that scheme: host-reaching tools (host browser, MCP, host-only extension tools, project/global memory writes, and cross-boundary linked sessions) are blocked, host `commandEnv` variables are not injected, and sessions cannot be moved across the isolation boundary. An unregistered URI scheme fails closed as isolated. `disposeWorkspace` is called when no active session remains on `cwd` (after archive or removal), and for each workspace in use when the server stops: the server waits up to 5 s for those, before the modules' `web.onDispose` cleanups and their 3 s limit. `unavailable` returns a human-readable reason when a workspace is gone (for example, a deleted sandbox) so Pi Pocket locks the session read-only and refuses new messages.
 
 ### `registerPiSessionCompanion`
 
@@ -638,6 +638,26 @@ Lets a tool start sessions from the session that it runs in, send messages betwe
 
 Each call acts as the person that Pi works for in `source`, and that person's checks apply. Give each call a `key` that stays the same when the call runs again, such as `${api.taskId}:${api.callId}`. A second call with the same `key` does nothing again: it returns what the first call returned.
 
+#### `linkedSessions.extraFoldersVersion`
+
+```ts
+readonly extraFoldersVersion?: 1;
+```
+
+Since next · Experimental
+
+`1` when the server accepts `extraFolders` on [`linkedSessions.start`](#linkedsessionsstart). The owner must still turn on **May give extra folders and files to sessions it starts** for this extension. An older server does not have this property and may ignore the option.
+
+#### `linkedSessions.extraFilesVersion`
+
+```ts
+readonly extraFilesVersion?: 1;
+```
+
+Since next · Experimental
+
+`1` when the server accepts `extraFiles` on [`linkedSessions.start`](#linkedsessionsstart). The same owner permission applies. Check this property separately: a server can support folders but not files.
+
 #### `linkedSessions.start`
 
 ```ts
@@ -649,6 +669,8 @@ start(
         model?: string;
         thinking?: string;
         cwd?: string;
+        extraFolders?: readonly { path: string; access: "read" | "read-write" }[];
+        extraFiles?: readonly { path: string; access: "read" | "read-write" }[];
         report?: "all" | "none";
     },
     key: string,
@@ -660,6 +682,7 @@ Since 0.14.0 · Experimental
 Makes a session linked to `source` and sends it `message` as its first message. It returns the new session's id, and the address that `source` uses for it. `answers` (since 0.29.0) says whether its final answer comes back to `source` by itself: it is `false` when `source` turned its answers off with [`linkedSessions.reports`](#linkedsessionsreports). An older Pi Pocket does not return it.
 
 - The new session works in `cwd` when supplied, otherwise the folder of `source`. `cwd` must name an existing folder and uses the normal folder-picker path rules. A blank `cwd` counts as no `cwd`. A relative `cwd` resolves against the folder of the server process, not the folder of the source. `cwd` is since 0.19.0: an older Pi Pocket ignores it and uses the folder of `source`, so a gallery entry that needs it sets `minPocket` to `0.19.0`. It gets a copy of the agent settings of `source`, but not its history.
+- `extraFolders` and `extraFiles` let the runner read or write paths on the child's computer. The owner must opt in for the extension. A file grant requires permission to start a session in the file's real parent, but gives no access to that folder or to other files in it. See [Extra folders and files](../linked-sessions.md#extra-folders-and-files).
 - Without `title`, the title is the first line of `message`.
 - `model` is `provider/modelId`. While the owner's list of models for subagents is empty, it must be the model of `source`. Once the list has models, it must be one of them. Without it, the session uses the model of `source` when the list is empty or has it. Otherwise `start` is refused with an error that names the allowed models.
 - `thinking` can be any level, also one above the level of `source`. Without it, the session uses the level of `source`. Pi Pocket lowers it to the highest level that the model has, or uses the lowest level of the model when it has none that low.
