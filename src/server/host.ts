@@ -526,7 +526,7 @@ export interface WorkspaceProvider {
     resolveCwd(cwd: string, signal?: AbortSignal): Promise<string>;
     /** Marks workspaces of this scheme as untrusted sandboxes enforced by core. @experimental @since 0.31.0 */
     readonly isolated?: boolean;
-    /** Optional cleanup when a session is archived, removed, or the server closes. @experimental @since 0.31.0 */
+    /** Optional cleanup when a session is archived, removed, or the server closes (up to 5 s, before modules' cleanups). @experimental @since 0.31.0 */
     disposeWorkspace?(cwd: string): Promise<void> | void;
     /** Optional reason why `cwd` can no longer run (e.g. a deleted sandbox); undefined when available. @experimental @since 0.31.0 */
     unavailable?(cwd: string): string | undefined;

@@ -1858,10 +1858,10 @@ kbd {
     flex: none;
 }
 
-/* A session opened rises into place; on a phone, the route slide is enough (`transcript.js`). In reduced motion,
- * even the first frame must not move the reader or add to the scroll height. */
-:root:not([data-motion="reduced"]) .transcript.rising {
-    animation: rise-in 0.36s var(--ease-out);
+/* Fade without moving the column: a downward transform adds to the scroll height while saving or restoring the
+ * reader's place. On a phone, the route slide is enough (`transcript.js`). */
+:root:not([data-motion="reduced"]) .transcript.appearing {
+    animation: fade 0.36s var(--ease-out);
 }
 
 /* Turns stand apart: 10px more before each message or report (less at a tighter density). */
@@ -3967,12 +3967,21 @@ pre.diff .del {
     }
 }
 
-/* The way back to the newest message: right above the end of the message box, beside the conversation's rows, not at
- * the far edge of a wide pane. A margin's percentage is of the scroller's width, as the column's width is. */
-.jump {
+/* Keep the button above the message box without changing the scroll distance to the end of the transcript. */
+.jump-rail {
     position: sticky;
     bottom: 0.8rem;
-    left: 100%;
+    height: 0;
+    display: flex;
+    align-items: flex-end;
+    justify-content: flex-end;
+    pointer-events: none;
+}
+
+/* Beside the conversation's rows, not at the far edge of a wide pane. The margin is relative to the scroller. */
+.jump {
+    position: relative;
+    pointer-events: auto;
     margin-right: max(
         0.8rem,
         calc((100% - min(100%, var(--composer-width))) / 2 + 24px * var(--space-x))
@@ -3986,7 +3995,6 @@ pre.diff .del {
     color: var(--body);
     display: grid;
     place-items: center;
-    float: right;
     animation: popin var(--t-in) var(--ease-out);
     transition:
         border-color var(--t-hover) var(--ease-out),
@@ -6709,6 +6717,44 @@ pre.diff .del {
     contain-intrinsic-size: auto calc(44px + 12px * var(--space-y));
 }
 
+/* Linked-session tree connectors: vertical rails and elbows anchored to each row's status-mark centerline. */
+.session-branches {
+    position: absolute;
+    inset: 0 auto 0 14px;
+    display: flex;
+    pointer-events: none;
+    color: var(--line-strong, var(--muted));
+}
+
+.session-branches > span {
+    position: relative;
+    width: 14px;
+}
+
+.session-branches > .continues::before,
+.session-branches > .elbow::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: -1px;
+    bottom: -1px;
+    border-left: 1px solid currentColor;
+}
+
+.session-branches > .elbow:not(.continues)::before {
+    height: calc(var(--row-line) / 2 + 2px);
+    bottom: auto;
+}
+
+.session-branches > .elbow::after {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: calc(var(--row-line) / 2 + 1px);
+    width: 8px;
+    border-top: 1px solid currentColor;
+}
+
 /* A row new to this page rises in, the rows in turn. Back to the list builds it again: those rows show as they were,
  * and the list slides in whole (`data-route`), so it does not flicker (`sessions.js`). */
 .session-row.arriving {
@@ -6766,6 +6812,14 @@ pre.diff .del {
 .fold-gap .icon,
 .family-browse-label .icon {
     stroke-width: 2.2;
+}
+
+.session-fold .fold-chevron {
+    transition: transform var(--t-in) var(--ease-out);
+}
+
+.session-fold.folded .fold-chevron {
+    transform: rotate(-90deg);
 }
 
 /* Some of the family needs attention: a mark in the warning color, and the button's label says how many. */
@@ -20534,7 +20588,7 @@ textarea.notes {
         inset: -8px 0;
     }
     /* Over them, as they scroll by: the way to the bottom keeps its taps. */
-    .jump {
+    .jump-rail {
         z-index: 2;
     }
     .code-head .copy::after,
@@ -25530,9 +25584,8 @@ pre.gallery-code {
     }
 }
 
-/* A session opened: its conversation settles up into place. */
-:root[data-motion="fluid"] .transcript.rising {
-    animation: fluid-rise var(--t-glide) var(--ease-glide);
+:root[data-motion="fluid"] .transcript.appearing {
+    animation: fluid-fade var(--t-glide) var(--ease-glide);
 }
 
 /* A message sent lifts off from the message box below it, on the spring. */
@@ -27145,10 +27198,6 @@ button.live-why.open {
     align-items: center;
     gap: 0.65rem;
     margin-bottom: 0.35rem;
-}
-
-.jump {
-    position: sticky;
 }
 
 .jump.jump-pill {

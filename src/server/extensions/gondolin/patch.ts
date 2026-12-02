@@ -653,6 +653,8 @@ async function runHardenedGit(
                 reject(new Error(stderr.trim() || `git ${args[0]} failed with exit code ${code}`));
             }
         });
+        // Git can exit before it reads all of stdin (EPIPE). Its exit code and stderr say why, on close.
+        child.stdin.on("error", () => {});
         child.stdin.end(stdin, "utf8");
     });
 }

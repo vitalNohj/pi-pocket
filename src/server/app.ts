@@ -305,6 +305,11 @@ const OWNER_MANAGED_EXTENSIONS = new Set([
 ]);
 /** How long the server waits, when it stops, for extension modules' cleanups that wait. */
 const CLEANUP_LIMIT_MS = 3000;
+/**
+ * How long the server waits, when it stops, for workspace providers to dispose of the workspaces in use (a sandbox
+ * saves its files), before the modules' cleanups. With CLEANUP_LIMIT_MS, it stays inside main.ts's 10 s limit.
+ */
+const WORKSPACE_CLOSE_LIMIT_MS = 5000;
 /** The extension module with the browser tool. While it is off, the Browser panel is off too. */
 const BROWSER_FILE = "browser.ts";
 const BROWSER_EXTENSION = "pocket-browser";
@@ -2434,30 +2439,60 @@ export class PocketApp {
 
             for (const cwd of deactivated) {
                 if (!activeCwds.has(cwd)) {
-                    this.#disposeWorkspace(cwd);
+                    void this.#disposeWorkspace(cwd);
                 }
             }
         }
     }
 
-    #disposeWorkspace(cwd: string): void {
+    #disposeWorkspace(cwd: string): Promise<void> {
         const scheme = this.workspaceScheme(cwd);
 
         if (scheme === undefined) {
-            return;
+            return Promise.resolve();
         }
 
         const provider = this.#workspaceProviders.get(scheme)?.at(-1)?.provider;
 
         if (provider?.disposeWorkspace === undefined) {
-            return;
+            return Promise.resolve();
         }
 
-        void Promise.resolve()
+        return Promise.resolve()
             .then(() => provider.disposeWorkspace!(cwd))
             .catch((error: unknown) => {
                 this.#log(`Workspace dispose failed for ${cwd}: ${describe(error)}`);
             });
+    }
+
+    /**
+     * When the server stops, each workspace that a session still uses is disposed (a sandbox saves its files), before
+     * the modules' cleanups and their shorter limit: a save cut off there is lost.
+     */
+    async #closeWorkspaces(): Promise<void> {
+        const cwds = new Set(
+            Object.values(this.#sessions)
+                .filter((meta) => meta.pip === undefined && meta.archived !== true)
+                .map((meta) => meta.cwd)
+                .filter(
+                    (cwd): cwd is string =>
+                        cwd !== undefined && this.workspaceScheme(cwd) !== undefined,
+                ),
+        );
+
+        if (cwds.size === 0) {
+            return;
+        }
+
+        let limit: NodeJS.Timeout | undefined;
+
+        await Promise.race([
+            Promise.all([...cwds].map((cwd) => this.#disposeWorkspace(cwd))),
+            new Promise<void>((resolve) => {
+                limit = setTimeout(resolve, WORKSPACE_CLOSE_LIMIT_MS);
+            }),
+        ]);
+        clearTimeout(limit);
     }
 
     registerWorkspaceProvider(scheme: string, provider: WorkspaceProvider): () => void {
@@ -9156,18 +9191,32 @@ export class PocketApp {
             throw new HttpError(400, current.detail);
         }
 
-        if (current.state === "ready" || current.state === "downloading") {
+        if (
+            current.state === "downloading" ||
+            (current.state === "ready" && current.updateAvailable !== true)
+        ) {
             return current;
         }
 
+        const updating = current.state === "ready" && current.updateAvailable === true;
         const refresh = () => void this.#refreshClients().catch(() => {});
         const run = this.localClassifier.setupModel(refresh);
 
-        this.ownerNotice("info", `${user.name} started the Pulse Nano local classifier download.`);
+        this.ownerNotice(
+            "info",
+            updating
+                ? `${user.name} started updating Pulse Nano to v${current.latestVersion ?? "latest"}.`
+                : `${user.name} started the Pulse Nano local classifier download.`,
+        );
         refresh();
         run.then(
             () => {
-                this.ownerNotice("info", "Pulse Nano local classifier is installed and ready.");
+                this.ownerNotice(
+                    "info",
+                    updating
+                        ? "Pulse Nano local classifier is updated and ready."
+                        : "Pulse Nano local classifier is installed and ready.",
+                );
 
                 if (this.config.classifierModel === LOCAL_CLASSIFIER_SPEC) {
                     void this.localClassifier.warm().catch(() => {});
@@ -9430,6 +9479,9 @@ export class PocketApp {
             this.#unsubscribeBrowsers?.();
             this.guard.close();
             this.localClassifier.close();
+
+            // Before the modules' cleanups: their limit is shorter, and a provider's module may go with them.
+            await this.#closeWorkspaces();
 
             // Modules' cleanups may wait (closing a connection), but not for long: the rest must close too.
             const cleaned = this.loader?.close();

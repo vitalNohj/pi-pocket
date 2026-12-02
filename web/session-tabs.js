@@ -3,7 +3,7 @@
 // open one fills, one that works pulses, one that waits for you shows in the warning color.
 import { useEffect, useRef } from "preact/hooks";
 import { folderColor } from "./avatar.js";
-import { isUnread, navigate, openId, store, workspaceOrder } from "./store.js";
+import { isUnread, navigate, openId, sessionReadEvents, store, workspaceOrder } from "./store.js";
 import { TAB_MAX, tabSessions, tabState } from "./tab-order.js";
 import { drawnFor, html } from "./ui.js";
 
@@ -44,6 +44,7 @@ function Tabs() {
                 aria-label=${`${title}${STATE_WORDS[state]}`}
                 title=${`${title}${number > 0 && number <= TAB_MAX ? ` (Alt+${number})` : ""}`}
                 style=${`--folder:${folderColor(session.cwd, session.runner)}`}
+                ...${sessionReadEvents(session.id)}
                 onClick=${() => navigate(session.id)}
             >
                 <span class="tabstrip-bar" aria-hidden="true"></span>

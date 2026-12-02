@@ -579,6 +579,33 @@ export function workspaceOrder(state = store.state) {
 
 let ordered = {};
 
+/**
+ * Every session that is not archived, folded and quiet linked ones too: the numbered order first, then the rest in list
+ * order. For reading ahead, where a fold must not hide one that waits.
+ */
+function sessionOrder(state = store.state) {
+    const first = workspaceOrder(state);
+
+    if (orderedAll.sessions !== state.sessions || orderedAll.first !== first) {
+        const numbered = new Set(first.map((session) => session.id));
+
+        orderedAll = {
+            sessions: state.sessions,
+            first,
+            order: Object.freeze([
+                ...first,
+                ...state.sessions.filter(
+                    (session) => !session.archived && !numbered.has(session.id),
+                ),
+            ]),
+        };
+    }
+
+    return orderedAll.order;
+}
+
+let orderedAll = {};
+
 /** Server features the web app may use. `collab` 2 adds roles, take turns, reactions, pins, notes, mentions, push. */
 export const collab = () => (store.state.server?.collab ?? 0) >= 2;
 /** Viewers read and chat; they never steer Pi. */
@@ -1037,7 +1064,54 @@ export async function api(path, body, options = {}) {
         throw error;
     }
 
-    const text = await response.text();
+    if (response.ok) {
+        options.onHeaders?.();
+    }
+
+    const text = await (options.maxLength === undefined
+        ? response.text()
+        : limitedReply(response, options.maxLength));
+
+    return options.decode === undefined
+        ? decodeApi(response, text)
+        : options.decode(() => decodeApi(response, text));
+}
+
+/** Bound the decoded body, including replies the server compresses or sends without Content-Length. */
+async function limitedReply(response, maxLength) {
+    const reader = response.body?.getReader();
+
+    if (reader === undefined) {
+        return "";
+    }
+
+    const chunks = [];
+    let length = 0;
+
+    try {
+        for (;;) {
+            const { done, value } = await reader.read();
+
+            if (done) {
+                return new Blob(chunks).text();
+            }
+
+            length += value.byteLength;
+
+            if (length > maxLength) {
+                await reader.cancel();
+
+                throw new ApiError(413, "The reply is too large to read ahead.");
+            }
+
+            chunks.push(value);
+        }
+    } finally {
+        reader.releaseLock();
+    }
+}
+
+function decodeApi(response, text) {
     let data;
 
     try {
@@ -1203,6 +1277,7 @@ function reloadAccount(to) {
     }
 
     changingAccount = true;
+    stopFirstViewReads();
     personStorage.identify(null);
     notesDrafts.clear();
     waitingInserts = [];
@@ -1372,6 +1447,11 @@ const DEVICE_CHARS = 100_000_000;
  * (`transcriptPlace`), and `seen` the session as the list showed it then (`seenOf`).
  */
 const keptViews = new Map();
+const readAheadViews = new WeakSet();
+
+/** Whether this first view came from an idle guess, not a session the person pointed to or opened. */
+export const viewReadAhead = (view) => readAheadViews.has(view);
+
 /** Each entry's JSON length, measured once: an entry does not change (a new one replaces it). */
 const entrySizes = new WeakMap();
 let trimming;
@@ -1467,6 +1547,7 @@ function settleKept() {
 
     unsaved.clear();
     trimKept();
+    queuePinReads();
 }
 
 /** Drop the views kept longest without a visit until what is kept fits in `KEPT_CHARS`. */
@@ -1544,7 +1625,7 @@ function forgetKept() {
         queueMicrotask(show);
     }
 
-    pausePinReads();
+    stopFirstViewReads();
     readPins.clear();
     keptViews.clear();
     unsaved.clear();
@@ -1602,7 +1683,7 @@ function stopDeviceCache() {
     if (!deviceCacheStopped) {
         deviceCacheStopped = true;
         requestedViews.clear();
-        pausePinReads();
+        stopFirstViewReads();
         dropTabPlaces();
         dispatchEvent(new Event("pocket:signedOut"));
     }
@@ -2082,13 +2163,11 @@ function tidyDevice(me, server) {
 function seenOf(id) {
     const session = store.state.sessions.find((each) => each.id === id);
 
-    return session === undefined
-        ? null
-        : {
-              updatedAt: session.updatedAt,
-              endedAt: session.endedAt ?? null,
-              busy: session.busy === true,
-          };
+    return session === undefined ? null : seenSession(session);
+}
+
+function seenSession({ updatedAt, endedAt, busy }) {
+    return { updatedAt, endedAt: endedAt ?? null, busy: busy === true };
 }
 
 /**
@@ -2122,9 +2201,7 @@ function holdsFor(kept) {
  * and where the reader was in it; or an empty view. One held for its changes (`holdsFor`) opens at the bottom once they
  * come, as a session does that was not kept.
  */
-function keptView(id, identity = store.state) {
-    const kept = keptViews.get(id);
-
+function keptView(id, identity = store.state, kept = keptViews.get(id)) {
     keptViews.delete(id);
     synced = null;
     shownSeen = kept?.seen ?? null;
@@ -2204,22 +2281,43 @@ function viewWithTabPlace(state, data) {
           };
 }
 
-/** Keep a whole first view off screen, without using the current session's view or scroll position. */
-function keepBackground(view, previous) {
-    const id = view.conversation.id;
+/** A whole first view, without using the current session's view or scroll position. */
+function backgroundRecord(view, previous, bookmark = false, guess = undefined) {
     const kept = newestOf(view);
     const place = previous?.place;
-    const record = {
+
+    return {
         view: kept,
         place: place && (place.from === null || kept.entries.has(place.from)) ? place : null,
-        seen: seenOf(id),
+        seen: guess?.seen ?? seenOf(view.conversation.id),
+        ...(bookmark ? { device: true } : {}),
     };
+}
+
+function keepBackground(view, previous, save = true, guess = undefined) {
+    const id = view.conversation.id;
+    const record = backgroundRecord(view, previous, !save && guess === undefined, guess);
+
+    if (!save) {
+        record.size = keptSize(record.view);
+
+        // A large preview must not evict the other views only to be dropped itself.
+        if (record.size > KEPT_CHARS) {
+            return;
+        }
+
+        unsaved.delete(id);
+    }
+
+    if (guess !== undefined) {
+        readAheadViews.add(record.view);
+    }
 
     keptViews.delete(id);
     keptViews.set(id, record);
     trimKept();
 
-    return saveToDevice(record);
+    return save ? saveToDevice(record) : undefined;
 }
 
 /** Finish only a first view this connection asked for, against the exact base it named. */
@@ -2858,6 +2956,8 @@ let quietStreams = 0;
 const connected = () => store.state.connection !== "open" && store.set({ connection: "open" });
 
 export function connect() {
+    // This connection will request the displayed session itself. Do not leave its one-shot read running too.
+    cancelFirstView(firstViewReads.get(store.state.conversationId));
     source?.close();
     // Only the new connection can now supply its first view.
     switchSeq++;
@@ -3591,6 +3691,8 @@ export function navigate(
     opened(conversationId);
 
     if (store.state.conversationId === conversationId && source) {
+        holdGuessReads();
+
         if (route && store.state.over?.id !== over?.id) {
             store.set({ over });
         }
@@ -3603,6 +3705,7 @@ export function navigate(
     }
 
     const turn = ++going;
+    const first = claimFirstView(conversationId);
 
     keepView(store.state.view);
     store.set((state) => ({
@@ -3618,7 +3721,7 @@ export function navigate(
         drawer: false,
         ...sheetChange(sheet, state),
     }));
-    showKept(conversationId, turn);
+    void showKept(conversationId, turn, first);
 }
 
 export function openFamily(scope, query = "", origin = document.activeElement, filter = "all") {
@@ -3674,29 +3777,674 @@ let going = 0;
  * Show the session gone to on the connection (`show`): kept in memory, it shows already; otherwise the device may have
  * it, which a moment's read brings, and the server then sends only what came since.
  */
-function showKept(id, turn) {
+async function showKept(id, turn, first) {
     projectLoad?.controller.abort();
     clearTimeout(waitingForView);
     waitingForView = undefined;
+    let timedOut = false;
+    let ahead;
 
-    if (id === null || store.state.view.conversation != null || !onDevice()) {
-        readyFor = turn;
-        show();
+    if (first) {
+        // Give a read that had a head start time to finish. A stalled read must not hold up the normal room open.
+        let timeout;
 
+        ahead = await Promise.race([
+            first.done,
+            new Promise((resolve) => {
+                timeout = setTimeout(() => {
+                    timedOut = true;
+                    cancelFirstView(first);
+                    resolve();
+                }, 500);
+            }),
+        ]);
+        clearTimeout(timeout);
+    }
+
+    if (turn !== going || sentFor === turn) {
         return;
     }
 
-    void deviceView(id).then((found) => {
-        if (turn !== going) {
+    if (!timedOut && id !== null && store.state.view.conversation == null && onDevice()) {
+        const checked = ahead && first.allowed() ? ahead : keptViews.get(id);
+        const found =
+            checked === undefined ? await deviceView(id) : keptView(id, store.state, checked);
+
+        if (turn !== going || sentFor === turn) {
             return;
         }
 
         if (found !== undefined) {
             store.set(found);
         }
+    }
 
-        readyFor = turn;
-        show();
+    readyFor = turn;
+    show();
+}
+
+// ─── One-shot first views ──────────────────────────────────────────────────────────────────────────────────────
+
+const firstViewReads = new Map();
+
+function cancelFirstView(read) {
+    if (read && firstViewReads.get(read.id) === read) {
+        firstViewReads.delete(read.id);
+        read.controller.abort();
+    }
+}
+
+/** One checked first view per id, shared by read-ahead and an open. The room will go on from what it read. */
+function readFirstView(id, allowed, pin = false, guess = undefined) {
+    const pending = firstViewReads.get(id);
+
+    if (pending) {
+        return pending;
+    }
+
+    const { me, server } = store.state;
+    const build = server.build;
+    const owner = ownerOf(me);
+    const revision = accessRevision;
+    const controller = new AbortController();
+    const read = { id, pin, guess, controller, receiving: false, opening: false, wanted: allowed };
+
+    read.allowed = () =>
+        !controller.signal.aborted &&
+        !changingAccount &&
+        !signingOut &&
+        (read.guess !== undefined || onDevice()) &&
+        accessRevision === revision &&
+        store.state.me === me &&
+        store.state.server?.build === build &&
+        (read.opening ? store.state.conversationId === id : read.wanted());
+
+    const timeout = pin ? undefined : setTimeout(() => cancelFirstView(read), 4000);
+
+    read.done = loadFirstView(read, owner, build).finally(() => {
+        clearTimeout(timeout);
+
+        if (firstViewReads.get(id) === read) {
+            firstViewReads.delete(id);
+        }
+
+        queuePinReads();
+    });
+    firstViewReads.set(id, read);
+
+    return read;
+}
+
+async function loadFirstView(read, owner, build) {
+    const { id, pin, guess, allowed, controller } = read;
+    const { signal } = controller;
+
+    if (!allowed()) {
+        return;
+    }
+
+    // The device warm-up already reads disk copies. A guess must not start a large IndexedDB copy in a tap's time.
+    const found = guess === undefined ? await readDevice(id, false) : undefined;
+
+    if (!allowed()) {
+        return;
+    }
+
+    const diskRecord = usable(found, id) ? found.record : undefined;
+    const previous = guess === undefined ? diskRecord : keptViews.get(id);
+
+    if (previous !== undefined) {
+        if (guess === undefined && !pin) {
+            // A normal open already has a fast copy and its reading place. Do not spend a request on it.
+            return;
+        }
+
+        if (
+            guess !== undefined &&
+            (freshAhead(previous, guess.seen, build) || previous.size > AHEAD_LIMIT)
+        ) {
+            return;
+        }
+    }
+
+    const base = previous?.view ?? emptyView();
+    const have = haveOf(base, id);
+
+    try {
+        const reply = await api(
+            `c/${id}/first-view${have === null ? "" : `?have=${have}`}`,
+            undefined,
+            {
+                signal,
+                priority: "low",
+                onHeaders: () => (read.receiving = true),
+                ...(guess === undefined
+                    ? {}
+                    : { maxLength: AHEAD_LIMIT, decode: (work) => inAheadIdle(read, work) }),
+            },
+        );
+        const { user, view } = reply;
+
+        const keep = () => {
+            if (
+                allowed() &&
+                reply.build === build &&
+                ownerOf(user) === owner &&
+                view.conversation.id === id &&
+                !unlisted(view.conversation, store.state.sessions) &&
+                (view.orderFrom === undefined || goesOn(base, view))
+            ) {
+                const merged = mergeView(base, view, false);
+
+                if (keepable(merged)) {
+                    if (read.opening) {
+                        // A visit can use the base even if it is too large to fit in the kept-view cache.
+                        return backgroundRecord(merged, previous, true);
+                    }
+
+                    void keepBackground(merged, previous, pin, read.guess);
+                }
+            }
+        };
+
+        return guess === undefined ? keep() : await inAheadIdle(read, keep);
+    } catch (error) {
+        if (allowed() && error.status === 401 && pin && !read.opening) {
+            reloadAccount();
+        } else if (allowed() && error.status === 404) {
+            // Access changed before the list did. Do not keep a previous copy either.
+            keptViews.delete(id);
+            dropFromDevice(id);
+        }
+    } finally {
+        if (pin && allowed() && !read.opening) {
+            readPins.add(id);
+        }
+    }
+}
+
+/** Take the read before setting the route's store state, which otherwise cancels pin reads. */
+function claimFirstView(id) {
+    // A guess is a head start only if it is already kept. Do not make a switch wait for its idle work.
+    pauseIdleReads();
+    const pending = firstViewReads.get(id);
+    const first = pending?.allowed() && !keptViews.has(id) ? pending : undefined;
+
+    if (first) {
+        first.opening = true;
+    }
+
+    clearAim();
+
+    for (const read of firstViewReads.values()) {
+        if (read !== first && (read.opening || !read.pin)) {
+            cancelFirstView(read);
+        }
+    }
+
+    return first;
+}
+
+// ─── Read when the person points to a session ───────────────────────────────────────────────────────────────────
+
+/** Long enough to pass over rows without asking, but short enough to get ahead of a usual click. */
+const HOVER_READ_MS = 80;
+let aim;
+
+function clearAim() {
+    clearTimeout(aim?.timer);
+    aim = undefined;
+}
+
+function canReadAhead(id, root) {
+    const state = store.state;
+    const link = navigator.connection;
+    const session = state.sessions.find((each) => each.id === root);
+
+    return (
+        pageVisible() &&
+        !changingAccount &&
+        !signingOut &&
+        onDevice() &&
+        state.me != null &&
+        state.server?.sessionPreview === true &&
+        state.server.switches === true &&
+        state.sessionsLoaded &&
+        state.connection === "open" &&
+        state.streamId != null &&
+        session != null &&
+        !session.runner &&
+        !requestedViews.has(id) &&
+        navigator.onLine !== false &&
+        !link?.saveData &&
+        link?.type !== "cellular" &&
+        (link?.effectiveType == null || link.effectiveType === "4g")
+    );
+}
+
+function pointAt(target, id, root, wait) {
+    const wanted = () => canReadAhead(id, root);
+
+    if (id === store.state.conversationId || keptViews.has(id) || !wanted()) {
+        holdGuessReads();
+
+        return;
+    }
+
+    if (aim && aim.target !== target) {
+        leaveAim(aim.target, true);
+    }
+
+    // A guess for this button already made the same request. Take it out of the idle queue before pausing guesses.
+    const pending = firstViewReads.get(id);
+
+    if (pending?.guess !== undefined && pending.allowed()) {
+        pending.wanted = wanted;
+        pending.guess = undefined;
+        pending.runNow?.();
+    }
+
+    holdGuessReads();
+    clearAim();
+    const next = { target, id, timer: undefined };
+
+    const start = () => {
+        next.timer = undefined;
+
+        // Do not add another speculative request to a first view already going out (including a pin).
+        if (target.isConnected && firstViewReads.size === 0 && !keptViews.has(id) && wanted()) {
+            readFirstView(id, wanted);
+        }
+    };
+
+    aim = next;
+
+    if (wait) {
+        next.timer = setTimeout(start, HOVER_READ_MS);
+    } else {
+        start();
+    }
+}
+
+function leaveAim(target, finish) {
+    if (aim?.target !== target) {
+        return;
+    }
+
+    const read = firstViewReads.get(aim.id);
+
+    clearAim();
+
+    // Once the server has sent headers, draining the body costs less than another read on click.
+    if (
+        read &&
+        !read.pin &&
+        read.guess === undefined &&
+        !read.opening &&
+        !(finish && read.receiving)
+    ) {
+        cancelFirstView(read);
+    }
+}
+
+/** Pointer events for an existing open button. `root` is the listed session for a subagent. */
+export function sessionReadEvents(id, { root = id, onPress, enabled } = {}) {
+    const plain = (event) =>
+        event.isPrimary &&
+        !event.altKey &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.shiftKey &&
+        enabled?.(event.currentTarget) !== false;
+
+    return {
+        onPointerEnter: (event) => {
+            if (event.pointerType === "mouse" && event.buttons === 0 && plain(event)) {
+                pointAt(event.currentTarget, id, root, true);
+            }
+        },
+        onPointerDown: (event) => {
+            if (event.button === 0 && plain(event)) {
+                pointAt(event.currentTarget, id, root, false);
+            }
+
+            onPress?.(event);
+        },
+        onPointerLeave: (event) => {
+            // A touch can leave before its click is delivered. A scroll instead sends pointercancel.
+            if (event.isPrimary && event.pointerType === "mouse") {
+                leaveAim(event.currentTarget, true);
+            }
+        },
+        onPointerCancel: (event) => {
+            if (event.isPrimary) {
+                leaveAim(event.currentTarget, false);
+            }
+        },
+    };
+}
+
+// ─── First views of likely next sessions ───────────────────────────────────────────────────────────────────────
+
+// Enough to cover a handful of children and replies without reading the whole list. A runner costs four local slots.
+const AHEAD_BUDGET = 8;
+const RUNNER_COST = 4;
+const JUST_FINISHED_MS = 5 * 60_000;
+// Bound each guess's reply and merge base. Normal opens and pins have no such limit.
+const AHEAD_LIMIT = 512_000;
+let aheadPass;
+let cancelAheadIdle;
+let aheadInputTimer;
+let aheadFrame;
+let drawnForAhead = -1;
+
+function idleRead() {
+    return [...firstViewReads.values()].find((read) => read.guess !== undefined);
+}
+
+function pauseIdleReads() {
+    cancelAheadIdle?.();
+    cancelAheadIdle = undefined;
+
+    if (aheadFrame !== undefined) {
+        cancelAnimationFrame(aheadFrame);
+        aheadFrame = undefined;
+    }
+
+    cancelFirstView(idleRead());
+}
+
+/** Pointing to an open button gives that button's own read priority over guesses. */
+function holdGuessReads() {
+    if (aheadBudget() === 0) {
+        return;
+    }
+
+    pauseIdleReads();
+    clearTimeout(aheadInputTimer);
+    aheadInputTimer = setTimeout(() => {
+        aheadInputTimer = undefined;
+        queuePinReads();
+    }, 250);
+}
+
+/** Give the completed switch a frame to draw before scheduling background work. */
+function waitForAheadPaint(visit) {
+    if (aheadFrame === undefined) {
+        aheadFrame = requestAnimationFrame(() => {
+            aheadFrame = requestAnimationFrame(() => {
+                aheadFrame = undefined;
+
+                if (visit === going && viewReadsReady()) {
+                    drawnForAhead = visit;
+                    queuePinReads();
+                }
+            });
+        });
+    }
+}
+
+/** Let a piece of read-ahead work start only with time left in the frame. */
+export function scheduleAheadIdle(run) {
+    if (typeof requestIdleCallback !== "function") {
+        const start = () => {
+            if (aheadInputTimer === undefined) {
+                run();
+            } else {
+                timer = setTimeout(start, 150);
+            }
+        };
+
+        let timer = setTimeout(start, 150);
+
+        return () => clearTimeout(timer);
+    }
+
+    const start = (deadline) => {
+        if (deadline.timeRemaining() >= 5 && aheadInputTimer === undefined) {
+            run();
+        } else {
+            idle = requestIdleCallback(start);
+        }
+    };
+
+    let idle = requestIdleCallback(start);
+
+    return () => cancelIdleCallback(idle);
+}
+
+/** Give separate idle slices to decoding the reply and building the kept record. */
+async function inAheadIdle(read, work) {
+    const { signal } = read.controller;
+
+    signal.throwIfAborted();
+
+    if (read.guess === undefined) {
+        return work();
+    }
+
+    return new Promise((resolve, reject) => {
+        const run = () => {
+            cancel();
+            read.runNow = undefined;
+            signal.removeEventListener("abort", abort);
+
+            try {
+                resolve(work());
+            } catch (error) {
+                reject(error);
+            }
+        };
+
+        const cancel = scheduleAheadIdle(run);
+
+        const abort = () => {
+            cancel();
+            read.runNow = undefined;
+            reject(signal.reason);
+        };
+
+        read.runNow = run;
+        signal.addEventListener("abort", abort, { once: true });
+    });
+}
+
+function aheadBudget() {
+    const connection = navigator.connection;
+
+    if (connection?.saveData || navigator.onLine === false) {
+        return 0;
+    }
+
+    return connection?.type === "cellular" ||
+        ["slow-2g", "2g", "3g"].includes(connection?.effectiveType)
+        ? 2
+        : AHEAD_BUDGET;
+}
+
+const eligibleAhead = (session) => !session.archived && !session.offline;
+
+function aheadAgents(state, parent) {
+    return state.missing === null &&
+        state.view.conversation?.id === state.conversationId &&
+        (parent === undefined || eligibleAhead(parent))
+        ? state.view.subagents
+        : [];
+}
+
+/** Read from the server's list and the current room's subagent list, never from a saved id alone. */
+function nextAhead(state, pass, remaining, build) {
+    const open = state.conversationId;
+    const parent = state.sessions.find((session) => session.id === open);
+    const children = [];
+    const unread = [];
+    const finished = [];
+    const running = [];
+    const recent = Date.now() + serverClockOffset() - JUST_FINISHED_MS;
+
+    for (const agent of aheadAgents(state, parent)) {
+        if (!agent.hidden) {
+            const { conversationId: id, busy, askedAt, answeredAt } = agent;
+
+            children.push({
+                id,
+                child: true,
+                cost: (parent?.runner ?? state.view.conversation?.runner) ? RUNNER_COST : 1,
+                seen: seenSession({ updatedAt: askedAt, endedAt: answeredAt, busy }),
+            });
+        }
+    }
+
+    for (const session of sessionOrder(state)) {
+        if (!eligibleAhead(session)) {
+            continue;
+        }
+
+        const choice = {
+            id: session.id,
+            cost: session.runner ? RUNNER_COST : 1,
+            seen: seenSession(session),
+        };
+
+        if (open !== null && session.linkedFrom?.id === open) {
+            children.push(choice);
+        } else if (isUnread(session.id) || sessionUnread(session, state)) {
+            unread.push(choice);
+        } else if (!session.busy && session.endedAt >= recent) {
+            finished.push(choice);
+        } else if (session.busy) {
+            running.push(choice);
+        }
+    }
+
+    return [...children, ...unread, ...finished, ...running].find(
+        ({ id, cost, seen }) =>
+            id !== open &&
+            id !== openId(state) &&
+            !state.pinned.includes(id) &&
+            cost <= remaining &&
+            !requestedViews.has(id) &&
+            !pass.tried.has(id) &&
+            !freshAhead(keptViews.get(id), seen, build),
+    );
+}
+
+function freshAhead(kept, seen, build) {
+    // A kept running session catches up through the ordinary room updates when opened, not through more GETs.
+    return (
+        kept !== undefined &&
+        kept.view.build === build &&
+        (seen.busy ||
+            (kept.seen?.updatedAt === seen.updatedAt &&
+                kept.seen?.endedAt === seen.endedAt &&
+                !kept.seen?.busy))
+    );
+}
+
+/** A new list can fill unused slots in a visit, but cannot refill the budget. */
+function queueIdleReads() {
+    if (aheadPass?.visit !== going) {
+        pauseIdleReads();
+        aheadPass = { visit: going, spent: 0, tried: new Set(), emptyFor: [] };
+    }
+
+    const reading = idleRead();
+
+    if (reading !== undefined && !reading.allowed()) {
+        cancelFirstView(reading);
+
+        return;
+    }
+
+    const pass = aheadPass;
+    const state = store.state;
+    const budget = aheadBudget();
+    const inputs = [
+        state.sessions,
+        state.view.subagents,
+        state.unread,
+        state.chatReads,
+        state.pinned,
+        state.over,
+        state.missing,
+        budget,
+    ];
+
+    if (
+        aheadInputTimer !== undefined ||
+        aim?.timer !== undefined ||
+        firstViewReads.size > 0 ||
+        cancelAheadIdle !== undefined ||
+        // The normal cache sizes the view just left. A guess must only size its own bounded reply.
+        trimming !== undefined ||
+        pass.spent >= budget ||
+        inputs.every((value, i) => value === pass.emptyFor[i])
+    ) {
+        return;
+    }
+
+    if (drawnForAhead !== pass.visit) {
+        waitForAheadPaint(pass.visit);
+
+        return;
+    }
+
+    cancelAheadIdle = scheduleAheadIdle(() => {
+        cancelAheadIdle = undefined;
+
+        if (
+            !viewReadsReady() ||
+            pass !== aheadPass ||
+            pass.visit !== going ||
+            firstViewReads.size > 0
+        ) {
+            return;
+        }
+
+        const current = store.state;
+        const build = current.server.build;
+        const choice = nextAhead(current, pass, aheadBudget() - pass.spent, build);
+
+        if (choice === undefined) {
+            pass.emptyFor = inputs;
+
+            return;
+        }
+
+        const { id, cost, child } = choice;
+
+        pass.tried.add(id);
+        pass.spent += cost;
+
+        readFirstView(
+            id,
+            () => {
+                const latest = store.state;
+
+                return (
+                    viewReadsReady() &&
+                    pass === aheadPass &&
+                    pass.visit === going &&
+                    pass.spent <= aheadBudget() &&
+                    id !== openId(latest) &&
+                    id !== latest.conversationId &&
+                    !requestedViews.has(id) &&
+                    !latest.pinned.includes(id) &&
+                    (child
+                        ? aheadAgents(
+                              latest,
+                              latest.sessions.find(
+                                  (session) => session.id === latest.conversationId,
+                              ),
+                          ).some((agent) => agent.conversationId === id && !agent.hidden)
+                        : latest.sessions.some(
+                              (session) => session.id === id && eligibleAhead(session),
+                          ))
+                );
+            },
+            false,
+            choice,
+        );
     });
 }
 
@@ -3704,7 +4452,6 @@ function showKept(id, turn) {
 
 const PIN_READS = 2;
 const readPins = new Set();
-const readingPins = new Map();
 let pinOwner = null;
 let pinReadTimer;
 
@@ -3712,12 +4459,27 @@ function pausePinReads() {
     clearTimeout(pinReadTimer);
     pinReadTimer = undefined;
 
-    for (const reading of readingPins.values()) {
-        reading.abort();
+    for (const read of firstViewReads.values()) {
+        if (read.pin && !read.opening) {
+            cancelFirstView(read);
+        }
     }
 }
 
-function pinsReady() {
+function stopFirstViewReads() {
+    pausePinReads();
+    pauseIdleReads();
+    clearTimeout(aheadInputTimer);
+    aheadInputTimer = undefined;
+    aheadPass = undefined;
+    clearAim();
+
+    for (const read of firstViewReads.values()) {
+        cancelFirstView(read);
+    }
+}
+
+function viewReadsReady() {
     const { me, server, sessionsLoaded, pinned, connection, streamId, conversationId, missing } =
         store.state;
 
@@ -3725,9 +4487,10 @@ function pinsReady() {
         pageVisible() &&
         !changingAccount &&
         !signingOut &&
-        onDevice() &&
+        !deviceCacheStopped &&
         me != null &&
         server?.sessionPreview === true &&
+        typeof server.build === "string" &&
         sessionsLoaded &&
         Array.isArray(pinned) &&
         connection === "open" &&
@@ -3739,10 +4502,17 @@ function pinsReady() {
     );
 }
 
-/** Read pins in workspace order, including folded ones, but only once per tab for the current person and build. */
+/** Keep the two pin slots in workspace order. Only use the idle time left over from them for guesses. */
 function queuePinReads() {
-    if (!pinsReady()) {
+    if (!viewReadsReady()) {
         pausePinReads();
+        pauseIdleReads();
+
+        return;
+    }
+
+    if (!onDevice()) {
+        queueIdleReads();
 
         return;
     }
@@ -3754,6 +4524,8 @@ function queuePinReads() {
 
     if (pinOwner !== key) {
         pausePinReads();
+        pauseIdleReads();
+        aheadPass = undefined;
         pinOwner = key;
         readPins.clear();
     }
@@ -3766,9 +4538,9 @@ function queuePinReads() {
             .map(({ id }) => id),
     );
 
-    for (const [id, reading] of readingPins) {
-        if (!pins.has(id) || id === state.conversationId) {
-            reading.abort();
+    for (const read of firstViewReads.values()) {
+        if (read.pin && !read.opening && (!pins.has(read.id) || read.id === state.conversationId)) {
+            cancelFirstView(read);
         }
     }
 
@@ -3784,97 +4556,73 @@ function queuePinReads() {
     }
 
     const next = [...pins].filter(
-        (id) => !readPins.has(id) && !readingPins.has(id) && !requestedViews.has(id),
+        (id) => !readPins.has(id) && !firstViewReads.has(id) && !requestedViews.has(id),
     );
+    const active = [...firstViewReads.values()];
 
-    if (readingPins.size < PIN_READS && next.length > 0 && pinReadTimer === undefined) {
+    if (next.length === 0 && pinReadTimer === undefined && !active.some((read) => read.pin)) {
+        queueIdleReads();
+
+        return;
+    }
+
+    pauseIdleReads();
+    const pointing = () =>
+        [...firstViewReads.values()].some((read) => !read.pin && read.guess === undefined);
+
+    if (
+        !pointing() &&
+        firstViewReads.size < PIN_READS &&
+        next.length > 0 &&
+        pinReadTimer === undefined
+    ) {
         // Let the foreground draw first. A new navigation, a hidden tab, or a different account cancels the batch.
         pinReadTimer = setTimeout(() => {
             pinReadTimer = undefined;
 
-            for (const id of next.slice(0, PIN_READS - readingPins.size)) {
-                const controller = new AbortController();
+            if (pointing()) {
+                return;
+            }
 
-                readingPins.set(id, controller);
-                void readPin(id, owner, build, controller.signal).finally(() => {
-                    readingPins.delete(id);
-                    queuePinReads();
-                });
+            for (const id of next.slice(0, PIN_READS - firstViewReads.size)) {
+                const allowed = () => {
+                    const now = store.state;
+
+                    return (
+                        onDevice() &&
+                        viewReadsReady() &&
+                        id !== now.conversationId &&
+                        !requestedViews.has(id) &&
+                        now.server.build === build &&
+                        ownerOf(now.me) === owner &&
+                        now.pinned.includes(id) &&
+                        now.sessions.some((session) => session.id === id && !session.archived)
+                    );
+                };
+
+                if (allowed()) {
+                    readFirstView(id, allowed, true);
+                }
             }
         }, 50);
     }
 }
 
-async function readPin(id, owner, build, signal) {
-    const allowed = () => {
-        const state = store.state;
+store.subscribe(queuePinReads);
+navigator.connection?.addEventListener?.("change", queuePinReads);
+onPageVisibility(() => {
+    if (!pageVisible()) {
+        clearAim();
 
-        return (
-            !signal.aborted &&
-            pinsReady() &&
-            id !== state.conversationId &&
-            !requestedViews.has(id) &&
-            state.server.build === build &&
-            ownerOf(state.me) === owner &&
-            state.pinned.includes(id) &&
-            state.sessions.some((session) => session.id === id && !session.archived)
-        );
-    };
-
-    if (!allowed()) {
-        return;
-    }
-
-    const found = await readDevice(id, false);
-
-    if (!allowed()) {
-        return;
-    }
-
-    const previous = usable(found, id) ? found.record : undefined;
-    const base = previous?.view ?? emptyView();
-    const have = haveOf(base, id);
-
-    try {
-        const {
-            user,
-            view,
-            build: from,
-        } = await api(`c/${id}/first-view${have === null ? "" : `?have=${have}`}`, undefined, {
-            signal,
-            priority: "low",
-        });
-
-        if (
-            allowed() &&
-            from === build &&
-            ownerOf(user) === owner &&
-            view.conversation.id === id &&
-            (view.orderFrom === undefined || goesOn(base, view))
-        ) {
-            const merged = mergeView(base, view, false);
-
-            if (keepable(merged)) {
-                await keepBackground(merged, previous);
+        for (const read of firstViewReads.values()) {
+            if (!read.opening) {
+                cancelFirstView(read);
             }
         }
-    } catch (error) {
-        if (allowed() && error.status === 401) {
-            reloadAccount();
-        } else if (allowed() && error.status === 404) {
-            // Access changed before the list did. Do not keep a previous copy either.
-            keptViews.delete(id);
-            dropFromDevice(id);
-        }
-    } finally {
-        if (allowed()) {
-            readPins.add(id);
-        }
     }
-}
 
-store.subscribe(queuePinReads);
-onPageVisibility(queuePinReads);
+    queuePinReads();
+});
 
 // Back or forward to another route. Back that only closes a layer (a sheet, a panel) is back.js's.
 onRoute(() => {
@@ -3906,6 +4654,7 @@ onRoute(() => {
         }
     } else {
         const turn = ++going;
+        const first = claimFirstView(id);
 
         opened(id);
         keepView(store.state.view);
@@ -3922,7 +4671,7 @@ onRoute(() => {
             sheet: null,
             drawer: false,
         });
-        showKept(id, turn);
+        void showKept(id, turn, first);
     }
 
     if (returning && previous.drawer) {

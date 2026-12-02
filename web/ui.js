@@ -2052,7 +2052,7 @@ export function Sheet({
     const onBack = useContext(SheetBack);
     const info = useContext(SheetInfo);
 
-    const beside = info?.navigation === "beside";
+    const beside = info?.navigation === "beside" || info?.navigation === "sidebar";
     const hosted = info !== null;
 
     useDragToClose(ref, { dir: "down", onClose, enabled: BOTTOM_SHEETS.matches });

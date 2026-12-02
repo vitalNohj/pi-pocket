@@ -378,7 +378,7 @@ test(
         await goTo(first);
         await reach({ path: `/s/${first}` }, "the session");
         assert.ok(await page.waitFor({ selector: ".pane .composer textarea" }));
-        await page.click({ selector: '.topbar [aria-label="Menu"]' });
+        await clickNavigation(page, { selector: '.topbar [aria-label="Menu"]' });
         await reach({ sheet: "menu" }, "the menu");
 
         try {
@@ -1525,54 +1525,50 @@ test(
         render(h(Markdown, { text: "First block.\\n\\n![x](a.png)\\n\\nSecond, longer", cache: false }), box);
         let rows = [];
         const diffed = options.diffed;
+        const now = Date.now;
+        const at = now();
 
         let quiet = 0;
         let same = 0;
         let listed = [];
 
-        options.diffed = (vnode) => {
-            if (vnode.type?.name === "SessionRow") {
-                rows.push(vnode.props.session.title ?? "");
-            }
-
-            diffed?.(vnode);
-        };
+        // The row's time-ago label must not change between draws. Start from rows drawn at this time.
+        Date.now = () => at;
 
         try {
-            // An extension's async status fetch can bump extensionsRev right after load and redraw every row; retry if
-            // that unrelated revision changed during the probe.
-            for (let attempt = 0; attempt < 4; attempt++) {
-                const revBefore = store.state.extensionsRev;
-                const sessionsBefore = store.state.sessions;
-
-                rows = [];
-                store.set((state) => ({ view: { ...state.view } }));
-                await settle();
-                quiet = rows.length;
-                // The same sessions in a new list: no row has anything new to show.
-                store.set((state) => ({ sessions: [...state.sessions] }));
-                await settle();
-                same = rows.length - quiet;
-
-                rows = [];
-                // One session renamed: its row, and no other.
-                store.set((state) => ({
-                    sessions: state.sessions.map((session) =>
-                        session.id === ${Number(first)} ? { ...session, title: "Renamed here" } : session,
-                    ),
-                }));
-                await settle();
-                listed = rows;
-
-                if (store.state.extensionsRev === revBefore) {
-                    break;
+            store.set((state) => ({ extensionsRev: state.extensionsRev + 1 }));
+            await Promise.resolve();
+            options.diffed = (vnode) => {
+                if (vnode.type?.name === "SessionRow") {
+                    rows.push(vnode.props.session.title ?? "");
                 }
 
-                store.set({ sessions: sessionsBefore });
-                await settle();
-            }
+                diffed?.(vnode);
+            };
+
+            // app.js draws at the next microtask. Waiting for a frame and timer also counts draws from the live
+            // connection and the minute clock, which are not changes to the view under test.
+            store.set((state) => ({ view: { ...state.view } }));
+            await Promise.resolve();
+            quiet = rows.length;
+
+            // The same sessions in a new list: no row has anything new to show.
+            store.set((state) => ({ sessions: [...state.sessions] }));
+            await Promise.resolve();
+            same = rows.length - quiet;
+
+            rows = [];
+            // One session renamed: its row, and no other.
+            store.set((state) => ({
+                sessions: state.sessions.map((session) =>
+                    session.id === ${Number(first)} ? { ...session, title: "Renamed here" } : session,
+                ),
+            }));
+            await Promise.resolve();
+            listed = rows;
         } finally {
             options.diffed = diffed;
+            Date.now = now;
         }
 
         return JSON.stringify({ kept: box.querySelector("p") === first, text: box.textContent, quiet, same, listed, image: box.querySelector("img")?.getAttribute("src") ?? null });
@@ -2058,7 +2054,7 @@ test(
 test(
     "what came while away slides in: at the bottom it glides up, scrolled up the reader stays put, and Wait for updates holds the session until it comes",
     real,
-    async () => {
+    async (t) => {
         const session = await newSession(app);
         const other = await newSession(app);
         const long = (n: number) => `${"words to make the row a few lines long ".repeat(6)}${n}`;
@@ -2068,6 +2064,18 @@ test(
         }
 
         await fresh();
+        // Exercise room catch-up, not idle read-ahead. If a guess refreshes the kept view while away, the new rows
+        // are already in the first draw and correctly do not animate in.
+        await page.evaluate(`
+            Object.defineProperty(navigator.connection, "saveData", { value: true, configurable: true });
+            navigator.connection.dispatchEvent(new Event("change"));
+        `);
+        t.after(async () => {
+            await page.evaluate(`
+                delete navigator.connection.saveData;
+                navigator.connection.dispatchEvent(new Event("change"));
+            `);
+        });
         await goTo(session);
 
         /** The session shown, whole, connected, and settled where `place` puts the reader. */
@@ -2773,6 +2781,120 @@ test(
             `),
                 ["0px", "0px"],
             );
+        } catch (error) {
+            if (error instanceof BrowserError) {
+                t.skip("this Chromium cannot fake safe-area insets");
+
+                return;
+            }
+
+            throw error;
+        }
+    },
+);
+
+// Issue #432: on a phone with a home indicator, the mobile rail already holds the bottom safe area; the message box
+// and home list above it must not reserve it a second time.
+test(
+    "with a bottom safe-area inset, the mobile rail absorbs it and the message box adds no second gap",
+    real,
+    async (t) => {
+        const BOTTOM = 34;
+        const chrome = await Chromium.launch(
+            chromium!,
+            mkdtempSync(join(root, "bottom-inset-")),
+            [],
+        );
+
+        t.after(() => chrome.kill());
+
+        async function measure(bottom: number) {
+            const { connection } = chrome;
+            const { targetId } = await connection.send("Target.createTarget", {
+                url: "about:blank",
+            });
+            const { sessionId } = await connection.send("Target.attachToTarget", {
+                targetId,
+                flatten: true,
+            });
+            const send = (method: string, params: Record<string, unknown> = {}) =>
+                connection.send(method, params, sessionId);
+
+            const run = async <T>(body: string): Promise<T> => {
+                const answer = await send("Runtime.evaluate", {
+                    expression: `(async () => { ${body} })().then((value) => JSON.stringify(value ?? null))`,
+                    awaitPromise: true,
+                    returnByValue: true,
+                });
+
+                return JSON.parse(answer.result.value as string) as T;
+            };
+
+            await send("Emulation.setDeviceMetricsOverride", {
+                width: 390,
+                height: 844,
+                deviceScaleFactor: 2,
+                mobile: true,
+            });
+            await send("Emulation.setSafeAreaInsetsOverride", {
+                insets: { top: 0, left: 0, bottom, right: 0 },
+            });
+            await send("Page.navigate", {
+                url: `${base}/login?token=${encodeURIComponent(app.config.ownerToken)}`,
+            });
+            await until(
+                () =>
+                    run<boolean>(
+                        `return !!document.querySelector(".mobile-rail") && !!document.querySelector(".home-list > .sessions")`,
+                    ).catch(() => false),
+                "the home list with mobile rail",
+                20_000,
+            );
+
+            const homeSessionsPad = await run<number>(
+                `return parseFloat(getComputedStyle(document.querySelector(".home-list > .sessions")).paddingBottom);`,
+            );
+
+            await run(`(await import("/store.js")).navigate(${Number(first)})`);
+            await until(
+                () =>
+                    run<boolean>(`
+                        return [".composer-wrap .composer", ".mobile-rail"].every((each) => document.querySelector(each))
+                            && document.getAnimations().every((each) => each.effect?.getComputedTiming().iterations === Infinity);
+                    `),
+                "the conversation with mobile rail",
+            );
+
+            const conv = await run<{ railPad: number; composerPad: number; gap: number }>(`
+                const rail = document.querySelector(".mobile-rail");
+                const wrap = document.querySelector(".composer-wrap");
+
+                return {
+                    railPad: parseFloat(getComputedStyle(rail).paddingBottom),
+                    composerPad: parseFloat(getComputedStyle(wrap).paddingBottom),
+                    gap: Math.round(rail.getBoundingClientRect().top - wrap.getBoundingClientRect().bottom),
+                };
+            `);
+
+            return { homeSessionsPad, ...conv };
+        }
+
+        try {
+            const plain = await measure(0);
+            const inset = await measure(BOTTOM);
+
+            assert.equal(inset.railPad, BOTTOM, "mobile rail absorbs the bottom safe-area inset");
+            assert.equal(
+                inset.composerPad,
+                plain.composerPad,
+                "composer bottom padding does not grow by the bottom safe-area inset",
+            );
+            assert.equal(
+                inset.homeSessionsPad,
+                plain.homeSessionsPad,
+                "home session list does not reserve a second bottom safe-area inset",
+            );
+            assert.equal(inset.gap, 0, "composer sits directly above the mobile rail");
         } catch (error) {
             if (error instanceof BrowserError) {
                 t.skip("this Chromium cannot fake safe-area insets");

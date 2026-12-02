@@ -145,7 +145,7 @@ export interface WorkspaceProvider {
     readonly isolated?: boolean;
     /**
      * Called when no active session remains on `cwd` (after archive or removal) so the provider can stop or clean up
-     * resources for that workspace.
+     * resources for that workspace, and for each workspace in use when the server stops (it waits up to 5 s for those).
      * @experimental @since 0.31.0
      */
     disposeWorkspace?(cwd: string): Promise<void> | void;
