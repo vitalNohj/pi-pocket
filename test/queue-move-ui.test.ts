@@ -1093,7 +1093,11 @@ test(
         const releaseViews = delayViews(t, id);
         const reply = holdReply(t, id, "edit-queued");
 
-        assert.match(await textOf(`${card} .queued-text`), /…$/);
+        // The view holds only its start; opened, the row asks for the rest.
+        assert.equal(
+            await page.evaluate(`document.querySelector(${JSON.stringify(card)}).dataset.cut`),
+            "on",
+        );
         await act(actions[2]);
         assert.match(await textOf(mode), /^Taking back/);
         assert.match(await textOf(`${card} .queued-text`), /Find issue 42/);
