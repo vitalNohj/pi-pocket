@@ -1,6 +1,7 @@
 // Work an agent starts apart from its session, for the person it works for: a subagent on another computer, or in
-// another folder (`extensions/subagents.ts`, `computer` and `folder` of spawn), and a linked session on another computer
-// (`extensions/agent-teams.ts`, `computer` and `folder` of start; `linked-sessions.ts`). One place decides which
+// another folder (`extensions/subagents.ts`, `computer` and `folder` of spawn), a linked session on another computer
+// (`extensions/agent-teams.ts`, `computer` and `folder` of start; `linked-sessions.ts`), and a session PiP starts on
+// another computer (`extensions/pip.ts`, `computer` of session_start; `pip.ts`). One place decides which
 // computer a name means, whose rights the work has there, and what an agent is told of a computer. The rules are those
 // of a new session by that person on that computer (`access.ts`): an agent gets no more than they have.
 import { randomUUID } from "node:crypto";
@@ -389,14 +390,35 @@ export async function computerLines(app: PocketApp, source: ConversationId): Pro
 
     const requester = app.attribution.requesterOf(source);
     const user = requester === undefined ? undefined : app.config.userById(requester);
-    const open = user === undefined ? [] : startable(app, user);
 
-    if (user === undefined || open.length < 2) {
+    if (user === undefined) {
         return [];
     }
 
-    const own = app.runnerOf(source) ?? THIS_SERVER;
-    const audience = app.config.users.filter((each) => app.canSee(each, source));
+    return linesOf(
+        app,
+        user,
+        app.runnerOf(source) ?? THIS_SERVER,
+        app.config.users.filter((each) => app.canSee(each, source)),
+    );
+}
+
+/**
+ * The computer lines for `user`, whose work starts on `own` when it names no computer; `audience` reads them
+ * (`computerLines` has the rule of what a line says). Nothing when they have one computer.
+ */
+export async function linesOf(
+    app: PocketApp,
+    user: User,
+    own: string,
+    audience: readonly Pick<User, "id">[],
+): Promise<string[]> {
+    const open = startable(app, user);
+
+    if (open.length < 2) {
+        return [];
+    }
+
     const linked = new Map(app.runners.list(user).map((each) => [each.id, each]));
     const working = app.workingOn();
     const shown = open.filter((id) => audience.every((each) => app.policy.lists(each, id)));

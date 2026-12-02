@@ -210,7 +210,7 @@ A session can let Pi start subagents and linked sessions on another computer tha
 - **New session:** tick **Other computers**, after **Own git worktree**.
 - **A session that exists:** Menu → **Workspace** → **Other computers**, **On** or **Off**.
 
-Both show only to a person who may start sessions on two computers or more, and only while the Subagents extension or Agent Teams is on. The person who changes it must be able to start sessions on the session's computer, and must hold the turn when turns are on. A person invited to one session cannot change it. PiP has no such switch.
+Both show only to a person who may start sessions on two computers or more, and only while the Subagents extension or Agent Teams is on. The person who changes it must be able to start sessions on the session's computer, and must hold the turn when turns are on. A person invited to one session cannot change it. PiP has no such switch: see [PiP](#pip-on-other-computers) below.
 
 While it is on, three things change in what Pi reads in that session, and nothing else:
 
@@ -242,6 +242,20 @@ These rights are checked again each time the subagent uses its computer. When th
 A subagent on a linked computer runs with the extensions that work there, without the subagent, Agent Teams, and ask tools, and with a permission id of its own. It starts no background tasks, as no subagent does. Once a computer is linked, the subagents bar and the board name the computer of every subagent, with "↗" before one that is not its session's.
 
 The switch is not passed on: a subagent and a linked session have it off, on whichever computer they run. A copy of a session keeps it on the same computer, and has it off on another computer.
+
+#### PiP on other computers
+
+PiP has no switch. While its person can start sessions on two computers or more, PiP reads three more things, and nothing else changes in what it reads:
+
+- **Its system prompt** has the same `Computers:` line, with this server marked "this one": a start that names no computer goes to this server.
+- **A tool `computers`**, which answers the lines above.
+- **`session_start`** has one more parameter, `computer`, a computer's name.
+
+The session PiP starts there is a new session of its person on that computer, with every check that their own New session has there. Its switch for other computers is off, as in any new session. The refusals are those above. A repository cannot go with another computer: "A repository's checkout is on this server."
+
+PiP gets this part when its person gets a second computer, and loses it when they have one again. Whether a computer is connected does not count. A PiP whose person has one computer reads exactly what it read before.
+
+For every PiP, in the `sessions` list and in `session_read`, a session that is not on this server has ` on <computer>` after its folder, and its folder shows as it is on that computer. "Folders in use" lists this server's folders only.
 
 ### Extensions
 

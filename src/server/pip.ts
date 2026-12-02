@@ -33,6 +33,15 @@ import {
     type TaskRuntime,
     type Tx,
 } from "@earendil-works/pi-durable";
+import { THIS_SERVER } from "./access.ts";
+import {
+    ComputerRefusal,
+    computerNamed,
+    lineOf,
+    linesOf,
+    requireOnline,
+    startable,
+} from "./agent-computers.ts";
 import type { PocketApp } from "./app.ts";
 import type { User } from "./config.ts";
 import { AuthorsDoc, FollowsDoc, PipAskedDoc, SessionsDoc } from "./docs.ts";
@@ -54,6 +63,12 @@ const context = BACKGROUND_CONTEXT;
 
 /** PiP's extension: its tools, its prompt, and the follow task. Selected in PiP's conversation only. */
 export const PIP_EXTENSION = "pocket-pip";
+/**
+ * PiP's part for other computers: its `computers` tool, `computer` of its session_start, and the `Computers:` line of
+ * its prompt (`extensions/pip.ts`). Selected by a PiP only while its person may start sessions on two computers or
+ * more (`Pip` `#extensionsFor`): everyone else's PiP reads exactly what it read before.
+ */
+export const PIP_COMPUTERS_EXTENSION = "pocket-pip-computers";
 /** What PiP is called, in the app and in what it sends. */
 export const PIP_NAME = "PiP";
 /**
@@ -128,7 +143,10 @@ export type PipSession = {
     id: number;
     title: string;
     state: "working" | "needs approval" | "idle";
+    /** Its folder: on this server with `~` for the home folder; on another computer as it is there. */
     folder: string;
+    /** The name of its computer, when that is not this server. */
+    computer?: string;
     archived: boolean;
     model?: string;
     branch?: string;
@@ -372,7 +390,7 @@ export class Pip {
                 init: async (tx, id) => {
                     const agent = await tx.doc(AgentDoc, id);
 
-                    agent.extensions = [...PIP_EXTENSIONS];
+                    agent.extensions = this.#extensionsFor(user);
                     agent.tools = { remove: [...PIP_WITHOUT] };
                     // This initializer only adds the new session's record.
                     (await tx.doc(SessionsDoc)).items[String(id)] = {
@@ -412,21 +430,79 @@ export class Pip {
         }
     }
 
-    /** Give PiP the extensions and tools this version runs it with, when it has others (made by an older one). */
+    /**
+     * The extensions the PiP of `user` runs with: PiP's own, and its part for other computers while they may start
+     * sessions on two computers or more. Whether a computer is connected does not count: it changes too often to
+     * rewrite a prompt for.
+     */
+    #extensionsFor(user: User | undefined): string[] {
+        return user !== undefined &&
+            startable(this.#app, user).length > 1 &&
+            this.#app.loader.extensionNames().includes(PIP_COMPUTERS_EXTENSION)
+            ? [...PIP_EXTENSIONS, PIP_COMPUTERS_EXTENSION]
+            : [...PIP_EXTENSIONS];
+    }
+
+    /**
+     * Give PiP the extensions and tools it runs with now, when it has others: made by an older version, or its person
+     * got a second computer, or lost it.
+     */
     async #tune(id: ConversationId): Promise<void> {
-        const agent = await this.#app.agentState(id);
-        const want = JSON.stringify({ extensions: PIP_EXTENSIONS, tools: { remove: PIP_WITHOUT } });
+        const app = this.#app;
+        const agent = await app.agentState(id);
+        const userId = this.ownerOf(id);
+        const extensions = this.#extensionsFor(
+            userId === undefined ? undefined : app.config.userById(userId),
+        );
+        const want = JSON.stringify({ extensions, tools: { remove: PIP_WITHOUT } });
 
         if (JSON.stringify({ extensions: agent?.extensions, tools: agent?.tools }) === want) {
             return;
         }
 
-        await this.#app.harness.commit(async (tx) => {
+        await app.harness.commit(async (tx) => {
             const state = await tx.doc(AgentDoc, id);
 
-            state.extensions = [...PIP_EXTENSIONS];
+            state.extensions = extensions;
             state.tools = { remove: [...PIP_WITHOUT] };
         }, context);
+    }
+
+    /** One `tuneAll` at a time; a change that comes meanwhile gets one more after it. */
+    #retuning: Promise<void> | undefined;
+    #retuneAgain = false;
+
+    /**
+     * The computers changed, or who may use them (`PocketApp` `#runnersChanged`, `accessChanged`): each PiP gets the
+     * part for other computers, or loses it, when its person's count of computers crossed two. Nothing is written for a
+     * PiP that already has what it should.
+     */
+    retune(): void {
+        if (this.#retuning !== undefined) {
+            this.#retuneAgain = true;
+
+            return;
+        }
+
+        this.#retuning = this.tuneAll((line) => this.#app.log(line))
+            .catch((error: unknown) => {
+                this.#app.log(`PiP could not be brought up to date: ${describe(error)}`);
+            })
+            .finally(() => {
+                this.#retuning = undefined;
+
+                if (this.#retuneAgain) {
+                    this.#retuneAgain = false;
+                    this.retune();
+                }
+            });
+    }
+
+    /** What `retune` started, settled: for a close, and for tests. */
+    async retuned(): Promise<void> {
+        while (this.#retuning !== undefined) {
+            await this.#retuning;
+        }
     }
 
     /** Count one more of PiP's actions of a kind, or refuse when it made `max` in the last hour. */
@@ -842,12 +918,16 @@ export class Pip {
         const words = (filter.query ?? "").toLowerCase().split(/\s+/).filter(Boolean);
         const all = app.sessions(user).map((session): PipSession => {
             const counts = session.subagents;
+            const id = session.id as unknown as ConversationId;
+            const runner = app.runnerOf(id);
 
             return {
                 id: session.id,
                 title: session.title ?? "New session",
                 state: session.waiting ? "needs approval" : session.busy ? "working" : "idle",
-                folder: homePath(app.cwdOf(session.id as unknown as ConversationId)),
+                // This server's home folder is not another computer's: a path there stays as it is.
+                folder: runner === undefined ? homePath(app.cwdOf(id)) : app.cwdOf(id),
+                ...(runner === undefined ? {} : { computer: app.computerTitle(runner) }),
                 archived: session.archived === true,
                 ...(session.model === undefined ? {} : { model: session.model }),
                 ...(session.worktree === undefined ? {} : { branch: session.worktree.branch }),
@@ -869,15 +949,20 @@ export class Pip {
                       }),
             };
         });
+        // The folders a start without a computer can go to: this server's.
         const folders = [
-            ...new Set(all.filter((each) => !each.archived).map((each) => each.folder)),
+            ...new Set(
+                all
+                    .filter((each) => !each.archived && each.computer === undefined)
+                    .map((each) => each.folder),
+            ),
         ];
         const matching = all.filter(
             (session) =>
                 (filter.archived === true ? session.archived : !session.archived) &&
                 (filter.state === undefined || session.state === filter.state) &&
                 words.every((word) =>
-                    `${session.title} ${session.folder} ${session.branch ?? ""}`
+                    `${session.title} ${session.folder} ${session.branch ?? ""} ${session.computer ?? ""}`
                         .toLowerCase()
                         .includes(word),
                 ),
@@ -1022,7 +1107,7 @@ export class Pip {
         const body = answerFrom > 0 ? [`Pi: ${part.text}`] : [...pending, ...lines];
         const head = [
             `#${String(sessionId)} ${quoted(meta.title ?? "New session")} · ${state}${meta.archived === true ? " · archived" : ""}`,
-            `Folder: ${snippet(homePath(app.cwdOf(id)), 300)}${meta.worktree === undefined ? "" : ` (worktree, branch ${snippet(meta.worktree.branch, 120)})`}`,
+            `Folder: ${snippet(meta.runner === undefined ? homePath(app.cwdOf(id)) : app.cwdOf(id), 300)}${meta.runner === undefined ? "" : ` on ${snippet(app.computerTitle(meta.runner), 120)}`}${meta.worktree === undefined ? "" : ` (worktree, branch ${snippet(meta.worktree.branch, 120)})`}`,
             "",
             body.length === 0 ? "(no messages yet)" : fenced(body.join("\n")),
             ...(part.note === undefined ? [] : [part.note]),
@@ -1032,9 +1117,31 @@ export class Pip {
     }
 
     /**
+     * The computers PiP's person may start sessions on, one line each, with their load (`agent-computers.ts`
+     * `linesOf`). PiP is one person's, and only they read what it reads: the lines are theirs whole.
+     */
+    computers(pipId: ConversationId): Promise<string[]> {
+        const user = this.#person(pipId);
+
+        return linesOf(this.#app, user, THIS_SERVER, [user]);
+    }
+
+    /** The `Computers:` line of PiP's prompt: its person's computers, by name and system; none with fewer than two. */
+    computersLine(pipId: ConversationId): string | undefined {
+        const userId = this.ownerOf(pipId);
+        const user = userId === undefined ? undefined : this.#app.config.userById(userId);
+
+        return user === undefined ? undefined : lineOf(this.#app, user, THIS_SERVER, [user]);
+    }
+
+    /**
      * Start a session for PiP's person, in a folder (the default one when absent), with a model only when its person
      * named it. Its first message goes with `send`, so a replayed call that made the session sends it once; it is checked
      * here first (`message`), so a message that names a model nobody chose leaves no session behind.
+     *
+     * `computer` names another computer to start it on, one its person's own New session can go to: it is a session of
+     * theirs there, with every check a New session there has (`commands.ts` `createSession`). `signal` (Stop) ends the
+     * wait for that computer's answer, and for an approval there.
      */
     async start(
         pipId: ConversationId,
@@ -1045,10 +1152,26 @@ export class Pip {
             worktree?: boolean;
             model?: string;
             message?: string;
+            computer?: string;
         },
+        signal?: AbortSignal,
     ): Promise<ConversationId> {
         const app = this.#app;
         const user = this.#person(pipId);
+        const named =
+            typeof request.computer === "string" && request.computer.trim() !== ""
+                ? request.computer.trim()
+                : undefined;
+        // A name that is none of their computers, and a computer that is not connected, are refused before anything is
+        // counted or made.
+        const computer = named === undefined ? THIS_SERVER : computerNamed(app, user, named);
+
+        if (computer !== THIS_SERVER && request.repo !== undefined) {
+            throw new ComputerRefusal(409, "A repository's checkout is on this server.");
+        }
+
+        requireOnline(app, computer);
+
         // Before anything is made: a model that is not there, or that nobody chose, leaves no session behind.
         const model =
             request.model === undefined
@@ -1074,8 +1197,9 @@ export class Pip {
                 ...(folder === undefined ? {} : { cwd: folder }),
                 ...(request.title === undefined ? {} : { title: request.title }),
                 worktree: request.worktree === true,
+                ...(computer === THIS_SERVER ? {} : { runner: computer }),
             },
-            { projectDefaults: model === undefined },
+            { projectDefaults: model === undefined, ...(signal === undefined ? {} : { signal }) },
         );
 
         if (model !== undefined) {

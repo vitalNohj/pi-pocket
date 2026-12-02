@@ -834,6 +834,8 @@ export interface PocketHost {
         | "addRepoWatch"
         | "repoWatches"
         | "removeRepoWatch"
+        | "computers"
+        | "computersLine"
     >;
     /** PiP's compactions: its extension's hook has PiP write its own summaries. */
     readonly pipCompaction: Pick<PipCompaction, "summarize">;

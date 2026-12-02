@@ -169,7 +169,7 @@ import { PiSessions } from "./pi-sessions.ts";
 import { PinnedSessions } from "./pinned-sessions.ts";
 import { Hooks } from "./hooks.ts";
 import { Inbox, type InboxDelivery } from "./inbox.ts";
-import { Pip, PIP_EXTENSION } from "./pip.ts";
+import { Pip, PIP_COMPUTERS_EXTENSION, PIP_EXTENSION } from "./pip.ts";
 import { setComponentSource } from "./surfaces/components.ts";
 import { PendingActions } from "./surfaces/pending.ts";
 import {
@@ -2371,9 +2371,9 @@ export class PocketApp {
         return {
             // A phase can wait for hours without changing state; repeated process kills must not park it.
             restartLimit: Infinity,
-            // Every installed extension, in install order, but PiP's: its tools and prompt are for its conversation only,
-            // which selects it by name (`pip.ts`). Nor the switch for work on other computers: a session has it only
-            // once a person switched it on (`otherComputers`).
+            // Every installed extension, in install order, but PiP's two: its tools and prompt are for its conversation
+            // only, which selects them by name (`pip.ts`). Nor the switch for work on other computers: a session has it
+            // only once a person switched it on (`otherComputers`).
             get extensions() {
                 return registry()
                     ?.snapshot()
@@ -2381,6 +2381,7 @@ export class PocketApp {
                     .filter(
                         (extension) =>
                             extension.name !== PIP_EXTENSION &&
+                            extension.name !== PIP_COMPUTERS_EXTENSION &&
                             !OTHER_COMPUTERS_EXTENSIONS.includes(extension.name),
                     );
             },
@@ -3006,6 +3007,8 @@ export class PocketApp {
     #runnersChanged(): void {
         const list = this.runners.list();
 
+        this.#retunePip();
+
         for (const client of this.#clients) {
             // An empty list also clears computers this person can no longer use.
             client.send("runners", this.runners.list(client.user));
@@ -3041,6 +3044,17 @@ export class PocketApp {
                 },
                 () => {},
             );
+        }
+    }
+
+    /**
+     * A computer came or went, or who may use one changed: a PiP whose person now has two computers gets its part for
+     * them, and one whose person has one again loses it (`pip.ts` `retune`). Not while the server starts (`open` tunes
+     * every PiP once all is loaded) nor while it closes.
+     */
+    #retunePip(): void {
+        if (this.harness !== undefined && this.#closing === undefined) {
+            this.pip.retune();
         }
     }
 
@@ -6759,6 +6773,7 @@ export class PocketApp {
         );
         this.pruneTrustRequests();
         this.#approvalsChanged();
+        this.#retunePip();
 
         // Someone chosen, or no longer, for this server, or given a right on a computer, or no longer: their tabs learn
         // whether to offer New, the wheel, and Allow on their own calls.
@@ -8444,6 +8459,8 @@ export class PocketApp {
         this.#closing ??= (async () => {
             clearInterval(this.#accountExpiryTimer);
             await this.#expiringAccounts;
+            // A PiP being given its extensions writes to the storage that closes below.
+            await this.pip.retuned();
             clearTimeout(this.#sessionsTimer);
             // Runners reconnect to the next server; their daemons keep running meanwhile (offline is offline).
             this.runners.close();
