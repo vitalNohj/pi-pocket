@@ -160,10 +160,11 @@ const speechCount = (suffix) =>
 
 async function openDictationSettings() {
     await gui("settings", "Pi Pocket");
-    await gui("expect-text", settingsTitle, "Dictation");
-    await gui("click", settingsTitle, 95, 217); // The same Dictation sidebar row as on first launch.
-    await gui("expect-text", settingsTitle, "Offline dictation");
+    await settingsButton("Dictation");
+    await gui("expect-text", settingsTitle, "Dictate anywhere");
+    // Recent dictations is the last group of the section. Scroll down so screenshots show it.
     await gui("click", settingsTitle, 650, 128); // Focus the page rather than the sidebar for Page Down.
+    await gui("page-down", settingsTitle);
     await gui("page-down", settingsTitle);
     await gui("expect-text", settingsTitle, "Recent dictations");
 }
@@ -171,22 +172,37 @@ async function openDictationSettings() {
 async function speechTake({ interrupt = false, focusedKey = false } = {}) {
     const expected = interrupt ? "canceled" : "pass";
     const before = speechCount(expected);
-    const errors = speechCount("error") + speechCount("mismatch");
+    const errors = speechCount("error") + speechCount("mismatch") + speechCount("start-threw");
+    const seenBefore = remote.requests.length;
 
     if (focusedKey) {
         await gui("focus-field", "Pi Pocket", "Draft");
         await gui("dictation-space", "Pi Pocket", "Draft"); // The driver verifies focus before Space.
     } else {
+        // A first click on an empty part of the fixture page makes its window key, so the button's click below
+        // carries user activation: an arm64 runner once delivered the only click to a window that was not key.
+        await gui("click", "Pi Pocket", 600, 100);
         await gui("click", "Pi Pocket", interrupt ? 460 : 172, 199);
     }
 
-    await until(
-        "the installed capture sent its scoped result",
-        () =>
-            speechCount(expected) > before ||
-            speechCount("error") + speechCount("mismatch") > errors,
-        110_000,
-    );
+    try {
+        await until(
+            "the installed capture sent its scoped result",
+            () =>
+                speechCount(expected) > before ||
+                speechCount("error") + speechCount("mismatch") + speechCount("start-threw") >
+                    errors,
+            110_000,
+        );
+    } finally {
+        const stages = remote.requests
+            .slice(seenBefore)
+            .map(({ path }) => path.match(/\/speech-([a-z-]+)$/)?.[1])
+            .filter(Boolean);
+
+        console.log(`Dictation fixture stages: ${stages.join(", ") || "none"}.`);
+    }
+
     assert(
         speechCount(expected) > before,
         "The installed app must recognize the PCM fixture offline.",
