@@ -26553,6 +26553,45 @@ pre.gallery-code {
     gap: 0.75rem;
 }
 
+/* Linking limits: a section that folds, last on This server's settings page, under a hairline. */
+.link-limits {
+    margin-top: 6px;
+    border-top: 1px solid var(--hair);
+}
+
+.link-limits > summary {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 44px;
+    color: var(--muted);
+    font-size: 12.5px;
+    cursor: pointer;
+    list-style: none;
+}
+
+.link-limits > summary::-webkit-details-marker {
+    display: none;
+}
+
+.link-limits-title {
+    flex: 1;
+}
+
+.link-limits > summary svg {
+    transition: transform var(--t-hover) var(--ease-out);
+}
+
+.link-limits[open] > summary svg {
+    transform: rotate(180deg);
+}
+
+@media (hover: hover) {
+    .link-limits > summary:hover {
+        color: var(--text);
+    }
+}
+
 .runner-bans p {
     margin: 0 0 0.4rem;
 }

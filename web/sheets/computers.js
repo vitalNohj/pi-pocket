@@ -109,27 +109,20 @@ export function TrustNote() {
     </p>`;
 }
 
+/** How many addresses are locked out or banned from linking, the whole server's pause counted as one. */
+export const lockCount = (locks) =>
+    locks ? locks.addresses.length + locks.bans.length + (locks.server ? 1 : 0) : 0;
+
 /**
- * Linking paused, for one address or the whole server, and the addresses banned for guessing codes, which the owner can
- * lift (`link-limits.ts`): for who is in charge of this server.
+ * Linking limits, a section that folds, last on This server's settings page: linking paused, for one address or the
+ * whole server, and the addresses banned for guessing codes, which who is in charge of this server can lift
+ * (`link-limits.ts`). One set for the whole server, whichever computer is linked. Closed until someone opens it, but
+ * open by itself while anything is locked or banned, with the count in its head: a lock is never out of sight.
  */
 export function LinkLocks({ locks, reload }) {
-    const intro = html`<h3 class="sheet-page-title">Linking limits</h3>
-        <p class="muted small">
-            Wrong link codes are limited. An address locked out 3 times in a week is banned.
-        </p>`;
-
-    if (!locks) {
-        return html`<div class="sheet-page">${intro}<${Loader} /></div>`;
-    }
-
-    if (!locks.server && locks.addresses.length === 0 && locks.bans.length === 0) {
-        return html`<div class="sheet-page">
-            ${intro}
-            <p class="muted small">Nothing is locked or banned.</p>
-        </div>`;
-    }
-
+    const count = lockCount(locks);
+    const [chosen, setChosen] = useState(null);
+    const open = chosen ?? count > 0;
     const until = (time) =>
         new Date(time).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
     const since = (time) =>
@@ -147,43 +140,61 @@ export function LinkLocks({ locks, reload }) {
             reload();
         });
 
-    return html`<div class="sheet-page runner-locks">
-        ${intro}
-        ${
-            (locks.server || locks.addresses.length > 0) &&
-            html`<div class="runner-trust small" role="status">
-                ${
-                    locks.server &&
-                    html`<p>
-                        <strong>Linking is paused until ${until(locks.server)}</strong>: too many wrong link codes.
-                        Open codes were voided.
-                    </p>`
-                }
-                ${locks.addresses.map(
-                    (lock) => html`<p key=${lock.address}>
-                        <strong>${lock.address}</strong> is locked out until ${until(lock.until)}. Lockout
-                        ${lock.blocks} of 3 this week.
-                    </p>`,
-                )}
-            </div>`
-        }
-        ${
-            locks.bans.length > 0 &&
-            html`<div class="runner-bans">
-                <div class="group-title">Banned from linking</div>
-                <p class="muted small">
-                    Banned for guessing link codes. Lift a ban to let one link again.
-                </p>
-                ${locks.bans.map(
-                    (ban) => html`<div class="runner-ban" key=${ban.address}>
-                        <span class="mono">${ban.address}</span>
-                        <span class="muted small">since ${since(ban.since)}</span>
-                        <button class="button ghost" onClick=${() => lift(ban.address)}>Lift</button>
-                    </div>`,
-                )}
-            </div>`
-        }
-    </div>`;
+    return html`<details
+        class="link-limits"
+        data-part="linking-limits"
+        open=${open}
+        onToggle=${(event) => setChosen(event.currentTarget.open)}
+    >
+        <summary>
+            <span class="link-limits-title">Linking limits</span>
+            ${count > 0 && html`<span class="pages-badge">${count}</span>`}
+            <${Icon} name="down" size=${12} />
+        </summary>
+        <div class="runner-locks">
+            <p class="muted small">
+                Wrong link codes are limited. An address locked out 3 times in a week is banned.
+            </p>
+            ${!locks && html`<${Loader} />`}
+            ${locks && count === 0 && html`<p class="muted small">Nothing is locked or banned.</p>`}
+            ${
+                locks &&
+                (locks.server || locks.addresses.length > 0) &&
+                html`<div class="runner-trust small" role="status">
+                    ${
+                        locks.server &&
+                        html`<p>
+                            <strong>Linking is paused until ${until(locks.server)}</strong>: too many wrong link
+                            codes. Open codes were voided.
+                        </p>`
+                    }
+                    ${locks.addresses.map(
+                        (lock) => html`<p key=${lock.address}>
+                            <strong>${lock.address}</strong> is locked out until ${until(lock.until)}. Lockout
+                            ${lock.blocks} of 3 this week.
+                        </p>`,
+                    )}
+                </div>`
+            }
+            ${
+                locks &&
+                locks.bans.length > 0 &&
+                html`<div class="runner-bans">
+                    <div class="group-title">Banned from linking</div>
+                    <p class="muted small">
+                        Banned for guessing link codes. Lift a ban to let one link again.
+                    </p>
+                    ${locks.bans.map(
+                        (ban) => html`<div class="runner-ban" key=${ban.address}>
+                            <span class="mono">${ban.address}</span>
+                            <span class="muted small">since ${since(ban.since)}</span>
+                            <button class="button ghost" onClick=${() => lift(ban.address)}>Lift</button>
+                        </div>`,
+                    )}
+                </div>`
+            }
+        </div>
+    </details>`;
 }
 
 /** Link a computer: name it, get a one-time code, and run the runner there with this address and code. */

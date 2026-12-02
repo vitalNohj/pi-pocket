@@ -1428,7 +1428,7 @@ function PersonComputer({ person, computer, line, jump }) {
             type="button"
             data-part="person-computer"
             data-computer=${computer.id}
-            aria-label=${`${person.name} on ${computer.name}: open in Computer`}
+            aria-label=${`${person.name} on ${computer.name}: open in Computers`}
             onClick=${() =>
                 openSheet({
                     type: "access",

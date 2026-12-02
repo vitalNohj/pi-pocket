@@ -291,7 +291,7 @@ test("the sheet opens from each opener at the right view", real, async () => {
                     `[...document.querySelectorAll(".fp-link")].find((each) => each.textContent.trim() === "Manage computers…")`,
                     "the folder picker's Manage computers link",
                 ),
-            "Computer",
+            "Computers",
         ],
     ];
 
@@ -375,9 +375,9 @@ test("the head says Settings at the Settings view, and Access at the others", re
     // The longer word does not push the switch away from under the pointer that pressed it.
     assert.equal(await switchAt(), at, "the switch stays where it was at Settings");
 
-    await press("Computer");
+    await press("Computers");
     assert.deepEqual(await head(), { word: "Access", label: "Access" });
-    assert.equal(await switchAt(), at, "the switch stays where it was at Computer");
+    assert.equal(await switchAt(), at, "the switch stays where it was at Computers");
 
     // Opened at Settings from outside (a notice, the rail's Notifications row): the same word.
     await load();
@@ -1142,9 +1142,9 @@ test(
             "a page per computer",
         );
         assert.deepEqual(page_.titles, ["Approvals last", "Tools on this server"]);
-        // This server's row says what it is, not its name again; Linking limits says what it is for.
+        // This server's row says what it is, not its name again. Linking limits is no page of its own.
         assert.equal(page_.details["This server"], "Pi Pocket itself");
-        assert.equal(page_.details["Linking limits"], "For runners");
+        assert.ok(!page_.list.includes("Linking limits"), JSON.stringify(page_.list));
         // What a time means, once under the heading; a person's row has only a viewer's line.
         assert.deepEqual(page_.notes, [
             "A session of theirs locks this long after they last used it. The same on every computer.",
@@ -1165,6 +1165,123 @@ test(
             ),
             4,
         );
+    },
+);
+
+test(
+    "Linking limits is a folded section, last on This server's settings page, that opens by itself while something is banned",
+    real,
+    async () => {
+        const laptop = app.config.runners.find((each) => each.name === "Laptop")!.id;
+
+        /** The section as it shows on the page open now, and the badge on This server's row in the list. */
+        const limits = () =>
+            inPage<{
+                there: boolean;
+                last: boolean;
+                open: boolean;
+                head: string;
+                seen: boolean;
+                text: string;
+                badge: string | null;
+            }>(`
+                const section = document.querySelector('.pages-detail [data-part="linking-limits"]');
+                const body = section?.querySelector(".runner-locks");
+                const row = [...document.querySelectorAll(".pages-list .pages-item")].find((each) => each.querySelector(".pages-item-title")?.textContent.trim() === "This server");
+
+                return JSON.stringify({
+                    there: section !== null,
+                    last: section !== null && section === document.querySelector(".pages-detail .sheet-page").lastElementChild,
+                    open: section?.open === true,
+                    head: [...(section?.querySelector("summary").children ?? [])].map((each) => each.textContent.trim()).filter((each) => each !== "").join(" "),
+                    // A closed section keeps its content laid out but not drawn: asked of the browser, not measured.
+                    seen: body?.checkVisibility() === true,
+                    // Each part's words, with a space between two parts: the page puts none between two paragraphs.
+                    text: [...(body?.children ?? [])].map((each) => each.textContent.replace(/\\s+/g, " ").trim()).join(" "),
+                    badge: row?.querySelector(".pages-badge")?.textContent.trim() ?? null,
+                });
+            `);
+        const settled = (text: string) =>
+            until(async () => (await limits()).text.includes(text), `the limits to say ${text}`);
+
+        await load(DESKTOP);
+        await openAt("settings", THIS_SERVER);
+        await settled("Nothing is locked or banned.");
+
+        // Nothing locked: closed, last on the page, and no count anywhere.
+        assert.deepEqual(
+            { ...(await limits()), text: "" },
+            {
+                there: true,
+                last: true,
+                open: false,
+                head: "Linking limits",
+                seen: false,
+                text: "",
+                badge: null,
+            },
+        );
+
+        // A tap on its head opens it.
+        await inPage(`
+            document.querySelector('[data-part="linking-limits"] summary').click();
+
+            return JSON.stringify(true);
+        `);
+        await until(async () => (await limits()).seen, "the section to open");
+        assert.equal(
+            (await limits()).text,
+            "Wrong link codes are limited. An address locked out 3 times in a week is banned. Nothing is locked or banned.",
+        );
+
+        // A linked computer's page has no such section: the limits are this server's, one set for all linking.
+        await openAt("settings", laptop);
+        await until(
+            async () =>
+                await inPage<boolean>(
+                    `return JSON.stringify(document.querySelector(".pages-detail .sheet-page-title")?.textContent.trim() === "Laptop")`,
+                ),
+            "Laptop's settings",
+        );
+        assert.equal((await limits()).there, false);
+
+        // With a ban, the sheet opened anew shows it without a tap, and This server's row counts it.
+        app.config.runnerLinkLimits = {
+            blocks: [],
+            bans: [{ address: "192.0.2.7", since: app.now() }],
+        };
+
+        try {
+            await load(DESKTOP);
+            await openAt("settings", THIS_SERVER);
+            await settled("192.0.2.7");
+
+            const banned = await limits();
+
+            assert.deepEqual(
+                [banned.open, banned.seen, banned.head, banned.badge],
+                [true, true, "Linking limits 1", "1"],
+            );
+            assert.ok(banned.text.includes("Banned from linking"), banned.text);
+
+            // Lift ends the ban: the count goes, and the section stays open under the pointer that pressed.
+            await inPage(`
+                document.querySelector('[data-part="linking-limits"] .runner-ban button').click();
+
+                return JSON.stringify(true);
+            `);
+            await settled("Nothing is locked or banned.");
+            assert.deepEqual(app.config.runnerLinkLimits?.bans, []);
+
+            const lifted = await limits();
+
+            assert.deepEqual(
+                [lifted.open, lifted.head, lifted.badge],
+                [true, "Linking limits", null],
+            );
+        } finally {
+            app.config.runnerLinkLimits = { blocks: [], bans: [] };
+        }
     },
 );
 
@@ -1307,8 +1424,8 @@ test("a user who cannot link has Computer exactly when they have a computer", re
             await openAt("person");
             assert.deepEqual(await viewNames(), ["People", "Settings"]);
             await app.accessChanges.choosePerson(THIS_SERVER, person.user.id, true);
-            await until(async () => (await viewNames()).length === 3, "the Computer view");
-            assert.deepEqual(await viewNames(), ["People", "Computer", "Settings"]);
+            await until(async () => (await viewNames()).length === 3, "the Computers view");
+            assert.deepEqual(await viewNames(), ["People", "Computers", "Settings"]);
             await openAt("computer", THIS_SERVER);
             await until(
                 async () => (await partText("nothing-to-share")) !== null,
@@ -1334,7 +1451,7 @@ test("a user who cannot link has Computer exactly when they have a computer", re
             await app.accessChanges.choosePerson(THIS_SERVER, person.user.id, false);
             await until(
                 async () => (await viewNames()).length === 2,
-                "the Computer view goes away again",
+                "the Computers view goes away again",
             );
             assert.deepEqual(await viewNames(), ["People", "Settings"]);
         });

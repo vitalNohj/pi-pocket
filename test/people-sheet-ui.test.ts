@@ -283,8 +283,8 @@ test(
     `);
 
         assert.deepEqual([people.sheet, computers.sheet], ["access", "access"], "the same sheet");
-        assert.deepEqual(computers.views, ["People", "Computer", "Settings"], "its three views");
-        assert.deepEqual([people.on, computers.on], ["People", "Computer"], "each opener's view");
+        assert.deepEqual(computers.views, ["People", "Computers", "Settings"], "its three views");
+        assert.deepEqual([people.on, computers.on], ["People", "Computers"], "each opener's view");
         assert.deepEqual(
             [people.columns, computers.columns],
             [2, 2],
@@ -307,7 +307,7 @@ const computerRows = () =>
     ]));
 `);
 
-async function view(label: "People" | "Computer" | "Settings"): Promise<void> {
+async function view(label: "People" | "Computers" | "Settings"): Promise<void> {
     await inPage(`
         [...document.querySelectorAll('.ac-views [role=tab]')].find((each) => each.textContent.trim() === ${JSON.stringify(label)}).click();
         return JSON.stringify(true);
@@ -317,7 +317,7 @@ async function view(label: "People" | "Computer" | "Settings"): Promise<void> {
 /** Jump from the person shown. The computer is selected without a click on its list item. */
 async function jump(name: string, computer = "This server"): Promise<void> {
     await showPart("Computers");
-    await tap(`${name} on ${computer}: open in Computer`);
+    await tap(`${name} on ${computer}: open in Computers`);
     await until(
         () =>
             inPage<boolean>(`
