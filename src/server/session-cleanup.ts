@@ -781,7 +781,7 @@ export class SessionCleanup {
         let away =
             place.at === "away" && (meta.worktree !== undefined || background > 0)
                 ? place.why
-                : await this.#awayElsewhere(id);
+                : undefined;
         let worktree: SessionPlan["worktree"];
         let unverified: string | undefined;
 
@@ -1302,10 +1302,8 @@ export class SessionCleanup {
      */
     async #clearThere(id: ConversationId, user: User, worktree: boolean): Promise<void> {
         const app = this.#app;
-        const runner = app.runnerOf(id);
 
-        // A subagent on another computer than its session's is cleared there (`#clearElsewhere`).
-        for (const each of app.conversationsOf(id).filter((one) => app.runnerOf(one) === runner)) {
+        for (const each of app.conversationsOf(id)) {
             const tasks = await app.background.list(each);
 
             for (const task of tasks) {
@@ -1321,130 +1319,6 @@ export class SessionCleanup {
         if (worktree) {
             await app.commands.removeWorktree(id, user, false);
         }
-    }
-
-    /**
-     * The conversations of session `id` that run on another computer than the session does: the subagents a spawn
-     * placed there, and those under them (`agent-computers.ts`), by computer.
-     */
-    #elsewhere(id: ConversationId): Map<string, ConversationId[]> {
-        const app = this.#app;
-        const own = app.runnerOf(id) ?? THIS_SERVER;
-        const found = new Map<string, ConversationId[]>();
-
-        for (const each of app.conversationsOf(id)) {
-            const computer = app.runnerOf(each) ?? THIS_SERVER;
-
-            if (computer !== own) {
-                found.set(computer, [...(found.get(computer) ?? []), each]);
-            }
-        }
-
-        return found;
-    }
-
-    /**
-     * Whether what conversation `each` has on `computer`, which is not its session's, can be reached now: `there`,
-     * on a linked computer that answers; `here`, on this machine; `away`, not now, and `why`; `gone`, never again (the
-     * computer was unlinked, or the session's starter may no longer work there).
-     */
-    #reach(
-        computer: string,
-        each: ConversationId,
-    ): { at: "here" | "there" | "gone" } | { at: "away"; why: string } {
-        const app = this.#app;
-
-        if (computer === THIS_SERVER) {
-            return { at: "here" };
-        }
-
-        if (app.runners.stored(computer) === undefined) {
-            return { at: "gone" };
-        }
-
-        if (app.policy.blocked(computer)) {
-            return { at: "away", why: app.runners.blockedReason(computer) };
-        }
-
-        try {
-            app.runnerScope(each);
-        } catch {
-            return { at: "gone" };
-        }
-
-        return app.runners.link(computer).online
-            ? { at: "there" }
-            : {
-                  at: "away",
-                  why: `${app.runners.name(computer)} is offline. Start its runner, then try again.`,
-              };
-    }
-
-    /** Whether a conversation has a background task that has not ended, from what is saved. */
-    async #unfinished(each: ConversationId): Promise<boolean> {
-        const doc = await this.#app.harness.snapshot(BackgroundDoc, each, context);
-
-        return Object.values(doc?.items ?? {}).some(
-            (task) => task.status === "running" || task.status === "starting",
-        );
-    }
-
-    /**
-     * Why session `id` stays for now: a subagent of it on another computer has an unfinished task there, and that
-     * computer cannot be reached to stop it. Undefined when nothing of that kind keeps it.
-     */
-    async #awayElsewhere(id: ConversationId): Promise<string | undefined> {
-        for (const [computer, list] of this.#elsewhere(id)) {
-            const reach = this.#reach(computer, list[0]!);
-
-            if (
-                reach.at === "away" &&
-                (await Promise.all(list.map((each) => this.#unfinished(each)))).some(Boolean)
-            ) {
-                return reach.why;
-            }
-        }
-
-        return undefined;
-    }
-
-    /**
-     * What session `id`'s subagents have on other computers than the session's goes before the session does, as
-     * `#clearThere` does for the session's own: their tasks are stopped where they run, and their files there removed.
-     * Tasks on a computer that is never reached again are given up with no signal. Returns the conversations that ran
-     * on a linked computer: once the session is gone, nothing says so, and none of their tasks is this machine's.
-     */
-    async #clearElsewhere(id: ConversationId): Promise<ConversationId[]> {
-        const app = this.#app;
-        const linked: ConversationId[] = [];
-
-        for (const [computer, list] of this.#elsewhere(id)) {
-            const reach = this.#reach(computer, list[0]!);
-
-            for (const each of list) {
-                if (reach.at === "here" || reach.at === "there") {
-                    const tasks = await app.background.list(each);
-
-                    for (const task of tasks) {
-                        await app.background.stop(each, task.id);
-                    }
-
-                    if (reach.at === "there") {
-                        await app.background.forgetFiles(
-                            each,
-                            tasks.map((task) => task.id),
-                        );
-                    }
-                }
-
-                if (computer !== THIS_SERVER) {
-                    await app.background.abandon(each);
-                    linked.push(each);
-                }
-            }
-        }
-
-        return linked;
     }
 
     async #removeOne(
@@ -1481,13 +1355,6 @@ export class SessionCleanup {
             return { id: Number(id), done: false, why: "Pi is working in it. Stop it first." };
         }
 
-        // A subagent on another computer with a task that still runs there, and that computer cannot be reached.
-        const awayElsewhere = await this.#awayElsewhere(id);
-
-        if (awayElsewhere !== undefined) {
-            return { id: Number(id), done: false, why: awayElsewhere };
-        }
-
         if (runner !== undefined) {
             const place = await this.#place(id, user);
 
@@ -1513,14 +1380,11 @@ export class SessionCleanup {
                 await this.#clearThere(id, user, plan.worktree?.state === "clean");
             }
 
-            // Tasks on a computer that is `gone` cannot be stopped there, and must not be looked for here. A subagent
-            // on another computer than this session's is not among them (`#clearElsewhere`).
-            for (const each of conversations.filter((one) => app.runnerOf(one) === runner)) {
-                await app.background.abandon(each);
+            // Tasks on a computer that is `gone` cannot be stopped there, and must not be looked for here.
+            for (const each of tree) {
+                await app.background.abandon(each as unknown as ConversationId);
             }
         }
-
-        const elsewhere = (await this.#clearElsewhere(id)).map(Number);
 
         // The app's commit (`app.commit`): a save queued right behind this one is checked against a catalogue without
         // the session, before this commit is published.
@@ -1577,7 +1441,6 @@ export class SessionCleanup {
                 by: user.id,
                 at: Date.now(),
                 ...(runner === undefined ? {} : { runner }),
-                ...(elsewhere.length === 0 ? {} : { elsewhere }),
                 ...(worktree === undefined ? {} : { worktree }),
                 ...(keepUploads.length === 0 ? {} : { keepUploads }),
             };
@@ -1662,8 +1525,8 @@ export class SessionCleanup {
             });
 
             // A session that was on another computer has no unfinished task left (`#removeOne`), and none of its
-            // tasks' processes are this machine's. Nor are those of a subagent that ran on a linked computer.
-            if (record.runner === undefined && record.elsewhere?.includes(each) !== true) {
+            // tasks' processes are this machine's.
+            if (record.runner === undefined) {
                 await step("its background tasks", async () => {
                     for (const task of await app.background.list(conversation)) {
                         await app.background.stop(conversation, task.id);

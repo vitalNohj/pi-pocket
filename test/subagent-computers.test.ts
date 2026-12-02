@@ -22,7 +22,7 @@ import {
     placeFor,
 } from "../src/server/agent-computers.ts";
 import type { User } from "../src/server/config.ts";
-import { SubagentsDoc } from "../src/server/docs.ts";
+import { BackgroundDoc, DeletedDoc, SubagentsDoc } from "../src/server/docs.ts";
 import type { FolderRequestView } from "../src/server/folder-requests.ts";
 import { createHandler } from "../src/server/http.ts";
 import { linkInProcess } from "../src/server/runner-link/secure-link.ts";
@@ -444,6 +444,29 @@ describe("the session's switch", () => {
         assert.equal(app.otherComputers(hidden), false);
     });
 
+    it("stays with a copy on the same computer, and is off in a copy on another one", async () => {
+        const source = await sourceOf(owner(app));
+        const { id: beside } = await app.commands.fork(source, owner(app), {});
+        const { id: far } = await app.commands.fork(source, owner(app), {
+            place: { runner: laptop, cwd: there },
+        });
+
+        // A person makes a copy, so it keeps what they chose; on another computer its extensions are that computer's.
+        assert.equal(app.otherComputers(beside), true);
+        assert.equal(app.runnerOf(far), laptop);
+        assert.equal(app.otherComputers(far), false);
+
+        // Back to this server from a session there that has it on: off too.
+        const remote = await sourceOf(owner(app), { computer: laptop });
+        const { id: back } = await app.commands.fork(remote, owner(app), {
+            place: { runner: null, cwd: work },
+        });
+
+        assert.equal(app.otherComputers(remote), true);
+        assert.equal(app.runnerOf(back), undefined);
+        assert.equal(app.otherComputers(back), false);
+    });
+
     it("is not passed on: a subagent and a linked session have it off", async () => {
         const source = await sourceOf(owner(app));
 
@@ -690,6 +713,77 @@ describe("a placed subagent, later", () => {
         await assert.rejects(app.workspace.fileList(child, sam));
         // The session itself is on this server, shared with both.
         assert.doesNotThrow(() => app.requireReach(sam, source));
+    });
+});
+
+describe("removing a session whose subagent ran on another computer", () => {
+    /** An archived session of the owner on this server, with a subagent that ran on the laptop. */
+    async function archived(name: string) {
+        const source = await sourceOf(owner(app));
+
+        await spawn(source, owner(app), name, { computer: "Laptop", folder: there });
+
+        const { conversationId: child } = await ran(source, name, there);
+
+        await idle();
+        await app.commands.updateSession(source, owner(app), { archived: true });
+
+        return { source, child };
+    }
+
+    const gone = async (source: ConversationId) => {
+        assert.equal(
+            app.sessions(owner(app)).some((each) => each.id === Number(source)),
+            false,
+        );
+        assert.ok((await app.harness.snapshot(DeletedDoc, context))!.items[String(source)]);
+    };
+
+    it("leaves nothing to stop there: a subagent starts no background task, wherever it runs", async () => {
+        const { source, child } = await archived("worker");
+
+        // Only a session's own conversation starts one, so a session's removal has nothing to reach on the laptop.
+        await assert.rejects(
+            app.background.start(child, {
+                command: "sleep 60",
+                notify: false,
+                requestedBy: owner(app).id,
+            }),
+            { status: 400, message: "Only sessions can run background tasks, not subagents." },
+        );
+        assert.deepEqual(
+            (await app.harness.snapshot(BackgroundDoc, child, context))?.items ?? {},
+            {},
+        );
+
+        const [plan] = await app.sessionCleanup.plan(owner(app).id, [Number(source)]);
+
+        assert.equal(plan!.blocked, undefined);
+        assert.deepEqual(await app.sessionCleanup.remove(owner(app).id, [Number(source)]), [
+            { id: Number(source), done: true, bytes: 0 },
+        ]);
+        await gone(source);
+    });
+
+    it("goes while that computer is offline too", async () => {
+        const { source } = await archived("stranded");
+
+        await runner.stop();
+        await until(() => !app.runners.link(laptop).online, "the runner to be offline");
+
+        try {
+            const [plan] = await app.sessionCleanup.plan(owner(app).id, [Number(source)]);
+
+            assert.equal(plan!.blocked, undefined);
+            assert.deepEqual(await app.sessionCleanup.remove(owner(app).id, [Number(source)]), [
+                { id: Number(source), done: true, bytes: 0 },
+            ]);
+            await gone(source);
+        } finally {
+            runner = new Runner(runnerOptions);
+            runner.start();
+            await until(() => app.runners.link(laptop).online, "the runner to connect again");
+        }
     });
 });
 

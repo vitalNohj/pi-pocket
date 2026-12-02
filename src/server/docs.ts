@@ -135,11 +135,6 @@ export type RemovedSession = {
     at: number;
     /** The computer it was on, when not this machine: nothing of it is looked for here. */
     runner?: string;
-    /**
-     * Its conversations that ran on a linked computer other than the session's (a subagent placed there,
-     * `agent-computers.ts`): none of their tasks' processes are this machine's.
-     */
-    elsewhere?: number[];
     /** Its worktree on this machine, still to remove. */
     worktree?: Worktree;
     /** The session it was forked from: a fork of this one still reads that session's uploads through it. */
