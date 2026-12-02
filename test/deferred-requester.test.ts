@@ -149,10 +149,11 @@ test("a resumed shell task checks the stored requester before preparing its comm
 });
 
 test("a resumed subagent courier separates requesters and excludes revoked and legacy reports", async () => {
-    const extension = createSubagents({
+    // The module's extensions: the subagent tools, then a session's switch for other computers.
+    const [extension] = createSubagents({
         canSteer: (_id: unknown, by: string) => by === "a" || by === "b",
     } as never);
-    const courier = extension.tasks!.find(
+    const courier = extension!.tasks!.find(
         (task) => task.definition.name === "pocket.subagent-courier",
     )!;
     const outbox = ["a", "former-guest", "b", undefined, "a"].map((requestedBy, i) => ({

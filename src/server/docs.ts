@@ -135,6 +135,11 @@ export type RemovedSession = {
     at: number;
     /** The computer it was on, when not this machine: nothing of it is looked for here. */
     runner?: string;
+    /**
+     * Its conversations that ran on a linked computer other than the session's (a subagent placed there,
+     * `agent-computers.ts`): none of their tasks' processes are this machine's.
+     */
+    elsewhere?: number[];
     /** Its worktree on this machine, still to remove. */
     worktree?: Worktree;
     /** The session it was forked from: a fork of this one still reads that session's uploads through it. */
@@ -517,7 +522,16 @@ export type SubagentRecord = {
     stops?: number;
     /** Who stopped its run: a person, its parent (`subagent stop`), or the stall watch. A new message clears it. */
     stoppedBy?: "person" | "parent" | "deadline";
+    /**
+     * Where it runs, when its spawn named a computer or a folder (`agent-computers.ts` `placeFor`): the computer (a
+     * runner's id, or `THIS_SERVER`), and on a linked computer the permission its requests there name. Its folder is its
+     * agent's own. Absent: its session's computer, folder, and permission, as every subagent before.
+     */
+    place?: SubagentPlace;
 };
+
+/** Where a subagent placed apart from its session runs (`SubagentRecord.place`). */
+export type SubagentPlace = { computer: string; permission?: string };
 
 /** A subagent's report waiting to go to its parent: all those waiting go together, as one message. */
 export type PendingReport = { name: string; text: string; requestedBy?: string };

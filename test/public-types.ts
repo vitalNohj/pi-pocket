@@ -76,6 +76,8 @@ type Internal =
     | "repoWatches"
     | "approvals"
     | "runnerOf"
+    | "placeSubagent"
+    | "computerLines"
     | "envFor"
     | "guard"
     | "schedules"

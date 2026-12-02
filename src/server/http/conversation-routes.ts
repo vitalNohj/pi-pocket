@@ -362,6 +362,15 @@ export async function conversationRoutes(
         return json(response, 200, { ok: true });
     }
 
+    // A session's switch for subagents on other computers (`commands.ts` `otherComputers`).
+    if (third === "other-computers" && fourth === undefined && method === "POST") {
+        const body = await readJson<{ on?: unknown }>(request);
+
+        await app.commands.otherComputers(id, user, body.on);
+
+        return json(response, 200, { ok: true });
+    }
+
     if (third === "plan" && method === "POST") {
         const body = await readJson<{ on?: unknown; approve?: unknown }>(request);
 

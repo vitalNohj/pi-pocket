@@ -301,6 +301,7 @@ export class Workspace {
     /** The branches of a session's repository, for the branch sheet: for people who can steer, as Changes is. */
     async branches(id: ConversationId, user: User): Promise<Branches> {
         this.#app.requireSteer(user, id);
+        this.#app.requireReach(user, id);
         this.requireLocal(id);
 
         const cwd = this.#app.cwdOf(id);
@@ -617,6 +618,8 @@ export class Workspace {
 
     #requireFileSession(user: User, id: ConversationId): void {
         this.#app.requireSee(user, id);
+        // A placed subagent's files are on a computer its session never shared (`PocketApp.requireReach`).
+        this.#app.requireReach(user, id);
         this.requireLocal(id);
 
         if (this.#app.sessionMeta(this.#app.rootOf(id)) === undefined) {
@@ -633,7 +636,7 @@ export class Workspace {
 
         const given =
             policy.isUser(user) && user.sessions === undefined
-                ? policy.readableFolders(user, String(id))
+                ? this.#app.readableFolders(user, id)
                 : [];
 
         return this.#policy(id, given === undefined, given);
@@ -695,7 +698,7 @@ export class Workspace {
         const cwd = this.#app.cwdOf(id);
         const file = remotePath(paths, cwd, home, path);
 
-        const given = this.#app.policy.readableFolders(user, String(id));
+        const given = this.#app.readableFolders(user, id);
 
         // Pi's own read access (`docs/runners.md`): whoever is in charge of that computer. Anyone else reads the
         // session's folder and the folders given to them there (`access.ts` `readableFolders`), links followed.
@@ -875,6 +878,7 @@ export class Workspace {
     /** File mentions prune inaccessible directories and count only visible files. */
     async fileList(id: ConversationId, user: User): Promise<FileListing> {
         this.#app.requireSteer(user, id);
+        this.#app.requireReach(user, id);
         this.requireLocal(id);
         const runner = this.#app.runnerOf(id);
         // Check the platform and conversation together. Only use the scoped file environment if both pass.
@@ -998,7 +1002,7 @@ export class Workspace {
         const kind = await revertFile(
             this.#app.cwdOf(id),
             path,
-            this.#app.policy.readableFolders(user, String(id)) !== undefined,
+            this.#app.readableFolders(user, id) !== undefined,
             access,
         ).catch((error: unknown) => {
             throw new HttpError(409, describe(error));
@@ -1017,10 +1021,11 @@ export class Workspace {
     /** What changed in a session's folder: Pi's edits, and the uncommitted changes of its git repository. */
     async changes(id: ConversationId, user: User): Promise<Changes> {
         this.#app.requireSteer(user, id);
+        this.#app.requireReach(user, id);
         this.requireLocal(id);
 
         // Who is not in charge of this computer only sees the changes in the session's folder (`conversationFile`).
-        const onlyHere = this.#app.policy.readableFolders(user, String(id)) !== undefined;
+        const onlyHere = this.#app.readableFolders(user, id) !== undefined;
         const key = `${id}:${onlyHere}`;
         const underWay = this.#changesUnderWay.get(key);
 
@@ -1081,12 +1086,13 @@ export class Workspace {
     /** The diff of one changed file in a session's repository. */
     async changeDiff(id: ConversationId, user: User, path: string): Promise<string> {
         this.#app.requireSteer(user, id);
+        this.#app.requireReach(user, id);
         this.requireLocal(id);
 
         const access = await this.#access(id);
 
         try {
-            const onlyHere = this.#app.policy.readableFolders(user, String(id)) !== undefined;
+            const onlyHere = this.#app.readableFolders(user, id) !== undefined;
 
             return await diffOf(this.#app.cwdOf(id), path, onlyHere, access);
         } catch (error) {

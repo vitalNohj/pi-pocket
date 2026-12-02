@@ -10,6 +10,7 @@ import type {
     TaskId,
     Tx,
 } from "@earendil-works/pi-durable";
+import type { Placed } from "./agent-computers.ts";
 import type { Browsers } from "./browser.ts";
 import type { ClassifyRequest } from "./classify.ts";
 import type { Gallery } from "./gallery.ts";
@@ -628,6 +629,18 @@ export interface PocketHost {
     requesterOf(conversationId: ConversationId): string | undefined;
     /** The computer this conversation and its subagents run on; undefined for this server. Built-in modules only. */
     runnerOf(conversationId: ConversationId): string | undefined;
+    /**
+     * Where a subagent of `source` runs when its spawn names a computer or a folder, with the rights of `requester`
+     * there (`agent-computers.ts` `placeFor`); undefined: as every subagent, with its session. Built-in modules only.
+     */
+    placeSubagent(
+        source: ConversationId,
+        requester: string | undefined,
+        request: { computer?: unknown; folder?: unknown },
+        signal?: AbortSignal,
+    ): Promise<Placed | undefined>;
+    /** A line per computer the person Pi works for in `source` can start work on (`agent-computers.ts`). Built-in modules only. */
+    computerLines(source: ConversationId): Promise<string[]>;
     /** The session-bound environment, with its existing runner permission. Built-in modules only. */
     envFor(conversationId: ConversationId): ExecutionEnv;
     /**

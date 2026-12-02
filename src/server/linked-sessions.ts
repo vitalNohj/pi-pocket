@@ -27,6 +27,7 @@ import type {
 import type { RequestActor } from "./extension-request.ts";
 import { LinkedSessionCallsDoc, LinkedSessionPeersDoc, PlanDoc, TurnsDoc } from "./docs.ts";
 import { THIS_SERVER } from "./access.ts";
+import { switched } from "./agent-computers.ts";
 import { ChooseModelError, describe, HttpError } from "./errors.ts";
 import { EXTRA_FOLDERS_PERMISSION } from "./extension-settings.ts";
 import { defang, INVISIBLE_CLASS } from "./fence.ts";
@@ -1138,6 +1139,16 @@ export class LinkedSessions implements LinkedSessionsApi {
 
                     if (runner !== undefined) {
                         childAgent.extensions = app.remoteExtensions();
+                    } else {
+                        // Only a person lets a session start subagents on other computers (`commands.ts`
+                        // `otherComputers`): a session that an agent starts never has it from its source.
+                        const kept = switched(childAgent.extensions, false);
+
+                        if (kept === undefined) {
+                            delete childAgent.extensions;
+                        } else {
+                            childAgent.extensions = kept;
+                        }
                     }
 
                     sessions.items[String(child.id)] = {

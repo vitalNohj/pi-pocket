@@ -389,8 +389,8 @@ export type SubagentModel = { name: string; thinking?: string; other?: true };
 /**
  * One subagent as the web app shows it, in its parent's subagents bar and on the subagents board: what it was asked and
  * when, whether it works, and how it ended (`stopped` is a `failed` that was stopped; `dealt`, a failure a person
- * dealt with, which needs nobody now), whether a person hid it from the bar (`hidden`), and the model it runs on
- * (`runsOn`).
+ * dealt with, which needs nobody now), whether a person hid it from the bar (`hidden`), the model it runs on
+ * (`runsOn`), and the computer it runs on when that is not its session's (`computer`, `PocketApp.subagentComputer`).
  */
 export function subagentView(
     name: string,
@@ -399,12 +399,14 @@ export function subagentView(
     reporting: boolean,
     limited?: number,
     runsOn?: SubagentModel,
+    computer?: string,
 ) {
     return {
         name,
         conversationId: record.conversationId,
         busy,
         ...(runsOn === undefined ? {} : { runsOn }),
+        ...(computer === undefined ? {} : { computer }),
         // Its request waits for its provider's limit to clear: when the next request goes out.
         ...(limited === undefined ? {} : { limited }),
         ...(record.asked === undefined ? {} : { asked: record.asked }),
@@ -1178,6 +1180,7 @@ export class Room {
                         this.#reporting.has(name),
                         this.#app.limits.waitFor(Number(record.conversationId))?.until,
                         this.#app.subagentModel(record.conversationId),
+                        this.#app.subagentComputer(record.conversationId),
                     ),
                     ...(ask === undefined
                         ? {}

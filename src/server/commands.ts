@@ -96,6 +96,7 @@ import {
     modelImageOf,
 } from "./model-images.ts";
 import { noteShares, THIS_SERVER } from "./access.ts";
+import { OTHER_COMPUTERS_EXTENSION, switched } from "./agent-computers.ts";
 import { localAccess, Unreachable } from "./folder-access.ts";
 import { clearUploads, copyUploads, uploadedThere, uploadsFolder } from "./remote-context.ts";
 import { type FileView, mentionedPaths, viewFile } from "./files.ts";
@@ -765,6 +766,7 @@ export class Commands {
         request: { cwd?: string; worktree?: unknown },
         title: string | undefined,
         extraFolders: unknown,
+        elsewhere: boolean,
         signal?: AbortSignal,
     ): Promise<{ id: ConversationId }> {
         const app = this.#app;
@@ -806,7 +808,10 @@ export class Commands {
                             // two, and "Current sessions" and "New sessions" (`access.ts` `seesFolder`) go by this time.
                             const now = Date.now();
 
-                            (await tx.doc(AgentDoc, id)).extensions = app.remoteExtensions();
+                            (await tx.doc(AgentDoc, id)).extensions = switched(
+                                app.remoteExtensions(),
+                                elsewhere,
+                            );
                             sessions.items[String(id)] = {
                                 cwd: place.cwd,
                                 createdAt: now,
@@ -850,11 +855,14 @@ export class Commands {
             thinkingLevel,
             init,
             extraFolders,
+            otherComputers,
             signal,
         }: {
             projectDefaults?: boolean;
             /** Folder grants supplied by a person in New session, never by a tool. */
             extraFolders?: unknown;
+            /** The session's switch for subagents on other computers (`otherComputers`): a person's, never a tool's. */
+            otherComputers?: unknown;
             /** A model the caller already checked: it replaces the default, in the commit that makes the session. */
             model?: ModelRef;
             thinkingLevel?: ModelThinkingLevel;
@@ -870,8 +878,22 @@ export class Commands {
         const title = (given === undefined ? undefined : oneLine(given)) || undefined;
         const runner = optionalText(request.runner, "runner");
 
+        const elsewhere = optionalFlag(otherComputers, "otherComputers") === true;
+
+        if (elsewhere && !app.loader.extensionNames().includes(OTHER_COMPUTERS_EXTENSION)) {
+            throw new HttpError(409, "Subagents are turned off in Extensions.");
+        }
+
         if (runner !== undefined) {
-            return this.#createRemote(user, runner, request, title, extraFolders, signal);
+            return this.#createRemote(
+                user,
+                runner,
+                request,
+                title,
+                extraFolders,
+                elsewhere,
+                signal,
+            );
         }
 
         // Starting a session here: whoever the owner chose for this server, and steers.
@@ -936,6 +958,11 @@ export class Commands {
                                 ...(title === undefined ? {} : { title }),
                                 ...(worktree === undefined ? {} : { worktree }),
                             };
+
+                            if (elsewhere) {
+                                (await tx.doc(AgentDoc, id)).extensions = switched(undefined, true);
+                            }
+
                             await init?.(tx, id);
                         },
                     },
@@ -3968,6 +3995,78 @@ export class Commands {
         app.refreshViews();
 
         return { extraFolders: app.sessionMeta(id)?.extraFolders ?? [] };
+    }
+
+    /**
+     * Switch on or off, for session `id`, that Pi may start subagents on other computers and in other folders
+     * (`agent-computers.ts`): the session's main conversation selects the extension that adds `computer` and `folder`
+     * to the subagent tool. Only a person does this, and only one who could start a session on its computer: the
+     * subagents get that person's rights there, never more (`placeFor`). Off in every session nobody switched.
+     */
+    async otherComputers(id: ConversationId, user: User, on: unknown): Promise<void> {
+        const app = this.#app;
+
+        app.requireSee(user, id);
+
+        if (typeof on !== "boolean") {
+            throw new HttpError(400, "on must be true or false");
+        }
+
+        const meta = app.sessionMeta(id);
+
+        if (meta === undefined || meta.pip !== undefined) {
+            throw new HttpError(
+                400,
+                "Subagents on other computers are set for a whole session, in its main conversation.",
+            );
+        }
+
+        this.#requireOtherComputers(id, user);
+        await app.requireDriver(id, user);
+
+        if (on && !app.loader.extensionNames().includes(OTHER_COMPUTERS_EXTENSION)) {
+            throw new HttpError(409, "Subagents are turned off in Extensions.");
+        }
+
+        if (app.otherComputers(id) === on) {
+            return;
+        }
+
+        await app.harness.commit(
+            async (tx) => {
+                const agent = await tx.doc(AgentDoc, id);
+                const next = switched(agent.extensions, on);
+
+                if (next === undefined) {
+                    delete agent.extensions;
+                } else {
+                    agent.extensions = next;
+                }
+            },
+            app.admission(id, user, { also: () => this.#requireOtherComputers(id, user) }),
+        );
+        app.refreshViews();
+        await app.collab.activity(
+            id,
+            user,
+            on
+                ? "let Pi start subagents on other computers"
+                : "stopped Pi from starting subagents on other computers",
+        );
+    }
+
+    /** The switch for subagents on other computers needs the right to start sessions on the session's computer. */
+    #requireOtherComputers(id: ConversationId, user: User): void {
+        const app = this.#app;
+
+        if (!app.policy.mayStartThere(user, String(id))) {
+            throw new HttpError(
+                403,
+                app.config.userById(user.id)?.sessions === undefined
+                    ? `Only people who may start sessions on ${app.policy.called(user, app.runnerOf(id) ?? THIS_SERVER)} can change where its subagents run.`
+                    : "You were invited to one session and cannot change where its subagents run.",
+            );
+        }
     }
 
     async configure(

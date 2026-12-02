@@ -120,6 +120,7 @@ import {
     type SessionMeta,
     SessionsDoc,
     SpendDoc,
+    type SubagentPlace,
     type SubagentRecord,
     SubagentsDoc,
     type Turns,
@@ -268,6 +269,12 @@ import {
 } from "./runners.ts";
 import { defaultShape, SERVER_SHAPE } from "../../web/computer-shapes.js";
 import { AccessPolicy, inFolder, THIS_SERVER } from "./access.ts";
+import {
+    computerLines,
+    OTHER_COMPUTERS_EXTENSION,
+    placeFor,
+    requirePlaced,
+} from "./agent-computers.ts";
 import { realFolder } from "./runner-link/folders.ts";
 import { FolderRequests } from "./folder-requests.ts";
 import { TrustRequests, type TrustWait } from "./trust-requests.ts";
@@ -858,6 +865,8 @@ export class PocketApp {
     readonly #turns = new Map<string, { on: boolean; driver?: string }>();
     /** Subagent conversation → the conversation that spawned it. */
     readonly #parents = new Map<ConversationId, ConversationId>();
+    /** Subagent conversation → where it runs, when its spawn placed it apart from its session (`SubagentRecord.place`). */
+    readonly #placed = new Map<ConversationId, SubagentPlace>();
     /** Each conversation's subagents, and those with a report on its way to it: for the board and the session list. */
     readonly #subagents = new Map<ConversationId, SubagentsOf>();
     #sessions: Record<string, SessionMeta> = {};
@@ -1553,6 +1562,9 @@ export class PocketApp {
             fetchPublic: createPublicFetch(),
             requesterOf: (conversationId) => this.attribution.requesterOf(conversationId),
             runnerOf: (conversationId) => this.runnerOf(conversationId),
+            placeSubagent: (source, requester, request, signal) =>
+                placeFor(this, source, requester, request, signal),
+            computerLines: (source) => computerLines(this, source),
             envFor: (conversationId) => this.envFor(conversationId),
             roleOf: (personId) => this.config.userById(personId)?.role,
             canSteer: (id, personId) => this.steeringUser(id, personId) !== undefined,
@@ -2354,12 +2366,17 @@ export class PocketApp {
             // A phase can wait for hours without changing state; repeated process kills must not park it.
             restartLimit: Infinity,
             // Every installed extension, in install order, but PiP's: its tools and prompt are for its conversation only,
-            // which selects it by name (`pip.ts`).
+            // which selects it by name (`pip.ts`). Nor the switch for work on other computers: a session has it only
+            // once a person switched it on (`otherComputers`).
             get extensions() {
                 return registry()
                     ?.snapshot()
                     .installed()
-                    .filter((extension) => extension.name !== PIP_EXTENSION);
+                    .filter(
+                        (extension) =>
+                            extension.name !== PIP_EXTENSION &&
+                            extension.name !== OTHER_COMPUTERS_EXTENSION,
+                    );
             },
             get stream() {
                 return stream();
@@ -2659,11 +2676,81 @@ export class PocketApp {
     }
 
     /**
-     * The computer a conversation's tools run on: its session's runner, for the session and every subagent under it.
-     * Undefined: this machine.
+     * Where conversation `id` runs when it is not its session's place: the nearest subagent on its way up that a spawn
+     * placed (`agent-computers.ts` `placeFor`), itself included, with that place. A subagent of a placed one runs where
+     * that one does.
+     */
+    placeOf(
+        id: ConversationId,
+    ): { conversation: ConversationId; place: SubagentPlace } | undefined {
+        let current: ConversationId | undefined = id;
+
+        for (let depth = 0; depth < 32 && current !== undefined; depth++) {
+            const place = this.#placed.get(current);
+
+            if (place !== undefined) {
+                return { conversation: current, place };
+            }
+
+            current = this.#parents.get(current);
+        }
+
+        return undefined;
+    }
+
+    /**
+     * The computer a conversation's tools run on: its session's runner, for the session and every subagent under it,
+     * but a subagent placed on another computer, and those under it (`placeOf`). Undefined: this machine.
      */
     runnerOf(id: ConversationId): string | undefined {
+        const placed = this.placeOf(id);
+
+        if (placed !== undefined) {
+            return placed.place.computer === THIS_SERVER ? undefined : placed.place.computer;
+        }
+
         return this.#sessions[String(this.rootOf(id))]?.runner;
+    }
+
+    /**
+     * Whether session `id`'s agent may start work on other computers (`agent-computers.ts`
+     * `OTHER_COMPUTERS_EXTENSION`): its top conversation selects that extension. A person switches it on
+     * (`commands.ts` `otherComputers`); it is off in every session that nobody switched.
+     */
+    otherComputers(id: ConversationId): boolean {
+        const selected = this.#agents.get(this.rootOf(id))?.extensions;
+
+        return Array.isArray(selected)
+            ? selected.includes(OTHER_COMPUTERS_EXTENSION)
+            : selected?.add?.includes(OTHER_COMPUTERS_EXTENSION) === true;
+    }
+
+    /**
+     * The name of the computer subagent `id` runs on, when that is not its session's: for the subagents bar and board.
+     * Everyone who sees the session reads it, as they read the session's own computer and the call that named it.
+     */
+    subagentComputer(id: ConversationId): string | undefined {
+        const placed = this.placeOf(id);
+        const session = this.#sessions[String(this.rootOf(id))]?.runner ?? THIS_SERVER;
+
+        return placed === undefined || placed.place.computer === session
+            ? undefined
+            : this.computerTitle(placed.place.computer);
+    }
+
+    /** How many sessions have a conversation at work on each computer now, by computer (`THIS_SERVER`, or a runner). */
+    workingOn(): Map<string, number> {
+        const sessions = new Map<string, Set<ConversationId>>();
+
+        for (const id of this.#busy.keys()) {
+            const computer = this.runnerOf(id) ?? THIS_SERVER;
+            const there = sessions.get(computer) ?? new Set<ConversationId>();
+
+            there.add(this.rootOf(id));
+            sessions.set(computer, there);
+        }
+
+        return new Map([...sessions].map(([computer, there]) => [computer, there.size]));
     }
 
     /**
@@ -2676,6 +2763,11 @@ export class PocketApp {
      */
     runnerPermission(id: ConversationId): string {
         const root = this.rootOf(id);
+        const placed = this.placeOf(id);
+
+        if (placed !== undefined) {
+            return placed.place.permission ?? String(placed.conversation);
+        }
 
         return this.#sessions[String(root)]?.runnerPermission ?? String(root);
     }
@@ -2683,6 +2775,23 @@ export class PocketApp {
     runnerScope(id: ConversationId, cwd?: string) {
         const root = this.rootOf(id);
         const meta = this.#sessions[String(root)];
+        const placed = this.placeOf(id);
+
+        // A placed subagent, and those under it, has a permission and a folder of its own on its computer, and none of
+        // its session's extra folders: it runs there only while the people it acts for may work there
+        // (`agent-computers.ts` `requirePlaced`).
+        if (placed !== undefined) {
+            const folder = cwd ?? this.cwdOf(placed.conversation);
+
+            requirePlaced(this, placed.conversation, placed.place, this.cwdOf(placed.conversation));
+
+            return {
+                [SCOPE_CONVERSATION]: placed.conversation,
+                id: placed.place.permission ?? String(placed.conversation),
+                folder,
+                person: this.config.userById(meta?.createdBy ?? "")?.name ?? "The owner",
+            };
+        }
 
         // Everything a session does on its computer goes through this scope, so it runs only while the person who
         // started it may still use that computer (`Runners.mayUse`): a removed grant, a person made a viewer, or a
@@ -2729,13 +2838,18 @@ export class PocketApp {
         return [...new Set([...REMOTE_EXTENSIONS, ...this.loader.remoteNames()])];
     }
 
-    /** What conversation `id` on another computer runs with: a subagent has its session's list, less its own. */
+    /**
+     * What conversation `id` on another computer runs with: a subagent has its session's list, less its own; a session
+     * keeps its switch for work on other computers (`otherComputers`).
+     */
     #remoteListOf(id: ConversationId): string[] {
         const all = this.remoteExtensions();
 
-        return this.#parents.has(id)
-            ? all.filter((name) => !REMOTE_SUBAGENT_WITHOUT.includes(name))
-            : all;
+        if (this.#parents.has(id)) {
+            return all.filter((name) => !REMOTE_SUBAGENT_WITHOUT.includes(name));
+        }
+
+        return this.otherComputers(id) ? [...all, OTHER_COMPUTERS_EXTENSION] : all;
     }
 
     /** `#tuneRemote` once a burst of extension changes settled (a reload of several drop-ins). */
@@ -2813,6 +2927,13 @@ export class PocketApp {
         this.secrets.sync();
 
         const runner = this.runnerOf(id);
+        const placed = runner === undefined ? this.placeOf(id) : undefined;
+
+        // A subagent placed on this server: checked here at each use, as `runnerScope` checks one on a linked computer.
+        if (placed !== undefined) {
+            requirePlaced(this, placed.conversation, placed.place, this.cwdOf(placed.conversation));
+        }
+
         const base =
             runner === undefined
                 ? this.#env(cwd)
@@ -5102,6 +5223,8 @@ export class PocketApp {
         await this.requireTurn(id, user, tx);
         this.#requireUnblocked(id);
 
+        this.requireReach(user, id);
+
         if (task !== true) {
             if (tx === undefined) {
                 await this.#requireApproval(id, user);
@@ -5321,6 +5444,12 @@ export class PocketApp {
 
         for (const record of Object.values(agents)) {
             this.#parents.set(record.conversationId, id);
+
+            if (record.place === undefined) {
+                this.#placed.delete(record.conversationId);
+            } else {
+                this.#placed.set(record.conversationId, record.place);
+            }
         }
 
         if (Object.keys(agents).length === 0) {
@@ -5369,6 +5498,7 @@ export class PocketApp {
                         reporting.has(name),
                         limited.get(Number(record.conversationId)),
                         this.subagentModel(record.conversationId),
+                        this.subagentComputer(record.conversationId),
                     ),
                     ...(ask === undefined
                         ? {}
@@ -6296,6 +6426,10 @@ export class PocketApp {
                 (meta === undefined ? `Conversation ${String(room.id)}` : "New session"),
             cwd: agent.cwd ?? meta?.cwd ?? this.defaultCwd,
             ...(meta?.extraFolders === undefined ? {} : { extraFolders: meta.extraFolders }),
+            // Its switch for subagents on other computers (`commands.ts` `otherComputers`).
+            ...(meta !== undefined && this.otherComputers(room.id)
+                ? { otherComputers: true as const }
+                : {}),
             ...(meta !== undefined &&
             viewer !== undefined &&
             this.policy.maySteer(viewer, String(room.id)) &&
@@ -6911,6 +7045,36 @@ export class PocketApp {
         );
 
         return { ...found, assets };
+    }
+
+    /**
+     * Refuse `user` the computer of a subagent placed apart from its session (`placeOf`), for conversation `id`: who
+     * drives it, or opens its files, works in its folder there, so they need that folder themselves. Sharing its
+     * session shared the session's own computer and folder, and its transcript; never this one. Anything else passes.
+     */
+    requireReach(user: User, id: ConversationId): void {
+        const placed = this.placeOf(id);
+
+        if (placed !== undefined) {
+            this.policy.requireFolder(user, placed.place.computer, this.cwdOf(placed.conversation));
+        }
+    }
+
+    /**
+     * The folders `user` may read through conversation `id`, on the computer it runs on (`access.ts`
+     * `readableFolders`); undefined for who is in charge of that computer. A placed subagent's computer is its own,
+     * not its session's: being in charge of the session's computer opens nothing on the other one.
+     */
+    readableFolders(user: User, id: ConversationId): readonly string[] | undefined {
+        const placed = this.placeOf(id);
+
+        if (placed === undefined) {
+            return this.policy.readableFolders(user, String(id));
+        }
+
+        return this.policy.session(String(id)) === undefined
+            ? []
+            : this.policy.givenFolders(user, placed.place.computer);
     }
 
     /** The folder a conversation works in. */

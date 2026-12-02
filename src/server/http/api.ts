@@ -1753,6 +1753,7 @@ export function createApi(options: HttpOptions, auth: Auth) {
                 worktree?: unknown;
                 runner?: unknown;
                 extraFolders?: unknown;
+                otherComputers?: unknown;
             }>(request);
 
             return json(
@@ -1760,6 +1761,7 @@ export function createApi(options: HttpOptions, auth: Auth) {
                 200,
                 await app.commands.createSession(user, body, {
                     extraFolders: body.extraFolders,
+                    otherComputers: body.otherComputers,
                     signal: controller.signal,
                 }),
             );

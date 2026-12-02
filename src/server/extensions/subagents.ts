@@ -40,7 +40,9 @@ import {
     type TaskRuntime,
     type ToolRegistration,
     type Tx,
+    wrapTool,
 } from "@earendil-works/pi-durable";
+import { OTHER_COMPUTERS_EXTENSION } from "../agent-computers.ts";
 import { classifierFor } from "../classify.ts";
 import { classifyFor } from "../classifier-activity.ts";
 import {
@@ -88,6 +90,8 @@ const AgentTeams = defineExtension({ name: "pocket-agent-teams" });
 const Ask = defineExtension({ name: "pocket-ask" });
 // Nor does it show a card (`surfaces.ts`): nobody reads its chat to tap one.
 const Surfaces = defineExtension({ name: "pocket-surfaces" });
+// Nor does it start work on other computers: only a session a person switched on does (`agent-computers.ts`).
+const OtherComputersOff = defineExtension({ name: OTHER_COMPUTERS_EXTENSION });
 
 function textOf(message: AssistantMessage | undefined): string {
     return (message?.content ?? [])
@@ -1883,22 +1887,27 @@ export default function createSubagents(host: PocketHost, web?: ExtensionWeb) {
             }),
         ),
     };
-    const offered = obj(
-        {
-            ...base,
-            model: opt(
-                str({
-                    description:
-                        "spawn only: provider/modelId, one on the user's list. Left out: yours; required when yours is not listed.",
-                }),
-            ),
-        },
-        { open: true },
-    );
+    const modelChoice = {
+        model: opt(
+            str({
+                description:
+                    "spawn only: provider/modelId, one on the user's list. Left out: yours; required when yours is not listed.",
+            }),
+        ),
+    };
+    const offered = obj({ ...base, ...modelChoice }, { open: true });
     // Without a choice, no model parameter at all. A model passed anyway is still refused.
     const parameters = choosing
         ? offered
         : (obj(base, { open: true }) as unknown as typeof offered);
+    // What a session's switch for other computers adds (`OtherComputers`, below): where the subagent runs.
+    const placing = {
+        computer: opt(str({ description: "spawn only: a computer's name; left out: this one" })),
+        folder: opt(str({ description: "spawn only: its folder there" })),
+    };
+    const placedParameters = choosing
+        ? obj({ ...base, ...modelChoice, ...placing }, { open: true })
+        : obj({ ...base, ...placing }, { open: true });
 
     const subagent = defineTool({
         name: "subagent",
@@ -2012,7 +2021,13 @@ export default function createSubagents(host: PocketHost, web?: ExtensionWeb) {
                     );
                 }
 
-                return reply(lines.length === 0 ? "No subagents." : lines.join("\n"));
+                // The computers work can go to, with what each has free now: only while this session's switch is on.
+                const computers =
+                    name === undefined ? await host.computerLines(api.conversationId) : [];
+
+                return reply(
+                    [...(lines.length === 0 ? ["No subagents."] : lines), ...computers].join("\n"),
+                );
             }
 
             if (name === undefined || name.trim() === "") {
@@ -2101,7 +2116,18 @@ export default function createSubagents(host: PocketHost, web?: ExtensionWeb) {
                           ).values(),
                       ]
                     : [];
-            const removed = [SubagentTools, AgentTeams, Ask, Surfaces];
+            const removed = [SubagentTools, AgentTeams, Ask, Surfaces, OtherComputersOff];
+            // Where it runs, when the spawn names a computer or a folder: checked, and approved where the person is not
+            // in charge there, before anything is saved. Stop ends that wait.
+            const placed =
+                action === "spawn"
+                    ? await host.placeSubagent(
+                          api.conversationId,
+                          requestedBy,
+                          args as { computer?: unknown; folder?: unknown },
+                          context.abortSignal,
+                      )
+                    : undefined;
             // Marked tools this session enables, of the extensions a subagent keeps: a tool it disabled stays out.
             const kept = new Set(
                 parent.extensions
@@ -2200,34 +2226,47 @@ export default function createSubagents(host: PocketHost, web?: ExtensionWeb) {
 
                     // A session on another computer has a fixed list (`remoteExtensions`): its subagent keeps that list,
                     // less these, with or without a tool list, so nothing that works on this server's disk loads there.
-                    const remote = host.runnerOf(api.conversationId) !== undefined;
+                    const remote =
+                        placed?.extensions === undefined &&
+                        host.runnerOf(api.conversationId) !== undefined;
+
+                    // A right taken back while its approval waited: nothing is saved.
+                    placed?.check();
+
                     // With a tool list, keep a fixed list and this session's choices: the tools it names, and the
                     // marked ones, come from this session's extensions. Without one, the host's defaults, as before.
+                    // Back on this server from a session on another computer: the host's defaults, never that
+                    // session's fixed list.
                     const inherited =
-                        tools === undefined || remote
+                        tools === undefined || remote || placed?.extensions !== undefined
                             ? undefined
                             : (await tx.doc(AgentDoc, child.id)).extensions;
-                    const extensions = remote
-                        ? parent.extensions.filter(
-                              (extension) => !removed.some((each) => each.name === extension.name),
-                          )
-                        : Array.isArray(inherited)
-                          ? inherited
-                                .filter((name) => !removed.some((each) => each.name === name))
-                                .map((name) => ({ name }))
-                          : {
-                                ...(inherited?.add === undefined
-                                    ? {}
-                                    : { add: inherited.add.map((name) => ({ name })) }),
-                                remove: [
-                                    ...(inherited?.remove ?? []).map((name) => ({ name })),
-                                    ...removed,
-                                ],
-                            };
+                    const extensions = Array.isArray(placed?.extensions)
+                        ? // On another computer than its session's: that computer's list, whatever this session runs with.
+                          placed.extensions.map((name) => ({ name }))
+                        : remote
+                          ? parent.extensions.filter(
+                                (extension) =>
+                                    !removed.some((each) => each.name === extension.name),
+                            )
+                          : Array.isArray(inherited)
+                            ? inherited
+                                  .filter((name) => !removed.some((each) => each.name === name))
+                                  .map((name) => ({ name }))
+                            : {
+                                  ...(inherited?.add === undefined
+                                      ? {}
+                                      : { add: inherited.add.map((name) => ({ name })) }),
+                                  remove: [
+                                      ...(inherited?.remove ?? []).map((name) => ({ name })),
+                                      ...removed,
+                                  ],
+                              };
 
                     await configure(tx, child.id, {
                         extensions,
                         instructions: `You are the subagent "${name}". You work for another agent, not directly for a person, although a person may open your conversation and talk to you. Answer requests completely but concisely: your final answer is what gets reported back.`,
+                        ...(placed === undefined ? {} : { cwd: placed.cwd }),
                         ...(model === undefined ? {} : { model }),
                         ...(thinking === undefined ? {} : { thinkingLevel: thinking }),
                         ...(tools === undefined ? {} : { tools }),
@@ -2241,7 +2280,11 @@ export default function createSubagents(host: PocketHost, web?: ExtensionWeb) {
                         Object.assign(await tx.doc(PlanDoc, child.id), plan);
                     }
 
-                    state.agents[name] = { conversationId: child.id, reported: [] };
+                    state.agents[name] = {
+                        conversationId: child.id,
+                        reported: [],
+                        ...(placed === undefined ? {} : { place: placed.place }),
+                    };
                 }
 
                 const record = state.agents[name]!;
@@ -2301,6 +2344,18 @@ export default function createSubagents(host: PocketHost, web?: ExtensionWeb) {
         tools: [subagent],
         sections: [section("subagents", ({ agent }) => guide(host, agent.model))],
     });
+    // A session's switch for other computers: selected by its top conversation only, once a person switched it on
+    // (`PocketApp.otherComputers`). It adds the two parameters and nothing else; the call itself reads them either way
+    // and refuses a computer while the switch is off (`agent-computers.ts` `placeFor`).
+    const OtherComputers: Extension = defineExtension({
+        name: OTHER_COMPUTERS_EXTENSION,
+        wraps: [
+            wrapTool({ name: "subagent" } as ToolRegistration, (tool) => ({
+                ...tool,
+                parameters: placedParameters as never,
+            })),
+        ],
+    });
 
-    return SubagentTools;
+    return [SubagentTools, OtherComputers];
 }
