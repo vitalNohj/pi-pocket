@@ -84,6 +84,12 @@ namespace PiPocket
             LayoutChrome();
         }
 
+        // The palette fields a page sends (window/host.js): four colors, then optional control colors.
+        static readonly string[] PaletteFields = {
+            "background", "panel", "text", "accent",
+            "body", "muted", "card", "card2", "raised", "accentFill", "accentInk", "focusRing",
+        };
+
         void ApplyPalette(System.Collections.Generic.Dictionary<string, object> message)
         {
             Color? newDesk = ReadColor(BridgeProtocol.Text(message, "background", 7));
@@ -98,13 +104,14 @@ namespace PiPocket
             text = newText;
             accent = newAccent;
             dark = (bool)mode;
-            host.ReportWindowTheme(this, new {
-                dark = dark,
-                background = BridgeProtocol.Text(message, "background", 7),
-                panel = BridgeProtocol.Text(message, "panel", 7),
-                text = BridgeProtocol.Text(message, "text", 7),
-                accent = BridgeProtocol.Text(message, "accent", 7),
-            });
+            // The controller checks every color again; Desktop Settings draws its controls with them.
+            var palette = new Dictionary<string, object> { { "dark", dark } };
+            foreach (string field in PaletteFields)
+            {
+                string value = BridgeProtocol.Text(message, field, 7);
+                if (value != null && ReadColor(value).HasValue) { palette[field] = value; }
+            }
+            host.ReportWindowTheme(this, palette);
             LayoutChrome();
         }
 

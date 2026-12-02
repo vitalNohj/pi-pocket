@@ -16,6 +16,7 @@ function documentStart({
     downloadBase = "",
     controls = false,
     signIn = false,
+    globals = {},
 } = {}) {
     const attrs = new Map();
     const loaded = [];
@@ -79,6 +80,7 @@ function documentStart({
         addEventListener: (kind, handler) => handlers.set(kind, handler),
         URL,
         innerWidth: 900,
+        ...globals,
     };
 
     vm.runInNewContext(code, scope)(
@@ -121,6 +123,85 @@ test("layout reads native button bounds at startup and after geometry changes", 
     env.window.__piPocketWindow.update({ side: "none", width: 0, height: 0, tint: null });
     assert.equal(overlay.visible, false);
     assert.equal(env.document.adoptedStyleSheets.length, 0);
+});
+
+test("the published palette carries the web app's control colors for Desktop Settings", () => {
+    const tokens = {
+        "--desk": "#0e0e14",
+        "--panel": "#1a1b26",
+        "--text": "#c0caf5",
+        "--accent": "#7aa2f7",
+        "--body": "#a9b1d6",
+        "--muted": "#878ca9",
+        "--card": "#1e1f2b",
+        "--card-2": "#232431",
+        "--raised": "#2b2d3c",
+        "--accent-fill": "#7aa2f7",
+        "--accent-ink": "#1a1b26",
+        // A token that does not resolve to an opaque color is left out, not sent as a guess.
+        "--focus-ring": "transparent",
+    };
+    const frames = [];
+    let root;
+    const env = documentStart({
+        globals: {
+            requestAnimationFrame: (callback) => frames.push(callback),
+            // Resolves a #rrggbb token to its pixel, and anything else to a clear one, as a canvas does.
+            getComputedStyle: (element) =>
+                element === root
+                    ? { colorScheme: "dark", getPropertyValue: (token) => tokens[token] ?? "" }
+                    : { color: element.style.color },
+        },
+    });
+
+    root = env.document.documentElement;
+
+    root.append = () => {};
+
+    env.document.createElement = (tag) =>
+        tag === "canvas"
+            ? {
+                  getContext: () => ({
+                      clearRect() {},
+                      fillRect() {},
+                      getImageData() {
+                          const hex = /^#[0-9a-f]{6}$/.test(this.fillStyle) ? this.fillStyle : "";
+
+                          return {
+                              data: hex
+                                  ? [1, 3, 5]
+                                        .map((at) => parseInt(hex.slice(at, at + 2), 16))
+                                        .concat(255)
+                                  : [0, 0, 0, 0],
+                          };
+                      },
+                  }),
+              }
+            : { style: {}, remove() {} };
+    env.window.__piPocketWindow.ready(() => false);
+    frames.shift()();
+
+    const theme = env.messages.find((message) => message.type === "theme");
+
+    assert.deepEqual(
+        { ...theme, key: undefined, type: undefined },
+        {
+            key: undefined,
+            type: undefined,
+            dark: true,
+            background: "#0e0e14",
+            panel: "#1a1b26",
+            text: "#c0caf5",
+            accent: "#7aa2f7",
+            body: "#a9b1d6",
+            muted: "#878ca9",
+            card: "#1e1f2b",
+            card2: "#232431",
+            raised: "#2b2d3c",
+            accentFill: "#7aa2f7",
+            accentInk: "#1a1b26",
+        },
+    );
 });
 
 test("a page that lays out under the buttons without calling ready() is adopted after it loads", () => {

@@ -180,6 +180,90 @@ test("the Host and Path fields of Another server are drawn as text fields", asyn
     assert.ok(selectors.includes("input:not([type])"));
 });
 
+test("Desktop Settings draws its controls with the server's control colors", async () => {
+    const { document, receive, state } = await mountSettings("windows", "home");
+    const root = document.documentElement;
+    const base = {
+        dark: true,
+        background: "#101010",
+        panel: "#202020",
+        text: "#f0f0f0",
+        accent: "#3366ff",
+    };
+    const controls = {
+        body: "#d0d0d0",
+        muted: "#909090",
+        card: "#262626",
+        card2: "#2c2c2c",
+        raised: "#333333",
+        accentFill: "#2255ee",
+        accentInk: "#000000",
+        focusRing: "#44aaff",
+    };
+    const show = (theme, revision) =>
+        receive({
+            type: "state",
+            state: { ...state, revision, window: { ...state.window, theme } },
+        });
+
+    show({ ...base, ...controls }, 1);
+    assert.equal(root.style.get("--bg"), "#202020");
+    assert.equal(root.style.get("--card"), "#262626");
+    assert.equal(root.style.get("--card-2"), "#2c2c2c");
+    assert.equal(root.style.get("--raised"), "#333333");
+    assert.equal(root.style.get("--body"), "#d0d0d0");
+    assert.equal(root.style.get("--muted"), "#909090");
+    assert.equal(root.style.get("--accent-fill"), "#2255ee");
+    assert.equal(root.style.get("--accent-ink"), "#000000");
+    assert.equal(root.style.get("--focus-ring"), "#44aaff");
+
+    // A palette saved before the control colors: settings.css derives them again.
+    show(base, 2);
+    assert.equal(root.style.get("--card"), undefined);
+    assert.equal(root.style.get("--focus-ring"), undefined);
+    assert.equal(root.style.get("--accent-ink"), "#ffffff");
+
+    show(null, 3);
+    assert.equal(root.style.get("--bg"), undefined);
+    assert.equal(root.style.get("--accent-ink"), undefined);
+});
+
+test("Desktop Settings copies the web app's field, button and switch rules", () => {
+    const css = readFileSync(
+        new URL("../../packaging/desktop/settings/settings.css", import.meta.url),
+        "utf8",
+    ).replace(/\/\*[\s\S]*?\*\//g, "");
+
+    const rule = (selector) => {
+        const escaped = selector.replace(/[[\]()."]/g, "\\$&");
+        const found = new RegExp(`(?:^|[},])\\s*${escaped}\\s*\\{([^}]*)\\}`).exec(css);
+
+        assert.ok(found, `settings.css has a rule for ${selector}`);
+
+        return found[1];
+    };
+
+    // web/style.css: input, textarea, select; .field input.
+    assert.match(rule("textarea"), /background: var\(--card\);/);
+    assert.match(rule("textarea"), /border: 1px solid var\(--hair-2\);/);
+    assert.match(rule("textarea"), /border-radius: calc\(var\(--r-control\) \+ 1px\);/);
+    assert.match(rule("textarea"), /font: 14\.5px\/1\.55 var\(--sans\);/);
+    assert.match(rule("textarea:focus"), /border-color: var\(--accent-line\);/);
+    assert.match(rule(":focus-visible"), /outline: 2px solid var\(--focus-ring\);/);
+    // web/style.css: .button, .button.primary, .button.ghost, .button.danger.
+    assert.match(rule("button"), /border-radius: var\(--r-control\);/);
+    assert.match(rule("button"), /font: 500 13\.5px\/1\.55 var\(--sans\);/);
+    assert.match(rule("button.primary"), /background: var\(--accent-fill\);/);
+    assert.match(rule("button.secondary"), /background: var\(--card-2\);/);
+    assert.match(rule("button.ghost"), /border-color: var\(--hair-2\);/);
+    assert.match(rule("button.danger"), /background: var\(--err-soft\);/);
+    // web/style.css: .switch.
+    assert.match(rule('input[type="checkbox"]'), /width: 38px;\s*height: 22px;/);
+    assert.match(rule('input[type="checkbox"]'), /background: var\(--hair-2\);/);
+    assert.match(rule('input[type="checkbox"]:checked'), /background: var\(--accent-fill\);/);
+    assert.doesNotMatch(css, /@import|url\(\s*["']?(https?:|\/\/)/);
+});
+
 test("Windows records the logical letter on an AZERTY keyboard", async () => {
     const shortcut = await recorder("windows");
 

@@ -128,6 +128,18 @@ body {
         }
     }
 
+    // The control tokens of the web app (web/style.css), by palette field.
+    const THEME_CONTROLS = [
+        ["body", "--body"],
+        ["muted", "--muted"],
+        ["card", "--card"],
+        ["card2", "--card-2"],
+        ["raised", "--raised"],
+        ["accentFill", "--accent-fill"],
+        ["accentInk", "--accent-ink"],
+        ["focusRing", "--focus-ring"],
+    ];
+
     // Resolve theme tokens to opaque sRGB. The native app never receives server CSS, HTML or arbitrary styles.
     function publishTheme() {
         frame = 0;
@@ -180,6 +192,16 @@ body {
             accent: color("--accent"),
             dark: style.colorScheme.replace(/^only\s+/, "").startsWith("dark"),
         };
+
+        // Desktop Settings draws its controls with the web app's rules and these tokens, so its fields,
+        // buttons and switches match the page. Each is optional: a theme can leave one out.
+        for (const [field, token] of THEME_CONTROLS) {
+            const value = color(token);
+
+            if (value) {
+                palette[field] = value;
+            }
+        }
 
         node.remove();
 

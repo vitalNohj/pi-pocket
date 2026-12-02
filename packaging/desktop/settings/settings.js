@@ -1863,6 +1863,25 @@
 
     // ——— Theme ———
 
+    // The palette fields that name a web app token (`window/host.js` sends them), by token.
+    const CONTROL_TOKENS = [
+        ["body", "--body"],
+        ["muted", "--muted"],
+        ["card", "--card"],
+        ["card2", "--card-2"],
+        ["raised", "--raised"],
+        ["accentFill", "--accent-fill"],
+        ["accentInk", "--accent-ink"],
+        ["focusRing", "--focus-ring"],
+    ];
+    const PALETTE_TOKENS = [
+        "--desk",
+        "--bg",
+        "--text",
+        "--accent",
+        ...CONTROL_TOKENS.map(([, token]) => token),
+    ];
+
     // The palette the native host remembers for the open server: Settings uses the same colors.
     function applyTheme(theme) {
         const root = document.documentElement;
@@ -1873,6 +1892,10 @@
 
         root.dataset.theme = (site?.dark ?? systemDark.matches) ? "dark" : "light";
 
+        for (const name of PALETTE_TOKENS) {
+            root.style.removeProperty(name);
+        }
+
         if (valid) {
             root.dataset.palette = "";
             root.style.setProperty("--desk", valid.background);
@@ -1880,12 +1903,15 @@
             root.style.setProperty("--text", valid.text);
             root.style.setProperty("--accent", valid.accent);
             root.style.setProperty("--accent-ink", ink(valid.accent));
+
+            // The web app's own control colors, when the page sent them; settings.css derives the rest.
+            for (const [field, token] of CONTROL_TOKENS) {
+                if (/^#[0-9a-f]{6}$/i.test(valid[field] ?? "")) {
+                    root.style.setProperty(token, valid[field]);
+                }
+            }
         } else {
             delete root.dataset.palette;
-
-            for (const name of ["--desk", "--bg", "--text", "--accent", "--accent-ink"]) {
-                root.style.removeProperty(name);
-            }
         }
 
         // The native window draws its buttons and frame to match.

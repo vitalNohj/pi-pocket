@@ -117,9 +117,13 @@ extension AppDelegate {
         else { return }
         window.chrome?.message(type, body: body, options: showWindowContextMenu)
         if type == "theme", window === self.window, let generation = page?.generation {
-            let palette = ["background", "panel", "text", "accent", "dark"].reduce(into: [String: Any]()) {
-                $0[$1] = body[$1]
-            }
+            // Four colors, then the optional control colors Desktop Settings draws with (window/host.js).
+            // The controller checks every value again.
+            let fields = [
+                "background", "panel", "text", "accent", "dark",
+                "body", "muted", "card", "card2", "raised", "accentFill", "accentInk", "focusRing",
+            ]
+            let palette = fields.reduce(into: [String: Any]()) { $0[$1] = body[$1] }
             report("window.theme", ["generation": generation, "palette": palette])
         }
     }

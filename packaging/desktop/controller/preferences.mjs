@@ -5,7 +5,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import { isRecord, MAX_PACKET_BYTES, onlyKeys } from "../protocol/index.mjs";
 
 export const WINDOW_THEME_LIMIT = 8;
-const themeCacheBytes = 4096;
+// Eight palettes with every control color fit in about 4 KB.
+const themeCacheBytes = 8192;
 const replaceDelays = [30, 60, 120, 240];
 
 async function replace(source, target) {
@@ -140,12 +141,28 @@ export function windowThemeKey(mode, address) {
     return `${mode}:${createHash("sha256").update(address).digest("hex")}`;
 }
 
+// The colors every palette has, then the control colors Desktop Settings also uses when a page
+// sends them (`window/host.js`). A palette saved before them has only the first four.
+export const WINDOW_THEME_COLORS = ["background", "panel", "text", "accent"];
+export const WINDOW_THEME_CONTROLS = [
+    "body",
+    "muted",
+    "card",
+    "card2",
+    "raised",
+    "accentFill",
+    "accentInk",
+    "focusRing",
+];
+
+const hexColor = (color) =>
+    typeof color === "string" && color.length === 7 && /^#[0-9a-f]{6}$/i.test(color);
+
 export const validWindowTheme = (data) =>
-    onlyKeys(data, ["dark", "background", "panel", "text", "accent"]) &&
+    onlyKeys(data, ["dark", ...WINDOW_THEME_COLORS, ...WINDOW_THEME_CONTROLS]) &&
     typeof data.dark === "boolean" &&
-    [data.background, data.panel, data.text, data.accent].every(
-        (color) => typeof color === "string" && color.length === 7 && /^#[0-9a-f]{6}$/i.test(color),
-    );
+    WINDOW_THEME_COLORS.every((key) => hexColor(data[key])) &&
+    WINDOW_THEME_CONTROLS.every((key) => data[key] === undefined || hexColor(data[key]));
 
 export async function readWindowThemes(file) {
     const stored = await readJson(file, themeCacheBytes).catch(() => null);
