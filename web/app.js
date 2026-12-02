@@ -690,7 +690,6 @@ function App() {
             // the top bar's back arrow leads out of it.
             !sidebar && !inConversation && html`<${RailNav} mobile=${true} />`
         }
-        <div class="status-edge" aria-hidden="true"></div>
         <${Drawer} />
         <${PipHost} />
         <${Sheets} sidebarOpen=${sidebar && !rail} />

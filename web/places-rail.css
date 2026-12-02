@@ -215,7 +215,7 @@
     align-items: center;
     gap: 6px;
     flex: none;
-    padding: calc(env(safe-area-inset-top) + 10px) 12px 10px calc(12px + var(--inset-l));
+    padding: calc(var(--inset-t) + 10px) 12px 10px calc(12px + var(--inset-l));
     border-bottom: 1px solid var(--hair);
     overflow-x: auto;
     overflow-y: hidden;

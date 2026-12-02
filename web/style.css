@@ -834,11 +834,25 @@ kbd {
 :root {
     --inset-l: env(safe-area-inset-left);
     --inset-r: env(safe-area-inset-right);
+    --inset-t: env(safe-area-inset-top);
 }
 
 @media (min-width: 960px) {
     :root {
         --inset-l: 0px;
+    }
+}
+
+/*
+ * The top's room: the status bar's, and on an upright phone's Home Screen app (index.html marks it) 24px more. iOS 26
+ * and 27 lay a blurring veil over the top of a Home Screen web app, above the page, that fades out about 100px down;
+ * no CSS or meta tag turns it off, and a fixed strip at the top edge only tints it. Text that starts right under the
+ * status bar is blurred: 24px more puts the bars' text past it, as ChatGPT's phone header and OpenCode do (16px left
+ * the title soft on an iPhone, 24px sharp). On its side the phone draws no veil.
+ */
+@media (max-width: 699px) and (orientation: portrait) {
+    :root[data-home-screen="ios"] {
+        --inset-t: calc(env(safe-area-inset-top) + 24px);
     }
 }
 
@@ -1174,31 +1188,6 @@ kbd {
     right: 0;
 }
 
-/*
- * The status bar's place, filled. iOS 27 blurs the top of a Home Screen web app well below the status bar, over the
- * top bar's title and buttons, unless a fixed element with a solid background lies along the screen's top edge: then
- * it paints the status bar in that element's color and blurs nothing (WebKit's fixed container edge sampling, bug
- * 301994). This one is as tall as the safe area, where the bars only pad, in the bars' color, and takes no taps. Wide
- * screens tile their windows over the desktop, which it would cover: it stays on phones.
- */
-.status-edge {
-    display: none;
-}
-
-@media (max-width: 959px) {
-    .status-edge {
-        display: block;
-        position: fixed;
-        top: 0;
-        right: 0;
-        left: 0;
-        z-index: 10;
-        height: env(safe-area-inset-top);
-        background: var(--bg);
-        pointer-events: none;
-    }
-}
-
 /* Something over the app (a sheet's scrim, the launcher, a viewer, PiP) takes clicks under the strip too. */
 :is(.overlay, .launcher-overlay, .viewer, .lightbox, .pip-panel, .notices, .sheet-host > *) {
     app-region: no-drag;
@@ -1216,8 +1205,8 @@ kbd {
     display: flex;
     align-items: center;
     gap: 6px;
-    min-height: calc(46px + 12px * var(--space-y) + env(safe-area-inset-top));
-    padding: env(safe-area-inset-top) var(--inset-r) 0 var(--inset-l);
+    min-height: calc(46px + 12px * var(--space-y) + var(--inset-t));
+    padding: var(--inset-t) var(--inset-r) 0 var(--inset-l);
     border-bottom: 1px solid var(--hair);
     background: var(--bg);
 }
@@ -1251,8 +1240,7 @@ kbd {
     flex: none;
     display: flex;
     gap: 5px;
-    padding: calc(env(safe-area-inset-top) + 6px) calc(var(--inset-r) + 20px) 0
-        calc(var(--inset-l) + 20px);
+    padding: calc(var(--inset-t) + 6px) calc(var(--inset-r) + 20px) 0 calc(var(--inset-l) + 20px);
     background: var(--bg);
     overflow-x: auto;
     scrollbar-width: none;
@@ -1379,7 +1367,7 @@ kbd {
 @media (min-width: 700px) {
     .tabstrip {
         gap: 8px;
-        padding-top: calc(env(safe-area-inset-top) + 10px);
+        padding-top: calc(var(--inset-t) + 10px);
     }
 }
 
@@ -6012,7 +6000,7 @@ pre.diff .del {
     align-items: center;
     gap: 6px;
     min-height: 0;
-    padding: calc(env(safe-area-inset-top) + 12px) 0 calc(env(safe-area-inset-bottom) + 12px);
+    padding: calc(var(--inset-t) + 12px) 0 calc(env(safe-area-inset-bottom) + 12px);
     border-right: 1px solid var(--hair);
     /* A rail with more buttons than room (a short screen, many extensions) scrolls as a whole rather than cut off its
        last buttons; its hidden scrollbar's place is taken by a fade at the edge where more is (below). */
@@ -6329,7 +6317,7 @@ pre.diff .del {
     min-height: 0;
     display: flex;
     flex-direction: column;
-    padding: calc(env(safe-area-inset-top) + 14px) 12px calc(env(safe-area-inset-bottom) + 10px);
+    padding: calc(var(--inset-t) + 14px) 12px calc(env(safe-area-inset-bottom) + 10px);
     container: sessions / inline-size;
 }
 
@@ -8057,7 +8045,7 @@ div.group-head {
 /* The menu (App items only, with no session open), where a session's top bar keeps it. */
 .splash > .splash-menu {
     position: absolute;
-    top: calc(env(safe-area-inset-top) + 3px + 6px * var(--space-y));
+    top: calc(var(--inset-t) + 3px + 6px * var(--space-y));
     right: calc(10px + var(--inset-r));
     width: 40px;
 }
@@ -12587,7 +12575,7 @@ div.group-head {
     align-items: center;
     gap: 8px;
     min-height: 58px;
-    padding: calc(env(safe-area-inset-top) + 8px) 10px 8px 20px;
+    padding: calc(var(--inset-t) + 8px) 10px 8px 20px;
     border-bottom: 1px solid var(--hair);
 }
 
@@ -13104,7 +13092,7 @@ button.choice-row:active {
     display: flex;
     align-items: center;
     justify-content: center;
-    padding: calc(env(safe-area-inset-top) + 3.2rem) calc(0.5rem + env(safe-area-inset-right))
+    padding: calc(var(--inset-t) + 3.2rem) calc(0.5rem + env(safe-area-inset-right))
         calc(env(safe-area-inset-bottom) + 0.5rem) calc(0.5rem + env(safe-area-inset-left));
     animation: fade var(--t-fade) var(--ease-almost);
     cursor: zoom-out;
@@ -13130,8 +13118,8 @@ button.choice-row:active {
     display: flex;
     align-items: center;
     gap: 0.4rem;
-    padding: calc(env(safe-area-inset-top) + 0.4rem) calc(0.4rem + env(safe-area-inset-right))
-        0.4rem calc(0.9rem + env(safe-area-inset-left));
+    padding: calc(var(--inset-t) + 0.4rem) calc(0.4rem + env(safe-area-inset-right)) 0.4rem
+        calc(0.9rem + env(safe-area-inset-left));
     background: linear-gradient(color-mix(in srgb, var(--desk) 80%, transparent), transparent);
     cursor: default;
 }
@@ -13155,7 +13143,7 @@ button.choice-row:active {
     position: fixed;
     left: 50%;
     transform: translateX(-50%);
-    top: calc(env(safe-area-inset-top) + 0.6rem);
+    top: calc(var(--inset-t) + 0.6rem);
     z-index: 40;
     display: flex;
     flex-direction: column;
@@ -16145,7 +16133,7 @@ textarea.notes {
     display: flex;
     justify-content: center;
     align-items: flex-start;
-    padding: calc(env(safe-area-inset-top) + 11vh) 10px 10px;
+    padding: calc(var(--inset-t) + 11vh) 10px 10px;
     background: var(--scrim);
     animation: fade var(--t-fade) var(--ease-almost);
 }
@@ -16532,10 +16520,10 @@ textarea.notes {
 
 @media (pointer: coarse) {
     .launcher-overlay {
-        padding: calc(env(safe-area-inset-top) + 16px) 8px calc(env(safe-area-inset-bottom) + 16px);
+        padding: calc(var(--inset-t) + 16px) 8px calc(env(safe-area-inset-bottom) + 16px);
     }
     .launcher {
-        max-height: calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 32px);
+        max-height: calc(100dvh - var(--inset-t) - env(safe-area-inset-bottom) - 32px);
     }
     .launcher-input {
         padding: 0.5rem 0.7rem;
@@ -16586,8 +16574,7 @@ textarea.notes {
 @media (max-width: 699px) {
     .launcher-overlay {
         align-items: flex-end;
-        padding: calc(env(safe-area-inset-top) + 24px) env(safe-area-inset-right) 0
-            env(safe-area-inset-left);
+        padding: calc(var(--inset-t) + 24px) env(safe-area-inset-right) 0 env(safe-area-inset-left);
     }
     .launcher {
         position: relative;
@@ -18853,8 +18840,8 @@ textarea.notes {
     align-items: center;
     gap: 8px;
     flex: none;
-    height: calc(58px + env(safe-area-inset-top));
-    padding: env(safe-area-inset-top) 10px 0 14px;
+    height: calc(58px + var(--inset-t));
+    padding: var(--inset-t) 10px 0 14px;
     border-bottom: 1px solid var(--hair);
 }
 
@@ -18909,8 +18896,8 @@ textarea.notes {
     align-items: center;
     gap: 8px;
     flex: none;
-    height: calc(58px + env(safe-area-inset-top));
-    padding: env(safe-area-inset-top) 10px 0 14px;
+    height: calc(58px + var(--inset-t));
+    padding: var(--inset-t) 10px 0 14px;
     border-bottom: 1px solid var(--hair);
 }
 
@@ -19288,7 +19275,7 @@ textarea.notes {
     gap: 4px;
     min-height: 58px;
     flex: none;
-    padding: env(safe-area-inset-top) 8px 0 10px;
+    padding: var(--inset-t) 8px 0 10px;
     border-bottom: 1px solid var(--hair);
     background: var(--bg);
 }
@@ -20508,7 +20495,7 @@ textarea.notes {
 }
 
 .ft:not(.side) > .ft-view > .ft-view-head {
-    padding-top: env(safe-area-inset-top);
+    padding-top: var(--inset-t);
 }
 
 /* Docked beside the conversation, the tile keeps its tabs and its close button above the file. */
@@ -21517,7 +21504,7 @@ textarea.notes {
     align-items: center;
     gap: 12px;
     min-height: 62px;
-    padding: env(safe-area-inset-top) calc(12px + var(--inset-r)) 0 calc(22px + var(--inset-l));
+    padding: var(--inset-t) calc(12px + var(--inset-r)) 0 calc(22px + var(--inset-l));
     border-bottom: 1px solid var(--hair);
 }
 
@@ -22350,10 +22337,7 @@ textarea.notes {
  * corner. On phones it is a sheet from the bottom edge, over a light scrim.
  */
 .pip-panel {
-    --pip-top: max(
-        calc(var(--gap-out) + env(safe-area-inset-top)),
-        calc(var(--topbar-h, 0px) + 6px)
-    );
+    --pip-top: max(calc(var(--gap-out) + var(--inset-t)), calc(var(--topbar-h, 0px) + 6px));
     position: fixed;
     right: calc(16px + env(safe-area-inset-right));
     bottom: calc(16px + env(safe-area-inset-bottom));
@@ -23734,7 +23718,7 @@ textarea.notes {
         bottom: 0;
         width: 100%;
         height: 86dvh;
-        max-height: calc(100dvh - env(safe-area-inset-top));
+        max-height: calc(100dvh - var(--inset-t));
         border: 0;
         border-radius: calc(var(--r-sheet) + 8px) calc(var(--r-sheet) + 8px) 0 0;
         background: var(--bg);
@@ -24918,7 +24902,7 @@ textarea.notes {
         height: 100dvh;
         max-height: 100dvh;
         border-radius: 0;
-        padding-top: env(safe-area-inset-top);
+        padding-top: var(--inset-t);
     }
     :is(.extension-hub, .extension-library-sheet) .sheet-head {
         padding-inline: 16px;
