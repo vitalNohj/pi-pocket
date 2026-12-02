@@ -87,6 +87,8 @@ const DEFAULTS = {
     peeks: false,
     /** How fast the last answer came, in the status line under the message box. Off until turned on. */
     speed: false,
+    /** Extra folders for a new session, among the folder picker's places (`folder.js`). Off until turned on. */
+    pickerExtraFolders: false,
     /** Pi's current thought above the live line, and its finished thoughts open. Off until turned on. */
     showThinking: false,
     /**

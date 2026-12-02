@@ -11623,6 +11623,110 @@ div.group-head {
     color: var(--faint);
 }
 
+/*
+ * A new session's extra folders, the last part of the places (Appearance's Extra folders). A row is laid out as a
+ * place, but is no place to go to: its name truncates, and its access and remove buttons keep their size at the end.
+ */
+.fp-extra {
+    gap: 0.25rem;
+    min-height: 2rem;
+    padding: 0.25rem 0 0.25rem 0.45rem;
+    font-size: 0.82rem;
+    color: var(--body);
+}
+
+.fp-extra > .icon {
+    flex: none;
+    color: var(--muted);
+}
+
+.fp-extra-name {
+    flex: 1;
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+/* Read or Write, small: a tap switches it. Write, which lets the session change the folder, shows in the accent. */
+.fp-extra-access {
+    flex: none;
+    min-height: 22px;
+    padding: 0 0.25rem;
+    border-radius: var(--radius-sm, 4px);
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--muted);
+}
+
+.fp-extra-access.write {
+    color: var(--accent);
+}
+
+@media (hover: hover) {
+    .fp-extra-access:not(:disabled):hover {
+        background: var(--hover);
+    }
+}
+
+/* The remove button is the pin's, in the row's flow rather than over the name. */
+.fp-extra .fp-pin {
+    position: static;
+    flex: none;
+    transform: none;
+}
+
+/* While the session starts. The remove button keeps the pin's opacity, so it stays hidden where the pin is. */
+.fp-extra-access:disabled,
+.fp-extra-add:disabled {
+    opacity: 0.45;
+    cursor: default;
+}
+
+.fp-extra .fp-pin:disabled {
+    color: var(--faint);
+    cursor: default;
+}
+
+@media (pointer: coarse) {
+    .fp-extra-access {
+        min-width: 32px;
+        min-height: 32px;
+    }
+}
+
+/*
+ * A phone's left column is too narrow for the name and both buttons on one line: the name would be a letter. The name
+ * keeps the first line; Read or Write goes under it, in line with the name, and the remove button at the line's end.
+ * The second line moves up under its name, so each folder's two lines read as one, apart from the next folder. Its
+ * buttons keep their 32px targets: they reach over the name's line, which is no button. A row keeps its two lines'
+ * height when the places scroll: shrunk to the row height of a place, its second line would hang over the next row.
+ */
+@media (max-width: 699px) {
+    .fp-extra {
+        flex-wrap: wrap;
+        flex-shrink: 0;
+        row-gap: 0;
+        padding-block: 0.3rem;
+    }
+
+    .fp-extra-access,
+    .fp-extra .fp-pin {
+        margin-top: -6px;
+    }
+
+    .fp-extra-name {
+        flex-basis: calc(100% - 15px - 0.25rem);
+    }
+
+    .fp-extra-access {
+        /* The icon's width: the word starts under the name. Not the shorthand, which would undo the margin-top above. */
+        margin-right: auto;
+        margin-left: 15px;
+        text-align: left;
+    }
+}
+
 .fp-list {
     flex: 1;
     min-width: 0;
@@ -11695,23 +11799,6 @@ div.group-head {
     flex: none;
     display: grid;
     gap: 0.4rem;
-}
-
-.folder-sheet .extra-folders {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    border-top: 1px solid var(--line);
-    padding-top: 0.3rem;
-}
-
-.folder-sheet .extra-folder-list {
-    order: 1;
-    flex-basis: 100%;
-}
-
-.folder-sheet .extra-folder-controls {
-    margin-left: auto;
 }
 
 .extra-folders h3 {
@@ -11842,7 +11929,8 @@ div.group-head {
         padding-block: 0.35rem;
     }
     .fp-row,
-    .fp-place {
+    .fp-place,
+    .fp-extra {
         min-height: 40px;
     }
 }

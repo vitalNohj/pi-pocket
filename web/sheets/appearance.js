@@ -947,6 +947,19 @@ export function AppearanceSheet() {
                 />
             <//>
         </div>
+        <div class="label">New session</div>
+        <div class="sheet-list">
+            <${SettingRow}
+                title="Extra folders"
+                detail="In the folder picker: give a new session more folders than its own"
+            >
+                <${Switch}
+                    on=${p.pickerExtraFolders}
+                    label="Extra folders"
+                    onChange=${() => setPrefs({ pickerExtraFolders: !p.pickerExtraFolders })}
+                />
+            <//>
+        </div>
         ${Object.keys(SLOTS).map((slot) => html`<${SlotLayout} key=${slot} slot=${slot} />`)}
         ${
             !touch &&
