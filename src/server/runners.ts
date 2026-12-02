@@ -51,6 +51,7 @@ import {
     type Stop,
     type PiSessionsQuery,
     type PiSessionsResult,
+    type StatsResult,
     type TaskRequest,
     type TaskResult,
     SESSION_FIELD,
@@ -149,6 +150,8 @@ const SILENT_MS = 30_000;
 const HELLO_MS = 10_000;
 /** How long the server waits for a computer to read its Pi sessions: a list of hundreds can take a few seconds. */
 const PI_SESSIONS_MS = 60_000;
+/** How long the server waits for a computer to report its load, free memory, and free disk. */
+const STATS_MS = 2_000;
 
 /** The link socket a runner talks over, sealed with the link's keys (`secure-link.ts`). */
 type WebSocket = ServerLinkSocket;
@@ -268,12 +271,14 @@ class LinkSession {
     readonly readSnapshot: boolean;
     readonly extraFolders: boolean;
     readonly extraFiles: boolean;
+    readonly stats: boolean;
 
     constructor(number: number, hello: Hello) {
         this.number = number;
         this.readSnapshot = hello.readSnapshot === true;
         this.extraFolders = hello.extraFolders === 1;
         this.extraFiles = hello.extraFiles === 1;
+        this.stats = hello.stats === 1;
     }
 }
 
@@ -295,6 +300,7 @@ export class RunnerLink {
         string,
         { resolve: (message: PiSessionsResult) => void; reject: (error: Error) => void }
     >();
+    readonly #statsResults = new Map<string, (result: StatsResult) => void>();
     readonly #taskRequests = new Map<
         string,
         {
@@ -877,6 +883,8 @@ export class RunnerLink {
             }
         } else if (message?.type === "pi-sessions-result") {
             this.#piResults.get(message.id)?.resolve(message);
+        } else if (message?.type === "stats-result") {
+            this.#statsResults.get(message.id)?.(message);
         } else if (message?.type === "task-result") {
             this.#taskRequests.get(message.id)?.resolve(message);
         } else if (message?.type === "bye") {
@@ -1024,6 +1032,47 @@ export class RunnerLink {
             if (cancelled !== undefined) {
                 signal?.removeEventListener("abort", cancelled);
             }
+        }
+    }
+
+    /**
+     * How busy this computer is now, for a list an agent reads before it chooses a computer. Undefined when it is offline,
+     * when its runner is older than the request, or when it does not answer in `STATS_MS`: the list then has no numbers
+     * for it. It never throws and never waits for a computer to come back.
+     */
+    async stats(): Promise<Omit<StatsResult, "type" | "id"> | undefined> {
+        const session = this.#session;
+
+        if (!this.online || session?.live !== true || !session.stats) {
+            return undefined;
+        }
+
+        try {
+            const id = randomUUID();
+            let timer: NodeJS.Timeout | undefined;
+            const answer = await new Promise<StatsResult | undefined>((resolve) => {
+                timer = setTimeout(() => resolve(undefined), STATS_MS);
+                this.#statsResults.set(id, resolve);
+                this.#control({ type: "stats", id });
+            }).finally(() => {
+                clearTimeout(timer);
+                this.#statsResults.delete(id);
+            });
+
+            if (answer === undefined) {
+                return undefined;
+            }
+
+            const { cores, memoryFree, load, diskFree } = answer;
+
+            return {
+                cores,
+                memoryFree,
+                ...(load === undefined ? {} : { load }),
+                ...(diskFree === undefined ? {} : { diskFree }),
+            };
+        } catch {
+            return undefined;
         }
     }
 
