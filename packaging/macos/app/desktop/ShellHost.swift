@@ -300,6 +300,9 @@ extension AppDelegate {
 
         if let data = data { value["data"] = data }
         controller?.call("action", value) { [weak self] answer in
+            #if DESKTOP_STATUS_SMOKE
+            if let self = self { StatusMenuFixture.acknowledgeAnswer(action, answer, for: self) }
+            #endif
             if case .failure(let error) = answer, self?.quitting == false {
                 let alert = NSAlert()
                 alert.messageText = error.localizedDescription

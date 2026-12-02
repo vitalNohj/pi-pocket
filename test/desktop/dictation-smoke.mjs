@@ -1,9 +1,10 @@
 // Run with the installed Node and desktop speech assets, not a copy from the checkout.
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 export async function checkModelStorage(folder, SpeechModels, ModelCache) {
     const file = (name, text, size = Buffer.byteLength(text)) => ({
@@ -237,6 +238,28 @@ async function main() {
     }
 
     console.log(`Installed offline speech worker passed (${process.platform}, ${process.arch}).`);
+
+    // Six distinct takes, including interrupted capture and decode failure, in the packaged controller.
+    const checks = spawnSync(
+        process.execPath,
+        [
+            "--test",
+            "--test-concurrency=2",
+            "--test-timeout=9000",
+            fileURLToPath(new URL("./dictation.test.mjs", import.meta.url)),
+        ],
+        {
+            env: { ...process.env, PI_POCKET_TEST_DICTATION_ASSETS: assets },
+            stdio: "inherit",
+            timeout: 30_000,
+        },
+    );
+
+    assert.equal(
+        checks.status,
+        0,
+        "The installed controller must pass the recent dictation checks.",
+    );
 }
 
 if (import.meta.main) {

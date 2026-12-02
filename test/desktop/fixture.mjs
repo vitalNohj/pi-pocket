@@ -75,19 +75,25 @@ export async function browserSignIn(app, address, person) {
 const speechPage = `
     <button id="dictate" style="position:absolute;top:160px;left:55px;width:290px;height:85px">Dictate from native capture fixture</button>
     <textarea id="composer" aria-label="Draft" style="position:absolute;top:260px;left:55px;width:80%;height:120px"></textarea>
+    <button id="interrupt" style="position:absolute;top:160px;left:370px;width:220px;height:85px">Cancel after the first words</button>
     <script>
         const connection = window.pocketDictation?.attach(() => false);
         const ping = (path) => fetch(location.pathname.replace(/\\/$/, '') + path, { method: 'POST' });
         if (connection) {
             ping('/speech-ready');
-            document.getElementById('dictate').onclick = () => {
+            const composer = document.getElementById('composer');
+            const record = (interrupt) => {
                 // Stage signals for the installer log: the click arrived, then start() returned or threw.
                 ping(navigator.userActivation?.isActive ? '/speech-clicked-active' : '/speech-clicked-inactive');
                 const speech = new connection.Recognition();
-                const composer = document.getElementById('composer');
                 composer.focus();
                 speech.onresult = ({ results }) => {
-                    composer.value = results.filter((part) => part.isFinal).map((part) => part[0].transcript).join(' ');
+                    if (interrupt && results.some((part) => part[0].transcript.trim())) {
+                        speech.abort();
+                        ping('/speech-canceled');
+                    } else {
+                        composer.value = results.filter((part) => part.isFinal).map((part) => part[0].transcript).join(' ');
+                    }
                 };
                 speech.onerror = () => ping('/speech-error');
                 speech.onend = () => {
@@ -102,6 +108,15 @@ const speechPage = `
                     ping('/speech-start-threw');
                 }
             };
+            document.getElementById('dictate').onclick = () => record(false);
+            document.getElementById('interrupt').onclick = () => record(true);
+            // A trusted key-down keeps WebKit's user activation through Recognition.start().
+            composer.addEventListener('keydown', (event) => {
+                if (event.code === 'Space' && !event.repeat) {
+                    event.preventDefault();
+                    record(false);
+                }
+            });
         }
     </script>`;
 
@@ -192,7 +207,7 @@ export async function fixture({
         } else if (
             dictation &&
             request.method === "POST" &&
-            /^\/speech-(ready|pass|error|mismatch|clicked-active|clicked-inactive|started|start-threw)$/.test(
+            /^\/speech-(ready|pass|error|mismatch|canceled|clicked-active|clicked-inactive|started|start-threw)$/.test(
                 request.url.slice(prefix.length),
             ) &&
             request.url.startsWith(prefix + "/")
