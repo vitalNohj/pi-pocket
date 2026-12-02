@@ -131,7 +131,9 @@ export class LinkedSessions implements LinkedSessionsApi {
             archive: this.archive.bind(this),
             reports: this.reports.bind(this),
             list: this.list.bind(this),
-            activity: this.activity.bind(this),
+            // Looked up at each call, as it was while every module shared this object: a test counts the stall watch's
+            // looks by replacing `activity` on it (`test/linked-stalls.test.ts`).
+            activity: (source) => this.activity(source),
             stopCall: this.stopCall.bind(this),
             onLedRun: this.onLedRun.bind(this),
         };
