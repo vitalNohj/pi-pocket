@@ -162,9 +162,11 @@ async function openDictationSettings() {
     await gui("settings", "Pi Pocket");
     await settingsButton("Dictation");
     await gui("expect-text", settingsTitle, "Dictate anywhere");
-    // Recent dictations is the last group of the section. Scroll down so screenshots show it.
-    await gui("click", settingsTitle, 650, 128); // Focus the page rather than the sidebar for Page Down.
-    await gui("page-down", settingsTitle);
+    // Recent dictations is the last group of the section. Its heading is not a control: pressing it
+    // scrolls it into view and focuses the page without changing a setting. A reopened Settings page
+    // can keep its scroll, so a fixed point could land on a switch row.
+    await gui("press", settingsTitle, "Recent dictations");
+    await gui("page-down", settingsTitle); // Show the whole list in the screenshots.
     await gui("page-down", settingsTitle);
     await gui("expect-text", settingsTitle, "Recent dictations");
 }
@@ -379,7 +381,7 @@ async function testRecentDictations() {
         await gui("close", settingsTitle);
     } else {
         // Restore the Pocket window as key before capture. Closing Settings alone can leave no key window.
-        await gui("press-button", settingsTitle, "← Back to Pi Pocket");
+        await gui("press-button", settingsTitle, "Back to Pi Pocket");
     }
 
     await speechTake({ focusedKey: !windows }); // Leave a nonempty list for the restart check.
@@ -1014,7 +1016,7 @@ try {
             await gui("close", settingsTitle);
         } else {
             // As above: make the Pocket window key again before the focused-key take.
-            await gui("press-button", settingsTitle, "← Back to Pi Pocket");
+            await gui("press-button", settingsTitle, "Back to Pi Pocket");
         }
 
         await speechTake({ focusedKey: !windows });
