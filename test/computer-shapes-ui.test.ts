@@ -250,7 +250,7 @@ test(
         await load();
 
         // As an extension or an older page draws one: the class alone, no `data-computer-shape`.
-        const sizes = await inPage<Record<string, string[]>>(`
+        const sizes = await inPage<{ bare: string[]; circle: string[]; square: string[] }>(`
         const size = (shape) => {
             const mark = document.createElement("span");
 
