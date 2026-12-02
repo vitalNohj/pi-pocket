@@ -177,7 +177,7 @@ To link a server on another plain HTTP address, choose **Allow plain HTTP** when
 
 In Menu → **Access** → **Computers**, choose an online computer, then **New session**, then choose a folder on it. The session's title, top bar, and Pi's system prompt identify the computer. The fork sheet's **Computer** row lists only computers where you may start sessions. It starts on the session's computer if you may start there, or on the first one where you may start. You do not need permission to start on This server to fork on a runner. The Fork button waits for the destination folder. If you cannot start on any computer, the sheet disables Fork and says why. A copy can go from this server to a linked computer, back, or from one linked computer to another. A copy on a linked computer runs with that computer's list of extensions; a copy back on this server gets all extensions again. Pi gets a note with the new computer and folder, because paths earlier in the conversation were on the old ones.
 
-Pi's `read`, `write`, `edit`, and `bash` tools run on that computer through Earendil's [pi-env](https://www.npmjs.com/package/@earendil-works/pi-env). They work as they do on the server. Goals, plans, questions, schedules, codemode, memory, PR watches, and [the browser](#the-browser) also work. Subagents and linked sessions that a session on a computer starts run on the same computer. A linked session in another folder needs that folder's approval, as a new session does.
+Pi's `read`, `write`, `edit`, and `bash` tools run on that computer through Earendil's [pi-env](https://www.npmjs.com/package/@earendil-works/pi-env). They work as they do on the server. Goals, plans, questions, schedules, codemode, memory, PR watches, and [the browser](#the-browser) also work. Subagents and linked sessions that a session on a computer starts run on the same computer, unless the session lets Pi [place subagents on other computers](#subagents-on-other-computers). A linked session in another folder needs that folder's approval, as a new session does.
 
 Lessons stay with each project on its own computer; worktrees of that project share them. In **Memory**, **From …** sections offer approved lessons from other copies of the same GitHub repository. Choose **Add** to save one in this project; they never apply here automatically. PR watches read the origin and current branch on the linked computer, but poll GitHub from the server with the server's `gh` sign-in, not the computer's.
 
@@ -202,6 +202,38 @@ Their logs and exit codes stay in `<temp>/pi-pocket-tasks/<permission id>/` on t
 **Session cleanup** works for a session on another computer too. Its worktree is checked and removed on that computer, and its background tasks are stopped there, with their logs and exit codes. This happens only while the computer is online and not blocked, and the session's approval is live for the person doing the cleanup; otherwise the session stays, and the confirm says why. A cleanup never asks anyone to renew an approval. A worktree on another computer counts as 0 bytes: its size is not read. When the computer is no longer linked, or the person who started the session may no longer use it, the session can still be removed; what it has on that computer stays there, and its unfinished tasks are recorded as lost. Only people in charge of a session's computer can clean it up. The plan leaves a session out if it is on a different computer, even if the person can see it.
 
 A project's own `.pi/settings.json` and prompt templates on that computer are not read.
+
+### Subagents on other computers
+
+A session can let Pi start subagents on another computer than its own, or in another folder. It is off in every session until a person turns it on:
+
+- **New session:** tick **Subagents on other computers**, after **Own git worktree**.
+- **A session that exists:** Menu → **Workspace** → **Subagents on other computers**, **On** or **Off**.
+
+Both show only to a person who may start sessions on two computers or more, and only while the Subagents extension is on. The person who changes it must be able to start sessions on the session's computer, and must hold the turn when turns are on. A person invited to one session cannot change it. PiP has no such switch.
+
+While it is on, the `subagent` tool has two more parameters for `spawn`: `computer`, a computer's name, and `folder`, the subagent's folder there. With neither, a subagent runs as before, on its session's computer and in its folder. `status` with no name ends with one line for each computer the person can start on:
+
+```
+This server · this one · online · linux · 3 working · load 0.4 of 16 · 41 GB memory free · 120 GB disk free · home /home/nohj
+Macbook · online · macos · 0 working · load 1.2 of 8 · 6 GB memory free · 210 GB disk free · home /Users/nohj
+Monolith · offline
+```
+
+"working" is the number of sessions at work there now. A person who has only some folders on a computer gets them at the end of its line. A computer that does not answer in 2 seconds, or whose runner is older than this feature, shows its line without the load, memory, and disk numbers. A line says only what everyone who sees the session may know of that computer.
+
+A subagent that Pi places has the rights that a new session by the person Pi works for would have on that computer, and no more:
+
+- The person must be able to start sessions on that computer, in that folder. So must the person who started the session. A computer that either may not use is refused as one that does not exist.
+- A person who is not in charge of the computer gets the same folder approval that a new session of theirs needs there. **Stop** ends the wait.
+- An offline computer refuses at once: "<computer> is offline. Nothing was started." Nothing starts elsewhere instead.
+- A sandbox session cannot start work on another computer or in another folder.
+
+These rights are checked again each time the subagent uses its computer. When the person who started the session, or the person the subagent works for now, loses that computer or that folder, the subagent runs nothing more there. Sharing the session with someone who is not chosen for that computer gives them nothing there.
+
+A subagent on a linked computer runs with the extensions that work there, without the subagent, Agent Teams, and ask tools, and with a permission id of its own. It starts no background tasks, as no subagent does. The subagents bar and the board name its computer when it is not its session's.
+
+The switch is not passed on: a subagent and a linked session have it off. A copy of a session keeps it on the same computer, and has it off on another computer.
 
 ### Extensions
 
