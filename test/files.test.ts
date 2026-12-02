@@ -148,7 +148,11 @@ test("non-Git walks apply the same visible cap without creating a large fixture"
 
         return (async function* () {
             for (let i = 0; i < 50_100; i++) {
-                yield { name: String(i).padStart(5, "0"), isDirectory: () => false };
+                yield {
+                    name: String(i).padStart(5, "0"),
+                    isDirectory: () => false,
+                    isSymbolicLink: () => false,
+                };
             }
         })();
     });

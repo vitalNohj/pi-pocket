@@ -9,6 +9,7 @@ import { AgentTile } from "./agent-tile.js";
 import { folderColor } from "./avatar.js";
 import { useBack } from "./back.js";
 import { useOnScreen } from "./peeks.js";
+import { receiverName } from "./report-names.js";
 import { fromServer } from "./seen.js";
 import { api, attempt, canSteer, navigate, notify, sessionReadEvents, store } from "./store.js";
 import {
@@ -340,7 +341,12 @@ function Detail({ agent, title }) {
                 html`<span>Error</span><span class="board-error">${agent.error}</span>`
             }
         </div>
-        ${agent.reporting && html`<span class="agent-chip">report on its way to Pi</span>`}
+        ${
+            agent.reporting &&
+            html`<span class="agent-chip agent-way">
+                report on its way to ${receiverName(store.state.sessions, agent.id)}
+            </span>`
+        }
         <div class="board-actions">
             <button
                 class="button primary"

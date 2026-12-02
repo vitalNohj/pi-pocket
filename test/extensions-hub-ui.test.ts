@@ -69,9 +69,18 @@ async function openHub(t: TestContext) {
 
     const session = await newSession(app);
 
-    const enter = async (viewport: typeof VIEWPORTS.mobile) => {
+    /** Signed in, in the session; or, with `list`, on the session list, where a phone has its bottom bar. */
+    const enter = async (viewport: typeof VIEWPORTS.mobile, { list = false } = {}) => {
         await page.setViewport(viewport);
         await page.navigate(`${base}/login?token=${encodeURIComponent(app.config.ownerToken)}`);
+
+        if (list) {
+            await page.navigate(`${base}/`);
+            await see(`document.querySelector('.mobile-rail') !== null`, "the session list");
+
+            return;
+        }
+
         await page.navigate(`${base}/s/${session}`);
         await see(`document.querySelector('.composer') !== null`, "the conversation");
     };
@@ -245,7 +254,8 @@ test(
         const hub = await openHub(t);
         const { page, enter, inPage, see, click } = hub;
 
-        await enter(VIEWPORTS.mobile);
+        // Tools is in the phone's bottom bar, which shows on the list and not in a session.
+        await enter(VIEWPORTS.mobile, { list: true });
         await menu(hub);
         await page.type({ selector: query }, "a");
         await page.evaluate(`${filter("On")}.focus()`);
@@ -306,7 +316,8 @@ test(
             throw new Error("Offline for this test");
         };
 
-        await enter(VIEWPORTS.mobile);
+        // Tools is in the phone's bottom bar, which shows on the list and not in a session.
+        await enter(VIEWPORTS.mobile, { list: true });
         await menu(hub);
         await click("Discover");
         await until(() => attempts > 0, "the offline index attempt");
@@ -330,8 +341,9 @@ test(
             "the search and row focus survive the switch to standalone management",
         );
         await page.evaluate(`history.back()`);
+        // On the list, Tools has no session's places (no All places): its page itself shows again.
         await see(
-            `[...document.querySelectorAll('button')].some(item => item.innerText.trim() === 'All places' && item.checkVisibility())`,
+            `document.querySelector('.nav-menu[aria-label="Tools"]')?.checkVisibility() === true && [...document.querySelectorAll('.nav-menu button')].some(item => item.innerText.trim() === 'Extensions' && item.checkVisibility())`,
             "Back to Tools",
         );
         await click("Extensions");
@@ -561,11 +573,12 @@ test(
             `${buttons}.some(b => b.textContent.trim() === 'Turn on')`,
             "gallery activation action",
         );
-        assert.equal(
-            await inPage<number>(
-                `return JSON.stringify(${buttons}.filter(b => b.getAttribute('role') === 'switch' || b.textContent.trim() === 'Turn on').length)`,
+        assert.deepEqual(
+            await inPage<string[]>(
+                `return JSON.stringify(${buttons}.filter(b => b.textContent.trim() === 'Turn on' || b.getAttribute('role') === 'switch').map(b => b.getAttribute('aria-label') ?? b.textContent.trim()))`,
             ),
-            1,
+            ["Turn on", "May give extra folders and files to sessions it starts"],
+            "the extra-folders switch is a separate permission, not a second activation control",
         );
         await hub.settle();
         await page.click({ selector: ".library-detail .ext-actions .primary" });

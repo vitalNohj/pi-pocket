@@ -1,4 +1,4 @@
-# Checks Pi Pocket on Windows for each pull request. It publishes nothing.
+# Checks Pi Pocket on Windows in full CI runs. It publishes nothing.
 # - installer: builds the installer (packaging/windows) with the package of this checkout in it, then blocks npm, as a
 #   company network can: Setup and Pi Pocket must work without it. It installs silently, starts the console launcher
 #   without its menu, checks that it answers HTTP and that the sign-in link works, and stops it. Then it opens the
@@ -14,18 +14,31 @@ name: Windows
 
 on:
     pull_request:
+        types: [opened, synchronize, reopened, labeled]
+        paths-ignore:
+            - "**/*.md"
+            - "docs/**"
+            - "docs-site/**"
+            - "LICENSE*"
+            - ".github/ISSUE_TEMPLATE/**"
+    push:
+        branches: [live]
     workflow_dispatch:
 
 permissions:
     contents: read
 
 concurrency:
-    group: windows-${{ github.event.pull_request.number || github.ref }}
+    group: windows-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
     cancel-in-progress: true
 
 jobs:
     installer:
         name: Installer (install, start, uninstall)
+        if: &full-checks >-
+            ${{ github.event_name != 'pull_request' || github.base_ref == 'desktop-native'
+                || vars.FULL_CHECKS == 'on'
+                || contains(github.event.pull_request.labels.*.name, 'full-checks') }}
         runs-on: windows-latest
         timeout-minutes: 40
         defaults:
@@ -688,6 +701,7 @@ jobs:
 
     update:
         name: Installed update (the desktop app updates itself)
+        if: *full-checks
         runs-on: windows-latest
         timeout-minutes: 45
         defaults:
@@ -824,6 +838,7 @@ jobs:
 
     checks:
         name: Type check and tests
+        if: *full-checks
         runs-on: windows-latest
         timeout-minutes: 30
         steps:

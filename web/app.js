@@ -685,13 +685,15 @@ function App() {
             inConversation &&
             html`<${PeopleHost} shown=${people} replaced=${browsing || filing || paneling} />`
         }
-        ${!sidebar && html`<${RailNav} mobile=${true} />`}
+        ${
+            // A phone's bottom bar is for the lists: a session (or what shows in its place) has the whole screen, and
+            // the top bar's back arrow leads out of it.
+            !sidebar && !inConversation && html`<${RailNav} mobile=${true} />`
+        }
+        <div class="status-edge" aria-hidden="true"></div>
         <${Drawer} />
         <${PipHost} />
-        <${Sheets}
-            sideOccupied=${browsing || filing || paneling || people || peekColumn || state.pipOpen}
-            sidebarOpen=${sidebar && !rail}
-        />
+        <${Sheets} sidebarOpen=${sidebar && !rail} />
         <${QuoteReplyButton} />
         <${LauncherHost} />
         <${FolderRequests} />

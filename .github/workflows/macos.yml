@@ -1,4 +1,4 @@
-# Checks Pi Pocket on macOS for each pull request. It publishes nothing.
+# Checks Pi Pocket on macOS. It publishes nothing.
 # - installer: on Apple silicon and on Intel, builds the package (packaging/macos) with the package of this checkout
 #   in it, then blocks npm, as a company network can: the install and Pi Pocket must work without it. It installs it
 #   for the current user without sudo, starts the console launcher without its menu, checks that it answers HTTP and
@@ -14,18 +14,34 @@ name: macOS
 
 on:
     pull_request:
+        types: [opened, synchronize, reopened, labeled]
+        paths-ignore:
+            - "**/*.md"
+            - "docs/**"
+            - "docs-site/**"
+            - "LICENSE*"
+            - ".github/ISSUE_TEMPLATE/**"
+    push:
+        branches: [live]
     workflow_dispatch:
 
 permissions:
     contents: read
 
 concurrency:
-    group: macos-${{ github.event.pull_request.number || github.ref }}
+    group: macos-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
     cancel-in-progress: true
+
+env:
+    RUN_FULL_CHECKS: &full-checks >-
+        ${{ github.event_name != 'pull_request' || github.base_ref == 'desktop-native'
+            || vars.FULL_CHECKS == 'on'
+            || contains(github.event.pull_request.labels.*.name, 'full-checks') }}
 
 jobs:
     installer:
         name: Installer (${{ matrix.arch }})
+        if: *full-checks
         strategy:
             fail-fast: false
             matrix:
@@ -695,6 +711,7 @@ jobs:
             # animations that the slower runner misses, and some browser tests not yet looked into. The last 4 passed in
             # one run and failed in the next: they are flaky on the runner.
             - name: Tests
+              if: env.RUN_FULL_CHECKS == 'true'
               timeout-minutes: 30
               # The browser tests time out at random on the macOS runner (a different 4 in each run), so they are left
               # out here, as on Windows: a browser path that does not exist makes each one skip itself.

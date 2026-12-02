@@ -28,6 +28,7 @@ import type { RequestActor } from "./extension-request.ts";
 import { LinkedSessionCallsDoc, LinkedSessionPeersDoc, PlanDoc, TurnsDoc } from "./docs.ts";
 import { THIS_SERVER } from "./access.ts";
 import { ChooseModelError, describe, HttpError } from "./errors.ts";
+import { EXTRA_FOLDERS_PERMISSION } from "./extension-settings.ts";
 import { defang, INVISIBLE_CLASS } from "./fence.ts";
 import { isThinkingLevel, levelFor, resolveModel, THINKING_LEVELS } from "./models.ts";
 import { requestFor } from "./requests.ts";
@@ -35,6 +36,7 @@ import { callTimeoutMs, progressOf, recentWork, waitingOn } from "./stall-facts.
 
 const context = BACKGROUND_CONTEXT;
 
+type StartRequest = Parameters<LinkedSessionsApi["start"]>[1];
 type StartSettings = { cwd: string; model: ModelRef; thinkingLevel: ModelThinkingLevel };
 const settingsOf = (agent: AgentState) =>
     JSON.stringify({
@@ -108,10 +110,30 @@ export function callKey(source: ConversationId, key: string): string {
 }
 
 export class LinkedSessions implements LinkedSessionsApi {
+    readonly extraFoldersVersion = 1;
+    readonly extraFilesVersion = 1;
     readonly #app: PocketApp;
 
     constructor(app: PocketApp) {
         this.#app = app;
+    }
+
+    /** Only the loader supplies this capability, bound to the module it loads. */
+    forExtension(mayGiveFolders: () => boolean): LinkedSessionsApi {
+        return {
+            extraFoldersVersion: this.extraFoldersVersion,
+            extraFilesVersion: this.extraFilesVersion,
+            start: (source, request, key) =>
+                this.#start(source, request, key, undefined, mayGiveFolders),
+            send: this.send.bind(this),
+            stop: this.stop.bind(this),
+            archive: this.archive.bind(this),
+            reports: this.reports.bind(this),
+            list: this.list.bind(this),
+            activity: this.activity.bind(this),
+            stopCall: this.stopCall.bind(this),
+            onLedRun: this.onLedRun.bind(this),
+        };
     }
 
     /** A session's current requester, or the requester frozen by a previous execution of this call. */
@@ -744,14 +766,7 @@ export class LinkedSessions implements LinkedSessionsApi {
     /** One call makes the session and sends its first message; its record makes a repeat do neither again. */
     async start(
         source: ConversationId,
-        request: {
-            title?: string;
-            message: string;
-            model?: string;
-            thinking?: string;
-            cwd?: string;
-            report?: "all" | "none";
-        },
+        request: StartRequest,
         key: string,
     ): Promise<{ session: ConversationId; address: string; answers: boolean }> {
         return this.#start(source, request, key);
@@ -759,20 +774,29 @@ export class LinkedSessions implements LinkedSessionsApi {
 
     async #start(
         source: ConversationId,
-        request: {
-            title?: string;
-            message: string;
-            model?: string;
-            thinking?: string;
-            cwd?: string;
-            report?: "all" | "none";
-        },
+        input: StartRequest,
         key: string,
         actor?: RequestActor,
+        mayGiveFolders?: () => boolean,
     ): Promise<{ session: ConversationId; address: string; answers: boolean }> {
         const app = this.#app;
+        // Check the same request fields that creation will use after its asynchronous checks.
+        const request = { ...input };
+
+        const checkGrant =
+            request.extraFolders === undefined && request.extraFiles === undefined
+                ? undefined
+                : () => {
+                      if (!mayGiveFolders?.()) {
+                          throw new HttpError(
+                              403,
+                              `The owner must turn on “${EXTRA_FOLDERS_PERMISSION.label}” for this extension.`,
+                          );
+                      }
+                  };
 
         actor?.current();
+        checkGrant?.();
 
         if (!request.message.trim()) {
             throw new HttpError(400, "A linked session needs a first message.");
@@ -821,7 +845,15 @@ export class LinkedSessions implements LinkedSessionsApi {
 
         const session =
             previous?.conversationId === undefined
-                ? await this.#create(source, user, { ...request, title }, token, actor, approved)
+                ? await this.#create(
+                      source,
+                      user,
+                      { ...request, title },
+                      token,
+                      actor,
+                      approved,
+                      checkGrant,
+                  )
                 : (previous.conversationId as unknown as ConversationId);
         const address = await this.#address(source, Number(session), actor);
 
@@ -961,16 +993,11 @@ export class LinkedSessions implements LinkedSessionsApi {
     async #create(
         source: ConversationId,
         user: User,
-        request: {
-            title: string;
-            model?: string;
-            thinking?: string;
-            cwd?: string;
-            report?: "all" | "none";
-        },
+        request: StartRequest & { title: string },
         token: string,
         actor?: RequestActor,
         approved?: StartSettings,
+        checkGrant?: () => void,
     ): Promise<ConversationId> {
         const app = this.#app;
         const title = request.title;
@@ -1014,6 +1041,18 @@ export class LinkedSessions implements LinkedSessionsApi {
             app.workspaceScheme(cwd) === undefined
                 ? await app.approveFrom(user, source, cwd, runner)
                 : undefined;
+        const { folders, check: checkFolders } = await app.approveExtraFolders(
+            user,
+            runner,
+            request.extraFolders,
+            actor?.context.abortSignal,
+        );
+        const { files, check: checkFiles } = await app.approveExtraFiles(
+            user,
+            runner,
+            request.extraFiles,
+            actor?.context.abortSignal,
+        );
         const base = actor?.context ?? context;
 
         const now = Date.now();
@@ -1090,6 +1129,8 @@ export class LinkedSessions implements LinkedSessionsApi {
                         createdBy: user.id,
                         // Linking does not share: the new session starts shared as its computer says.
                         ...app.initialShares(runner, user),
+                        ...(folders.length === 0 ? {} : { extraFolders: folders }),
+                        ...(files.length === 0 ? {} : { extraFiles: files }),
                         linkedFrom: {
                             id: Number(source),
                             ...(request.report === undefined ? {} : { report: request.report }),
@@ -1113,7 +1154,12 @@ export class LinkedSessions implements LinkedSessionsApi {
                     return child.id;
                     // Where it is saved: the folder is still its starter's, and the source still theirs to steer.
                 },
-                folderApproval === undefined ? base : checkedContext(base, folderApproval.check),
+                checkedContext(base, () => {
+                    folderApproval?.check();
+                    checkGrant?.();
+                    checkFolders();
+                    checkFiles();
+                }),
             )
             .then((child) => {
                 folderApproval?.keep(child, cwd);
