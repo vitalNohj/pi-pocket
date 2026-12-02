@@ -21471,8 +21471,9 @@ textarea.notes {
     font-variant-numeric: tabular-nums;
 }
 
-/* The model a subagent runs on: "↗" before it says it is not its session's model; no color of its own. */
-.agent-model {
+/* The model and computer a subagent runs on: "↗" before the model says it is not its session's. */
+.agent-model,
+.agent-computer {
     min-width: 0;
     max-width: 100%;
     padding: 0 0.45rem;
@@ -21484,6 +21485,10 @@ textarea.notes {
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+}
+
+.agent-computer {
+    font-family: inherit;
 }
 
 .agent-chip {

@@ -14,6 +14,7 @@ import {
     navigate,
     notify,
     openSheet,
+    otherComputersOffered,
     runnersOffered,
     serverTitle,
     store,
@@ -186,6 +187,7 @@ export function CwdSheet({
     const [selected, setSelected] = useState(null);
     const [hidden, setHidden] = useState(() => localStorage.getItem(HIDDEN_KEY) === "1");
     const [worktree, setWorktree] = useState(false);
+    const [elsewhere, setElsewhere] = useState(false);
     // The new session's extra folders, each `{ path, access }`, and whether the picker for one more shows over this one.
     const [extraFolders, setExtraFolders] = useState([]);
     const [extraPicker, setExtraPicker] = useState(false);
@@ -409,6 +411,7 @@ export function CwdSheet({
                     runner,
                     worktree,
                     extraFolders: prefs().pickerExtraFolders === true ? extraFolders : [],
+                    otherComputers: elsewhere,
                 });
 
                 if (!created) {
@@ -491,7 +494,7 @@ export function CwdSheet({
         addEventListener("keydown", shortcut, true);
 
         return () => removeEventListener("keydown", shortcut, true);
-    }, [changing, picking, favorites, worktree, extraFolders, extraPicker]);
+    }, [changing, picking, favorites, worktree, elsewhere, extraFolders, extraPicker]);
 
     const toggleHidden = () => {
         const next = !hidden;
@@ -972,6 +975,22 @@ export function CwdSheet({
                             onChange=${(event) => setWorktree(event.currentTarget.checked)}
                         />
                         Own git worktree
+                    </label>`
+                }
+                ${
+                    !changing &&
+                    !picking &&
+                    otherComputersOffered() &&
+                    html`<label
+                        class="check fp-elsewhere"
+                        title="Pi may start subagents on your other computers, with your rights there"
+                    >
+                        <input
+                            type="checkbox"
+                            checked=${elsewhere}
+                            onChange=${(event) => setElsewhere(event.currentTarget.checked)}
+                        />
+                        Subagents on other computers
                     </label>`
                 }
                 <label class="check">

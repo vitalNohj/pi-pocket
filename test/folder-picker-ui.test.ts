@@ -10,6 +10,7 @@ import {
     root,
     scriptedModel,
     until,
+    work,
 } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
@@ -141,16 +142,39 @@ async function openPage(width: number, height: number, mobile = false) {
         );
     };
 
+    /** Watches the JSON sent to an API route, without changing the requests. */
+    const postsTo = async (path: string) => {
+        const bodies: Record<string, unknown>[] = [];
+
+        connection.listen(sessionId, (method, { request }) => {
+            if (
+                method === "Network.requestWillBeSent" &&
+                request.url === `${base}/api/${path}` &&
+                request.method === "POST"
+            ) {
+                bodies.push(JSON.parse(request.postData));
+            }
+        });
+        await send("Network.enable");
+
+        return bodies;
+    };
+
     return {
         evaluate,
         resize,
         box,
         openPicker,
+        postsTo,
         sheet: () =>
             evaluate<Json>(
                 `import("/store.js").then(({ store }) => store.state.sheet && { type: store.state.sheet.type, mode: store.state.sheet.mode, view: store.state.sheet.view })`,
             ),
-        close: () => connection.send("Target.disposeBrowserContext", context),
+        close: () => {
+            connection.unlisten(sessionId);
+
+            return connection.send("Target.disposeBrowserContext", context);
+        },
     };
 }
 
@@ -226,6 +250,7 @@ test("Runs on is pinned under the places, and the links are in the bottom row", 
         // 3. The bottom row: the check boxes, then the links.
         assert.deepEqual(await page.evaluate<string[]>(partsOf(".fp-options")), [
             "Own git worktree",
+            "Subagents on other computers",
             "Show hidden",
             "Manage computers…",
             "Continue a Pi session…",
@@ -351,6 +376,262 @@ function controls(page: Awaited<ReturnType<typeof openPage>>) {
     return { click, waitFor, count, choose };
 }
 
+test("New session saves the switch only when its checkbox is ticked", real, async () => {
+    const page = await openPage(1280, 1000);
+    const { click, waitFor } = controls(page);
+    const checkbox = ".fp-elsewhere input";
+    const opened = () =>
+        page.evaluate<number | null>(
+            `import("/store.js").then(({ store }) => store.state.sheet === null ? (store.state.view.conversation?.id ?? null) : null)`,
+        );
+
+    try {
+        const posts = await page.postsTo("sessions");
+        let previous = await opened();
+
+        for (const on of [false, true]) {
+            await page.openPicker("new");
+            await waitFor(`${checkbox}:not(:checked)`);
+            await waitFor(".folder-sheet .fp-buttons .primary:not(:disabled)");
+
+            if (on) {
+                await click(checkbox);
+                await waitFor(`${checkbox}:checked`);
+            }
+
+            await click(".folder-sheet .fp-buttons .primary");
+            await until(async () => {
+                const id = await opened();
+
+                return id !== null && id !== previous;
+            }, "the new session open");
+            previous = await opened();
+            assert.equal(app.otherComputers(previous as unknown as ConversationId), on);
+        }
+
+        assert.equal(posts.length, 2);
+        assert.equal(
+            Object.hasOwn(posts[0]!, "otherComputers"),
+            false,
+            "the unticked flag is omitted",
+        );
+        assert.equal(posts[1]!.otherComputers, true, "the ticked flag is true");
+    } finally {
+        await page.close();
+    }
+});
+
+test("a favorite's shortcut starts with the checkbox's latest value", real, async () => {
+    await app.folderFavorites.set(owner(app), { path: work, starred: true });
+    const page = await openPage(1280, 1000);
+    const { click, waitFor } = controls(page);
+
+    try {
+        const posts = await page.postsTo("sessions");
+
+        await page.openPicker("new");
+        await waitFor(".fp-place .fp-key");
+        await click(".fp-elsewhere input");
+        await waitFor(".fp-elsewhere input:checked");
+        await page.evaluate(`import("/ui.js").then(async ({ APPLE }) => {
+            // After the paint, the picker has had time to update its keyboard listener.
+            await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            dispatchEvent(new KeyboardEvent("keydown", {
+                code: "Digit1", ctrlKey: !APPLE, metaKey: APPLE, cancelable: true,
+            }));
+        })`);
+        await until(() => posts.length > 0, "the favorite's session request");
+        assert.equal(posts[0]!.cwd, work);
+        assert.equal(posts[0]!.otherComputers, true);
+    } finally {
+        await page.close();
+        await app.folderFavorites.set(owner(app), { path: work, starred: false });
+    }
+});
+
+test(
+    "the switch is offered only to people who can steer and start on at least two computers",
+    real,
+    async () => {
+        const page = await openPage(1280, 1000);
+
+        try {
+            assert.deepEqual(
+                await page.evaluate(`import("/store.js").then(({ store, otherComputersOffered }) => {
+                const { me, runners, server } = store.state;
+                const { mayStart, ...runner } = runners[0];
+                const offeredWith = (patch) => {
+                    store.set({ server, me, runners: [runner], ...patch });
+                    return otherComputersOffered();
+                };
+                try {
+                    return {
+                        serverAndLaptop: offeredWith({}),
+                        noLaptop: offeredWith({ runners: [] }),
+                        blockedLaptop: offeredWith({ runners: [{ ...runner, mayStart: false }] }),
+                        blockedServer: offeredWith({ me: { ...me, mayStart: false } }),
+                        twoRunners: offeredWith({ me: { ...me, mayStart: false }, runners: [runner, { ...runner, id: "another" }] }),
+                        noExtension: offeredWith({ server: { ...server, extensions: [] } }),
+                        cannotSteer: offeredWith({ me: { ...me, prompts: false } }),
+                        scoped: offeredWith({ me: { ...me, sessions: [] } }),
+                    };
+                } finally {
+                    store.set({ me, runners, server });
+                }
+            })`),
+                {
+                    serverAndLaptop: true,
+                    noLaptop: false,
+                    blockedLaptop: false,
+                    blockedServer: false,
+                    twoRunners: true,
+                    noExtension: false,
+                    cannotSteer: false,
+                    scoped: false,
+                },
+            );
+            await page.evaluate(`import("/store.js").then(({ store }) => {
+            store.set({ runners: store.state.runners.map((runner) => ({ ...runner, mayStart: false })) });
+        })`);
+            await page.openPicker("new");
+            assert.equal(
+                await controls(page).count(".fp-elsewhere"),
+                0,
+                "no switch with only this server",
+            );
+        } finally {
+            await page.close();
+        }
+    },
+);
+
+/** Opens Manage session for `id` once its view has arrived. */
+async function openWorkspaceMenu(page: Awaited<ReturnType<typeof openPage>>, id: ConversationId) {
+    await page.evaluate(`import("/store.js").then(({ navigate }) => navigate(${Number(id)}))`);
+    await until(
+        () =>
+            page.evaluate<boolean>(
+                `import("/store.js").then(({ store }) => store.state.view.conversation?.id === ${Number(id)})`,
+            ),
+        "the session open",
+    );
+    await page.evaluate(
+        `import("/store.js").then(({ openSheet }) => openSheet({ type: "menu", section: "manage" }))`,
+    );
+}
+
+test("the session menu switches other computers on and off without closing", real, async () => {
+    const id = await newSession(app);
+    const page = await openPage(1280, 900);
+    const { click, waitFor } = controls(page);
+    const row = ".other-computers-setting";
+
+    const expectOn = async (on: boolean) => {
+        await until(() => app.otherComputers(id) === on, `the saved switch to be ${on}`);
+        await waitFor(`${row}[aria-pressed="${on}"]`);
+        assert.deepEqual(await page.evaluate<string[]>(partsOf(row)), [
+            "Subagents on other computers",
+            on ? "On" : "Off",
+        ]);
+    };
+
+    try {
+        await openWorkspaceMenu(page, id);
+        await waitFor(`.extra-folders-settings + ${row}`);
+        await expectOn(false);
+        await click(row);
+        await expectOn(true);
+        await click(row);
+        await expectOn(false);
+
+        // A refused change goes to the app's notices rather than changing the row or closing the menu.
+        await page.evaluate(`(() => {
+            const send = window.fetch;
+            window.fetch = (path, init) => {
+                if (path === "/api/c/${Number(id)}/other-computers") {
+                    window.fetch = send;
+                    return Promise.resolve(Response.json({ error: "The turn changed." }, { status: 409 }));
+                }
+                return send(path, init);
+            };
+        })()`);
+        await click(row);
+        await until(
+            () =>
+                page.evaluate<boolean>(
+                    `import("/store.js").then(({ store }) => store.state.notices.some((notice) => notice.level === "error" && notice.message === "The turn changed."))`,
+                ),
+            "the refusal notice",
+        );
+        await expectOn(false);
+    } finally {
+        await page.close();
+    }
+});
+
+test(
+    "the session menu keeps an enabled switch visible without an offer, but respects edit rights",
+    real,
+    async () => {
+        const id = await newSession(app);
+
+        await app.commands.otherComputers(id, owner(app), true);
+        const page = await openPage(1280, 900);
+        const { click, count, waitFor } = controls(page);
+        const row = ".other-computers-setting";
+        const patch = (script: string) =>
+            page.evaluate(`import("/store.js").then(({ store }) => { ${script} })`);
+
+        try {
+            await openWorkspaceMenu(page, id);
+            await waitFor(`${row}[aria-pressed="true"]:enabled`);
+            await patch(`
+            const { me, view } = store.state;
+            const { canChangeFolders, ...conversation } = view.conversation;
+            store.set({ me: { ...me, mayStart: false }, view: { ...view, conversation } });
+        `);
+            await waitFor(`${row}[aria-pressed="true"]:disabled`);
+            await click(row);
+            assert.equal(app.otherComputers(id), true, "a disabled row does not switch it off");
+
+            await patch(`
+            const { me, view } = store.state;
+            store.set({ view: { ...view, conversation: { ...view.conversation, canChangeFolders: true }, turns: { on: true, driver: me.id, asks: [] } } });
+        `);
+            await waitFor(`${row}:enabled`);
+            await patch(
+                `store.set(({ view }) => ({ view: { ...view, turns: { ...view.turns, driver: "someone-else" } } }));`,
+            );
+            await waitFor(`${row}:disabled`);
+            await patch(
+                `store.set(({ view }) => ({ view: { ...view, turns: { ...view.turns, on: false } } }));`,
+            );
+            await waitFor(`${row}:enabled`);
+            await click(row);
+            await until(() => !app.otherComputers(id), "the switch off even without an offer");
+            await until(async () => (await count(row)) === 0, "no row while off and not offered");
+
+            await patch(`store.set(({ me }) => ({ me: { ...me, mayStart: true } }));`);
+            await waitFor(`${row}[aria-pressed="false"]`);
+            // PiP's own conversation is a session to the page, and has no such switch.
+            await patch(
+                `store.set(({ view }) => ({ view: { ...view, conversation: { ...view.conversation, pip: true } } }));`,
+            );
+            await until(async () => (await count(row)) === 0, "no row in PiP's menu");
+            await patch(
+                `store.set(({ view }) => ({ view: { ...view, conversation: { ...view.conversation, pip: undefined } } }));`,
+            );
+            await waitFor(`${row}[aria-pressed="false"]`);
+            await patch(
+                `store.set(({ view }) => ({ view: { ...view, conversation: { ...view.conversation, kind: "subagent" } } }));`,
+            );
+            await until(async () => (await count(row)) === 0, "no row in a subagent's menu");
+        } finally {
+            await page.close();
+        }
+    },
+);
+
 /** Turns Appearance's Extra folders on in this page: the picker shows them among its places. */
 const extrasOn = `import("/theme.js").then(({ setPrefs }) => { setPrefs({ pickerExtraFolders: true }); })`;
 
@@ -365,7 +646,13 @@ test(
         const addInPicker = async () => {
             const rows = await count(".fp-places .fp-extra");
 
-            await choose(".fp-places .fp-extra-add");
+            await choose(".fp-places .fp-extra-add", async () => {
+                assert.equal(
+                    await count(".fp-elsewhere"),
+                    0,
+                    "no switch when picking an extra folder",
+                );
+            });
             await until(
                 async () => (await count(".fp-places .fp-extra")) === rows + 1,
                 "the extra folder among the places",
@@ -773,6 +1060,7 @@ test("moving a session: no Runs on, no links, no worktree", real, async () => {
             await page.evaluate<number>(`document.querySelectorAll(".fp-link").length`),
             0,
         );
+        assert.equal(await controls(page).count(".fp-elsewhere"), 0, "no switch when moving");
         assert.deepEqual(await page.evaluate<string[]>(partsOf(".fp-options")), ["Show hidden"]);
     } finally {
         await page.close();
@@ -801,6 +1089,16 @@ test(
             );
 
             assert.deepEqual(past, [], "nothing in the bottom ends past the screen");
+            assert.equal(
+                await page.evaluate<boolean>(`(() => {
+                    const boxes = [...document.querySelectorAll(".fp-options > *")].map((each) => each.getBoundingClientRect());
+                    return boxes.every((a, index) => boxes.slice(index + 1).every((b) =>
+                        a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top
+                    ));
+                })()`),
+                true,
+                "the options do not overlap",
+            );
 
             const options = (await page.box(".fp-options"))!;
             const buttons = (await page.box(".fp-buttons"))!;

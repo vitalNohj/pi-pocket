@@ -324,6 +324,11 @@ function Detail({ agent, title }) {
                 html`<span>Model</span>
                     <span class="board-model">${modelText(agent)}</span>`
             }
+            ${
+                agent.computer &&
+                html`<span>Computer</span>
+                    <span class="board-model board-computer">${agent.computer}</span>`
+            }
             <span>${now ? "Running" : "Ended"}</span>
             <span class="board-when">${whenOf(agent) || "—"}</span>
             ${
@@ -407,6 +412,7 @@ function DetailBar({ agent, title, onClose }) {
         </div>
         <div class="board-bar-session">
             ${title}${agent.runsOn && html`<span class="board-model"> · ${modelText(agent)}</span>`}
+            ${agent.computer && html`<span class="board-model"> · ${agent.computer}</span>`}
         </div>
         <div class=${`board-bar-line ${state}`}>${lineOf(agent)}</div>
         <div class="board-bar-actions">

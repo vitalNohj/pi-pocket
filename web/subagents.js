@@ -208,6 +208,12 @@ function AgentRow({ agent, session }) {
                     ${when && html`<span class="agent-when">${when}</span>`}
                     <${SubagentModel} agent=${agent} />
                     ${
+                        agent.computer &&
+                        html`<span class="agent-computer" title=${`Runs on ${agent.computer}`}>
+                            ${agent.computer}
+                        </span>`
+                    }
+                    ${
                         status === "waiting" &&
                         html`<span class="agent-chip waiting">needs approval</span>`
                     }

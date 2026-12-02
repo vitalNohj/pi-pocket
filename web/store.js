@@ -708,6 +708,15 @@ export const runnersOffered = () =>
         (each) => each.inCharge ?? (each.createdBy === store.state.me?.id && !each.blocked),
     );
 
+/** Offer a session's switch for subagents on other computers: Subagents is on, and this person may start sessions on two computers or more. */
+export const otherComputersOffered = () =>
+    store.state.server?.extensions?.includes("pocket-other-computers") === true &&
+    canSteer() &&
+    !scoped() &&
+    (store.state.me?.mayStart !== false ? 1 : 0) +
+        store.state.runners.filter((each) => each.mayStart !== false).length >=
+        2;
+
 /**
  * Does this person manage this server (`access.ts` `managesServer`): the owner, and a user the owner lets. The app
  * offers them its settings: extensions, providers, models, themes, spend limits, memory lessons, and Restart.
@@ -5090,6 +5099,7 @@ export const actions = {
             { signal },
         ),
     setPlan: (on) => api(`c/${current()}/plan`, { on }),
+    setOtherComputers: (id, on) => api(`c/${id}/other-computers`, { on }),
     approvePlan: () => api(`c/${current()}/plan`, { approve: true }),
     prompts: () => api(`c/${current()}/prompts`),
     trust: () => api(`c/${current()}/trust`),
@@ -5140,7 +5150,11 @@ export const actions = {
             ...(values ? { values } : {}),
         }),
     /** `worktree`: the session works in a git worktree of its own, made from the folder. */
-    createSession: (cwd, { worktree = false, runner, extraFolders = [] } = {}, signal) =>
+    createSession: (
+        cwd,
+        { worktree = false, runner, extraFolders = [], otherComputers } = {},
+        signal,
+    ) =>
         api(
             "sessions",
             {
@@ -5148,6 +5162,7 @@ export const actions = {
                 ...(worktree ? { worktree } : {}),
                 ...(runner ? { runner } : {}),
                 ...(extraFolders.length ? { extraFolders } : {}),
+                ...(otherComputers === true ? { otherComputers: true } : {}),
             },
             { signal },
         ),

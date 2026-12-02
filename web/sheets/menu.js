@@ -27,6 +27,7 @@ import {
     notify,
     openBranches,
     openSheet,
+    otherComputersOffered,
     runnersOffered,
     scoped,
     setUnread,
@@ -588,6 +589,9 @@ function workspaceGroups() {
     const { server, view } = store.state;
     const { conversation, steer, driving } = sessionAccess();
     const { turns } = view;
+    const on = conversation?.otherComputers === true;
+    const editable =
+        conversation?.canChangeFolders && (!turns?.on || turns.driver === store.state.me?.id);
 
     return [
         menuGroup("Workspace", [
@@ -615,6 +619,20 @@ function workspaceGroups() {
                 <span>Extra folders</span>
                 <span class="muted small">${conversation.extraFolders?.length ?? 0}</span>
             </button>`,
+            // A session's own, never PiP's: the server refuses it there (`commands.ts` `otherComputers`).
+            conversation?.kind === "session" &&
+                !conversation.pip &&
+                (otherComputersOffered() || on) &&
+                html`<button
+                    class="list-item other-computers-setting"
+                    type="button"
+                    aria-pressed=${on ? "true" : "false"}
+                    disabled=${!editable}
+                    onClick=${() => attempt(() => actions.setOtherComputers(conversation.id, !on))}
+                >
+                    <span>Subagents on other computers</span>
+                    <span class="muted small">${on ? "On" : "Off"}</span>
+                </button>`,
             conversation &&
                 trustAvailable() &&
                 item("Project trust", () => openSheet({ type: "trust" }), trustHint()),
