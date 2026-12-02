@@ -640,7 +640,6 @@ function change<T extends Target, State>(
 
 list("/api/sessions", (body) => sessionIds(body, "id"));
 list("/api/subagents", (body) => sessionIds(body, "id"));
-list("/api/artifacts", (body) => sessionIds(body, "session"));
 list("/api/spend", (body) => sessionIds(fields(body).sessions, "id"));
 list("/api/running", (body) => sessionIds(body, "id"));
 
