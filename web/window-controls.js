@@ -8,6 +8,11 @@ const BARS =
 const PUSHED = ".drawer, .home-list, .layout > .window";
 const LAYOUT = `${BARS}, .drawer, .home-list, .layout, .window`;
 const NOTCH_GAP = 6;
+// The native macOS app's WebKit cannot shape a corner. There, a tiled window under the buttons on the left keeps its
+// place and is cut around them in a step (style.css), rather than moved down whole.
+const STEPS = !CSS.supports("corner-shape", "notch");
+// What a stepped window holds in its corner, moved down below the step.
+const STEPPED = ".places-rail";
 
 let marked = new Map();
 
@@ -78,18 +83,22 @@ function mark(next) {
     marked = next;
 }
 
+/** The attribute that cuts a window's corner: a notch where corners take shapes, else a step (style.css). */
+const cutName = (cut) => (cut.step ? "data-controls-step" : "data-controls-notch");
+
 function notch(next) {
-    const same = notched !== null && notched.element === next?.element;
+    const same =
+        notched !== null && notched.element === next?.element && notched.step === next.step;
 
     if (notched !== null && !same) {
-        notched.element.removeAttribute("data-controls-notch");
+        notched.element.removeAttribute(cutName(notched));
         notched.element.style.removeProperty("--notch-w");
         notched.element.style.removeProperty("--notch-h");
     }
 
     if (next !== null) {
         if (!same) {
-            next.element.setAttribute("data-controls-notch", "");
+            next.element.setAttribute(cutName(next), "");
         }
 
         if (!same || notched.w !== next.w) {
@@ -133,9 +142,26 @@ function roomOf(element, bar, side, reach, height) {
         return Math.max(covered, ownPadding.get(element) ?? 0);
     }
 
-    const moved = marked.get(element)?.kind === "push" ? parseFloat(style.marginTop) || 0 : 0;
+    return height - (box.top - movedDown(element));
+}
 
-    return height - (box.top - moved);
+/** How far the room made until now moves `element` down (a tiled window's top margin). */
+function movedDown(element) {
+    return marked.get(element)?.kind === "push"
+        ? parseFloat(getComputedStyle(element).marginTop) || 0
+        : 0;
+}
+
+/**
+ * Inside a stepped window: the room that starts `element` below the step, with the top padding it had. `moved` is how
+ * far its window still stands moved down from before.
+ */
+function stepRoom(element, bottom, moved) {
+    if (!marked.has(element)) {
+        ownPadding.set(element, parseFloat(getComputedStyle(element).paddingTop) || 0);
+    }
+
+    return bottom - (layoutBox(element).top - moved) + (ownPadding.get(element) ?? 0);
 }
 
 /**
@@ -146,11 +172,15 @@ function roomOf(element, bar, side, reach, height) {
 function notchOf(bar, side, reach, height) {
     const window = root.dataset.tiling === "on" ? bar.closest(".layout > .window") : null;
 
-    if (window === null) {
-        return null;
-    }
+    return window === null ? null : cutOf(window, side, reach, height);
+}
 
+/** The cut in `window`'s corner around the buttons, or null when it would take half the window. */
+function cutOf(window, side, reach, height) {
     const box = layoutBox(window);
+
+    box.top -= movedDown(window);
+
     const w = Math.round(
         (side === "left" ? reach - box.left : box.right - (innerWidth - reach)) + NOTCH_GAP,
     );
@@ -239,9 +269,32 @@ function update() {
         }
     }
 
-    mark(next);
-
     let cut = null;
+
+    if (STEPS && side === "left" && root.dataset.tiling === "on") {
+        for (const [element, { kind }] of next) {
+            const step =
+                kind === "push" && element.matches(".layout > .window")
+                    ? cutOf(element, side, reach, height)
+                    : null;
+
+            if (step !== null) {
+                const moved = movedDown(element);
+
+                next.delete(element);
+                cut = { ...step, step: true };
+
+                for (const inside of element.querySelectorAll(STEPPED)) {
+                    next.set(inside, {
+                        kind: "push",
+                        room: stepRoom(inside, height + NOTCH_GAP, moved),
+                    });
+                }
+            }
+        }
+    }
+
+    mark(next);
 
     for (const [element, { kind }] of next) {
         cut = (kind === "bar" && notchOf(element, side, reach, height)) || cut;
