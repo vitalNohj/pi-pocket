@@ -108,14 +108,16 @@ html:not([data-ready]) body {
     scroll-padding-top: calc(var(--controls-height) + 8px);
 }
 
-/* See-through: the window's ground lets the desktop through at the chosen opacity. Cards, fields and
-   dialogs stay solid, so text keeps its contrast. */
+/* See-through: the window's ground lets the desktop through a little more than the chosen opacity, and
+   the sidebar and the page over it show at that opacity exactly, as the main window's tiles do
+   (settings.js). Cards, fields and dialogs stay solid, so text keeps its contrast. */
 :root[data-window-glass] {
     background: color-mix(in srgb, var(--desk) var(--glass), transparent);
 }
 
-:root[data-window-glass] .side {
-    background: color-mix(in srgb, var(--desk) var(--glass), transparent);
+:root[data-window-glass] .side,
+:root[data-window-glass] main {
+    background: color-mix(in srgb, var(--desk) var(--glass-tile), transparent);
 }
 
 /* The hidden attribute wins over a display set below. */
@@ -364,10 +366,6 @@ button.back[aria-disabled="true"] {
 
     :root[data-window-overlay="right"] .side {
         padding-inline-end: 16px;
-    }
-
-    :root[data-window-glass] .side {
-        background: transparent;
     }
 
     /* main is the container: the top bar is centered in it, at most --content wide, 40px from the
@@ -1663,7 +1661,8 @@ dialog[open] {
 
 @media (forced-colors: active) {
     :root[data-window-glass],
-    :root[data-window-glass] .side {
+    :root[data-window-glass] .side,
+    :root[data-window-glass] main {
         background: Canvas;
     }
 

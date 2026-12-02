@@ -71,17 +71,20 @@
     // its sign-in pages turn see-through too.
     let sheet = null;
 
+    // The ground (the gaps between tiles) is a little clearer than the slider; each tile over it adds what it takes to
+    // show at the slider's opacity exactly. Desktop Settings (settings.js) uses the same rule.
     function tintRules(opacity) {
-        const desk = Math.max(0, opacity - 35);
+        const desk = Math.max(0, opacity - 15);
+        const tile = Math.round(100 - ((100 - opacity) * 100) / (100 - desk));
 
         return `
 :root { --pocket-glass-bg: var(--bg); --pocket-glass-panel: var(--panel); --pocket-glass-desk: var(--desk, var(--bg)); }
 html { background: color-mix(in srgb, var(--pocket-glass-desk) ${desk}%, transparent); }
 body {
     background: transparent;
-    --bg: color-mix(in srgb, var(--pocket-glass-bg) ${opacity}%, transparent);
-    --panel: color-mix(in srgb, var(--pocket-glass-panel) ${opacity}%, transparent);
-    --desk: color-mix(in srgb, var(--pocket-glass-desk) ${opacity}%, transparent);
+    --bg: color-mix(in srgb, var(--pocket-glass-bg) ${tile}%, transparent);
+    --panel: color-mix(in srgb, var(--pocket-glass-panel) ${tile}%, transparent);
+    --desk: color-mix(in srgb, var(--pocket-glass-desk) ${tile}%, transparent);
 }
 .layout, .boot { background-color: transparent; }
 .sheet, .drawer, .pop-menu, .launcher, .reaction-picker, .mention-list, .branch-picker, .notice,

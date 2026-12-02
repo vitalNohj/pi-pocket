@@ -117,7 +117,15 @@
         root.toggleAttribute("data-window-glass", next.glass === true);
         root.style.setProperty("--controls-height", `${overlay ? Math.max(0, next.height) : 0}px`);
         root.style.setProperty("--controls-width", `${overlay ? Math.max(0, next.width) : 0}px`);
-        root.style.setProperty("--glass", `${tint}%`);
+        // The main window's rule (host.js tintRules): the ground a little clearer than the slider, and the sidebar over
+        // it as much as it takes to show at the slider's opacity exactly.
+        const ground = Math.max(0, tint - 15);
+
+        root.style.setProperty("--glass", `${ground}%`);
+        root.style.setProperty(
+            "--glass-tile",
+            `${Math.round(100 - ((100 - tint) * 100) / (100 - ground))}%`,
+        );
     }
 
     // An empty spot of the sidebar or the top bar, or of the band under the window's buttons.

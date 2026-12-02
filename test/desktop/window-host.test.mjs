@@ -115,14 +115,40 @@ test("layout reads native button bounds at startup and after geometry changes", 
     env.window.__piPocketWindow.ready(() => false);
     // The see-through grounds are the host's own sheet: an older server page turns see-through too.
     assert.equal(env.document.adoptedStyleSheets.length, 1);
-    assert.match(env.document.adoptedStyleSheets[0].text, /var\(--pocket-glass-bg\) 82%/);
-    assert.match(env.document.adoptedStyleSheets[0].text, /var\(--pocket-glass-desk\) 47%/);
+    // The ground at 82 - 15 = 67%, and each tile at 45% over it: 1 - 0.33 * 0.55 = 82%, the slider's value.
+    assert.match(env.document.adoptedStyleSheets[0].text, /var\(--pocket-glass-bg\) 45%/);
+    assert.match(env.document.adoptedStyleSheets[0].text, /var\(--pocket-glass-desk\) 67%/);
     env.window.__piPocketWindow.update({ side: "right", width: 140, height: 34, tint: 40 });
     assert.equal(env.document.adoptedStyleSheets.length, 1);
-    assert.match(env.document.adoptedStyleSheets[0].text, /var\(--pocket-glass-panel\) 40%/);
+    assert.match(env.document.adoptedStyleSheets[0].text, /var\(--pocket-glass-panel\) 20%/);
     env.window.__piPocketWindow.update({ side: "none", width: 0, height: 0, tint: null });
     assert.equal(overlay.visible, false);
     assert.equal(env.document.adoptedStyleSheets.length, 0);
+});
+
+test("a see-through window's tiles show at the slider's opacity over its clearer ground", () => {
+    for (const tint of [0, 40, 60, 82, 100]) {
+        const env = documentStart();
+
+        env.window.__piPocketWindow.update({ side: "right", width: 140, height: 34, tint });
+        env.window.__piPocketWindow.ready(() => false);
+
+        const text = env.document.adoptedStyleSheets[0].text;
+        const desk = Number(/html \{[^}]*var\(--pocket-glass-desk\) (\d+)%/.exec(text)[1]);
+        const tiles = ["bg", "panel", "desk"].map((name) =>
+            Number(
+                new RegExp(`--${name}: [^;]*var\\(--pocket-glass-${name}\\) (\\d+)%`).exec(text)[1],
+            ),
+        );
+
+        assert.equal(desk, Math.max(0, tint - 15));
+
+        for (const tile of tiles) {
+            const shown = 100 - ((100 - tile) * (100 - desk)) / 100;
+
+            assert.ok(Math.abs(shown - tint) <= 0.5, `tint ${tint}: a tile shows at ${shown}%`);
+        }
+    }
 });
 
 test("the published palette carries the web app's control colors for Desktop Settings", () => {

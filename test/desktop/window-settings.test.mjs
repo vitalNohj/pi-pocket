@@ -339,7 +339,9 @@ test("the native window packet makes Desktop Settings see-through and leaves roo
     assert.equal(root.style.get("--controls-width"), "138px");
     assert.equal(root.attributes.get("data-window-glass"), true);
     assert.equal(root.style.get("--controls-height"), "32px");
-    assert.equal(root.style.get("--glass"), "40%");
+    // The main window's rule: the ground at 40 - 15 = 25%, the sidebar and page at 20% over it, 40% in all.
+    assert.equal(root.style.get("--glass"), "25%");
+    assert.equal(root.style.get("--glass-tile"), "20%");
 
     receive({
         type: "window",
@@ -348,6 +350,8 @@ test("the native window packet makes Desktop Settings see-through and leaves roo
     assert.equal(root.dataset.windowOverlay, undefined);
     assert.equal(root.attributes.get("data-window-glass"), false);
     assert.equal(root.style.get("--controls-height"), "0px");
+    assert.equal(root.style.get("--glass"), "67%");
+    assert.equal(root.style.get("--glass-tile"), "45%");
 });
 
 test("Desktop Settings reports its theme to the window and moves it from an empty bar", async () => {
