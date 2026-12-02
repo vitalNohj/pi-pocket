@@ -708,9 +708,12 @@ export const runnersOffered = () =>
         (each) => each.inCharge ?? (each.createdBy === store.state.me?.id && !each.blocked),
     );
 
-/** Offer a session's switch for subagents on other computers: Subagents is on, and this person may start sessions on two computers or more. */
+/** What a session's switch for other computers selects (`agent-computers.ts` `OTHER_COMPUTERS_EXTENSIONS`): the part of Subagents, and the part of Agent Teams. */
+const OTHER_COMPUTERS = ["pocket-other-computers", "pocket-other-computers-team"];
+
+/** Offer a session's switch for work on other computers: Subagents or Agent Teams is on, and this person may start sessions on two computers or more. */
 export const otherComputersOffered = () =>
-    store.state.server?.extensions?.includes("pocket-other-computers") === true &&
+    OTHER_COMPUTERS.some((name) => store.state.server?.extensions?.includes(name) === true) &&
     canSteer() &&
     !scoped() &&
     (store.state.me?.mayStart !== false ? 1 : 0) +

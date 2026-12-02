@@ -272,9 +272,11 @@ import { defaultShape, SERVER_SHAPE } from "../../web/computer-shapes.js";
 import { AccessPolicy, inFolder, THIS_SERVER } from "./access.ts";
 import {
     computerLines,
-    OTHER_COMPUTERS_EXTENSION,
+    computersLine,
+    OTHER_COMPUTERS_EXTENSIONS,
     placeFor,
     requirePlaced,
+    switched,
 } from "./agent-computers.ts";
 import { realFolder } from "./runner-link/folders.ts";
 import { FolderRequests } from "./folder-requests.ts";
@@ -1566,6 +1568,8 @@ export class PocketApp {
             placeSubagent: (source, requester, request, signal) =>
                 placeFor(this, source, requester, request, signal),
             computerLines: (source) => computerLines(this, source),
+            otherComputers: (conversationId) => this.otherComputers(conversationId),
+            computersLine: (conversationId) => this.computersLine(conversationId),
             envFor: (conversationId) => this.envFor(conversationId),
             roleOf: (personId) => this.config.userById(personId)?.role,
             canSteer: (id, personId) => this.steeringUser(id, personId) !== undefined,
@@ -1841,6 +1845,7 @@ export class PocketApp {
         this.secrets.sync();
         await this.pip.tuneAll((line) => this.#log(line));
         await this.#tuneRemote();
+        await this.#tuneOtherComputers();
         const expire = () =>
             this.accessChanges.expireAccounts().catch((error: unknown) => {
                 this.#log(`Account expiry failed: ${describe(error)}`);
@@ -2376,7 +2381,7 @@ export class PocketApp {
                     .filter(
                         (extension) =>
                             extension.name !== PIP_EXTENSION &&
-                            extension.name !== OTHER_COMPUTERS_EXTENSION,
+                            !OTHER_COMPUTERS_EXTENSIONS.includes(extension.name),
                     );
             },
             get stream() {
@@ -2715,15 +2720,19 @@ export class PocketApp {
 
     /**
      * Whether session `id`'s agent may start work on other computers (`agent-computers.ts`
-     * `OTHER_COMPUTERS_EXTENSION`): its top conversation selects that extension. A person switches it on
+     * `OTHER_COMPUTERS_EXTENSIONS`): its top conversation selects those extensions. A person switches it on
      * (`commands.ts` `otherComputers`); it is off in every session that nobody switched.
      */
     otherComputers(id: ConversationId): boolean {
         const selected = this.#agents.get(this.rootOf(id))?.extensions;
+        const names = Array.isArray(selected) ? selected : (selected?.add ?? []);
 
-        return Array.isArray(selected)
-            ? selected.includes(OTHER_COMPUTERS_EXTENSION)
-            : selected?.add?.includes(OTHER_COMPUTERS_EXTENSION) === true;
+        return OTHER_COMPUTERS_EXTENSIONS.some((name) => names.includes(name));
+    }
+
+    /** The `Computers:` line of conversation `id`'s system prompt (`agent-computers.ts` `computersLine`). */
+    computersLine(id: ConversationId): string | undefined {
+        return computersLine(this, id);
     }
 
     /**
@@ -2857,7 +2866,7 @@ export class PocketApp {
             return all.filter((name) => !REMOTE_SUBAGENT_WITHOUT.includes(name));
         }
 
-        return this.otherComputers(id) ? [...all, OTHER_COMPUTERS_EXTENSION] : all;
+        return this.otherComputers(id) ? [...all, ...OTHER_COMPUTERS_EXTENSIONS] : all;
     }
 
     /** `#tuneRemote` once a burst of extension changes settled (a reload of several drop-ins). */
@@ -2906,6 +2915,35 @@ export class PocketApp {
         await this.harness.commit(async (tx) => {
             for (const id of stale) {
                 (await tx.doc(AgentDoc, id)).extensions = this.#remoteListOf(id);
+            }
+        }, context);
+    }
+
+    /**
+     * Give every session whose switch for other computers is on all that the switch selects now
+     * (`OTHER_COMPUTERS_EXTENSIONS`): one switched on by a version that selected fewer keeps working whole. One commit,
+     * only for those that differ.
+     */
+    async #tuneOtherComputers(): Promise<void> {
+        const whole = (extensions: AgentState["extensions"]) => switched(extensions, true);
+        const stale = [...this.#agents]
+            .filter(
+                ([id, agent]) =>
+                    this.otherComputers(id) &&
+                    this.rootOf(id) === id &&
+                    JSON.stringify(agent.extensions) !== JSON.stringify(whole(agent.extensions)),
+            )
+            .map(([id]) => id);
+
+        if (stale.length === 0) {
+            return;
+        }
+
+        await this.harness.commit(async (tx) => {
+            for (const id of stale) {
+                const agent = await tx.doc(AgentDoc, id);
+
+                agent.extensions = whole(agent.extensions);
             }
         }, context);
     }
@@ -6434,7 +6472,7 @@ export class PocketApp {
                 (meta === undefined ? `Conversation ${String(room.id)}` : "New session"),
             cwd: agent.cwd ?? meta?.cwd ?? this.defaultCwd,
             ...(meta?.extraFolders === undefined ? {} : { extraFolders: meta.extraFolders }),
-            // Its switch for subagents on other computers (`commands.ts` `otherComputers`).
+            // Its switch for work on other computers (`commands.ts` `otherComputers`).
             ...(meta !== undefined && this.otherComputers(room.id)
                 ? { otherComputers: true as const }
                 : {}),

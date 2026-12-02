@@ -11877,6 +11877,11 @@ div.group-head {
         height: 40px;
         margin: -12px 0;
     }
+    /* A link's tap height reaches past its line (`.link.small`). Here the links can have a row of their own, under
+     * the check boxes: they take that height in the row, so they do not lie over the row above. */
+    .fp-options .link.fp-link {
+        margin-block: 0;
+    }
 }
 
 /* The options and the links wrap in their own box, so Cancel and Open stay at the right of the same row. */

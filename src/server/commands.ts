@@ -96,7 +96,7 @@ import {
     modelImageOf,
 } from "./model-images.ts";
 import { noteShares, THIS_SERVER } from "./access.ts";
-import { OTHER_COMPUTERS_EXTENSION, switched } from "./agent-computers.ts";
+import { OTHER_COMPUTERS_EXTENSIONS, switched } from "./agent-computers.ts";
 import { localAccess, Unreachable } from "./folder-access.ts";
 import { clearUploads, copyUploads, uploadedThere, uploadsFolder } from "./remote-context.ts";
 import { type FileView, mentionedPaths, viewFile } from "./files.ts";
@@ -861,7 +861,7 @@ export class Commands {
             projectDefaults?: boolean;
             /** Folder grants supplied by a person in New session, never by a tool. */
             extraFolders?: unknown;
-            /** The session's switch for subagents on other computers (`otherComputers`): a person's, never a tool's. */
+            /** The session's switch for work on other computers (`otherComputers`): a person's, never a tool's. */
             otherComputers?: unknown;
             /** A model the caller already checked: it replaces the default, in the commit that makes the session. */
             model?: ModelRef;
@@ -880,8 +880,8 @@ export class Commands {
 
         const elsewhere = optionalFlag(otherComputers, "otherComputers") === true;
 
-        if (elsewhere && !app.loader.extensionNames().includes(OTHER_COMPUTERS_EXTENSION)) {
-            throw new HttpError(409, "Subagents are turned off in Extensions.");
+        if (elsewhere) {
+            this.#requireOtherComputersOffered();
         }
 
         if (runner !== undefined) {
@@ -3998,10 +3998,11 @@ export class Commands {
     }
 
     /**
-     * Switch on or off, for session `id`, that Pi may start subagents on other computers and in other folders
-     * (`agent-computers.ts`): the session's main conversation selects the extension that adds `computer` and `folder`
-     * to the subagent tool. Only a person does this, and only one who could start a session on its computer: the
-     * subagents get that person's rights there, never more (`placeFor`). Off in every session nobody switched.
+     * Switch on or off, for session `id`, that Pi may start work on other computers and in other folders
+     * (`agent-computers.ts`): the session's main conversation selects the extensions that add `computer` and `folder`
+     * to the subagent tool and to the team tool. Only a person does this, and only one who could start a session on its
+     * computer: the work gets the rights of the person Pi works for there, never more (`placeFor`,
+     * `linked-sessions.ts`). Off in every session nobody switched.
      */
     async otherComputers(id: ConversationId, user: User, on: unknown): Promise<void> {
         const app = this.#app;
@@ -4017,15 +4018,15 @@ export class Commands {
         if (meta === undefined || meta.pip !== undefined) {
             throw new HttpError(
                 400,
-                "Subagents on other computers are set for a whole session, in its main conversation.",
+                "Other computers are set for a whole session, in its main conversation.",
             );
         }
 
         this.#requireOtherComputers(id, user);
         await app.requireDriver(id, user);
 
-        if (on && !app.loader.extensionNames().includes(OTHER_COMPUTERS_EXTENSION)) {
-            throw new HttpError(409, "Subagents are turned off in Extensions.");
+        if (on) {
+            this.#requireOtherComputersOffered();
         }
 
         if (app.otherComputers(id) === on) {
@@ -4050,12 +4051,21 @@ export class Commands {
             id,
             user,
             on
-                ? "let Pi start subagents on other computers"
-                : "stopped Pi from starting subagents on other computers",
+                ? "let Pi start work on other computers"
+                : "stopped Pi from starting work on other computers",
         );
     }
 
-    /** The switch for subagents on other computers needs the right to start sessions on the session's computer. */
+    /** The switch has something to switch: Subagents or Agent Teams is on (each brings its own part of it). */
+    #requireOtherComputersOffered(): void {
+        const installed = this.#app.loader.extensionNames();
+
+        if (!OTHER_COMPUTERS_EXTENSIONS.some((name) => installed.includes(name))) {
+            throw new HttpError(409, "Subagents and Agent Teams are turned off in Extensions.");
+        }
+    }
+
+    /** The switch for work on other computers needs the right to start sessions on the session's computer. */
     #requireOtherComputers(id: ConversationId, user: User): void {
         const app = this.#app;
 
@@ -4063,8 +4073,8 @@ export class Commands {
             throw new HttpError(
                 403,
                 app.config.userById(user.id)?.sessions === undefined
-                    ? `Only people who may start sessions on ${app.policy.called(user, app.runnerOf(id) ?? THIS_SERVER)} can change where its subagents run.`
-                    : "You were invited to one session and cannot change where its subagents run.",
+                    ? `Only people who may start sessions on ${app.policy.called(user, app.runnerOf(id) ?? THIS_SERVER)} can let Pi start work on other computers.`
+                    : "You were invited to one session and cannot let Pi start work on other computers.",
             );
         }
     }

@@ -1,7 +1,8 @@
 // Work an agent starts apart from its session, for the person it works for: a subagent on another computer, or in
-// another folder (`extensions/subagents.ts`, `computer` and `folder` of spawn). One place decides which computer a name
-// means, whose rights the work has there, and what an agent is told of a computer. The rules are those of a new
-// session by that person on that computer (`access.ts`): an agent gets no more than they have.
+// another folder (`extensions/subagents.ts`, `computer` and `folder` of spawn), and a linked session on another computer
+// (`extensions/agent-teams.ts`, `computer` and `folder` of start; `linked-sessions.ts`). One place decides which
+// computer a name means, whose rights the work has there, and what an agent is told of a computer. The rules are those
+// of a new session by that person on that computer (`access.ts`): an agent gets no more than they have.
 import { randomUUID } from "node:crypto";
 import { statfs } from "node:fs/promises";
 import { availableParallelism, freemem, loadavg } from "node:os";
@@ -15,11 +16,22 @@ import { INVISIBLE_CLASS } from "./fence.ts";
 import { REMOTE_SUBAGENT_WITHOUT } from "./runners.ts";
 
 /**
- * The switch of a session: its top conversation selects this extension (`extensions/subagents.ts`), which adds
- * `computer` and `folder` to the subagent tool. Only a person switches it on (`commands.ts` `otherComputers`); no
- * session has it by default, and no subagent ever does.
+ * The switch of a session, for its subagents: its top conversation selects this extension (`extensions/subagents.ts`),
+ * which adds `computer` and `folder` to the subagent tool. Only a person switches it on (`commands.ts`
+ * `otherComputers`); no session has it by default, and no subagent ever does.
  */
 export const OTHER_COMPUTERS_EXTENSION = "pocket-other-computers";
+/**
+ * The same switch, for its linked sessions: this extension (`extensions/agent-teams.ts`) adds `computer`, `folder`, and
+ * the `computers` action to the team tool. Each module owns its own words; the harness skips the name of a module that
+ * is off.
+ */
+export const OTHER_COMPUTERS_TEAM_EXTENSION = "pocket-other-computers-team";
+/** What the one switch selects: on, a session has all of these; off, none. */
+export const OTHER_COMPUTERS_EXTENSIONS: readonly string[] = [
+    OTHER_COMPUTERS_EXTENSION,
+    OTHER_COMPUTERS_TEAM_EXTENSION,
+];
 
 /**
  * A conversation's extension selection (`AgentState.extensions`) with the switch on or off, and nothing else of it
@@ -31,14 +43,14 @@ export function switched(
     on: boolean,
 ): AgentState["extensions"] {
     const without = (names: readonly string[]) =>
-        names.filter((name) => name !== OTHER_COMPUTERS_EXTENSION);
+        names.filter((name) => !OTHER_COMPUTERS_EXTENSIONS.includes(name));
 
     if (Array.isArray(extensions)) {
-        return on ? [...without(extensions), OTHER_COMPUTERS_EXTENSION] : without(extensions);
+        return on ? [...without(extensions), ...OTHER_COMPUTERS_EXTENSIONS] : without(extensions);
     }
 
     const add = on
-        ? [...without(extensions?.add ?? []), OTHER_COMPUTERS_EXTENSION]
+        ? [...without(extensions?.add ?? []), ...OTHER_COMPUTERS_EXTENSIONS]
         : without(extensions?.add ?? []);
     const { add: _was, ...rest } = extensions ?? {};
     const next = { ...rest, ...(add.length === 0 ? {} : { add }) };
@@ -51,9 +63,31 @@ const INVISIBLE = new RegExp(`[${INVISIBLE_CLASS}]`, "gu");
 /** Text people typed (a computer's name, a path), on one line and without what cannot be seen. */
 const plain = (text: string) => text.replace(INVISIBLE, "").replace(/\s+/gu, " ").trim();
 
+/**
+ * A start that names a computer it cannot go to: no computer of that name is the person's, it is not connected, or the
+ * session is a sandbox. Its words say all there is: a tool adds no advice to them, and the agent decides from its list.
+ */
+export class ComputerRefusal extends HttpError {
+    readonly computer = true;
+}
+
 /** One refusal for a name that is no computer and for a computer that is not theirs: it tells nobody that one exists. */
-const noComputer = (named: string) =>
-    new HttpError(404, `No computer named "${plain(named).slice(0, 80)}".`);
+export const noComputer = (named: string) =>
+    new ComputerRefusal(404, `No computer named "${plain(named).slice(0, 80)}".`);
+
+/** Refuse a sandbox session's work on another computer: a sandbox keeps its work inside itself. */
+export const noSandbox = () =>
+    new ComputerRefusal(403, "A sandbox session cannot start work on another computer.");
+
+/** Refuse work on a linked computer that is not connected, at once: nothing waits for it, and nothing goes elsewhere. */
+export function requireOnline(app: PocketApp, computer: string): void {
+    if (computer !== THIS_SERVER && !app.runners.link(computer).online) {
+        throw new ComputerRefusal(
+            409,
+            `${plain(app.computerTitle(computer))} is offline. Nothing was started.`,
+        );
+    }
+}
 
 /** A subagent's place, checked and ready to save: what `placeFor` gives a spawn. */
 export type Placed = {
@@ -153,16 +187,10 @@ export async function placeFor(
 
     // A sandbox keeps its work inside itself: a folder outside it is on the computer, not in the sandbox.
     if (app.isIsolatedConversation(source)) {
-        throw new HttpError(403, "A sandbox session cannot start work on another computer.");
+        throw noSandbox();
     }
 
-    // Nothing waits for an offline computer, and nothing goes to another one instead.
-    if (target !== THIS_SERVER && !app.runners.link(target).online) {
-        throw new HttpError(
-            409,
-            `${plain(app.computerTitle(target))} is offline. Nothing was started.`,
-        );
-    }
+    requireOnline(app, target);
 
     // No folder named on another computer: where a new session starts there.
     const cwd =
@@ -252,6 +280,76 @@ export function requirePlaced(
     }
 }
 
+/** This server's system, in the word a linked computer's has (`runners.ts`). */
+const OWN_SYSTEM =
+    process.platform === "darwin" ? "macos" : process.platform === "win32" ? "windows" : "linux";
+
+/**
+ * The `Computers:` line of conversation `id`'s system prompt: the names and systems of the computers its session's
+ * starter may start sessions on, with "this one" at the session's own. Undefined with the session's switch off, in a
+ * subagent, and with fewer than two computers: every other prompt stays as it was.
+ *
+ * It holds nothing that changes often (connected or not, load): each change would rewrite the prompt cache. For the
+ * same reason it is the starter's list, not that of whoever sent the last message; a start still asks the rights of
+ * the person Pi works for then (`computerNamed`). Everyone who sees the session can read its prompt's effects, so a
+ * computer is there only when each of them is told of it, and its system only when each of them may use it
+ * (`computerLines` has the same rule). Nothing says what was left out.
+ */
+export function computersLine(app: PocketApp, id: ConversationId): string | undefined {
+    const meta = app.sessionMeta(id);
+
+    if (meta === undefined || meta.pip !== undefined || !app.otherComputers(id)) {
+        return undefined;
+    }
+
+    const starter = app.config.userById(meta.createdBy ?? app.ownerId());
+
+    if (starter === undefined) {
+        return undefined;
+    }
+
+    const audience = app.config.users.filter((each) => app.canSee(each, id));
+
+    return lineOf(app, starter, app.runnerOf(id) ?? THIS_SERVER, audience);
+}
+
+/** The `Computers:` line for `user`, whose work starts on `own` when it names no computer; `audience` reads it. */
+export function lineOf(
+    app: PocketApp,
+    user: User,
+    own: string,
+    audience: readonly Pick<User, "id">[],
+): string | undefined {
+    const open = startable(app, user);
+
+    if (open.length < 2) {
+        return undefined;
+    }
+
+    const linked = new Map(app.runners.list(user).map((each) => [each.id, each]));
+    const shown = open.filter((each) => audience.every((who) => app.policy.lists(who, each)));
+
+    if (shown.length < 2) {
+        return undefined;
+    }
+
+    return `Computers: ${shown
+        .map((each) => {
+            const system = !audience.every((who) => app.policy.mayUse(who, each))
+                ? undefined
+                : each === THIS_SERVER
+                  ? OWN_SYSTEM
+                  : linked.get(each)?.os;
+            const notes = [
+                ...(system === undefined ? [] : [plain(system)]),
+                ...(each === own ? ["this one"] : []),
+            ];
+
+            return `${plain(app.computerTitle(each))}${notes.length === 0 ? "" : ` (${notes.join(", ")})`}`;
+        })
+        .join(", ")}`;
+}
+
 const GB = 1024 ** 3;
 /** Free space in a line: whole gigabytes, and one decimal under ten. */
 const gigabytes = (bytes: number) =>
@@ -331,14 +429,7 @@ export async function computerLines(app: PocketApp, source: ConversationId): Pro
             return parts.join(" · ");
         }
 
-        const os =
-            id === THIS_SERVER
-                ? process.platform === "darwin"
-                    ? "macos"
-                    : process.platform === "win32"
-                      ? "windows"
-                      : "linux"
-                : linked.get(id)?.os;
+        const os = id === THIS_SERVER ? OWN_SYSTEM : linked.get(id)?.os;
         const home = id === THIS_SERVER ? app.home : linked.get(id)?.home;
         const found = stats[index];
         const given = app.policy.givenFolders(user, id);

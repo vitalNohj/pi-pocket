@@ -42,7 +42,7 @@ import {
     type Tx,
     wrapTool,
 } from "@earendil-works/pi-durable";
-import { OTHER_COMPUTERS_EXTENSION } from "../agent-computers.ts";
+import { OTHER_COMPUTERS_EXTENSION, OTHER_COMPUTERS_EXTENSIONS } from "../agent-computers.ts";
 import { classifierFor } from "../classify.ts";
 import { classifyFor } from "../classifier-activity.ts";
 import {
@@ -90,8 +90,9 @@ const AgentTeams = defineExtension({ name: "pocket-agent-teams" });
 const Ask = defineExtension({ name: "pocket-ask" });
 // Nor does it show a card (`surfaces.ts`): nobody reads its chat to tap one.
 const Surfaces = defineExtension({ name: "pocket-surfaces" });
-// Nor does it start work on other computers: only a session a person switched on does (`agent-computers.ts`).
-const OtherComputersOff = defineExtension({ name: OTHER_COMPUTERS_EXTENSION });
+// Nor does it start work on other computers: only a session a person switched on does (`agent-computers.ts`), with
+// every extension of that switch.
+const OtherComputersOff = OTHER_COMPUTERS_EXTENSIONS.map((name) => defineExtension({ name }));
 
 function textOf(message: AssistantMessage | undefined): string {
     return (message?.content ?? [])
@@ -2116,7 +2117,7 @@ export default function createSubagents(host: PocketHost, web?: ExtensionWeb) {
                           ).values(),
                       ]
                     : [];
-            const removed = [SubagentTools, AgentTeams, Ask, Surfaces, OtherComputersOff];
+            const removed = [SubagentTools, AgentTeams, Ask, Surfaces, ...OtherComputersOff];
             // Where it runs, when the spawn names a computer or a folder: checked, and approved where the person is not
             // in charge there, before anything is saved. Stop ends that wait.
             const placed =

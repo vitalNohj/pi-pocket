@@ -8,10 +8,14 @@ import {
     defineTool,
     section,
     type ConversationId,
+    type ToolRegistration,
     type Tx,
+    wrapTool,
 } from "@earendil-works/pi-durable";
 // At run time this module uses nothing of Pi Pocket's but the host and web, and pure helpers: model facts, stall facts,
-// and the classifier helpers (`classify.ts`, `classifier-activity.ts`).
+// the classifier helpers (`classify.ts`, `classifier-activity.ts`), and the name of a session's switch for other
+// computers (`agent-computers.ts`).
+import { OTHER_COMPUTERS_TEAM_EXTENSION } from "../agent-computers.ts";
 import { classifierFor } from "../classify.ts";
 import { classifyFor } from "../classifier-activity.ts";
 import type { ExtensionWeb, PocketHost } from "../host.ts";
@@ -717,44 +721,79 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
         web?.onDispose(stopLedRuns);
     }
 
+    // The tool's words, in parts: a session's switch for other computers (`OtherComputersTeam`, below) changes the
+    // start sentence and adds one, and nothing else.
+    const WHAT = "Linked sessions of their own, for long or separate jobs; not subagents. ";
+    const START = (rest: string) =>
+        `start: a title and a first message that holds all it needs; optional model (only if your instructions name a list of models: one on it; left out: yours; you must name one if yours is not listed)${rest} `;
+    const LIST_AND_SEND =
+        "list: the sessions you can reach, by address. " +
+        "send: a message to an address, taken at its next pause; returns once taken, not answered. Its final answer comes back by itself.";
+    const fields = {
+        title: opt(str({ description: "start: the new session's title" })),
+        message: opt(str({ description: "start, send: the task or the message" })),
+        model: opt(
+            str({
+                description:
+                    "start: provider/modelId; with a list in your instructions: one on it, required if yours is not listed",
+            }),
+        ),
+        thinking: opt(
+            union(
+                levels.map((level) => literal(level)),
+                { description: "start: a thinking level; leave out for this one's" },
+            ),
+        ),
+        to: opt(str({ description: "send: an address from list or from a message" })),
+        steer: opt(
+            bool({
+                description:
+                    "send: false waits for its run to end; default lands at its next pause",
+            }),
+        ),
+    };
+    // What the switch adds: where the linked session runs, and the action that lists the computers.
+    const placedParameters = obj(
+        {
+            action: union([
+                literal("start"),
+                literal("list"),
+                literal("send"),
+                literal("computers"),
+            ]),
+            ...fields,
+            folder: opt(
+                str({ description: "start: a folder on its computer; left out: this folder" }),
+            ),
+            computer: opt(str({ description: "start: a computer's name; left out: this one" })),
+        },
+        { open: true },
+    );
+
     const team = defineTool({
         name: "team",
-        description:
-            "Linked sessions of their own, for long or separate jobs; not subagents. " +
-            "start: a title and a first message that holds all it needs; optional model (only if your instructions name a list of models: one on it; left out: yours; you must name one if yours is not listed) and thinking (left out: yours). " +
-            "list: the sessions you can reach, by address. " +
-            "send: a message to an address, taken at its next pause; returns once taken, not answered. Its final answer comes back by itself.",
+        description: `${WHAT}${START(" and thinking (left out: yours).")}${LIST_AND_SEND}`,
         parameters: obj(
-            {
-                action: union([literal("start"), literal("list"), literal("send")]),
-                title: opt(str({ description: "start: the new session's title" })),
-                message: opt(str({ description: "start, send: the task or the message" })),
-                model: opt(
-                    str({
-                        description:
-                            "start: provider/modelId; with a list in your instructions: one on it, required if yours is not listed",
-                    }),
-                ),
-                thinking: opt(
-                    union(
-                        levels.map((level) => literal(level)),
-                        { description: "start: a thinking level; leave out for this one's" },
-                    ),
-                ),
-                to: opt(str({ description: "send: an address from list or from a message" })),
-                steer: opt(
-                    bool({
-                        description:
-                            "send: false waits for its run to end; default lands at its next pause",
-                    }),
-                ),
-            },
+            { action: union([literal("start"), literal("list"), literal("send")]), ...fields },
             { open: true },
         ),
         replay: "safe",
         execute: async (args, api, context) => {
             const reply = (said: string) => ({ output: [{ type: "text" as const, text: said }] });
             const key = `${api.taskId}:${api.callId}`;
+            // What only a session with the switch is offered. The call reads a computer either way, and core refuses one
+            // while the switch is off (`linked-sessions.ts`); a folder it reads only with the switch.
+            const placing = args as { action: string; computer?: unknown; folder?: unknown };
+            const placed =
+                typeof host.otherComputers === "function" &&
+                host.otherComputers(api.conversationId);
+
+            if (placing.action === "computers") {
+                // The computers work can go to, with what each has free now: none while the switch is off.
+                const lines = placed ? await host.computerLines(api.conversationId) : [];
+
+                return reply(lines.length === 0 ? "No other computers." : lines.join("\n"));
+            }
 
             if (args.action === "list") {
                 const found = await linked.list(api.conversationId);
@@ -784,8 +823,16 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
                             message: args.message,
                             model: args.model,
                             thinking: args.thinking,
+                            ...(typeof placing.computer === "string"
+                                ? { computer: placing.computer }
+                                : {}),
+                            ...(placed && typeof placing.folder === "string"
+                                ? { cwd: placing.folder }
+                                : {}),
                         },
                         key,
+                        // Stop ends the wait for an approval on another computer.
+                        context.abortSignal,
                     ));
                 } catch (error) {
                     // Core says what went wrong; what Pi should do about it is this tool's to say. A first message too
@@ -797,7 +844,10 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
                         status === 413
                             ? `${why} Send a shorter one.`
                             : // The fix is the agent's: a model from the owner's list.
-                              (error as { choose?: unknown } | null)?.choose === true
+                              (error as { choose?: unknown } | null)?.choose === true ||
+                                // A computer it cannot go to (`ComputerRefusal`): the words say all there is, and
+                                // the agent decides from its list.
+                                (error as { computer?: unknown } | null)?.computer === true
                               ? why
                               : `${why} Do not look for a way around it: stop and tell the person.`,
                     );
@@ -858,7 +908,19 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
         },
     });
 
-    return defineExtension({
+    // A session's switch for other computers: selected by its top conversation only, once a person switched it on
+    // (`PocketApp.otherComputers`). It changes what the tool says it takes, and nothing else: the guide stays as it is.
+    const OtherComputersTeam = defineExtension({
+        name: OTHER_COMPUTERS_TEAM_EXTENSION,
+        wraps: [
+            wrapTool({ name: "team" } as ToolRegistration, (tool) => ({
+                ...tool,
+                description: `${WHAT}${START(", thinking (left out: yours), folder, and computer.")}${LIST_AND_SEND} computers: the computers and their load.`,
+                parameters: placedParameters as never,
+            })),
+        ],
+    });
+    const AgentTeams = defineExtension({
         name: "pocket-agent-teams",
         tasks: [StallWatch],
         tools: [team],
@@ -882,4 +944,6 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
             ),
         ],
     });
+
+    return [AgentTeams, OtherComputersTeam];
 }

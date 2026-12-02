@@ -983,14 +983,14 @@ export function CwdSheet({
                     otherComputersOffered() &&
                     html`<label
                         class="check fp-elsewhere"
-                        title="Pi may start subagents on your other computers, with your rights there"
+                        title="Pi may start work on your other computers, with your rights there"
                     >
                         <input
                             type="checkbox"
                             checked=${elsewhere}
                             onChange=${(event) => setElsewhere(event.currentTarget.checked)}
                         />
-                        Subagents on other computers
+                        Other computers
                     </label>`
                 }
                 <label class="check">

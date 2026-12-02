@@ -78,6 +78,8 @@ type Internal =
     | "runnerOf"
     | "placeSubagent"
     | "computerLines"
+    | "otherComputers"
+    | "computersLine"
     | "envFor"
     | "guard"
     | "schedules"

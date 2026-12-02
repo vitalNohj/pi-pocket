@@ -630,7 +630,7 @@ function workspaceGroups() {
                     disabled=${!editable}
                     onClick=${() => attempt(() => actions.setOtherComputers(conversation.id, !on))}
                 >
-                    <span>Subagents on other computers</span>
+                    <span>Other computers</span>
                     <span class="muted small">${on ? "On" : "Off"}</span>
                 </button>`,
             conversation &&

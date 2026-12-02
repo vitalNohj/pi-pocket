@@ -431,7 +431,8 @@ describe("the session's switch", () => {
         assert.equal(app.canSee(ivy, here), true);
         await assert.rejects(app.commands.otherComputers(here, ivy, true), {
             status: 403,
-            message: "You were invited to one session and cannot change where its subagents run.",
+            message:
+                "You were invited to one session and cannot let Pi start work on other computers.",
         });
         assert.equal(app.otherComputers(here), false);
         await assert.rejects(app.commands.otherComputers(here, owner(app), "yes"), {
