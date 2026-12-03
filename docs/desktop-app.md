@@ -89,6 +89,12 @@ the runner is idle. Closing a window to the tray does not stop it.
 The runner comes with the full offline installer. The desktop app does not download or update the
 runner. For more on linking and access, see [Runners](runners.md).
 
+## Choose a dictation key
+
+In **Desktop Settings → Dictation**, select **Learn key…**, press the key or combination, then release it. **Esc** or **Cancel learning** keeps the previous key. **Default** uses Right Ctrl on Windows and Right Option on macOS. Left and right modifiers are different keys.
+
+On Windows, you can use Right Ctrl, Right Alt, or the keyboard **Menu (Apps)** key on its own. Right Alt is not available on a layout that uses it as AltGr to type. The Menu (Apps) key opens its usual context menu when it is not the active dictation shortcut. When it is the shortcut, right-click or use **Shift+F10** for the menu. The key can work in other apps only when **Enable Dictate anywhere** is on.
+
 ## Troubleshooting logs
 
 Use **Help → Open Diagnostics Log** or the footer in **Desktop Settings**. The log records connection failures, view recovery, local startup failures, and UI stalls longer than 3 seconds. A stall record names the last recorded desktop action, not the data that action used. The controller observes the heartbeat separately from the window and does not restart anything when the heartbeat stops. Lock and sleep time do not count as a stall.

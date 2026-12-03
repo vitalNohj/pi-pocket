@@ -2307,6 +2307,10 @@
         const describe = (code) => {
             const mod = /^(Control|Alt|Meta|Shift)(Left|Right)$/.exec(code);
 
+            if (code === "ContextMenu") {
+                return "Menu (Apps)";
+            }
+
             return mod ? `${mod[2]} ${names[mod[1]]}` : code.replace(/^(Key|Digit)/, "");
         };
 
@@ -2323,6 +2327,7 @@
                 sayError();
                 recording = new AbortController();
                 window.addEventListener("blur", stop, { signal: recording.signal });
+                tellHost(true);
                 update();
             }
         });
@@ -2369,9 +2374,11 @@
                 ? "In Pi Pocket and other apps."
                 : "In Pi Pocket only.";
 
+            const choices = mac ? "a modifier" : "a modifier, the Menu (Apps) key";
+
             prompt.textContent = recording
                 ? `Press a key or combination, then release it. Esc cancels.${conflict}`
-                : `${scope} Use a modifier, a function key, or a letter, number or Space with a modifier. System shortcuts cannot be used.`;
+                : `${scope} Use ${choices}, a function key, or a letter, number or Space with a modifier. System shortcuts cannot be used.`;
             learn.textContent = recording ? "Cancel learning" : "Learn key…";
             // A class, not aria-pressed: AX would make it a toggle button, not a button.
             learn.classList.toggle("recording", Boolean(recording));
@@ -2381,12 +2388,19 @@
             behavior.row.classList.toggle("off", key === "none");
         }
 
+        function tellHost(active) {
+            if (webview) {
+                send({ v: 1, type: "dictationRecorder", active });
+            }
+        }
+
         function stop() {
             if (recording) {
                 recording.abort();
                 recording = undefined;
                 ordinary = null;
                 parts.clear();
+                tellHost(false);
                 update();
             }
         }
@@ -2414,8 +2428,21 @@
                 return /^(Key[A-Z]|Digit[0-9])$/.test(event.code) ? event.code : null;
             }
 
+            // Only accept a side the WebView actually reports. Its virtual Ctrl/Alt codes
+            // can represent either side; location can still distinguish an unrecognised code.
+            const side = { 1: "Left", 2: "Right" }[event.location];
+            const modifier = side && `${event.key}${side}`;
+
+            if (modifiers.includes(modifier)) {
+                return modifier;
+            }
+
             // WebView2's virtual key follows the Windows layout; macOS uses the hardware position.
             const key = event.keyCode;
+
+            if (event.code === "ContextMenu" || key === 0x5d) {
+                return "ContextMenu";
+            }
 
             return key >= 65 && key <= 90
                 ? `Key${String.fromCharCode(key)}`
@@ -2437,6 +2464,18 @@
                 return;
             }
 
+            if (!mac && (event.key === "AltGraph" || event.getModifierState("AltGraph"))) {
+                reject("This keyboard layout uses AltGr to type. Choose a different key.");
+
+                return;
+            }
+
+            if (event.isComposing || event.key === "Dead" || event.key === "Process") {
+                reject("A key used for composing text cannot be the dictation key.");
+
+                return;
+            }
+
             event.preventDefault();
             event.stopPropagation();
 
@@ -2450,16 +2489,18 @@
                 return;
             }
 
-            if (event.isComposing || (!mac && event.getModifierState("AltGraph"))) {
-                reject("A key used for composing text cannot be the dictation key.");
+            const code = codeOf(event);
+
+            if (!code) {
+                reject(
+                    "This keyboard key cannot be used for dictation. Try a modifier or a function key.",
+                );
 
                 return;
             }
 
-            const code = codeOf(event);
-
-            if (!code || ordinary) {
-                reject("Use one supported key. Press and hold its modifiers first.");
+            if (ordinary) {
+                reject("Use one key. Press and hold its modifiers first.");
 
                 return;
             }

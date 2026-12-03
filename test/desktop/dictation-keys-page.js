@@ -95,6 +95,14 @@ draft.addEventListener("keydown", (event) => {
     }
 });
 
+draft.addEventListener("contextmenu", (event) => {
+    if (event.isTrusted && event.button === 0) {
+        // Observe the normal Windows action without leaving a menu open over the test draft.
+        event.preventDefault();
+        report("keyboard-menu");
+    }
+});
+
 document.querySelector("#open-pip").onclick = () => {
     pip.hidden = false;
     showPip();

@@ -36,6 +36,8 @@ const keys = windows
           alt: 164,
           otherAlt: 165,
           menu: 93,
+          q: 81,
+          f10: 121,
           v: 86,
           c: 67,
           esc: 27,
@@ -92,7 +94,7 @@ const host = createServer(({ method, url }, reply) => {
         reply.writeHead(204).end();
     } else if (
         method === "POST" &&
-        /^\/signal\/(ready|ordinary-chord|hold|release|toggle|(Draft|PiP)-(start|stop|abort)|native-(start|abort|error))$/.test(
+        /^\/signal\/(ready|ordinary-chord|keyboard-menu|hold|release|toggle|(Draft|PiP)-(start|stop|abort)|native-(start|abort|error))$/.test(
             url,
         )
     ) {
@@ -229,6 +231,135 @@ async function screenshot(title, name) {
     assert((await stat(path)).size > 4000);
 }
 
+async function layout(title, id) {
+    const { stdout } = await gui("dictation-layout", title, id);
+
+    console.log(stdout.trim());
+}
+
+async function learnedKey(key, name, ...codes) {
+    await learn();
+    await chord(settings, 35, ...codes);
+    await shown(settings, `Dictation key: ${name}`);
+    assert.equal((await prefs()).key, key);
+}
+
+async function windowsSingles() {
+    const us = "00000409";
+    const german = "00000407";
+
+    await layout(settings, us);
+
+    for (const [vk, key, name, other] of [
+        [keys.f9, "F9", "F9"],
+        [keys.right, "ControlRight", "Right Ctrl", keys.left],
+        [keys.otherAlt, "AltRight", "Right Alt", keys.alt],
+        [keys.menu, "ContextMenu", "Menu (Apps)"],
+    ]) {
+        await learnedKey(key, name, vk);
+        await back();
+        await focus();
+
+        if (other) {
+            await expect(`the left side is not ${name}`, () => tap(other));
+        }
+
+        if (key === "F9") {
+            await expect(
+                "unbound Menu opens the keyboard context menu",
+                () => tap(keys.menu),
+                "keyboard-menu",
+            );
+        }
+
+        if (key === "ContextMenu") {
+            await expect(
+                "Shift+F10 remains a context menu and is not the Apps key",
+                () => tap(keys.shift, keys.f10),
+                "keyboard-menu",
+            );
+        }
+
+        await expect(`${name} starts from the saved key`, () => tap(vk), "Draft-start", "toggle");
+        await expect(`${name} stops from the saved key`, () => tap(vk), "Draft-stop", "toggle");
+
+        if (key === "ContextMenu") {
+            await expect(
+                "Menu repeats do not interrupt a hold; key-up stops it",
+                () => gui("dictation-keys", page, 700, vk, "repeat"),
+                "Draft-start",
+                "hold",
+                "Draft-stop",
+                "release",
+            );
+        }
+
+        if (key === "AltRight") {
+            // Keep the US binding saved while changing layout. The same scan must type @, not dictate.
+            await layout(page, german);
+            await focus();
+            const { stdout: before } = await gui("read-field", page, "Draft");
+
+            await expect("AltGr alone does not trigger the saved US key", () => tap(vk));
+            await expect("AltGr hold does not trigger the saved US key", () =>
+                chord(page, 700, vk),
+            );
+            await expect("AltGr+Q does not dictate", () => tap(vk, keys.q));
+            const { stdout: after } = await gui("read-field", page, "Draft");
+
+            assert.equal(after.replace("@", ""), before);
+            assert(after.includes("@"), "the genuine AltGr chord typed its character");
+        }
+
+        await edit();
+        await shown(settings, `Dictation key: ${name}`);
+
+        if (key === "AltRight") {
+            await layout(settings, german);
+            const previous = await saved();
+
+            await learn();
+            await chord(settings, 35, vk);
+            await shown(
+                settings,
+                "This keyboard layout uses AltGr to type. Choose a different key.",
+            );
+            assert.equal(await saved(), previous);
+
+            await learn();
+            // The physical key left of 1 is a dead circumflex key on the German layout.
+            await chord(settings, 35, "scan:41");
+            await shown(settings, "A key used for composing text cannot be the dictation key.");
+            assert.equal(await saved(), previous);
+            await layout(settings, us);
+        }
+
+        console.log(`Installed Windows Settings saved, restored and used ${name}.`);
+    }
+
+    const previous = await saved();
+
+    await learn();
+    await click(settings, "Cancel learning");
+    await shown(settings, "Dictation key: Menu (Apps)");
+    assert.equal(await saved(), previous);
+
+    await learn();
+    await chord(settings, 35, keys.left, keys.menu);
+    await shown(settings, "Use the Menu (Apps) key without modifiers.");
+    assert.equal(await saved(), previous);
+    await back();
+    await focus();
+    await expect(
+        "Cancel leaves the Menu key active",
+        () => tap(keys.menu),
+        "Draft-start",
+        "toggle",
+    );
+    await expect("Menu stops after Cancel", () => tap(keys.menu), "Draft-stop", "toggle");
+    await edit();
+}
+
 try {
     await mkdir(out, { recursive: true });
 
@@ -277,32 +408,7 @@ try {
     await shown(settings, `Dictation key: Default (${windows ? "Right Ctrl" : "Right Option"})`);
 
     if (windows) {
-        const problems = [];
-
-        for (const [vk, key, name] of [
-            [keys.f9, "F9", "F9"],
-            [keys.right, "ControlRight", "Right Ctrl"],
-            [keys.otherAlt, "AltRight", "Right Alt"],
-            [keys.menu, "ContextMenu", "Menu (Apps)"],
-        ]) {
-            await learn();
-            await chord(settings, 35, vk);
-
-            try {
-                assert.equal((await prefs()).key, key, `the recorder saved ${name}`);
-                await shown(settings, `Dictation key: ${name}`);
-                console.log(`Installed Windows Settings learned ${name}.`);
-            } catch (error) {
-                problems.push(error);
-                await screenshot(settings, `${key}-not-learned`);
-                await chord(settings, 35, keys.esc);
-                await edit();
-            }
-        }
-
-        if (problems.length) {
-            throw new AggregateError(problems, "Windows single-key recording failed");
-        }
+        await windowsSingles();
     }
 
     await learn();

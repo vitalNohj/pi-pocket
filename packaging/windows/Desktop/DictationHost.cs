@@ -51,7 +51,10 @@ namespace PiPocket
 
         object DictationKeyTarget()
         {
-            var page = Form.ActiveForm as PocketWindow;
+            Form active = Form.ActiveForm;
+            var settings = active as ShellSettings;
+            if (settings != null && settings.LearningDictationKey) { return null; }
+            var page = active as PocketWindow;
             if (page != null && page.HasDictation && page.Handle == DictationTarget.Foreground) { return page; }
             return AnywhereEnabled ? anywhere : null;
         }
