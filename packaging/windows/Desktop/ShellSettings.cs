@@ -151,7 +151,9 @@ namespace PiPocket
         {
             if (!IsHandleCreated || IsDisposed || Disposing) { return; }
             if (frame.Seamless) { caption = frame.CaptionBounds(); }
-            view.SetBounds(0, 0, ClientSize.Width, ClientSize.Height);
+            // Maximized, the client area starts above the screen; the page starts at the screen's top.
+            int top = frame.OffscreenTop;
+            view.SetBounds(0, top, ClientSize.Width, Math.Max(0, ClientSize.Height - top));
             Region clip = frame.Seamless ? frame.ClientClip(view, caption) : null;
             view.Region = clip;
             if (viewClip != null) { viewClip.Dispose(); }
@@ -162,7 +164,7 @@ namespace PiPocket
             string next = ShellWire.Serializer().Serialize(new {
                 side = frame.Seamless ? "right" : "none",
                 width = frame.Seamless ? (int)Math.Ceiling((ClientSize.Width - caption.Left) / scale) : 0,
-                height = frame.Seamless ? (int)Math.Ceiling(caption.Bottom / scale) : 0,
+                height = frame.Seamless ? (int)Math.Ceiling((caption.Bottom - top) / scale) : 0,
                 glass = translucent,
                 tint = host.WindowPrefs.opacity,
             });

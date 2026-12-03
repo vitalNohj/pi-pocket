@@ -32,6 +32,13 @@ namespace PiPocket
         internal int TopResize { get { return Math.Max(1, Dpi / 32); } }
         internal int FrameThickness(int metric) { return GetSystemMetricsForDpi(metric, (uint)Dpi) + GetSystemMetricsForDpi(92, (uint)Dpi); }
 
+        // Maximized, Windows puts the window's top frame above the screen, and the seamless client area keeps it (see
+        // WM_NCCALCSIZE): the rows of the client area above the screen, where the page must not start.
+        internal int OffscreenTop
+        {
+            get { return Seamless && form.IsHandleCreated && IsZoomed(form.Handle) ? FrameThickness(33) : 0; }
+        }
+
         // The frame that DWM paints under the caption buttons: at least the caption height.
         internal int Extension(Rectangle caption)
         {
@@ -206,14 +213,15 @@ namespace PiPocket
             if (message.Msg == 0x0083 && message.WParam != IntPtr.Zero) // WM_NCCALCSIZE
             {
                 // Use the window's own rectangle, not DefWindowProc's caption-inset rectangle. DWM draws its buttons
-                // in the extended frame. Keep the side and bottom sizing borders and the invisible maximized inset.
+                // in the extended frame. Keep the side and bottom sizing borders. The top stays at the window's top,
+                // maximized too: with any non-client area above the client area, DwmDefWindowProc draws the caption
+                // buttons but does not hit-test them, so they take no click. The page starts at OffscreenTop instead.
                 Rect client = (Rect)Marshal.PtrToStructure(message.LParam, typeof(Rect));
                 int horizontal = FrameThickness(32);
                 int vertical = FrameThickness(33);
                 client.Left += horizontal;
                 client.Right -= horizontal;
                 client.Bottom -= vertical;
-                if (IsZoomed(message.HWnd)) { client.Top += vertical; }
                 Marshal.StructureToPtr(client, message.LParam, false);
                 message.Result = IntPtr.Zero;
                 return true;

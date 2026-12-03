@@ -151,7 +151,7 @@ namespace PiPocket
             return json.Serialize(new {
                 side = overlay ? "right" : "none",
                 width = overlay ? Math.Ceiling((ClientSize.Width - caption.Left) / scale) : 0,
-                height = overlay ? Math.Ceiling(caption.Bottom / scale) : 0,
+                height = overlay ? Math.Ceiling((caption.Bottom - view.Top) / scale) : 0,
                 tint = translucent ? (int?)host.WindowPrefs.opacity : null,
             });
         }
@@ -188,7 +188,8 @@ namespace PiPocket
             bool showNotice = !fullScreen && remoteNotice.Text.Length > 0;
             desktopMenu.Visible = showMenu;
             shellStrip.Visible = showNotice;
-            int top = !pageChrome || showMenu || showNotice ? Math.Max(0, caption.Bottom) : 0;
+            // Maximized, the client area starts above the screen; the page starts at the screen's top.
+            int top = !pageChrome || showMenu || showNotice ? Math.Max(frame.OffscreenTop, caption.Bottom) : frame.OffscreenTop;
             if (showMenu)
             {
                 desktopMenu.SetBounds(0, top, ClientSize.Width, desktopMenu.PreferredSize.Height);
@@ -202,7 +203,7 @@ namespace PiPocket
             view.SetBounds(0, top, ClientSize.Width, Math.Max(0, ClientSize.Height - top));
 
             // A child HWND would otherwise cover (and receive input over) the OS-owned caption buttons.
-            Region clip = top == 0 && seamless ? frame.ClientClip(view, caption) : null;
+            Region clip = top < caption.Bottom && seamless ? frame.ClientClip(view, caption) : null;
             view.Region = clip;
             if (viewClip != null) { viewClip.Dispose(); }
             viewClip = clip;
