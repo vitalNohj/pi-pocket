@@ -4,10 +4,13 @@ import { globSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RunResult, TestResult } from "./failed-files-reporter.ts";
+import { sweepFolders } from "./temp-sweep.ts";
 
 const reporter = join(import.meta.dirname, "failed-files-reporter.ts");
 let child: ChildProcess | undefined;
 let interrupted = false;
+/** The run's temporary folder: every test process gets it as its own, and it goes when the run ends. */
+let temporary: string | undefined;
 
 function stop() {
     interrupted = true;
@@ -32,8 +35,15 @@ async function runPass(files: string[], workers: string, reportFile: string) {
         ],
         {
             stdio: "inherit",
-            // The runner can itself be called from a node:test file.
-            env: { ...process.env, NODE_TEST_CONTEXT: undefined },
+            // The runner can itself be called from a node:test file. What the tests, their servers, and their browsers
+            // leave in the temporary folder stays in the run's own, which goes when the run ends.
+            env: {
+                ...process.env,
+                NODE_TEST_CONTEXT: undefined,
+                TMPDIR: temporary,
+                TEMP: temporary,
+                TMP: temporary,
+            },
         },
     );
 
@@ -112,8 +122,13 @@ async function main() {
         return 1;
     }
 
-    const directory = mkdtempSync(join(tmpdir(), "pi-pocket-test-run-"));
+    // A run killed before it could clean up left its folder: the next run removes it. Short, with its process id, so
+    // a browser's socket path under it still fits (`browser/cdp.ts` `browserTmpdir`).
+    sweepFolders(tmpdir(), /^pi-pocket-test-run-([1-9]\d*)-[A-Za-z0-9]{6}$/);
+    const directory = mkdtempSync(join(tmpdir(), `pi-pocket-test-run-${process.pid}-`));
     const reportFile = join(directory, "result.json");
+
+    temporary = directory;
 
     process.on("SIGINT", stop);
     process.on("SIGTERM", stop);

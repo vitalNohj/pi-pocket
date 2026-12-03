@@ -25,15 +25,16 @@ test("browser temp paths use the platform's socket limit in bytes", () => {
 const executable = findBrowser();
 
 test(
-    "Chromium starts with an 80-character TMPDIR",
+    "Chromium starts with a TMPDIR of 80 characters or more",
     { skip: executable === undefined ? "no Chromium-based browser on this machine" : false },
     async (t) => {
         const root = mkdtempSync(join(tmpdir(), "browser-tmpdir-"));
+        // At least 80, past every platform's socket limit; more where the test's own temporary folder is already long.
         const folder = join(root, "tmp-").padEnd(80, "x");
         const previous = process.env.TMPDIR;
 
         t.after(() => rmSync(root, { recursive: true, force: true }));
-        assert.equal(folder.length, 80);
+        assert.ok(folder.length >= 80, `${folder.length} characters`);
         mkdirSync(folder);
 
         try {

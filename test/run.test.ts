@@ -1,11 +1,80 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+    existsSync,
+    mkdirSync,
+    mkdtempSync,
+    readFileSync,
+    realpathSync,
+    rmSync,
+    statSync,
+    writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
 const runner = join(import.meta.dirname, "run.ts");
+
+test("each run has a temporary folder of its own, which goes when it ends, and sweeps a dead run's", (t) => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "pi-pocket-run-temp-")));
+
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+    const outer = join(dir, "tmp");
+    const seen = join(dir, "seen.json");
+    const leaves = join(dir, "leaves.test.mjs");
+    // A process that has ended: its pid names a run that can no longer clean up after itself.
+    const ended = spawnSync(process.execPath, ["-e", "process.stdout.write(String(process.pid))"], {
+        encoding: "utf8",
+    });
+    const dead = join(outer, `pi-pocket-test-run-${ended.stdout}-abcdef`);
+    const alive = join(outer, `pi-pocket-test-run-${process.pid}-abcdef`);
+    const other = join(outer, "pi-pocket-test-run-abcdef");
+
+    for (const folder of [dead, alive, other]) {
+        mkdirSync(folder, { recursive: true });
+    }
+
+    writeFileSync(
+        leaves,
+        `import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+test("leaves a folder behind", () => {
+    const left = mkdtempSync(join(tmpdir(), "left-"));
+    writeFileSync(join(left, "file"), "x");
+    writeFileSync(${JSON.stringify(seen)}, JSON.stringify({ tmpdir: tmpdir(), TEMP: process.env.TEMP, TMP: process.env.TMP, left }));
+});
+`,
+    );
+
+    const result = spawnSync(process.execPath, [runner, leaves], {
+        cwd: dir,
+        encoding: "utf8",
+        timeout: 60_000,
+        env: { ...process.env, TMPDIR: outer, TEMP: outer, TMP: outer },
+    });
+    const output = `${result.stdout}\n${result.stderr}`;
+
+    assert.equal(result.status, 0, output);
+    const {
+        tmpdir: inner,
+        TEMP,
+        TMP,
+        left,
+    } = JSON.parse(readFileSync(seen, "utf8")) as Record<string, string>;
+
+    assert.equal(join(inner!, ".."), outer, "the run's folder is in the outer temporary folder");
+    assert.match(inner!, new RegExp(`/pi-pocket-test-run-${result.pid}-[A-Za-z0-9]{6}$`));
+    assert.deepEqual([TEMP, TMP], [inner, inner]);
+    assert.equal(join(left!, ".."), inner, "what a test makes in tmpdir() is in the run's folder");
+    assert.equal(existsSync(inner!), false, "the run's folder goes when the run ends");
+    assert.equal(existsSync(dead), false, "a dead run's folder is swept");
+    assert.equal(statSync(alive).isDirectory(), true, "a live run's folder stays");
+    assert.equal(statSync(other).isDirectory(), true, "a folder without a pid stays");
+});
 
 test("the test runner separates repeat failures from tests that pass on retry", async (t) => {
     const dir = realpathSync(mkdtempSync(join(tmpdir(), "pi-pocket-run-test-")));

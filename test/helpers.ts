@@ -1,6 +1,6 @@
 // What the server tests share: an isolated Pi install and data folder, a scripted model, and small helpers. Import
 // this before anything from src/: it points Pi's config at a temporary folder first.
-import { lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -16,61 +16,14 @@ import type { OpenOptions } from "../src/server/app.ts";
 import type { LimitTuning } from "../src/server/limit-gate.ts";
 import { STEP_MS, totp } from "../src/server/totp.ts";
 import type { Client } from "../src/server/room.ts";
+import { sweepFolders } from "./temp-sweep.ts";
 
 export const context = BACKGROUND_CONTEXT;
 
-function processIsGone(pid: number): boolean {
-    try {
-        process.kill(pid, 0);
-    } catch (error) {
-        return (error as NodeJS.ErrnoException).code === "ESRCH";
-    }
-
-    return false;
-}
-
-/** Recover folders whose test process was killed before it could clean up. */
-function sweepTestFolders(base: string): void {
-    try {
-        const uid = process.getuid?.();
-
-        if (uid === undefined) {
-            return;
-        }
-
-        for (const name of readdirSync(base)) {
-            const match = /^pi-pocket-test-(?:home-)?([1-9]\d*)-[A-Za-z0-9]{6}$/.exec(name);
-
-            if (match === null) {
-                continue;
-            }
-
-            const pid = Number(match[1]);
-            const folder = join(base, name);
-
-            try {
-                const info = lstatSync(folder);
-
-                if (
-                    info.isDirectory() &&
-                    info.uid === uid &&
-                    pid <= 0x7fff_ffff &&
-                    processIsGone(pid)
-                ) {
-                    rmSync(folder, { recursive: true, force: true });
-                }
-            } catch {
-                // Another test process may have removed the folder already.
-            }
-        }
-    } catch {
-        // A failed sweep must not stop a test from starting.
-    }
-}
-
 const temporary = tmpdir();
 
-sweepTestFolders(temporary);
+// Recover folders whose test process was killed before it could clean up.
+sweepFolders(temporary, /^pi-pocket-test-(?:home-)?([1-9]\d*)-[A-Za-z0-9]{6}$/);
 
 // Match the app's real paths: expand `/var` on macOS (a link to `/private/var`) and short names such as `RUNNER~1` on
 // Windows. The app gives the real path of the folders it works in.
