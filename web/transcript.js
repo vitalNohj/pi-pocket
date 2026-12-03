@@ -489,7 +489,8 @@ function PresentedText({ entry, text }) {
 /**
  * A message from an agent or the app: a card for each report or task in it (`AgentCard`). A card names a linked
  * session by its title (`linkedPeers`, and the sessions this person sees), never its address, and opens it when this
- * person may; Show raw, and a tap, open the message sheet with the exact text Pi received.
+ * person may. A subagent's report opens the child from its header when the child is available. Show raw opens the
+ * exact text Pi received; on other cards, a tap outside the controls opens it too.
  */
 function AgentMessage({ entry, view, cards, attachments, fresh }) {
     const time = entry.at ? clock(entry.at) : undefined;

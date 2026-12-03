@@ -56,6 +56,11 @@ export function AgentCard({ card, id, time, who, unknown, go, extras, onRaw, ren
     const folded = card.body === undefined ? 0 : folding(card.body);
     const bodyId = `acard-body-${id}`;
     const tail = card.body?.type === "code";
+    const subagent = card.kind === "subagent";
+    const headAction = subagent ? go : undefined;
+    const Head = headAction ? "button" : "header";
+    const kickerId = headAction ? `acard-kicker-${id}` : undefined;
+    const openCue = html`Open <${Icon} path="M5 12h14M13 6l6 6-6 6" size=${14} />`;
 
     const tap = (event) => {
         if (event.target.closest("a, button") || getSelection()?.toString()) {
@@ -65,30 +70,36 @@ export function AgentCard({ card, id, time, who, unknown, go, extras, onRaw, ren
         onRaw();
     };
 
+    const keyRaw = (event) => {
+        if ((event.key === "Enter" || event.key === " ") && event.target === event.currentTarget) {
+            event.preventDefault();
+            onRaw();
+        }
+    };
+
     return html`<article
         class=${`acard ${folded > 0 && !tail ? "folds" : ""} ${open ? "open" : ""}`}
         data-part="acard"
         data-kind=${card.kind}
         data-tone=${card.tone}
         data-from=${card.kind === "linked" ? "linked" : "other"}
-        tabindex="0"
-        onClick=${tap}
-        onKeyDown=${(event) => {
-            if (
-                (event.key === "Enter" || event.key === " ") &&
-                event.target === event.currentTarget
-            ) {
-                event.preventDefault();
-                onRaw();
-            }
-        }}
+        tabindex=${subagent ? undefined : 0}
+        onClick=${subagent ? undefined : tap}
+        onKeyDown=${subagent ? undefined : keyRaw}
     >
-        <header class="acard-head" data-part="acard-head linked-head">
+        <${Head}
+            class="acard-head"
+            data-part="acard-head linked-head"
+            type=${headAction ? "button" : undefined}
+            aria-label=${headAction?.label}
+            aria-describedby=${kickerId}
+            onClick=${headAction?.run}
+        >
             <span class="acard-mark" data-part="acard-mark linked-mark" aria-hidden="true">
                 <${Icon} name=${card.icon} size=${16} />
             </span>
             <span class="acard-who">
-                <span class="acard-kicker" data-part="acard-kicker">
+                <span class="acard-kicker" data-part="acard-kicker" id=${kickerId}>
                     <span class="acard-state" data-part="acard-state">${card.state}</span>
                     <span class="acard-source">· ${card.source}</span>
                     ${
@@ -105,17 +116,24 @@ export function AgentCard({ card, id, time, who, unknown, go, extras, onRaw, ren
             </span>
             ${
                 go &&
-                html`<button
-                    class="acard-open"
-                    data-part="acard-open linked-open"
-                    aria-label=${go.label}
-                    onClick=${go.run}
-                >
-                    Open
-                    <${Icon} path="M5 12h14M13 6l6 6-6 6" size=${14} />
-                </button>`
+                (subagent
+                    ? html`<span
+                          class="acard-open"
+                          data-part="acard-open linked-open"
+                          aria-hidden="true"
+                      >
+                          ${openCue}
+                      </span>`
+                    : html`<button
+                          class="acard-open"
+                          data-part="acard-open linked-open"
+                          aria-label=${go.label}
+                          onClick=${go.run}
+                      >
+                          ${openCue}
+                      </button>`)
             }
-        </header>
+        <//>
         ${
             (card.lead || card.command || card.body || extras) &&
             html`<div class="acard-body" data-part="acard-body linked-body" id=${bodyId}>
