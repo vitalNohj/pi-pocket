@@ -135,8 +135,9 @@ jobs:
                       throw 'The installed window and console shortcut icon differs from the primary icon'
                   }
                   $probe = Join-Path $env:RUNNER_TEMP 'app-icons.exe'
+                  $source = Join-Path $env:GITHUB_WORKSPACE 'test\desktop\AppIconsWindows.cs'
                   $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-                  & $csc /nologo /target:exe /platform:x64 /warnaserror+ /r:System.Drawing.dll "/out:$probe" test/desktop/AppIconsWindows.cs
+                  & $csc /nologo /target:exe /platform:x64 /warnaserror+ /r:System.Drawing.dll "/out:$probe" $source
                   if ($LASTEXITCODE -ne 0) { throw 'Could not compile the app icon probe' }
                   & $probe $reference $env:SETUP (Join-Path $env:APP 'Pi Pocket.exe')
                   if ($LASTEXITCODE -ne 0) { throw 'Setup or the installed app uses a different icon' }
