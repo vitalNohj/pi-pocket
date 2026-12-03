@@ -13,6 +13,7 @@ import {
     type EntryId,
     type TaskId,
 } from "@earendil-works/pi-durable";
+import type { Saved as SavedBrowser } from "./browser/page.ts";
 import type { KeepWarmTime } from "./config.ts";
 import type { ManagedFolderProof } from "./managed-storage.ts";
 import type { SurfacesState } from "./surfaces/types.ts";
@@ -1050,10 +1051,7 @@ export const MemoryDoc = defineDoc<{
  * The page a conversation's browser last showed, and its size, to open it again after a restart. The page itself lives
  * in memory only (`browser.ts`).
  */
-export const BrowserDoc = defineDoc<{
-    url?: string;
-    viewport?: { width: number; height: number; scale: number; mobile: boolean };
-}>({
+export const BrowserDoc = defineDoc<SavedBrowser>({
     kind: "pocket.browser",
     version: 1,
     ...rebased,

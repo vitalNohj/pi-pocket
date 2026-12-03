@@ -3,6 +3,7 @@ import {
     type App,
     cleanUp,
     lastText,
+    loadTools,
     modelTexts,
     newSession,
     openApp,
@@ -34,10 +35,18 @@ const chromium = findBrowser();
 const real = {
     skip: chromium === undefined ? "no Chromium-based browser on this machine" : false,
 } as const;
+const viewportFixture = join(work, "viewport.html");
 
 /** Script a few special requests; echo the rest. */
 const route: FauxResponseStep = (request) => {
-    const { text } = lastText(request as never);
+    const { role, text } = lastText(request as never);
+    const browser = /^use the test browser: (.+)$/.exec(text);
+
+    if (role === "user" && browser) {
+        return fauxAssistantMessage([fauxToolCall("browser", JSON.parse(browser[1]!))], {
+            stopReason: "toolUse",
+        });
+    }
 
     if (text === "fail please") {
         return fauxAssistantMessage([], {
@@ -190,6 +199,10 @@ before(async () => {
     }
 
     writeFileSync(join(work, "README.md"), "# Hello\n\nA file to read.\n");
+    writeFileSync(
+        viewportFixture,
+        '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Viewport test</title><h1>Viewport test</h1>',
+    );
     app = await openApp(scriptedModel(route));
     server = createServer(
         createHandler({ app, listen: { host: "127.0.0.1", port: 0 }, restart: () => {} }),
@@ -221,6 +234,300 @@ after(async () => {
     server?.close();
     await app?.close();
     cleanUp();
+});
+
+const browserBar = ".browser:not(.leaving) .browser-bar";
+const viewportModes = ["Fit", "Desktop", "Tablet", "Phone"] as const;
+
+type ViewportMode = (typeof viewportModes)[number];
+type Size = { width: number; height: number };
+
+const browserButton = (name: string) => `${browserBar} button[aria-label="${name}"]`;
+const stageSize = () =>
+    inPage<Size>(`
+        const stage = document.querySelector(".browser-stage");
+        return JSON.stringify({ width: stage.clientWidth, height: stage.clientHeight });
+    `);
+
+const contentSize = async (id: ConversationId) => {
+    const content = app.browsers.page(Number(id));
+
+    return (
+        content &&
+        (JSON.parse(
+            await content.evaluate("JSON.stringify({ width: innerWidth, height: innerHeight })"),
+        ) as Size)
+    );
+};
+
+async function expectBrowserSize(id: ConversationId, expected: Size, what: string) {
+    let actual: Size | undefined;
+
+    try {
+        await until(
+            async () => {
+                actual = await contentSize(id);
+
+                return actual?.width === expected.width && actual.height === expected.height;
+            },
+            what,
+            5000,
+        );
+    } catch (error) {
+        assert.fail(
+            `${what}: expected ${JSON.stringify(expected)}, measured ${JSON.stringify(actual)}\n${error}`,
+        );
+    }
+}
+
+async function viewportSession(viewport: (typeof VIEWPORTS)["mobile"]) {
+    await page.setViewport(viewport);
+    const id = await newSession(app);
+
+    await page.navigate(`${base}/s/${id}`);
+    await until(
+        () =>
+            inPage<boolean>(
+                `return JSON.stringify((await import("/store.js")).store.state.view.conversation?.id === ${Number(id)})`,
+            ),
+        "the viewport test's session",
+    );
+
+    return id;
+}
+
+async function openBrowserPanel() {
+    await page.press("Alt+b");
+    assert.ok(await page.waitFor({ selector: `${browserBar} input[aria-label="Address"]` }));
+}
+
+async function expectViewportControls(selected: ViewportMode) {
+    const buttons = `${browserBar} [role="group"][aria-label="Viewport size"] button`;
+
+    await until(
+        () =>
+            inPage<boolean>(
+                `return JSON.stringify(Boolean(document.querySelector('${buttons}[aria-label="${selected}"][aria-pressed="true"]:not(:disabled)')))`,
+            ),
+        `${selected} selected`,
+        5000,
+    );
+    const controls = await inPage(`
+        return JSON.stringify(Array.from(document.querySelectorAll('${buttons}'), (button) => [
+            button.getAttribute("aria-label"), button.getAttribute("aria-pressed"),
+            button.disabled, button.textContent.trim(), button.classList.contains("on"),
+        ]));
+    `);
+
+    assert.deepEqual(
+        controls,
+        viewportModes.map((name) => [
+            name,
+            String(name === selected),
+            false,
+            "",
+            name === selected,
+        ]),
+    );
+}
+
+async function expectBrowserToolbar() {
+    const layout = await inPage<{
+        addressWidth: number;
+        controls: string[];
+        blocked: string[];
+        fits: boolean;
+    }>(`
+        const bar = document.querySelector('${browserBar}');
+        const bounds = bar.getBoundingClientRect();
+        const address = bar.querySelector("input");
+        const buttons = Array.from(bar.querySelectorAll("button")).filter((button) => button.offsetWidth);
+        const blocked = [address, ...buttons.filter((button) => !button.disabled)].flatMap((control) => {
+            const box = control.getBoundingClientRect();
+            const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+            const usable = box.width >= 24 && box.height >= 24 && box.left >= bounds.left && box.right <= bounds.right
+                && box.top >= bounds.top && box.bottom <= bounds.bottom && control.contains(hit);
+            return usable ? [] : [control.getAttribute("aria-label")];
+        });
+        return JSON.stringify({ addressWidth: address.clientWidth,
+            controls: buttons.map((button) => button.getAttribute("aria-label")),
+            blocked, fits: bar.scrollWidth === bar.clientWidth });
+    `);
+
+    assert.ok(
+        layout.fits && layout.addressWidth >= 80 && !layout.blocked.length,
+        JSON.stringify(layout),
+    );
+
+    for (const name of ["Back", "Reload", "Console", "Close the browser", ...viewportModes]) {
+        assert.ok(layout.controls.includes(name), `the ${name} button is visible`);
+    }
+}
+
+test(
+    "Browser viewport: a fresh phone fits the stage and the presets are direct choices",
+    real,
+    async () => {
+        const id = await viewportSession(VIEWPORTS.mobile);
+
+        try {
+            await openBrowserPanel();
+            const input = `${browserBar} input[aria-label="Address"]`;
+
+            await page.type({ selector: input }, viewportFixture);
+            await page.press("Enter");
+            await until(
+                () => app.browsers.page(Number(id))?.title === "Viewport test",
+                "the local test page",
+            );
+            await expectBrowserSize(id, await stageSize(), "fresh phone Fit");
+            await expectViewportControls("Fit");
+            await expectBrowserToolbar();
+
+            // Fit can measure exactly the Phone preset. It is still Fit, not a fixed size.
+            const insetHeight = VIEWPORTS.mobile.height - (await stageSize()).height;
+
+            await page.setViewport({
+                ...VIEWPORTS.mobile,
+                height: VIEWPORTS.mobile.height + insetHeight,
+            });
+            await expectBrowserSize(id, { width: 390, height: 844 }, "Fit happens to match Phone");
+            await expectViewportControls("Fit");
+            await page.setViewport(VIEWPORTS.mobile);
+            await expectBrowserSize(id, await stageSize(), "Fit follows a height-only change");
+
+            for (const [name, preset] of [
+                ["Desktop", VIEWPORTS.desktop],
+                ["Tablet", VIEWPORTS.tablet],
+                ["Phone", VIEWPORTS.mobile],
+            ] as const) {
+                await page.click({ selector: browserButton(name) });
+                await expectViewportControls(name);
+                await expectBrowserSize(id, { width: preset.width, height: preset.height }, name);
+
+                const smaller = { ...VIEWPORTS.mobile, width: 360, height: 760 };
+
+                await page.setViewport(smaller);
+                await until(
+                    async () => (await stageSize()).width === smaller.width,
+                    "the narrower stage",
+                );
+                // A mistaken Fit update would arrive after the stage's resize debounce.
+                await new Promise((resolve) => setTimeout(resolve, 450));
+                assert.deepEqual(await contentSize(id), {
+                    width: preset.width,
+                    height: preset.height,
+                });
+
+                // Tab from the address to Fit and activate it without using a pointer.
+                await page.evaluate(`document.querySelector('${input}').focus()`);
+                await page.press("Tab");
+                assert.equal(
+                    await inPage(
+                        `return JSON.stringify(document.activeElement.getAttribute("aria-label"))`,
+                    ),
+                    "Fit",
+                );
+                await page.press("Space");
+                await expectViewportControls("Fit");
+                await expectBrowserSize(id, await stageSize(), `Fit from ${name}`);
+
+                const before = await stageSize();
+
+                await page.setViewport(VIEWPORTS.mobile);
+                const after = await stageSize();
+
+                assert.notEqual(after.width, before.width);
+                assert.notEqual(after.height, before.height);
+                await expectBrowserSize(id, after, "Fit after both stage dimensions changed");
+            }
+
+            await page.click({ selector: browserButton("Close the browser") });
+            await until(
+                () =>
+                    inPage<boolean>(
+                        `return JSON.stringify(!document.querySelector('${browserBar}'))`,
+                    ),
+                "the Browser panel closed",
+            );
+        } finally {
+            await page.navigate(`${base}/`);
+        }
+    },
+);
+
+test("Browser viewport: a wide panel fits a page Pi opened with no size", real, async () => {
+    const id = await viewportSession({ ...VIEWPORTS.desktop, width: 1200, height: 790 });
+
+    try {
+        await loadTools(app, id, "browser");
+        await say(
+            app,
+            id,
+            `use the test browser: ${JSON.stringify({ action: "navigate", url: viewportFixture })}`,
+        );
+        await expectBrowserSize(
+            id,
+            { width: 1920, height: 1080 },
+            "the standalone tool's fallback size",
+        );
+        assert.equal(
+            await inPage(`return JSON.stringify(document.querySelector('${browserBar}') === null)`),
+            true,
+        );
+
+        await openBrowserPanel();
+        await expectBrowserSize(id, await stageSize(), "Fit on attachment to Pi's page");
+        await expectViewportControls("Fit");
+        await expectBrowserToolbar();
+        await page.click({ selector: browserButton("Desktop") });
+        await expectViewportControls("Desktop");
+        await page.click({ selector: browserButton("Close the browser") });
+        await until(
+            () =>
+                inPage<boolean>(`return JSON.stringify(!document.querySelector('${browserBar}'))`),
+            "the Browser panel closed",
+        );
+        await openBrowserPanel();
+        await expectBrowserSize(
+            id,
+            { width: 1920, height: 1080 },
+            "Desktop after reopening the panel",
+        );
+        await expectViewportControls("Desktop");
+    } finally {
+        await page.navigate(`${base}/`);
+    }
+});
+
+test("Browser viewport: attaching preserves explicit sizes from Pi", real, async () => {
+    const id = await viewportSession(VIEWPORTS.mobile);
+    const call = (args: Record<string, string>) =>
+        say(app, id, `use the test browser: ${JSON.stringify(args)}`);
+
+    try {
+        await loadTools(app, id, "browser");
+        await call({ action: "navigate", url: viewportFixture });
+        await call({ action: "viewport", viewport: "desktop" });
+        // The backend closes an idle page. The next panel open still restores Pi's explicit size.
+        await app.browsers.close(Number(id));
+        await openBrowserPanel();
+        await expectViewportControls("Desktop");
+        await expectBrowserSize(id, { width: 1920, height: 1080 }, "Pi's explicit Desktop");
+
+        await page.click({ selector: browserButton("Fit") });
+        const fitted = await stageSize();
+
+        await expectBrowserSize(id, fitted, "Fit instead of Pi's Desktop");
+        // Even a custom size that equals the current Fit size is an explicit choice.
+        await call({ action: "viewport", viewport: `${fitted.width}x${fitted.height}` });
+        await page.setViewport({ ...VIEWPORTS.mobile, width: 410, height: 790 });
+        await until(async () => (await stageSize()).width === 410, "the wider stage");
+        await new Promise((resolve) => setTimeout(resolve, 450));
+        assert.deepEqual(await contentSize(id), fitted);
+    } finally {
+        await page.navigate(`${base}/`);
+    }
 });
 
 test("the served SVG icon decodes as an image", real, async () => {

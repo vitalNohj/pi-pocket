@@ -23,21 +23,40 @@ const WIDTH_KEY = "pocket.browserWidth";
 function sizePreset(id, icon, name) {
     const { width, height } = VIEWPORT_SIZES[id];
 
-    return { id, icon, label: `${name} ${width}×${height}` };
+    return { id, icon, name, hint: `${name} · ${width}×${height}` };
 }
 
-/** Sizes the size button steps through. Fit makes the page the panel's size, as a browser window is. */
-const PRESETS = [
-    { id: "fit", icon: "fit", label: "Fit the panel" },
+const FIT = { id: "fit", icon: "fit", name: "Fit", hint: "Fit the panel" };
+const DEVICES = [
     sizePreset("desktop", "monitor", "Desktop"),
-    sizePreset("mobile", "phone", "Phone"),
     sizePreset("tablet", "tablet", "Tablet"),
+    sizePreset("mobile", "phone", "Phone"),
 ];
+
+function ViewportControls({ selected, disabled, onSelect }) {
+    const button = ({ id, icon, name, hint }) => html`<button
+        key=${id}
+        type="button"
+        class=${`icon-button ${id === "fit" ? "browser-fit" : ""} ${id === selected ? "on" : ""}`}
+        aria-label=${name}
+        aria-pressed=${id === selected}
+        title=${hint}
+        disabled=${disabled}
+        onClick=${() => onSelect(id)}
+    >
+        <${Icon} name=${icon} size=${18} />
+    </button>`;
+
+    return html`<div class="browser-viewport" role="group" aria-label="Viewport size">
+        ${button(FIT)}
+        <div class="browser-devices">${DEVICES.map(button)}</div>
+    </div>`;
+}
 
 /** The panel's own size as a viewport, pixel for pixel. */
 function fitViewport(stage) {
-    const width = Math.round(stage.clientWidth);
-    const height = Math.round(stage.clientHeight);
+    const width = Math.min(stage.clientWidth, 3840);
+    const height = Math.min(stage.clientHeight, 3840);
 
     if (width < 240 || height < 240) {
         return undefined;
@@ -743,9 +762,10 @@ export function BrowserPanel({ leaving = false }) {
     const wasOpen = useRef(false);
     const stageRef = useRef(null);
     const typeInput = useRef(null);
-    /** The size this tab last fitted the page to: the page follows the panel only while it still has it. */
-    const fittedHere = useRef(null);
+    const shown = useRef(state);
     const beside = panelsBeside();
+
+    shown.current = state;
 
     // Over the conversation, back closes the panel.
     useBack(!beside && !leaving, () => setBrowserOpen(false));
@@ -759,7 +779,7 @@ export function BrowserPanel({ leaving = false }) {
     const waiting = !open && wasOpen.current && Date.now() - opened.current < REOPEN_MS;
 
     useEffect(() => {
-        if (!state || open || !steer || !state.available || !visible) {
+        if (!state?.available || open || !steer || !visible || leaving) {
             return;
         }
 
@@ -769,16 +789,12 @@ export function BrowserPanel({ leaving = false }) {
 
         opened.current = Date.now();
         setProblem(null);
-        // The size of a page that has none yet: a phone's, or the panel's.
-        const phone = matchMedia("(max-width: 700px)").matches;
-        const viewport = phone ? "mobile" : stageRef.current && fitViewport(stageRef.current);
+        const viewport = stageRef.current && fitViewport(stageRef.current);
 
-        fittedHere.current = phone ? null : viewport;
-
-        browserApi("open", viewport ? { viewport } : {}).catch((error) =>
+        browserApi("open", viewport ? { viewport, fit: true } : {}).catch((error) =>
             setProblem(error.message),
         );
-    }, [conversationId, open, state?.available, steer, visible, tries]);
+    }, [conversationId, open, state?.available, steer, visible, leaving, tries]);
 
     const retry = () => {
         opened.current = 0;
@@ -802,65 +818,45 @@ export function BrowserPanel({ leaving = false }) {
     };
 
     const run = (action, body = {}) => attempt(() => browserApi(action, body));
-    // A size that is no preset is a fitted (or Pi's own) one.
-    const preset = PRESETS.find((each) => each.id === (state?.preset ?? "fit"));
-    const nextPreset = PRESETS[(PRESETS.indexOf(preset) + 1) % PRESETS.length];
-    const sizeLabel =
-        preset.id === "fit" && state?.viewport?.width && state?.viewport?.height
-            ? `${state.viewport.width}×${state.viewport.height}`
-            : preset.label;
+    // A custom tool size has no device button. As before it reads as Fit, but only autoFit follows the panel.
+    const selected = open && !state.autoFit ? (state.preset ?? "fit") : "fit";
 
-    const resize = () => {
-        const viewport =
-            nextPreset.id === "fit"
-                ? stageRef.current && fitViewport(stageRef.current)
-                : nextPreset.id;
+    const resize = (mode) => {
+        if (mode !== "fit") {
+            run("viewport", { viewport: mode });
 
-        fittedHere.current = nextPreset.id === "fit" ? viewport : null;
+            return;
+        }
+
+        const viewport = stageRef.current && fitViewport(stageRef.current);
 
         if (viewport) {
-            run("viewport", { viewport });
+            run("viewport", { viewport, fit: true });
         }
     };
 
-    // Fitted here, the page follows the panel's size (a dragged edge, a folded sidebar, a resized window) once it
-    // settles; not a size Pi or another tab chose since, which reads as "fit" too.
-    const fitted = open && steer && preset.id === "fit";
-    const shown = useRef(state?.viewport);
-
-    shown.current = state?.viewport;
-
+    // Measure on attachment as well as on resize: Pi may have opened a page with its fallback size first.
+    // Observe the stage, not the shared page state: an update from another panel must not trigger a resize back.
     useEffect(() => {
         const element = stageRef.current;
 
-        if (!fitted || !element) {
+        if (!open || !steer || !visible || leaving || !element) {
             return;
         }
 
         let timer = 0;
-        let size = `${element.clientWidth}×${element.clientHeight}`;
         const observer = new ResizeObserver(() => {
-            const now = `${element.clientWidth}×${element.clientHeight}`;
-
-            if (now === size) {
-                return;
-            }
-
-            size = now;
             clearTimeout(timer);
             timer = setTimeout(() => {
+                const current = shown.current;
                 const viewport = fitViewport(element);
-                const { width, height } = shown.current ?? {};
-                const mine = fittedHere.current;
 
                 if (
+                    current?.autoFit &&
                     viewport &&
-                    mine?.width === width &&
-                    mine?.height === height &&
-                    (viewport.width !== width || viewport.height !== height)
+                    Object.keys(viewport).some((key) => viewport[key] !== current.viewport[key])
                 ) {
-                    fittedHere.current = viewport;
-                    run("viewport", { viewport });
+                    run("viewport", { viewport, fit: "follow" });
                 }
             }, 300);
         });
@@ -871,7 +867,7 @@ export function BrowserPanel({ leaving = false }) {
             clearTimeout(timer);
             observer.disconnect();
         };
-    }, [fitted, conversationId]);
+    }, [conversationId, open, steer, visible, leaving]);
 
     const blank = open && (state.url === "" || state.url === "about:blank");
     const touch = matchMedia("(pointer: coarse)").matches;
@@ -1003,15 +999,11 @@ export function BrowserPanel({ leaving = false }) {
                     }}
                 />
             </form>
-            <button
-                class="icon-button"
-                aria-label=${`Size: ${sizeLabel}. Switch to ${nextPreset.label}`}
-                title=${`${sizeLabel} · next: ${nextPreset.label}`}
+            <${ViewportControls}
+                selected=${selected}
                 disabled=${!steer || !open}
-                onClick=${resize}
-            >
-                <${Icon} name=${preset.icon} size=${18} />
-            </button>
+                onSelect=${resize}
+            />
             <button
                 class=${`icon-button badge-host ${showConsole ? "on" : ""}`}
                 aria-label="Console"
