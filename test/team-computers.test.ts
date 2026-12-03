@@ -640,6 +640,74 @@ describe("the extension host's linked sessions", () => {
     });
 });
 
+describe("where linked sessions are listed", () => {
+    it("adds the exact suffix to a remote row and leaves a local row unchanged", async () => {
+        const person = owner(app);
+        const api = app.linkedSessions.forExtension(() => false);
+        const source = await sourceOf(person);
+        const remote = await api.start(
+            source,
+            { title: "Remote", message: "Ready?", computer: "Laptop", cwd: there, report: "none" },
+            "list-remote",
+        );
+        const local = await api.start(
+            source,
+            { title: "Local", message: "Ready?", report: "none" },
+            "list-local",
+        );
+
+        await idle();
+
+        const found = await api.list(source);
+
+        assert.equal(found.find((row) => row.address === remote.address)?.computer, "Laptop");
+        assert.ok(
+            !Object.hasOwn(
+                found.find((row) => row.address === local.address)!,
+                "computer",
+            ),
+        );
+        assert.deepEqual(
+            (await team(source, person, { action: "list" })).split("\n").sort(),
+            [
+                `${remote.address} · “Remote” · idle · “${there}” · on "Laptop"`,
+                `${local.address} · “Local” · idle · “${work}”`,
+            ].sort(),
+        );
+    });
+
+    it("keeps the name out for an audience with session access but no computer access", async () => {
+        const person = owner(app);
+        const api = app.linkedSessions.forExtension(() => false);
+        const source = await sourceOf(person);
+        const remote = await api.start(
+            source,
+            { title: "Review", message: "Ready?", computer: "Laptop", cwd: there, report: "none" },
+            "list-shared",
+        );
+
+        await idle();
+
+        const { user: viewer } = await addPerson(app, "Scoped reader", "viewer", [
+            String(source),
+            String(remote.session),
+        ]);
+
+        assert.equal(app.canSee(viewer, source), true);
+        assert.equal(app.canSee(viewer, remote.session), true);
+        assert.equal(app.policy.lists(viewer, laptop), false);
+
+        const row = (await api.list(source)).find((entry) => entry.address === remote.address)!;
+
+        assert.equal(row.title, "Review");
+        assert.ok(!Object.hasOwn(row, "computer"));
+        assert.equal(
+            await team(source, person, { action: "list" }),
+            `${remote.address} · “Review” · idle · “${there}”`,
+        );
+    });
+});
+
 describe("a guest's approval", () => {
     it("is asked of who is in charge of the computer, and the session starts once it is allowed", async () => {
         const source = await sourceOf(gale);

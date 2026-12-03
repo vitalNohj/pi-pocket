@@ -53,6 +53,8 @@ export interface LinkedSession {
     /** Only when everyone who sees the asking session sees this one too. */
     title?: string;
     cwd?: string;
+    /** Its computer's name if different from the source's and known to everyone in the source. */
+    computer?: string;
     busy?: boolean;
     archived?: boolean;
     /**

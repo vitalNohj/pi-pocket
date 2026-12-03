@@ -1390,6 +1390,13 @@ export interface LinkedSession {
      */
     cwd?: string;
     /**
+     * Its computer's name when it runs on another computer and everyone who sees the source knows that computer.
+     * Also subject to the same condition as `title`.
+     * @since next
+     * @experimental
+     */
+    computer?: string;
+    /**
      * Whether Pi works in it now, with the same condition as `title`.
      * @since 0.14.0
      * @experimental
