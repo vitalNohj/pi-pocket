@@ -43,6 +43,17 @@ let app: App;
 let server: Server;
 let browsers: Browsers;
 let page: BrowserPage;
+/** A folder for pictures of the page, for a look by eye: a plain run keeps none. */
+const shots = process.env.ACCESS_SHOTS;
+
+/** Keep a picture of the page in `ACCESS_SHOTS`, when it names a folder. */
+async function keepPicture(name: string): Promise<void> {
+    if (shots !== undefined) {
+        mkdirSync(shots, { recursive: true });
+        writeFileSync(join(shots, name), Buffer.from((await page.screenshot()).data, "base64"));
+    }
+}
+
 let base = "";
 let viewerToken = "";
 let people: User[] = [];
@@ -1292,7 +1303,7 @@ test(
         const folder = join(root, "server-downloads");
 
         /** A picture of the page once the sheet stands still, with its Downloads row and tools in sight. */
-        const picture = async (file: string) => {
+        const picture = async (name: string) => {
             // The Shape card draws a working mark, which turns for as long as it shows: only what ends is waited for.
             await inPage(`
                 await Promise.all(
@@ -1304,7 +1315,7 @@ test(
 
                 return JSON.stringify(true);
             `);
-            writeFileSync(file, Buffer.from((await page.screenshot()).data, "base64"));
+            await keepPicture(name);
         };
 
         const row = () =>
@@ -1339,7 +1350,7 @@ test(
             assert.match(before.text, /Browsers of its sessions use this server's own network\./);
             assert.deepEqual(before.switches, [], "no network switch");
             assert.doesNotMatch(before.text, /Plain HTTP|Key:|Unlink|Link again/);
-            await picture("/tmp/server-settings-1280.png");
+            await picture("server-settings-1280.png");
 
             // Change it through the page: the prompt is answered, and the new folder shows with no reload.
             await inPage(`
@@ -1365,7 +1376,7 @@ test(
             await load(PHONE);
             await openAt("settings", THIS_SERVER);
             await until(async () => (await row()).tools !== "", "This server's page on a phone");
-            await picture("/tmp/server-settings-390.png");
+            await picture("server-settings-390.png");
         } finally {
             app.config.setComputerSettings(THIS_SERVER, { downloads: null });
         }
@@ -2350,10 +2361,7 @@ test(
                 (await menuItems()).map((each) => each.name),
                 ["No access", "Start sessions", "Current sessions", "New sessions", "All sessions"],
             );
-            writeFileSync(
-                "/tmp/levels-menu-user.png",
-                Buffer.from((await page.screenshot()).data, "base64"),
-            );
+            await keepPicture("levels-menu-user.png");
 
             // A viewer's: no Start sessions.
             await openCell(viewer.name, real_);
@@ -2404,10 +2412,7 @@ test(
                 [1, 1, 1],
                 "no time on the others",
             );
-            writeFileSync(
-                "/tmp/levels-menu-viewer.png",
-                Buffer.from((await page.screenshot()).data, "base64"),
-            );
+            await keepPicture("levels-menu-viewer.png");
 
             // Current sessions: its checked item says up to when.
             await pickItem("Current sessions");
@@ -2457,20 +2462,14 @@ test(
             await inPage(
                 `document.querySelector(".ak-key").scrollIntoView({ block: "start" }); return JSON.stringify(true);`,
             );
-            writeFileSync(
-                "/tmp/levels-key-1280.png",
-                Buffer.from((await page.screenshot()).data, "base64"),
-            );
+            await keepPicture("levels-key-1280.png");
             await load(PHONE);
             await openAt("computer", THIS_SERVER);
             await grid();
             await inPage(
                 `document.querySelector(".ak-key").scrollIntoView({ block: "start" }); return JSON.stringify(true);`,
             );
-            writeFileSync(
-                "/tmp/levels-key-390.png",
-                Buffer.from((await page.screenshot()).data, "base64"),
-            );
+            await keepPicture("levels-key-390.png");
         } finally {
             app.config.setSeenFolder(THIS_SERVER, viewer.id, root, true);
             await app.accessChanges.setFolderLevel(
