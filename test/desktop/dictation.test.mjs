@@ -438,6 +438,29 @@ test("only supported dictation keys are saved; collisions leave both preferences
     }
 });
 
+test("Windows saves and restores exact single dictation keys without widening their scope", async (t) => {
+    const { folder, call } = await setup(t, undefined, "windows");
+    const learn = (key) => call("patchPreferences", { dictation: { key } });
+
+    for (const key of ["ControlRight", "AltRight", "ContextMenu", "F9"]) {
+        const result = await learn(key);
+
+        assert.equal(result.ok, true, `Save ${key}: ${result.error?.message ?? ""}`);
+        assert.equal((await setup(t, folder, "windows")).controller.dictationPreferences.key, key);
+    }
+
+    for (const key of ["ControlRight+ContextMenu", "AltRight+F9", "AltGraph"]) {
+        assert.equal((await learn(key)).error.code, "dictation-key");
+    }
+
+    const mac = await setup(t, undefined, "macos");
+
+    assert.equal(
+        (await mac.call("patchPreferences", { dictation: { key: "ContextMenu" } })).error.code,
+        "dictation-key",
+    );
+});
+
 test("native PCM is scoped, bounded, and decoded only for a live request", async (t) => {
     const desktop = await setup(t);
     const { controller, packets, activity, report, action, remote } = desktop;
