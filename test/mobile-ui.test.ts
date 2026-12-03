@@ -332,6 +332,11 @@ async function expectViewportControls(selected: ViewportMode) {
 }
 
 async function expectBrowserToolbar() {
+    // The address and title can arrive while the toolbar still shows Stop loading.
+    assert.ok(
+        await page.waitFor({ selector: browserButton("Reload") }),
+        "the page finished loading",
+    );
     const layout = await inPage<{
         addressWidth: number;
         controls: string[];
