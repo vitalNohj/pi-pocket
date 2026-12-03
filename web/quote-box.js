@@ -2,6 +2,7 @@
 // clear while there is one, with a × over its first line. The box stays a plain textarea, so typing, dictation, a
 // keyboard's suggestions, and undo work as before; what goes to Pi is the text as written, quotes as Markdown.
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
+import { replyBlocks } from "./quote-text.js";
 import { html, Icon } from "./ui.js";
 
 /**
@@ -55,12 +56,71 @@ const COPIED = [
 const Line = ({ line }) => html`<span class="quote-box-line">${line || "\u200b"}</span>`;
 
 /** The passage in a strip, with its file name or artifact title above it. */
-export function QuoteStripText({ quote }) {
+export function QuoteStripText({ quote, compact }) {
     const { source, text } = quote;
 
     return html`<span class="quote-strip-text">
-        ${source && html`<strong title=${source.line}>${source.label}</strong><br />`}${text}
+        ${
+            source &&
+            html`<strong title=${source.line}>${source.label}</strong>${compact ? " " : html`<br />`}`
+        }${text}
     </span>`;
+}
+
+/** One quote with its marks drawn. A closed waiting card shows the lines in a single row. */
+function QuoteBlock({ block, marked, compact }) {
+    return html`<span
+        class=${`quote-block ${block.start === marked ? "marked" : ""}`}
+        data-part="quote-block"
+    >
+        ${block.text.split("\n").map((line, index) => {
+            const gap = compact && index > 0 ? " " : "";
+
+            // The source, if any, stands above the quote's own lines.
+            if (!line.startsWith(">")) {
+                return html`${gap}<${Line} line=${line} />`;
+            }
+
+            const space = line.startsWith("> ") ? " " : "";
+
+            return html`${gap}<span class="quote-box-line quote-line"
+                ><span class="quote-line-mark">></span>${space}<span class="quote-line-text"
+                    >${line.slice(1 + space.length)}</span
+                ></span
+            >`;
+        })}
+    </span>`;
+}
+
+/** A waiting draft's read-only preview. The card still owns its collapse, actions, and text. */
+export function WaitingQuoteText({ text, quoteStyle, open }) {
+    const blocks = replyBlocks(text, { openFenceToEnd: true });
+
+    if (blocks.length === 0) {
+        return text;
+    }
+
+    const parts = [];
+    let at = 0;
+
+    for (const { piece, quote } of blocks) {
+        const before = text.slice(at, piece.start);
+
+        // In an open card the block itself starts a line. Keep any extra blank lines around it.
+        parts.push(open ? before.replace(/\n$/, "") : before);
+        parts.push(
+            quoteStyle === "separate"
+                ? html`<span class="quote-strip" data-part="quote-strip">
+                      <${QuoteStripText} quote=${quote} compact=${!open} />
+                  </span>`
+                : html`<${QuoteBlock} block=${piece} compact=${!open} />`,
+        );
+        at = piece.end + (open ? 1 : 0);
+    }
+
+    parts.push(text.slice(at));
+
+    return html`<span class="waiting-quote-text" data-quote-style=${quoteStyle}>${parts}</span>`;
 }
 
 /**
@@ -78,24 +138,7 @@ function Lines({ text, blocks, marked }) {
             }
         }
 
-        parts.push(html`<span
-            class=${`quote-block ${block.start === marked ? "marked" : ""}`}
-            data-part="quote-block"
-            >${block.text.split("\n").map((line) => {
-                // The source, if any, stands above the quote's own lines.
-                if (!line.startsWith(">")) {
-                    return html`<${Line} line=${line} />`;
-                }
-
-                const space = line.startsWith("> ") ? " " : "";
-
-                return html`<span class="quote-box-line quote-line"
-                    ><span class="quote-line-mark">></span>${space}<span class="quote-line-text"
-                        >${line.slice(1 + space.length)}</span
-                    ></span
-                >`;
-            })}</span
-        >`);
+        parts.push(html`<${QuoteBlock} block=${block} marked=${marked} />`);
         at = block.end + 1;
     }
 
