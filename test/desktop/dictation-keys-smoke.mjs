@@ -38,6 +38,7 @@ const keys = windows
           menu: 93,
           q: 81,
           f10: 121,
+          enter: 13,
           v: 86,
           c: 67,
           esc: 27,
@@ -94,7 +95,7 @@ const host = createServer(({ method, url }, reply) => {
         reply.writeHead(204).end();
     } else if (
         method === "POST" &&
-        /^\/signal\/(ready|ordinary-chord|keyboard-menu|hold|release|toggle|(Draft|PiP)-(start|stop|abort)|native-(start|abort|error))$/.test(
+        /^\/signal\/(ready|ordinary-chord|hold|release|toggle|(Draft|PiP)-(start|stop|abort)|native-(start|abort|error))$/.test(
             url,
         )
     ) {
@@ -244,6 +245,17 @@ async function learnedKey(key, name, ...codes) {
     assert.equal((await prefs()).key, key);
 }
 
+async function keyboardMenu(name, label, ...codes) {
+    // WebView2 opens a native menu, which is not necessarily observable as a DOM event.
+    // The keyboard menu selects the first row (Desktop Settings). Activate it without a click.
+    await expect(`${name} opens the menu and does not dictate`, () => tap(...codes));
+    await screenshot(page, name);
+    await tap(keys.enter);
+    await shown(settings, `Dictation key: ${label}`);
+    await back();
+    await focus();
+}
+
 async function windowsSingles() {
     const us = "00000409";
     const german = "00000407";
@@ -265,19 +277,11 @@ async function windowsSingles() {
         }
 
         if (key === "F9") {
-            await expect(
-                "unbound Menu opens the keyboard context menu",
-                () => tap(keys.menu),
-                "keyboard-menu",
-            );
+            await keyboardMenu("unbound-apps-menu", name, keys.menu);
         }
 
         if (key === "ContextMenu") {
-            await expect(
-                "Shift+F10 remains a context menu and is not the Apps key",
-                () => tap(keys.shift, keys.f10),
-                "keyboard-menu",
-            );
+            await keyboardMenu("shift-f10-menu", name, keys.shift, keys.f10);
         }
 
         await expect(`${name} starts from the saved key`, () => tap(vk), "Draft-start", "toggle");
