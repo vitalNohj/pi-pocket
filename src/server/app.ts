@@ -1657,10 +1657,10 @@ export class PocketApp {
             // What a module's load says can name the server's folders, or quote a provider: the owner's to read.
             {
                 webs: this.webs,
-                hostFor: (file) => ({
+                hostFor: (file, mayGiveExtraPaths) => ({
                     ...host,
                     linkedSessions: this.linkedSessions.forExtension(
-                        () => this.loader.enabled(file) && this.#extensionExtraFolders(file),
+                        () => mayGiveExtraPaths() && this.#extensionExtraFolders(file),
                     ),
                 }),
                 notify: (level, message) => this.ownerNotice(level, message),
@@ -8802,8 +8802,14 @@ export class PocketApp {
             throw new HttpError(400, "enabled must be true or false");
         }
 
-        if (!this.loader.files().includes(file)) {
+        const entry = this.loader.list().find((module) => module.file === file);
+
+        if (entry === undefined) {
             throw new HttpError(404, `There is no extension module ${file}`);
+        }
+
+        if (enabled && !entry.declaresExtraPaths) {
+            throw new HttpError(403, "This extension does not declare @pocketExtraPaths.");
         }
 
         const module = file.replace(/\.ts$/, "");
@@ -8827,28 +8833,30 @@ export class PocketApp {
         const managesServer = this.policy.managesServer(user);
         // A load error can name the server's folders too.
         // Only server managers see modules' routes; others see only whose tabs load a browser module.
-        const modules = this.loader.list().map(({ path, error, web, ...module }) =>
-            managesServer
-                ? {
-                      ...module,
-                      canManage: this.#managesExtension(user, module.file),
-                      ...(this.policy.isOwner(user)
-                          ? { extraFolders: this.#extensionExtraFolders(module.file) }
-                          : {}),
-                      ...(path === undefined ? {} : { path }),
-                      ...(web === undefined ? {} : { web }),
-                      ...(error === undefined ? {} : { error }),
-                  }
-                : {
-                      ...module,
-                      canManage: false,
-                      ...(web?.client === undefined ||
-                      !this.webs.mayUseClient(module.file.replace(/\.ts$/, ""), user)
-                          ? {}
-                          : { web: { routes: [], client: web.client } }),
-                      ...(error === undefined ? {} : { error: "It failed to load." }),
-                  },
-        );
+        const modules = this.loader
+            .list()
+            .map(({ path, error, web, declaresExtraPaths, ...module }) =>
+                managesServer
+                    ? {
+                          ...module,
+                          canManage: this.#managesExtension(user, module.file),
+                          ...(declaresExtraPaths && this.policy.isOwner(user)
+                              ? { extraFolders: this.#extensionExtraFolders(module.file) }
+                              : {}),
+                          ...(path === undefined ? {} : { path }),
+                          ...(web === undefined ? {} : { web }),
+                          ...(error === undefined ? {} : { error }),
+                      }
+                    : {
+                          ...module,
+                          canManage: false,
+                          ...(web?.client === undefined ||
+                          !this.webs.mayUseClient(module.file.replace(/\.ts$/, ""), user)
+                              ? {}
+                              : { web: { routes: [], client: web.client } }),
+                          ...(error === undefined ? {} : { error: "It failed to load." }),
+                      },
+            );
 
         // The guard row shows Pi's own setting, so the owner can tell "off here" from "off everywhere".
         return {
