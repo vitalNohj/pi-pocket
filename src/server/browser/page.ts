@@ -27,6 +27,8 @@ export type BrowserState = {
     loading: boolean;
     viewport: Viewport;
     preset?: ViewportPreset;
+    /** The Browser panel may fit this page: no fixed size was chosen. */
+    autoFit?: true;
     canGoBack: boolean;
     canGoForward: boolean;
     /** Console errors since the page last loaded. */
@@ -60,7 +62,7 @@ export type BrowserControl = {
     href?: string;
 };
 
-export type Saved = { url?: string; viewport?: Viewport };
+export type Saved = { url?: string; viewport?: Viewport; autoFit?: true };
 
 const MAX_LOGS = 300;
 /** Frame numbers, for every page: a page opened again goes on from where the last one was. */
@@ -193,6 +195,7 @@ export class BrowserPage {
     #stops = 0;
     readonly #stopWaiters = new Set<() => void>();
     #viewport: Viewport;
+    #autoFit: boolean;
     #canGoBack = false;
     #canGoForward = false;
     #logs: LogEntry[] = [];
@@ -224,6 +227,7 @@ export class BrowserPage {
         /** The browser's name and full version: its client hints name them, as its user agent does. */
         brand?: { name: string; version: string };
         viewport: Viewport;
+        autoFit?: boolean;
         changed: () => void;
         saved: (saved: Saved) => void;
         /** A download of this page began (`Page.downloadWillBegin`). */
@@ -237,6 +241,7 @@ export class BrowserPage {
         this.#baseAgent = options.userAgent;
         this.#brand = options.brand;
         this.#viewport = options.viewport;
+        this.#autoFit = options.autoFit === true;
         this.#changed = options.changed;
         this.#saved = options.saved;
         this.#download = options.download;
@@ -318,6 +323,7 @@ export class BrowserPage {
             loading: this.#loading,
             viewport: { ...this.#viewport },
             ...(presetOf(this.#viewport) === undefined ? {} : { preset: presetOf(this.#viewport) }),
+            ...(this.#autoFit ? { autoFit: true } : {}),
             canGoBack: this.#canGoBack,
             canGoForward: this.#canGoForward,
             errors: this.#errors,
@@ -612,6 +618,7 @@ export class BrowserPage {
         this.#saved({
             ...(url === "about:blank" || url.startsWith("chrome-error:") ? {} : { url }),
             viewport: { ...this.#viewport },
+            ...(this.#autoFit ? { autoFit: true } : {}),
         });
     }
 
@@ -1052,9 +1059,15 @@ export class BrowserPage {
         ]);
     }
 
-    async setViewport(viewport: Viewport): Promise<void> {
+    async setViewport(viewport: Viewport, fit?: "select" | "follow"): Promise<void> {
+        // An automatic resize must not undo a size deliberately set since the panel last read the state.
+        if (fit === "follow" && !this.#autoFit) {
+            return;
+        }
+
         this.usedAt = Date.now();
         this.#viewport = { ...viewport };
+        this.#autoFit = fit !== undefined;
         await this.#applyViewport();
 
         if (this.#casting) {
