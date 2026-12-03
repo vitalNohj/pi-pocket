@@ -66,8 +66,7 @@ import {
 } from "./docs.ts";
 import {
     ATTACHMENTS_HEADING,
-    CONTINUE_INPUT,
-    isUserInputKind,
+    UPLOAD_INPUT,
     CONTEXT_BLOCK,
     attachmentsHeading,
     FILE_BLOCK,
@@ -266,8 +265,6 @@ export interface SubmitRequest {
     requestId: string;
     /** Send the files the message mentions with `@` along with it, so Pi need not read them first. */
     inlineFiles?: boolean;
-    /** Mark the literal, unadorned input from the inline Continue button. */
-    recovery?: "continue";
     /**
      * PiP only: the session a passage quoted in the message came from (Ask PiP by a selection). PiP gets which session
      * it is, unseen by people (`CONTEXT_BLOCK`).
@@ -2220,21 +2217,6 @@ export class Commands {
 
         const conversation = await app.conversation(id);
         const typed = request.text.trim();
-        const continuing = request.recovery === "continue";
-
-        if (
-            request.recovery !== undefined &&
-            (!continuing ||
-                typed !== "Continue" ||
-                (request.attachments?.length ?? 0) !== 0 ||
-                request.inlineFiles === true ||
-                request.about !== undefined ||
-                request.mode !== "followUp" ||
-                via !== undefined)
-        ) {
-            throw new HttpError(400, "Continue must be sent alone.");
-        }
-
         // `/skill:name request` sends the skill with the request; `/name arguments`, Pi's prompt template of that name.
         let expanded = typed;
 
@@ -2375,7 +2357,7 @@ export class Commands {
         const draft = {
             type: "input" as const,
             content,
-            ...(continuing ? { entry: { kind: CONTINUE_INPUT } } : uploadInput(refs)),
+            ...uploadInput(refs),
             whenBusy: request.mode === "steer" ? ("steer" as const) : ("followUp" as const),
             requestId,
         };
@@ -3118,6 +3100,83 @@ export class Commands {
             },
             (error: unknown) => app.notice("error", describe(error), id),
         );
+    }
+
+    /** Resume the interrupted person's run, without adding a message or releasing the queue. */
+    async continueTurn(
+        id: ConversationId,
+        user: User,
+        key: string,
+    ): Promise<{ submissionId: SubmissionId }> {
+        const app = this.#app;
+
+        app.requireSteer(user, id);
+        await app.requireDriver(id, user);
+
+        const conversation = await app.conversation(id);
+        const requestId = `continue:${user.id}:${clientKey(key)}`;
+
+        const check = () => {
+            // Durable continues in the existing context, so work and tool rights stay with the last requester.
+            if (app.attribution.requesterOf(id) !== user.id) {
+                throw new HttpError(
+                    403,
+                    "Only the person Pi was working for can continue this turn.",
+                );
+            }
+
+            const requester = this.#requireRequester(id, user.id);
+
+            if (app.pip.ownerOf(id) !== undefined && !app.pip.available(requester)) {
+                throw new HttpError(409, "PiP is turned off in Extensions.");
+            }
+
+            const unavailable = app.workspaceUnavailable(app.cwdOf(id));
+
+            if (unavailable !== undefined) {
+                throw new HttpError(409, unavailable);
+            }
+
+            app.spend.check(requester, id);
+        };
+
+        const saving = app.admission(id, user, { also: check });
+        const submissionId = await app.harness.commit(async (tx) => {
+            const known = await tx.submissionByRequest(id, requestId);
+
+            if (known !== undefined) {
+                return known.id;
+            }
+
+            const live = await tx.doc(LiveDoc, id);
+
+            if (live.run !== undefined || live.compactions?.length) {
+                throw new HttpError(409, "Wait for Pi to finish before continuing.");
+            }
+
+            if (
+                live.runFailure === undefined ||
+                live.runFailure.reason === "nothing_to_answer" ||
+                live.runFailure.reason === "reset"
+            ) {
+                throw new HttpError(409, "There is no unfinished turn to continue.");
+            }
+
+            // Native continue would place Durable's inbox first. Check it and the held queue on the same commit.
+            if (
+                (await tx.doc(InboxDoc, id)).items.length > 0 ||
+                (await tx.doc(HeldDoc, id)).items.length > 0
+            ) {
+                throw new HttpError(
+                    409,
+                    "Send or withdraw the waiting messages before continuing.",
+                );
+            }
+
+            return conversation.admit(tx, { type: "continue", requestId });
+        }, saving);
+
+        return { submissionId };
     }
 
     /**
@@ -4736,7 +4795,7 @@ export class Commands {
 
         const entry = await app.transcripts.visibleEntry(id, entryId);
 
-        if (entry === undefined || !isUserInputKind(entry.kind)) {
+        if (entry?.kind !== "pi.user" && entry?.kind !== UPLOAD_INPUT) {
             throw new HttpError(404, "No such message to Pi");
         }
 
@@ -5064,7 +5123,9 @@ export class Commands {
 
         do {
             const page = await tx.scanEntries({ conversationId, minEntryId }, 64, cursor);
-            const entry = page.items.find((each) => isUserInputKind(each.kind));
+            const entry = page.items.find(
+                (each) => each.kind === "pi.user" || each.kind === UPLOAD_INPUT,
+            );
 
             if (entry !== undefined) {
                 return entry;

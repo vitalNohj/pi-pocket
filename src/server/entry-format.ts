@@ -14,13 +14,6 @@ export const CONTEXT_BLOCK = "<pocket-context";
 export const NOTE_ENTRY = "pocket.note";
 /** A user input with server-validated upload references. */
 export const UPLOAD_INPUT = "pocket.upload-input";
-/** A normal user message sent by the inline Continue button. Its kind is not shown to the model. */
-export const CONTINUE_INPUT = "pocket.continue-input";
-
-export function isUserInputKind(kind: string | undefined): boolean {
-    return kind === "pi.user" || kind === UPLOAD_INPUT || kind === CONTINUE_INPUT;
-}
-
 /** The entry kind of a turn note (`turn-notes.ts`): not the person's words. */
 export const TURN_NOTE_ENTRY = "pocket.turn-note";
 

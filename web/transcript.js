@@ -556,17 +556,6 @@ function UserMessage({ entry, view, users }) {
         entry.from ??
         (view.conversation?.kind === "subagent" ? "Main agent" : undefined);
 
-    if (entry.recovery === "continue") {
-        return html`<div class="note-line" data-part="continue-sent" id=${`entry-${entry.id}`}>
-            <button
-                type="button"
-                class="link small muted"
-                title=${author === undefined ? "View message" : `Sent by ${author}`}
-                onClick=${(event) => openMessage(event, entry.id)}
-            >Continue sent</button>
-        </div>`;
-    }
-
     const [written, attachments] = splitAttachments(entry.text);
     // What an agent or the app sent is a card; nothing a person typed is, whatever it starts with.
     const cards = parseAgentMessage({
@@ -2469,12 +2458,14 @@ function TurnRecovery({ errorText = "" }) {
 
     const wantsCompact = CONTEXT_ERROR.test(errorText);
     const wantsProviders = AUTH_ERROR.test(errorText);
+    const pending = (view.inbox?.length ?? 0) > 0 || (view.held?.length ?? 0) > 0;
 
     return html`<div class="turn-recovery" data-part="turn-recovery">
         <button
             type="button"
             class="live-retry"
-            disabled=${working}
+            disabled=${working || pending}
+            title=${pending ? "Send or withdraw the waiting messages before continuing." : undefined}
             onClick=${() => void run(actions.continueTurn)}
         >Continue</button>
         <button

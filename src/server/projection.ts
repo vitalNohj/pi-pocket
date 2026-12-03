@@ -8,7 +8,6 @@ import {
     COMMAND_ENTRY,
     type CommandData,
     CONTEXT_BLOCK,
-    CONTINUE_INPUT,
     FILE_BLOCK,
     FROM_PI_ENTRY,
     FROM_PREFIX,
@@ -58,7 +57,6 @@ export type ClientEntry =
           from?: string;
           files?: string[];
           at?: number;
-          recovery?: "continue";
           /** Set while a module presents this input. Nothing here is stored. */
           presentation?: EntryPresentationView;
       }
@@ -100,7 +98,6 @@ type EntryKind = ClientEntry["kind"];
 
 const BUILTIN_KINDS = new Map<string, EntryKind>([
     ["pi.user", "user"],
-    [CONTINUE_INPUT, "user"],
     ["pi.assistant", "assistant"],
     ["pi.tool-result", "toolResult"],
     ["pi.compaction", "compaction"],
@@ -551,7 +548,7 @@ function projectUserMessage(
     full: boolean,
     spec: RegisteredPresentation | undefined,
     prefixed: boolean,
-): Extract<ClientEntry, { kind: "user" }> {
+): ClientEntry {
     const from = spec === undefined ? FROM_PREFIX.exec(pieces.raw) : null;
     const text = from === null ? pieces.raw : pieces.raw.slice(from[0].length);
     const shown = spec === undefined || full ? { text } : clip(text, OUTPUT_LIMIT);
@@ -603,7 +600,7 @@ export function projectEntry(
                     : matchPrefix(pieces.raw, presentations)
                 : presentations?.byKind.get(entry.kind);
 
-            const projected = projectUserMessage(
+            return projectUserMessage(
                 id,
                 message,
                 pieces,
@@ -612,10 +609,6 @@ export function projectEntry(
                 spec,
                 user && spec !== undefined,
             );
-
-            return entry.kind === CONTINUE_INPUT
-                ? { ...projected, recovery: "continue" }
-                : projected;
         }
 
         case "assistant": {

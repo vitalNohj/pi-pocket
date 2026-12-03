@@ -162,6 +162,16 @@ export async function conversationRoutes(
         return json(response, 200, await app.commands.submit(id, user, body));
     }
 
+    if (third === "continue" && fourth === undefined && method === "POST") {
+        const body = await readJson<{ requestId?: unknown } | null>(request);
+
+        if (typeof body?.requestId !== "string") {
+            throw new HttpError(400, "requestId is required");
+        }
+
+        return json(response, 200, await app.commands.continueTurn(id, user, body.requestId));
+    }
+
     if (third === "extension-commands" && fourth === undefined && method === "POST") {
         const body = await readJson<CommandRequest>(request);
         const gone = new AbortController();

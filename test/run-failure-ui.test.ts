@@ -1,6 +1,7 @@
 // A run that failed with no answer that says so (its compaction failed) shows a lasting line in the open session,
 // until a run starts again. A failed answer says it under itself already: no second line.
 import {
+    addPerson,
     type App,
     cleanUp,
     context as ctx,
@@ -23,6 +24,7 @@ import { findBrowser } from "../src/server/browser/discovery.ts";
 import type { BrowserPage } from "../src/server/browser/page.ts";
 import { VIEWPORTS } from "../src/server/browser/viewport.ts";
 import { createHandler } from "../src/server/http.ts";
+import { HeldDoc } from "../src/server/docs.ts";
 
 const chromium = findBrowser();
 const real = {
@@ -34,7 +36,9 @@ let failSummary = true;
 const FAILED_PROMPT = "Do not send this again: fail now";
 const DETAIL =
     "Invalid request: unsupported parameter\nField: response_format; accepted values: text, json.";
-const recoveryInputs: string[] = [];
+const recoveryInputs: string[][] = [];
+const STOPPED_PROMPT = "work until stopped";
+let holdRequest = false;
 
 let app: App;
 let server: Server;
@@ -62,7 +66,7 @@ before(async () => {
     });
 
     faux.setResponses(
-        Array.from({ length: 50 }, () => (context) => {
+        Array.from({ length: 50 }, () => async (context, options) => {
             const system = JSON.stringify(
                 context.messages.filter((each) => each.role === "system"),
             );
@@ -74,9 +78,27 @@ before(async () => {
                     : fauxAssistantMessage([fauxText("## Goal\nThe whole summary.")]);
             }
 
-            recoveryInputs.push(text);
+            recoveryInputs.push(
+                context.messages
+                    .filter((message) => message.role === "user")
+                    .map((message) => lastText({ messages: [message] }).text),
+            );
 
-            if (text.endsWith("fail now")) {
+            if (holdRequest && text === STOPPED_PROMPT) {
+                const signal = options?.signal;
+
+                if (signal !== undefined && !signal.aborted) {
+                    await new Promise<void>((resolve) => {
+                        signal.addEventListener("abort", () => resolve(), { once: true });
+                    });
+                }
+            }
+
+            if (
+                text === "fail now" ||
+                (text === FAILED_PROMPT &&
+                    recoveryInputs.filter((input) => input.at(-1) === FAILED_PROMPT).length === 1)
+            ) {
                 return fauxAssistantMessage([], { stopReason: "error", errorMessage: DETAIL });
             }
 
@@ -156,105 +178,153 @@ test("a failed answer shows its own error, not a second line", real, async () =>
     assert.equal(await failureLine(), null);
 });
 
-test(
-    "recovery preserves the detailed error and sends only an explicit Continue",
-    real,
-    async () => {
-        const id = await newSession(app);
-        const conversation = await app.conversation(id);
-        const stored = async () => (await conversation.context(ctx)).entries;
+test("native Continue preserves the detailed error and adds only the answer", real, async () => {
+    const id = await newSession(app);
+    const conversation = await app.conversation(id);
+    const stored = async () => (await conversation.context(ctx)).entries;
 
-        recoveryInputs.length = 0;
-        await say(app, id, FAILED_PROMPT);
-        await page.setViewport({ ...VIEWPORTS.mobile, width: 390, height: 844 });
-        await page.navigate(`${base}/s/${id}`);
-        await until(
-            async () =>
-                await inPage<boolean>(
-                    `return JSON.stringify(!!document.querySelector('[data-part="turn-recovery"]'))`,
-                ),
-            "the recovery controls",
-            20_000,
+    recoveryInputs.length = 0;
+    await say(app, id, FAILED_PROMPT);
+    await page.setViewport({ ...VIEWPORTS.mobile, width: 390, height: 844 });
+    await page.navigate(`${base}/s/${id}`);
+    await until(
+        async () =>
+            await inPage<boolean>(
+                `return JSON.stringify(!!document.querySelector('[data-part="turn-recovery"]'))`,
+            ),
+        "the recovery controls",
+        20_000,
+    );
+
+    const detail = () =>
+        inPage<string>(
+            `return JSON.stringify(document.querySelector('.error-box > div').textContent)`,
+        );
+    const controls = () =>
+        inPage<string[]>(
+            `return JSON.stringify(Array.from(document.querySelectorAll('[data-part="turn-recovery"] button'), b => b.textContent.trim()))`,
+        );
+    const click = (selector: string) =>
+        page.evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
+
+    assert.equal(await detail(), DETAIL);
+    assert.deepEqual(await controls(), ["Continue", "Switch model"]);
+    const beforePick = await stored();
+
+    assert.deepEqual(recoveryInputs, [[FAILED_PROMPT]]);
+
+    await click('[data-part="turn-recovery"] button:nth-child(2)');
+    await until(
+        async () =>
+            await inPage<boolean>(
+                `return JSON.stringify(Array.from(document.querySelectorAll('[role="option"]')).some(b => b.textContent.includes('faux-2')))`,
+            ),
+        "the model picker",
+    );
+    await page.evaluate(
+        `Array.from(document.querySelectorAll('[role="option"]')).find(b => b.textContent.includes('faux-2')).click()`,
+    );
+    await until(
+        async () => (await conversation.agent(ctx)).model?.modelId === "faux-2",
+        "the new model setting",
+    );
+    assert.deepEqual(await stored(), beforePick);
+    assert.deepEqual(recoveryInputs, [[FAILED_PROMPT]]);
+
+    await click('[data-part="turn-recovery"] button:first-child');
+    await until(async () => recoveryInputs.length === 2, "the Continue model call");
+    await conversation.waitForIdle(ctx);
+    assert.deepEqual(recoveryInputs, [[FAILED_PROMPT], [FAILED_PROMPT]]);
+    const after = await stored();
+
+    assert.deepEqual(after.slice(0, beforePick.length), beforePick);
+    assert.deepEqual(
+        after.slice(beforePick.length).map((entry) => entry.kind),
+        ["pi.assistant"],
+    );
+    const reply = after.at(-1)?.model?.[0];
+
+    assert(reply?.role === "assistant");
+    assert.equal(reply.model, "faux-2");
+    await assert.rejects(
+        app.commands.continueTurn(id, owner(app), "no-unfinished-turn"),
+        /no unfinished turn/,
+    );
+    assert.deepEqual(await stored(), after);
+    await page.navigate(`${base}/s/${id}`);
+    await until(
+        async () =>
+            await inPage<boolean>(`return JSON.stringify(!!document.querySelector('.error-box'))`),
+        "the original error after reload",
+    );
+    assert.equal(await detail(), DETAIL);
+});
+
+test("Continue keeps held messages and resumes only for the original requester", real, async () => {
+    const id = await newSession(app);
+    const conversation = await app.conversation(id);
+
+    recoveryInputs.length = 0;
+    holdRequest = true;
+
+    try {
+        await app.commands.submit(id, owner(app), { text: STOPPED_PROMPT, requestId: "start" });
+        await until(() => recoveryInputs.length === 1, "the first request");
+        await assert.rejects(
+            app.commands.continueTurn(id, owner(app), "busy"),
+            /Wait for Pi to finish/,
         );
 
-        const detail = () =>
-            inPage<string>(
-                `return JSON.stringify(document.querySelector('.error-box > div').textContent)`,
-            );
-        const controls = () =>
-            inPage<string[]>(
-                `return JSON.stringify(Array.from(document.querySelectorAll('[data-part="turn-recovery"] button'), b => b.textContent.trim()))`,
-            );
-        const click = (selector: string) =>
-            page.evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
+        const queued = await app.commands.submit(id, owner(app), {
+            text: "leave this held",
+            requestId: "queue",
+        });
 
-        assert.equal(await detail(), DETAIL);
-        assert.deepEqual(await controls(), ["Continue", "Switch model"]);
-        const beforePick = await stored();
+        const queuedSubmission = await app.harness.submission(queued.submissionId, ctx);
 
-        assert.deepEqual(recoveryInputs, [FAILED_PROMPT]);
+        assert.equal((await queuedSubmission?.status(ctx))?.status, "queued");
+        await app.commands.abort(id, owner(app));
+        const before = (await conversation.context(ctx)).entries;
 
-        await click('[data-part="turn-recovery"] button:nth-child(2)');
-        await until(
-            async () =>
-                await inPage<boolean>(
-                    `return JSON.stringify(Array.from(document.querySelectorAll('[role="option"]')).some(b => b.textContent.includes('faux-2')))`,
-                ),
-            "the model picker",
+        await assert.rejects(app.commands.continueTurn(id, owner(app), "held"), /waiting messages/);
+        const held = (await app.harness.snapshot(HeldDoc, id, ctx))!.items;
+
+        assert.equal(held.length, 1);
+        assert.deepEqual((await conversation.context(ctx)).entries, before);
+        assert.deepEqual(recoveryInputs, [[STOPPED_PROMPT]]);
+        await app.commands.dropHeld(id, owner(app), held[0]!.key);
+
+        const { user: guest } = await addPerson(app, "Another driver", "guest");
+        const { user: viewer } = await addPerson(app, "A reader", "viewer");
+
+        await assert.rejects(
+            app.commands.continueTurn(id, guest, "guest"),
+            /Only the person Pi was working for/,
         );
-        await page.evaluate(
-            `Array.from(document.querySelectorAll('[role="option"]')).find(b => b.textContent.includes('faux-2')).click()`,
+        await assert.rejects(
+            app.commands.continueTurn(id, viewer, "viewer"),
+            /Viewers cannot prompt/,
         );
-        await until(
-            async () => (await conversation.agent(ctx)).model?.modelId === "faux-2",
-            "the new model setting",
-        );
-        assert.deepEqual(await stored(), beforePick);
-        assert.deepEqual(recoveryInputs, [FAILED_PROMPT]);
+        holdRequest = false;
+        const { submissionId } = await app.commands.continueTurn(id, owner(app), "resume");
+        const resumed = await (await app.harness.submission(submissionId, ctx))!.wait(ctx);
 
-        await click('[data-part="turn-recovery"] button:first-child');
-        await until(async () => recoveryInputs.length === 2, "the Continue model call");
-        await until(
-            async () =>
-                await inPage<boolean>(
-                    `return JSON.stringify(!!document.querySelector('[data-part="continue-sent"]'))`,
-                ),
-            "the muted Continue entry",
-        );
-        assert.deepEqual(recoveryInputs, [FAILED_PROMPT, "Continue"]);
-        assert.equal(await detail(), DETAIL);
-        const userEntries = (await stored()).filter((entry) => entry.model?.[0]?.role === "user");
+        assert.equal(resumed.type, "continue");
+        assert.equal(resumed.entry, undefined);
+        assert.equal(resumed.status, "done");
+        assert.deepEqual(recoveryInputs, [[STOPPED_PROMPT], [STOPPED_PROMPT]]);
+        const after = (await conversation.context(ctx)).entries;
 
+        assert.deepEqual(after.slice(0, before.length), before);
         assert.deepEqual(
-            userEntries.map((entry) => entry.kind),
-            ["pi.user", "pocket.continue-input"],
+            after.slice(before.length).map((entry) => entry.kind),
+            ["pi.assistant"],
         );
-        assert.equal(
-            lastText({ messages: userEntries.flatMap((entry) => entry.model ?? []) }).text,
-            "Continue",
-        );
-        assert.equal(
-            await inPage<string>(
-                `return JSON.stringify(document.querySelector('[data-part="continue-sent"]').textContent.trim())`,
-            ),
-            "Continue sent",
-        );
-
-        await say(app, id, "Continue");
-        await page.navigate(`${base}/s/${id}`);
-        await until(
-            async () =>
-                await inPage<boolean>(
-                    `return JSON.stringify(Array.from(document.querySelectorAll('[data-part="prompt-text"]')).some(b => b.textContent.trim() === 'Continue'))`,
-                ),
-            "the manually typed Continue bubble",
-        );
-        assert.equal(
-            await inPage<number>(
-                `return JSON.stringify(document.querySelectorAll('[data-part="continue-sent"]').length)`,
-            ),
-            1,
-        );
-        assert.equal(await detail(), DETAIL);
-    },
-);
+        assert.deepEqual(await app.commands.continueTurn(id, owner(app), "resume"), {
+            submissionId,
+        });
+    } finally {
+        holdRequest = false;
+        await app.commands.abort(id, owner(app));
+    }
+});
