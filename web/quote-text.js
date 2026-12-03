@@ -58,20 +58,29 @@ const FENCE_CLOSE = /^```[ \t]*$/;
 /**
  * Each quote in `text`: a run of lines that start with ">", outside code fences, as `{ start, end, text }`. `start` is
  * its first character, `end` the end of its last line (before that line's break), `text` its lines as written. A fence
- * is code only once it is closed, as a person's message shows it (transcript.js): one left open is text.
+ * is normally code only once it is closed, as a person's message shows it (transcript.js). A card preview may have
+ * been cut before a closing fence, so it can keep an open fence as code through the end of its text.
  */
-export function quoteBlocks(text) {
+export function quoteBlocks(text, { openFenceToEnd = false } = {}) {
     const blocks = [];
     const lines = text.split("\n");
     let at = 0;
     let closes = -1;
+    let nextClose = 0;
     let open = null;
 
     for (const [index, line] of lines.entries()) {
         const end = at + line.length;
 
         if (closes === -1 && FENCE_OPEN.test(line)) {
-            closes = lines.findIndex((each, later) => later > index && FENCE_CLOSE.test(each));
+            // Only scan forward: Show more can bring back a long message with many fences.
+            nextClose = Math.max(nextClose, index + 1);
+
+            while (nextClose < lines.length && !FENCE_CLOSE.test(lines[nextClose])) {
+                nextClose += 1;
+            }
+
+            closes = nextClose < lines.length || openFenceToEnd ? nextClose : -1;
         }
 
         if (closes !== -1) {
@@ -116,6 +125,20 @@ function quoteSource(line) {
     }
 }
 
+/** Each Reply block as written (`piece`) and as a passage for a strip (`quote`), with its source if any. */
+export function replyBlocks(text, options) {
+    return quoteBlocks(text, options).map((block) => {
+        const lineEnd = block.start - 1;
+        const lineStart = text.lastIndexOf("\n", lineEnd - 1) + 1;
+        const source = lineEnd >= 0 ? quoteSource(text.slice(lineStart, lineEnd)) : undefined;
+        const piece = source
+            ? { start: lineStart, end: block.end, text: text.slice(lineStart, block.end) }
+            : block;
+
+        return { piece, quote: { text: passageOf(block.text), source } };
+    });
+}
+
 /**
  * Put a returned message before the draft. Only the returned text is read as quotes, not what was typed in the draft.
  * In Separate, a strip keeps its original Markdown and its place between the words so it can go back unchanged.
@@ -138,24 +161,13 @@ export function restoreBack(text, draft, separate, preserveText = false) {
         }
     };
 
-    for (const block of quoteBlocks(text)) {
-        const lineEnd = block.start - 1;
-        const lineStart = text.lastIndexOf("\n", lineEnd - 1) + 1;
-        const source = lineEnd >= 0 && quoteSource(text.slice(lineStart, lineEnd));
-        const start = source ? lineStart : block.start;
-        const written = text.slice(start, block.end);
-
+    for (const { piece, quote } of replyBlocks(text)) {
         if (separate) {
-            addWords(start);
-            strips.push({
-                text: passageOf(block.text),
-                source: source || undefined,
-                at: length,
-                block: written,
-            });
-            end = block.end;
+            addWords(piece.start);
+            strips.push({ ...quote, at: length, block: piece.text });
+            end = piece.end;
         } else {
-            pieces.push({ start, end: block.end, text: written });
+            pieces.push(piece);
         }
     }
 
