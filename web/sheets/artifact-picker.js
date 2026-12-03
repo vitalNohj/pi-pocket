@@ -136,6 +136,23 @@ export function ArtifactPicker({ artifacts, current, onChoose, onClose, opener }
         const target = stops[Math.min(focused.current.at, stops.length - 1)] ?? card.current;
 
         target?.focus({ preventScroll: true });
+
+        if (target && target !== card.current) {
+            reveal(target);
+        }
+    };
+
+    // Scroll the card, and only the card, so that `element` shows whole in it: the page around it stays where it is.
+    const reveal = (element) => {
+        const box = card.current.getBoundingClientRect();
+        const at = element.getBoundingClientRect();
+        const pad = parseFloat(getComputedStyle(card.current).paddingTop) || 0;
+
+        if (at.top < box.top + pad) {
+            card.current.scrollTop -= box.top + pad - at.top;
+        } else if (at.bottom > box.bottom - pad) {
+            card.current.scrollTop += at.bottom - (box.bottom - pad);
+        }
     };
 
     const onFocusIn = (event) => {

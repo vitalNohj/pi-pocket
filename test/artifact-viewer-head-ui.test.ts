@@ -803,3 +803,124 @@ test(
         );
     },
 );
+
+test(
+    "in a short, scrolled picker, the row that takes focus from a removed search scrolls into the card",
+    real,
+    async () => {
+        await page.setViewport({ width: 1024, height: 420, scale: 1, mobile: false });
+
+        // Whatever the earlier tests left: this one needs nine, eight, and then seven, where the search goes. It takes out
+        // what is more than seven, oldest first, and fills up to seven with pages of its own.
+        const present = await evaluate<string[]>(
+            `const { store } = await import("/store.js"); return JSON.stringify([...store.state.view.artifacts].sort((a, b) => a.versions.at(-1).createdAt - b.versions.at(-1).createdAt).map((each) => each.id))`,
+        );
+
+        for (const id of present
+            .filter((each) => each !== "notes")
+            .slice(0, Math.max(0, present.length - 7))) {
+            await evaluate(`
+                const { api } = await import("/store.js");
+                await api("c/${session}/artifacts/${id}", undefined, { method: "DELETE" });
+                return "null";
+            `);
+        }
+
+        for (let index = present.length; index < 7; index += 1) {
+            await publish(`fill-${index}`, `Filler ${index}`, "html", htmlPage(`Filler ${index}`));
+        }
+
+        await publish("short-a", "Short A", "html", htmlPage("A"));
+        await publish("short-b", "Short B", "html", htmlPage("B"));
+
+        const count = (n: number) =>
+            waitFor(
+                `${n} artifacts`,
+                `const { store } = await import("/store.js"); return JSON.stringify(store.state.view.artifacts.length === ${n})`,
+            );
+        const remove = (id: string) =>
+            evaluate(`
+                const { api } = await import("/store.js");
+                await api("c/${session}/artifacts/${id}", undefined, { method: "DELETE" });
+                return "null";
+            `);
+        const state = () =>
+            evaluate<{
+                active: string;
+                inside: boolean;
+                visible: boolean;
+                scrollTop: number;
+                page: number;
+                viewer: number;
+            }>(`
+                const card = document.querySelector(".viewer-pick");
+                const element = document.activeElement;
+                const box = card.getBoundingClientRect();
+                const at = element.getBoundingClientRect();
+                return JSON.stringify({
+                    active: element.closest(".viewer-pick") ? (element.querySelector("strong")?.textContent ?? element.className) : element.tagName,
+                    inside: Boolean(element.closest(".viewer-pick")),
+                    visible: at.top >= box.top - 0.5 && at.bottom <= box.bottom + 0.5,
+                    scrollTop: card.scrollTop,
+                    page: document.scrollingElement.scrollTop,
+                    viewer: document.querySelector(".viewer").scrollTop,
+                });
+            `);
+
+        await count(9);
+        await openViewer("notes");
+        await openPicker();
+        assert.ok(
+            await evaluate<boolean>(
+                `const card = document.querySelector(".viewer-pick"); return JSON.stringify(card.scrollHeight > card.clientHeight * 1.5)`,
+            ),
+            "the picker is short and scrolls",
+        );
+
+        // A focused row that survives an update keeps its focus and the card's scroll.
+        await evaluate(`
+            const card = document.querySelector(".viewer-pick");
+            [...card.querySelectorAll(".viewer-pick-item")].find((each) => each.textContent.includes("Release notes")).focus();
+            card.scrollTop = 40;
+            return "null";
+        `);
+        await remove("short-a");
+        await count(8);
+        await waitFor(
+            "the list without it",
+            `return JSON.stringify(![...document.querySelectorAll(".viewer-pick-item")].some((each) => each.textContent.includes("Short A")))`,
+        );
+
+        const kept = await state();
+
+        assert.equal(kept.active, "Release notes");
+        assert.equal(kept.scrollTop, 40);
+
+        // The search has focus while the card is scrolled to its end, away from the rows at its top.
+        await evaluate(`
+            const card = document.querySelector(".viewer-pick");
+            card.querySelector(".viewer-pick-search").focus({ preventScroll: true });
+            card.scrollTop = card.scrollHeight;
+            return "null";
+        `);
+        await remove("short-b");
+        await count(7);
+        await waitFor(
+            "the search gone",
+            `return JSON.stringify(!document.querySelector(".viewer-pick-search"))`,
+        );
+
+        const after = await state();
+
+        assert.equal(after.inside, true, `focus on ${after.active}`);
+        assert.equal(after.visible, true, `${after.active} shows in the card`);
+        assert.equal(after.page, 0);
+        assert.equal(after.viewer, 0);
+        await page.press("Escape");
+        await waitFor(
+            "the picker closed",
+            `return JSON.stringify(!document.querySelector(".viewer-pick"))`,
+        );
+        await page.setViewport({ width: 1440, height: 900, scale: 1, mobile: false });
+    },
+);
