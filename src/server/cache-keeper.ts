@@ -1302,7 +1302,7 @@ export class CacheKeeper {
             const stream = (this.#underlying as StreamSimple)(
                 entry.model,
                 entry.context,
-                noWait(options),
+                noWait(options, true),
             );
             const message = await stream.result();
 
