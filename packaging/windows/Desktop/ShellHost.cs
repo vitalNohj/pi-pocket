@@ -280,7 +280,7 @@ namespace PiPocket
                 settings.ShowInFront();
                 return;
             }
-            ShellSettings made = new ShellSettings(this, baseIcon, (command, data) => controller.Call(command, data));
+            ShellSettings made = new ShellSettings(this, appIcon, (command, data) => controller.Call(command, data));
             settings = made;
             made.Activated += delegate { RefreshWindowPlatform(); };
             made.Disposed += delegate
