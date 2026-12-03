@@ -371,6 +371,44 @@ async function callChecks(page) {
     assert.deepEqual(await read(() => [voiceMediaStub.stopped, voiceMediaStub.closed]), [3, 3]);
 }
 
+async function workChecks(page) {
+    await page.goto(preview.url);
+    const phase = page.locator("#phase");
+    await page.getByRole("button", { name: "Start call", exact: true }).click();
+    await phase.getByText("Loading models · 120 / 380 MB", { exact: true }).waitFor();
+    await page.evaluate(() => voiceMediaStub.finishLoad());
+    await phase.getByText("Listening", { exact: true }).waitFor();
+
+    const utterance = (text, task) => page.evaluate(({ text, task }) => {
+        voiceMediaStub.transcript = text;
+        voiceMediaStub.holdSpeech = Boolean(task);
+        voiceHarness.nextTask = task;
+        const { vad } = voiceMediaStub.workers;
+        const at = performance.timeOrigin + performance.now();
+        vad.emit({ type: "speech-start" });
+        vad.emit({ type: "turn-end", reason: "smart-turn", p: 0.95, ms: 1, audio: new Float32Array(16000), at, speechEndAt: at - 200 });
+    }, { text, task });
+    const task = "Please work on the release notes";
+    await utterance(task, "Write release notes");
+    await page.waitForFunction(() => voiceMediaStub.workers.tts.sent.some((msg) => msg.type === "say" && msg.text === "I queued that as a side task."));
+    assert.deepEqual(await page.evaluate(() => [voiceHarness.turns.length, voiceHarness.toolRequests.length]), [1, 1],
+        "One tool call, with a direct confirmation from the queue and no second model call");
+    const next = "What did I just ask?";
+    // No audio from the receipt has played yet. This utterance interrupts it.
+    await utterance(next);
+    await page.waitForFunction(() => voiceHarness.turns.length === 2);
+    assert.deepEqual(await page.evaluate(() => [voiceHarness.turns[1].messages.at(-1).content, voiceHarness.toolRequests.length]), [next, 1],
+        "Interrupting the confirmation never carries the already-filed words into the next request");
+
+    await page.evaluate(() => voiceHarness.emit("thinker", { session: "demo", kind: "helper", tool: "side task 1", text: "Done", deliveryId: "visible", fork: 1 }));
+    await page.waitForFunction(() => voiceHarness.acknowledged.includes("visible"));
+    await page.locator("#end").click();
+    await phase.getByText("Ready to call", { exact: true }).waitFor();
+    await page.evaluate(() => voiceHarness.emit("thinker", { session: "demo", kind: "helper", tool: "side task 1", text: "Done", deliveryId: "late", fork: 1 }));
+    assert.deepEqual(await page.evaluate(() => voiceHarness.acknowledged), ["visible"], "A call that already ended cannot acknowledge a result");
+    console.log("Voice task: direct receipt, interruption without replay, and result acknowledgement passed");
+}
+
 try {
     browser = await chromium.launch({
         executablePath: "/home/nohj/.cache/ms-playwright/chromium-1243/chrome-linux64/chrome",
@@ -378,7 +416,14 @@ try {
         args: ["--disable-gpu", "--renderer-process-limit=2", "--num-raster-threads=2"],
         env: { ...process.env, XDG_CACHE_HOME: temp, XDG_CONFIG_HOME: temp },
     });
-    for (const [width, height] of [[390, 844], [1280, 800], [360, 844]]) {
+    if (process.env.VCP_CHECK_WORK_ONLY === "1") {
+        const page = await browser.newPage({ viewport: { width: 390, height: 844 }, reducedMotion: "reduce" });
+        page.setDefaultTimeout(5000);
+        await page.addInitScript(stubMedia);
+        await workChecks(page);
+        await page.close();
+    }
+    for (const [width, height] of process.env.VCP_CHECK_WORK_ONLY === "1" ? [] : [[390, 844], [1280, 800], [360, 844]]) {
         const size = `${width}x${height}`;
         const page = await browser.newPage({ viewport: { width, height }, reducedMotion: "reduce" });
         page.setDefaultTimeout(4000);
@@ -388,7 +433,10 @@ try {
         // The settings preview resumes its audio context before it loads an engine.
         await page.addInitScript(() => { AudioContext.prototype.resume ??= async () => {}; });
         await viewChecks(page, size);
-        if (width === 390) await callChecks(page);
+        if (width === 390) {
+            await callChecks(page);
+            await workChecks(page);
+        }
         assert.deepEqual(errors, []);
         await page.close();
         console.log(`${size}: panel, settings, and picker checks passed`);

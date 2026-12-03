@@ -44,6 +44,7 @@ try {
     }
 
     const session = await newSession(app);
+    await api("call", { session, active: true });
     // Each task names its own topic: the same words would make them follow-ups of one work item (see routeTask).
     const TOPICS = ["Refactor billing", "Translate login", "Speed up search", "Resize uploads", "Compress exports",
         "Recolor charts", "Batch emails", "Darken themes", "Encrypt backups", "Paginate reports"];
@@ -64,7 +65,7 @@ try {
     async function advance() {
         const { ids: ready } = await api("task-ready");
         for (const id of ready) {
-            const { action, session: parent } = await api("task-claim", { id });
+            const { action, session: parent, marker } = await api("task-claim", { id });
             assert.ok(action);
             assert.equal(parent, session);
             assert.deepEqual(await api("task-claim", { id }), {}, "Another tab cannot claim the same task");
@@ -73,9 +74,9 @@ try {
             } else if (action.fork) {
                 const { id: fork } = await app.commands.fork(parent, user, {});
                 await api("fork-track", { session, fork, kind: "task", task: action.fork.task, dispatchId: id });
-                await app.commands.submit(fork, user, { text: action.fork.task, requestId: id });
+                await app.commands.submit(fork, user, { text: marker + action.fork.task, requestId: id });
             } else {
-                await app.commands.submit(action.sendTo, user, { ...action.send, requestId: id });
+                await app.commands.submit(action.sendTo, user, { ...action.send, text: marker + action.send.text, requestId: id });
             }
         }
         const raw = await readFile(log, "utf8");

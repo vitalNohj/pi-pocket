@@ -14,4 +14,12 @@ systemd-run --user --scope -q --expand-environment=no -p CPUQuota=200% -- node t
 systemd-run --user --scope -q --expand-environment=no -p CPUQuota=200% -- node --experimental-test-module-mocks test-harness/check-core.mjs
 ```
 
-`check.mjs` checks layout and sheet controls and tests call states with media stubs. It saves the six images in `test-harness/screenshots/`. `check-core.mjs` tests the settings routes in a temporary folder and checks that the capture worklet sends no audio frames while muted.
+`check.mjs` checks layout and sheet controls and tests call states with media stubs. It saves the six images in `test-harness/screenshots/`. Set `VCP_CHECK_WORK_ONLY=1` to check only receipt speech, interruption, and result acknowledgements without writing screenshots. `check-core.mjs` tests the settings routes in a temporary folder and checks that the capture worklet sends no audio frames while muted.
+
+The session work tests use a temporary Pi Pocket and scripted workers. No microphone, live sessions, or model provider is used.
+
+```sh
+systemd-run --user --scope -q --expand-environment=no -p CPUQuota=200% -- node test-harness/task-handling-check.mjs
+systemd-run --user --scope -q --expand-environment=no -p CPUQuota=200% -- env VCP_CHECK_FRESH=1 node test-harness/concurrency-check.mjs
+systemd-run --user --scope -q --expand-environment=no -p CPUQuota=200% -- env VCP_CHECK_WORK_ONLY=1 node test-harness/check.mjs
+```

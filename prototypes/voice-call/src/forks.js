@@ -74,10 +74,11 @@ export async function startFork({ core, api, session, kind, task, start = "full"
         shared = true;
     }
     const finalMessage = worktree && shared ? sharedFolder(message) : message;
-    await api("fork-track", { session, fork: id, kind, task });
     // A question cannot change files: plan mode lets Pi read and propose, never write or run what changes things.
     if (!worktree) await core(`/api/c/${id}/plan`, { on: true });
     if (forkStart === "summary") await compactThenWait(core, id);
+    // Bind only after setup, so a compaction is not mistaken for the voice task's run.
+    await api("fork-track", { session, fork: id, kind, task });
     await core(`/api/c/${id}/submit`, { text: finalMessage, requestId: `voice-fork-${crypto.randomUUID()}` });
     return { id, how: `${forkStart}${worktree ? (shared ? ", same folder" : ", worktree") : ", plan mode"}` };
 }

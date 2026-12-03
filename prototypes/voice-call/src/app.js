@@ -43,7 +43,12 @@ session's agent does the real work: it reads the code, runs commands, and change
 How the call works:
 - Nothing the user says reaches the agent unless you call a tool. Small talk, greetings, "can you hear me", thanks,
   and questions you can answer from this call: answer yourself, with no tool.
-- Work: do_task. Say what the tool result says about where it went.
+- Work the user clearly asks to start: do_task. Give no spoken preamble; the call confirms the queue entry from its receipt.
+- A follow-up goes to the same task. Name its work_item from [work] when possible. If several tasks could match,
+  ask which one; do not start new work. An idea for later or a bookmark is not permission to start.
+- If the user asks to pin something without starting it, say the call cannot pin tasks, and do not call a tool.
+- When plan is available, use it only for clear new work with separate steps. Use after for dependencies. Do not
+  put work on different branches if the steps need the same change. A usual change and its tests can be one task.
 - A quick look at the code ("what is in that file", "where is X"): read or search, and answer yourself. A question
   that needs real study or the web: ask.
 - A question only the agent, the code, or the web can answer: ask. It never interrupts the work; the answer comes
@@ -58,8 +63,8 @@ How the call works:
   no commits, uncommitted changes, or not checked. Do not merge or decide anything yourself: what the user says next
   goes to the main session.
 - Join a request the user said over several turns into one clear task. If it is unclear, ask first.
-- Before a tool call, say only a few neutral words ("On it."), never where it will run: the result says that.
-  After its result, say the outcome in one short sentence, exactly as the result says it.
+- Do not claim any work was sent, started, stopped, approved, or merged before the tool confirms that fact.
+  After a tool result, give one short sentence that agrees with the result.
 - A side task whose merge check is not verified is not ready to merge, even when its answer says it is. With no
   merge check, trust its answer.
 - When a do_task result says "Unsure", ask the user its one short question, then call do_task again with confirmed.
@@ -548,8 +553,8 @@ export function mount(root, io) {
         if (state.phase !== "user") setPhase("listening");
         const tools = state.replyTools;
         state.replyTools = null;
-        if (tools) {
-            afterTools(tools.spoken, tools.runs ?? Promise.all(tools.calls.map(runTool)));
+        if (tools && tools.turn === state.turnId) {
+            void afterTools(tools.spoken, tools.runs ?? Promise.all(tools.calls.map(runTool)));
             return;
         }
         if (state.endAfterReply) endSoon();
@@ -565,13 +570,13 @@ export function mount(root, io) {
 
     /** An update from the session's agent: show it, keep it for the talker, and say it when it matters. */
     function onAgent(update) {
-        if (state.phase === "off" || state.phase === "loading" || update.session !== io.callConversation?.()) return;
+        if (!update || state.phase === "off" || state.phase === "loading" || update.session !== io.callConversation?.()) return false;
         // The notes kept during the call: the session finished its work, so they go to it now. Not for the talker.
         if (update.kind === "notes") {
             io.link.send(update.session, update.text, "followUp")
                 .then(() => log("Notes sent to the session", "dim"))
                 .catch((error) => log(`Could not send the notes: ${error.message}`, "err"));
-            return;
+            return true;
         }
         state.agentSeen = true;
         // A question's fork answered: it leaves the session list.
@@ -590,12 +595,13 @@ export function mount(root, io) {
             clearTimeout(relayTimer);
             relayTimer = setTimeout(() => maybeRelay(true), 600);
         }
+        return true;
     }
 
     /** Has the talker say the agent's updates, when nobody talks and Pi says nothing. Progress: at most every 20 s. */
     function maybeRelay(urgent) {
         if (urgent) log(`Relay asked: ${state.agentQueue.length} updates, phase ${state.phase}, tts ${Boolean(ttsWorker)}`, "dim");
-        if (!state.agentQueue.length || state.phase !== "listening" || !ttsWorker) return;
+        if (!state.agentQueue.length || state.phase !== "listening" || !ttsWorker || state.toolsPending) return;
         const hasUrgent = state.agentQueue.some((line) => /^(final answer|waits for approval|error|stopped|the answer to your|the side task|side task \d+ (waits|stopped)|all \d+ parts)/.test(line));
         const quietFor = now() - (state.lastSpokeAt ?? 0);
         if (!urgent && !hasUrgent && quietFor < 20_000) return;
@@ -714,7 +720,10 @@ export function mount(root, io) {
         }
         say("agent tool", `${call.name}${args.task ?? args.change ?? args.note ?? args.question ?? args.what ? `: ${args.task ?? args.change ?? args.note ?? args.question ?? args.what}` : ""}`);
         try {
-            const done = await io.link.tool(session, call.name, call.args);
+            const done = await io.link.tool(session, call.name, call.args, {
+                requestId: `vcp-${crypto.randomUUID()}`,
+                transcript: state.lastUserRaw,
+            });
             // sendTo: an open side task the talker picked; else the main session.
             if (done.send?.text) await io.link.send(done.sendTo ?? session, done.send.text, done.send.mode);
             if (done.abort) await io.link.abort(session);
@@ -725,7 +734,7 @@ export function mount(root, io) {
             }
             if (done.show) io.link.show(session, done.show);
             if (done.end) state.endAfterReply = true;
-            return { name: call.name, ok: true, text: done.result };
+            return { name: call.name, ok: true, text: done.result ?? "No result.", receipt: done.receipt };
         } catch (error) {
             return { name: call.name, ok: false, text: `failed: ${error.message}` };
         }
@@ -745,8 +754,25 @@ export function mount(root, io) {
 
     /** After the tools: the talker says the outcome when it said nothing yet, a look tool answered, or a tool failed. */
     async function afterTools(spoken, runs) {
-        const results = await runs;
+        const callCtx = ctx;
+        const gen = state.gen;
+        const turn = state;
+        turn.toolsPending = runs;
+        const results = await runs.finally(() => { if (turn.toolsPending === runs) turn.toolsPending = null; });
+        if (ctx !== callCtx) return;
         const lines = results.map((r) => `${r.name}: ${r.text}`);
+        if (state.gen !== gen || state.phase !== "listening") {
+            // New speech can interrupt the confirmation, but the accepted work must remain part of the call's context.
+            for (const [index, result] of results.entries()) {
+                if (result.receipt) state.agentQueue.push(`voice work receipt: ${lines[index]}`);
+            }
+            return;
+        }
+        if (results.length === 1 && results[0].receipt) {
+            log(`Tools: ${lines[0]}`, "dim");
+            void reply(`[tool results]\n${lines[0]}`, { relay: true, afterTools: true, receipt: results[0].receipt });
+            return;
+        }
         log(`Tools: ${lines.join(" | ")}`, "dim");
         state.history.push({ role: "user", content: `[tool results]\n${lines.join("\n")}` });
         // Words up front ("I'll start that.") are said before the code decides where the work goes: when the result says
@@ -801,12 +827,14 @@ export function mount(root, io) {
         return { out, rest };
     }
 
-    async function reply(userText, { relay = false, afterTools: isAfterTools = false } = {}) {
+    async function reply(userText, { relay = false, afterTools: isAfterTools = false, receipt } = {}) {
         stopSample();
         const gen = ++state.gen;
+        const turn = state.turnId;
         ttsWorker.postMessage({ type: "cancel", gen });
         state.history.push({ role: "user", content: relay ? userText : withAgentUpdates(userText) });
         state.relaying = relay;
+        state.skipRepeated = relay && !receipt;
         state.replyTools = null;
         state.replyText = "";
         state.spokenText = "";
@@ -842,6 +870,13 @@ export function mount(root, io) {
             const body = talkBody(state.history, isAfterTools || relay);
             const sentMessages = body.messages;
             const early = relay || isAfterTools ? null : takeEarlyReply(body);
+            // A tool turn can contain a model preamble followed by a request to start work. Hold the preamble until
+            // we know the result is only speech, or is a different tool. A work request is confirmed by real facts.
+            let draft = "";
+            const preview = (delta) => {
+                if (body.tools) draft += delta;
+                else onDelta(delta);
+            };
             if (early) {
                 // The early reply is this one: its request stops with this reply now.
                 replyRequests.add(early.ac);
@@ -871,9 +906,11 @@ export function mount(root, io) {
                     for (const text of out) sendPhrase(text, gen, id++);
             };
             let talked;
-            if (early) {
-                for (const delta of early.deltas) onDelta(delta);
-                early.listener = onDelta;
+            if (receipt) {
+                onDelta(receipt);
+            } else if (early) {
+                for (const delta of early.deltas) preview(delta);
+                early.listener = preview;
                 try {
                     talked = await early.done;
                 } finally {
@@ -881,9 +918,22 @@ export function mount(root, io) {
                 }
                 if (ac.signal.aborted) return;
             } else {
-                talked = await io.talk(body, ac.signal, onDelta);
+                talked = await io.talk(body, ac.signal, preview);
             }
-            if (ctx !== callCtx) return;
+            if (ctx !== callCtx || gen !== state.gen || ac.signal.aborted) return;
+            const work = talked?.toolCalls?.some((tool) => tool.name === "do_task");
+            if (work && turn !== state.turnId) {
+                // A newer utterance may be a correction, even when audio barge-in is disabled.
+                bubble.remove();
+            } else if (work && talked.toolCalls.length !== 1) {
+                // Filing more than one mutation from a single model answer would permit a half-filed plan.
+                talked.toolCalls = [];
+                onDelta("Could you confirm which task to start first?");
+            } else if (!work && draft) {
+                onDelta(draft);
+            } else if (work) {
+                bubble.remove();
+            }
             // Where the talker's time went: on the server (provider read, provider answer, first words) and in the page.
             if (talked) {
                 const firstOnPage = t?.ttft == null ? null : Math.round(t.ttft);
@@ -901,11 +951,11 @@ export function mount(root, io) {
             }
             const { out } = phrases(pending, true);
             for (const text of out) sendPhrase(text, gen, id++);
-            // Tools run when this reply has been heard to its end: if the user talks over it, or only paused, they do not
-            // run, and the next turn decides again. Look tools change nothing, so they start now.
-            if (talked?.toolCalls?.length && linked()) {
+            // Only this committed turn can run tools. A speculative or interrupted turn cannot get to this point.
+            // For other tools with a spoken preamble, dispatch waits until the preamble ends.
+            if (talked?.toolCalls?.length && linked() && turn === state.turnId) {
                 const early = talked.toolCalls.every((call) => LOOK.has(call.name));
-                state.replyTools = { spoken: state.replyText, calls: talked.toolCalls, runs: early ? Promise.all(talked.toolCalls.map(runTool)) : null };
+                state.replyTools = { turn, spoken: state.replyText, calls: talked.toolCalls, runs: early ? Promise.all(talked.toolCalls.map(runTool)) : null };
             }
             state.replyDone = true;
             if (id === 0 || (state.systemSpoken !== undefined && !state.systemSpeaking && state.playing.length === 0 && !state.queuedSystem)) finishReply();
@@ -923,7 +973,7 @@ export function mount(root, io) {
     function sendPhrase(text, gen, id) {
         const clean = text.replace(/[*_`#>]/g, "").trim();
         if (!clean) return;
-        if (state.relaying && alreadySaid(clean)) {
+        if (state.skipRepeated && alreadySaid(clean)) {
             log(`Already said, skipped: "${clean}"`, "dim");
             return;
         }
@@ -1115,7 +1165,7 @@ export function mount(root, io) {
             return;
         }
         state.userBubble = say("user", clean);
-        // The words go to the session only when the talker calls a tool for them, once its reply was heard.
+        // Only a completed user turn can file work. The call speaks after the queue returns a receipt.
         reply(clean);
     }
 
@@ -1477,7 +1527,7 @@ export function mount(root, io) {
         showPhase();
         showEngines();
         showTasks(null);
-        if ($("lanes").children.length) $("boardHead").textContent = "When the call ended. Open a side task to see where it is now.";
+        if ($("lanes").children.length) $("boardHead").textContent = "At hang-up. Work continues in this session.";
         if (heldFocus && !unmounted) $("start").focus({ preventScroll: true });
     }
 

@@ -3,9 +3,9 @@
 //   node test-harness/merge-gate-e2e.mjs <base URL> <owner token>
 //
 // Seeds a git repository with a main checkout and two side-task worktrees (one clean, one that conflicts with main),
-// makes a session for each, links a call to the main one, tracks the two as side tasks (fork-track), and has each
-// faux session answer. Then it checks that the call's `thinker` events (the "ext" events the page gets) carry a
-// helper update with the right merge state and text, and that the main checkout did not change.
+// makes a session for each, links a call to the main one, and claims two queued parts for those worktrees. Use a copy
+// with a stub extension browser module, so the test tab is the only claimant. Each scripted worker answers, and we check
+// the call's `thinker` events (the "ext" events the page gets), including the merge state and unchanged main checkout.
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -48,7 +48,11 @@ commit(main, {
 writeFileSync(join(main, "notes.txt"), "mine\n");
 const mainBefore = [git(main, "rev-parse", "HEAD"), git(main, "status", "--porcelain"), readFileSync(join(main, "lib.js"), "utf8")].join("\n");
 
-const browser = await chromium.launch({ executablePath: "/home/nohj/.cache/ms-playwright/chromium-1243/chrome-linux64/chrome" });
+const browser = await chromium.launch({
+    executablePath: "/home/nohj/.cache/ms-playwright/chromium-1243/chrome-linux64/chrome",
+    chromiumSandbox: true,
+    args: ["--disable-gpu", "--renderer-process-limit=2", "--num-raster-threads=2"],
+});
 let failed = false;
 try {
     const page = await browser.newPage();
@@ -61,7 +65,10 @@ try {
         return JSON.parse(t || "null");
     }, { path, body });
 
-    console.log("enable:", JSON.stringify(await api("/api/extensions/voice-call-proto.ts", { enabled: true })));
+    const { modules } = await api("/api/extensions/voice-call-proto.ts", { enabled: true });
+    if (!modules.some((module) => module.file === "voice-call-proto.ts" && module.enabled && !module.error)) {
+        throw new Error("The voice call drop-in did not load on the test copy.");
+    }
     await page.waitForTimeout(1500);
     // The page's own event stream, as the call's tab hears it: the extension's events come as "ext".
     await page.evaluate(() => {
@@ -74,12 +81,23 @@ try {
     const mainId = (await api("/api/sessions", { cwd: main, title: "Gate main" })).id;
     const cleanId = (await api("/api/sessions", { cwd: clean, title: "Gate clean" })).id;
     const clashId = (await api("/api/sessions", { cwd: clash, title: "Gate clash" })).id;
-    await api("/api/x/voice-call-proto/call", { session: mainId, active: true, busy: false });
-    await api("/api/x/voice-call-proto/fork-track", { session: mainId, fork: cleanId, kind: "task", task: "Add a README" });
-    await api("/api/x/voice-call-proto/fork-track", { session: mainId, fork: clashId, kind: "task", task: "Say Hi" });
+    const ext = "/api/x/voice-call-proto";
+    const key = crypto.randomUUID();
+    await api(`${ext}/call`, { session: mainId, key, active: true, busy: false, config: { cap: 2, split: true, mergeCheck: true } });
+    const { taskIds } = await api(`${ext}/tool`, {
+        session: mainId, key, name: "do_task", requestId: `vcp-${crypto.randomUUID()}`,
+        args: JSON.stringify({ task: "Update the README and greeting", plan: [{ task: "Add a README", after: [] }, { task: "Say Hi", after: [] }] }),
+    });
     const sent = Date.now();
-    await api(`/api/c/${cleanId}/submit`, { text: "Done: README added and committed. The branch is ready to merge.", requestId: `e2e-clean-${sent}` });
-    await api(`/api/c/${clashId}/submit`, { text: "Done: greeting changed and committed. The branch is ready to merge.", requestId: `e2e-clash-${sent}` });
+    const put = async (id, fork, text) => {
+        const { marker, action } = await api(`${ext}/task-claim`, { id });
+        await api(`${ext}/fork-track`, { session: mainId, fork, kind: "task", task: action.fork.task, dispatchId: id });
+        await api(`/api/c/${fork}/submit`, { text: marker + text, requestId: id });
+    };
+    await Promise.all([
+        put(taskIds[0], cleanId, "Done: README added and committed. The branch is ready to merge."),
+        put(taskIds[1], clashId, "Done: greeting changed and committed. The branch is ready to merge."),
+    ]);
 
     // Each side task's answer comes at once with the check pending ("checking"); the check's result follows as a
     // "merge" update. Wait for both of each.
@@ -111,7 +129,7 @@ try {
     const mainAfter = [git(main, "rev-parse", "HEAD"), git(main, "status", "--porcelain"), readFileSync(join(main, "lib.js"), "utf8")].join("\n");
     expect(mainAfter === mainBefore, "main checkout unchanged");
     expect(git(main, "worktree", "list").split("\n").length === 3, "no throwaway worktree left");
-    await api("/api/x/voice-call-proto/call", { session: mainId, active: false });
+    await api(`${ext}/call`, { session: mainId, key, active: false });
 } finally {
     await browser.close();
     rmSync(top, { recursive: true, force: true });

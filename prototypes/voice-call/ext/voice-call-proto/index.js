@@ -100,6 +100,8 @@ export default function setup(pocket) {
     holder.append(callRoot);
     let panelShown = false;
     let callConversation = null;
+    let callKey = null;
+    let linkReady = null;
     let latest = { phase: "off", muted: false, active: false };
 
     // The bubble first: the call tells it its state as soon as it mounts.
@@ -113,26 +115,43 @@ export default function setup(pocket) {
             headers: { "content-type": "application/json", "X-Pocket": "1" },
             body: JSON.stringify(body),
         });
-        if (!res.ok) throw new Error(`${res.status} ${(await res.text()).slice(0, 200)}`);
+        if (!res.ok) {
+            const error = new Error(`${res.status} ${(await res.text()).slice(0, 200)}`);
+            error.status = res.status;
+            throw error;
+        }
         return res.json();
     };
 
     // The server reserves a worker. Only one tab of the person who asked can claim the send.
     async function dispatchTask({ id }) {
+        let claimed = false;
+        let submitted = false;
+        const submit = (path, body, marker) => {
+            submitted = true;
+            return core(path, { ...body, text: marker + body.text, requestId: id });
+        };
         try {
-            const { session, action } = await pocket.api("task-claim", { id });
-            if (action?.fork) {
+            const { session, action, marker } = await pocket.api("task-claim", { id });
+            if (!action) return;
+            claimed = true;
+            if (action.fork) {
                 await startFork({
-                    core: (path, body) => core(path, path.endsWith("/submit") ? { ...body, requestId: id } : body),
-                    api: (path, body) => pocket.api(path, { ...body, dispatchId: id }),
+                    core: (path, body) => path.endsWith("/submit") ? submit(path, body, marker) : core(path, body),
+                    api: (path, body) => {
+                        if (path.startsWith("fresh/")) submitted = true; // This route both starts and submits.
+                        return pocket.api(path, { ...body, dispatchId: id });
+                    },
                     session,
                     ...action.fork,
                 });
-            } else if (action?.send) {
-                await core(`/api/c/${action.sendTo}/submit`, { ...action.send, requestId: id });
+            } else if (action.send) {
+                await submit(`/api/c/${action.sendTo}/submit`, action.send, marker);
             }
         } catch (error) {
-            await pocket.api("task-failed", { id }).catch(() => {});
+            // A dropped response does not tell us if the message was filed. Wait for its marker; never retry the send.
+            const rejected = [400, 401, 403, 404, 409, 410, 422, 429].includes(error.status);
+            if (claimed && (!submitted || rejected)) await pocket.api("task-failed", { id }).catch(() => {});
             pocket.notify("error", `Voice task: ${error.message}`);
         }
     }
@@ -149,10 +168,13 @@ export default function setup(pocket) {
         send: (session, text, mode = "followUp") =>
             core(`/api/c/${session}/submit`, { text, mode, requestId: `voice-${crypto.randomUUID()}` }),
         abort: (session) => core(`/api/c/${session}/abort`, {}),
-        tool: async (session, name, args) => {
-            const result = await pocket.api("tool", { session, name, args });
-            // Also try the claim directly in case the event arrived before this tab was ready.
-            if (result.taskId) void dispatchTask({ id: result.taskId });
+        tool: async (session, name, args, request) => {
+            const key = callKey;
+            await linkReady;
+            if (session !== callConversation || key !== callKey || !key) throw new Error("This voice call is no longer active.");
+            const result = await pocket.api("tool", { ...request, session, name, args, key });
+            // Also try the claims directly in case the event stream was reconnecting.
+            for (const id of result.taskIds ?? (result.taskId ? [result.taskId] : [])) void dispatchTask({ id });
             return result;
         },
         /** A fork beside the main session: a side task or a question. Its answer comes back to the call. */
@@ -181,7 +203,7 @@ export default function setup(pocket) {
             pocket.notify("error", `Voice call notes: ${error.message}`);
         }
     }
-    const setLinked = async (session, active) => {
+    const setLinked = async (session, active, key) => {
         try {
             // Whether the session works now: a run that began before the call shows in the session list.
             let busy = false;
@@ -189,17 +211,28 @@ export default function setup(pocket) {
                 const res = await fetch("/api/sessions", { headers: { "X-Pocket": "1" } });
                 const list = res.ok ? await res.json() : [];
                 busy = (list.sessions ?? list).find?.((each) => each.id === session)?.busy === true;
+                if (callConversation !== session || callKey !== key) return;
             }
-            // The Task handling settings hold for the whole call: the server keeps them until the call ends.
-            await pocket.api("call", { session, active, busy, ...(active ? { config: callConfig(prefs.get().settings) } : {}) });
+            // Settings hold for one call. The session's accepted work remains after unlinking.
+            await pocket.api("call", { session, active, busy, key, ...(active ? { config: callConfig(prefs.get().settings) } : {}) });
+            if (active && callKey !== key) await pocket.api("call", { session, key, active: false });
         } catch (error) {
             pocket.notify("error", `Voice call: ${error.message}`);
         }
     };
+    function unlinkOnPageHide() {
+        if (callConversation === null || !callKey) return;
+        void fetch("/api/x/voice-call-proto/call", {
+            method: "POST", keepalive: true, headers: { "content-type": "application/json", "X-Pocket": "1" },
+            body: JSON.stringify({ session: callConversation, key: callKey, active: false }),
+        }).catch(() => {});
+    }
+    window.addEventListener("pagehide", unlinkOnPageHide);
     // A side task's answer or merge result opens the capsule's card while the panel is closed (the capsule shows only then).
     const stopThinker = pocket.on("thinker", (update) => {
-        call.agent(update);
-        if ((update?.kind === "helper" || update?.kind === "merge") && update.fork && update.session === callConversation) bubble.task(update);
+        if (!call.agent(update)) return;
+        if (update.deliveryId && callKey) void pocket.api("result-seen", { id: update.deliveryId, key: callKey }).catch(() => {});
+        if ((update.kind === "helper" || update.kind === "merge") && update.fork) bubble.task(update);
     });
     // The call's task board (the Work tab): read once when the call starts or the panel shows; then each change
     // comes as a "tasks" event.
@@ -237,7 +270,11 @@ export default function setup(pocket) {
         callConversation: () => callConversation,
         onStart: () => {
             callConversation = pocket.conversationId();
-            if (callConversation !== null) setLinked(callConversation, true).then(readTasks);
+            if (callConversation !== null) {
+                callKey = crypto.randomUUID();
+                linkReady = setLinked(callConversation, true, callKey);
+                void linkReady.then(readTasks);
+            }
         },
         /** A side task's Open button: its session, through the app's own navigation. */
         openSession: (id) => pocket.openConversation(id),
@@ -245,10 +282,10 @@ export default function setup(pocket) {
         onState: (next) => {
             latest = next;
             if (!next.active && callConversation !== null) {
-                // Notes first: unlinking forgets them on the server.
                 const ended = callConversation;
-                flushNotes(ended).finally(() => setLinked(ended, false));
-                callConversation = null;
+                const key = callKey;
+                callConversation = callKey = null;
+                void setLinked(ended, false, key).then(() => flushNotes(ended));
             }
             bubble.update();
         },

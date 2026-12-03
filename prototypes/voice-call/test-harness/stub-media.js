@@ -1,7 +1,8 @@
 // No device access or model downloads. Keep the worker messages available for the assertions.
 export function stubMedia() {
     const media = window.voiceMediaStub = {
-        workers: {}, gates: [], stopped: 0, closed: 0, terminated: 0, played: 0, holdMic: false,
+        workers: {}, gates: [], stopped: 0, closed: 0, terminated: 0, played: 0, holdMic: false, holdSpeech: false,
+        transcript: "Can we test the call?",
         finishLoad() {
             const { vad, stt, tts } = this.workers;
             vad.emit({ type: "ready", ms: 1, threads: 1, smartTurnProvider: "wasm" });
@@ -53,9 +54,9 @@ export function stubMedia() {
                 }));
             }
             if (msg.type === "transcribe") queueMicrotask(() => this.emit({
-                type: "text", id: msg.id, text: "Can we test the call?", ms: 1,
+                type: "text", id: msg.id, text: media.transcript, ms: 1,
             }));
-            if (msg.type === "say") queueMicrotask(() => this.emit({
+            if (msg.type === "say" && !media.holdSpeech) queueMicrotask(() => this.emit({
                 type: "audio", id: msg.id, gen: msg.gen, text: msg.text, at: performance.timeOrigin + performance.now(),
                 audio: new Float32Array(2400), rate: 24000, ms: 1,
             }));

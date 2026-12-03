@@ -8,6 +8,9 @@ const html = htm.bind(h);
 const $ = (id) => document.getElementById(id);
 const reports = [];
 const turns = [];
+const toolRequests = [];
+const acknowledged = [];
+let nextTask;
 let saved = {};
 let panelSpec, sheetSpec;
 let eventListener;
@@ -87,10 +90,20 @@ const pocket = {
         if (path === "timings") reports.push(body);
         if (path === "talk") {
             turns.push(body);
+            if (nextTask && body.tools) {
+                const task = nextTask;
+                nextTask = null;
+                return { text: "", toolCalls: [{ name: "do_task", args: JSON.stringify({ task }) }] };
+            }
             const text = "I am here. What should we work on?";
             eventListener?.({ id: body.id, text });
             return { text, server: { firstDelta: 10, headers: 5 } };
         }
+        if (path === "tool") {
+            toolRequests.push(body);
+            return { result: "Queued as w1.", receipt: "I queued that as a side task." };
+        }
+        if (path === "result-seen") acknowledged.push(body.id);
         if (path === "task-ready") return { ids: [] };
         if (path.startsWith("tasks?")) return board ?? {};
         if (path === "notes") return { text: "" };
@@ -122,7 +135,8 @@ window.addEventListener("keydown", (event) => {
     if (event.key === "Escape" && !event.defaultPrevented && $("demo-sheet").firstElementChild) close();
 });
 window.voiceHarness = {
-    reports, turns, get saved() { return saved; },
+    reports, turns, toolRequests, acknowledged, get saved() { return saved; },
+    set nextTask(task) { nextTask = task; },
     /** A server event, as Pocket sends it ("thinker", "tasks"). */
     emit: (type, data) => listeners.get(type)?.(data),
     /** What GET tasks answers. */
