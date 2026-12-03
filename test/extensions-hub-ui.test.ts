@@ -429,8 +429,13 @@ test(
     },
 );
 
-function offer(version: string, commit: string, body = "") {
-    const source = `/** Hub clock ${version}. */
+function offer(
+    version: string,
+    commit: string,
+    { body = "", extraPaths = false }: { body?: string; extraPaths?: boolean } = {},
+) {
+    const declaration = extraPaths ? "\n * @pocketExtraPaths\n" : "";
+    const source = `/** Hub clock ${version}.${declaration} */
 import { defineExtension } from "@earendil-works/pi-durable";
 ${body}export default (_host, web) => {
     web.settings([{ name: "caption", label: "Clock caption", type: "text", default: "Time" }]);
@@ -628,7 +633,7 @@ test(
     "Installed gallery detail combines settings with source and uninstall, and uses one activation path",
     real,
     async (t) => {
-        const { pin } = offer("1.2.3", "a".repeat(40));
+        const { pin } = offer("1.2.3", "a".repeat(40), { extraPaths: true });
         const hub = await openHub(t);
         const { app, page, enter, inPage, see, click } = hub;
 
@@ -685,7 +690,7 @@ test(
     "Find extensions opens Discover; Install and turn on asks before the code runs",
     real,
     async (t) => {
-        offer("3.0.0", "3".repeat(40), 'const NOW = "https://time.example.net/now";\n');
+        offer("3.0.0", "3".repeat(40), { body: 'const NOW = "https://time.example.net/now";\n' });
         const { app, page, enter, see, settle, inPage } = await openHub(t);
         const installed = async () =>
             (await app.gallery.installed()).items.find((item) => item.name === NAME);
