@@ -119,7 +119,7 @@ after(async () => {
 test(
     "viewer links, scroll, old versions, branching, reload and an untracked document",
     { skip: findBrowser() === undefined },
-    async () => {
+    async (t) => {
         app = await openApp(scriptedModel());
         const session = await newSession(app);
         const publish = (args: object, callId: string) =>
@@ -181,6 +181,29 @@ test(
                 ),
             },
             "third",
+        );
+        await publish(
+            {
+                id: "handled-links",
+                content:
+                    fixture(
+                        report,
+                        "handled-links",
+                        '<a href="#one" id="handled">Handled</a><a href="#two">Second</a>',
+                    ) +
+                    `<script>
+// Install the Window handler during this click, after the bridge has already started listening.
+document.addEventListener('click', (click) => {
+    if (!click.target.closest('#handled')) return;
+    window.addEventListener('click', (event) => {
+        const result = event.defaultPrevented ? 'bridge-canceled-first' : 'artifact-canceled';
+        event.preventDefault();
+        fetch(report + '?name=' + result, { mode: 'no-cors' });
+    }, { once: true });
+});
+</script>`,
+            },
+            "fourth",
         );
         server = createServer(
             createHandler({ app, listen: { host: "127.0.0.1", port: 0 }, restart: () => {} }),
@@ -307,6 +330,86 @@ test(
             async () => (await buttons()).length === 0,
             "the external base to use native navigation",
             SLOW,
+        );
+        await page.setViewport({ width: 1440, height: 900, scale: 1, mobile: false });
+
+        await t.test(
+            "Close in Share restores the bundle page, scroll, and both directions",
+            async () => {
+                await open(1);
+                await showing("v1");
+                await tap(2);
+                await showing("detail1", "#one");
+                await page.scroll(undefined, 240);
+                const y = reports.at(-1)!.y;
+
+                assert.ok(y > 1400, "scrolled past the detail anchor");
+                await tap(0);
+                await showing("other", "#two");
+                await page.click({ selector: back });
+                await showing("detail1", "#one", y);
+                await availability(true, true);
+                await page.click({
+                    selector: '.viewer-head button[title="Publish it to anyone with a link"]',
+                });
+                await until(
+                    () =>
+                        inPage<boolean>(
+                            `Boolean(document.querySelector('[data-sheet="artifact-share"]'))`,
+                        ),
+                    "the Share sheet",
+                    SLOW,
+                );
+                await page.evaluate(
+                    `await Promise.all(document.querySelector('[data-sheet="artifact-share"]').getAnimations().map((animation) => animation.finished));`,
+                );
+                const count = reports.length;
+
+                await page.click({
+                    selector: '[data-sheet="artifact-share"] button[aria-label="Close"]',
+                });
+                await until(() => reports.length > count, "the viewer page to load again", SLOW);
+                await availability(true, true);
+                await showing("detail1", "#one", y);
+                await page.click({ selector: forward });
+                await showing("other", "#two");
+                await page.click({ selector: back });
+                await showing("detail1", "#one", y);
+                await page.click({ selector: back });
+                await showing("v1");
+                await availability(false, true);
+            },
+        );
+
+        await t.test(
+            "a Window click handler can cancel the link before the viewer acts",
+            async () => {
+                await open(1, "handled-links");
+                await showing("handled-links");
+                await tap(0);
+                const result = () =>
+                    reports.find(
+                        ({ name }) =>
+                            name === "artifact-canceled" || name === "bridge-canceled-first",
+                    );
+
+                await until(
+                    () => result() !== undefined,
+                    "the artifact's late Window handler",
+                    SLOW,
+                );
+                assert.equal(
+                    result()?.name,
+                    "artifact-canceled",
+                    "the artifact saw an uncanceled click",
+                );
+                await availability(false, false);
+                await tap(1);
+                await showing("handled-links", "#two");
+                await page.click({ selector: back });
+                await showing("handled-links", "", 0);
+                await availability(false, true);
+            },
         );
     },
 );

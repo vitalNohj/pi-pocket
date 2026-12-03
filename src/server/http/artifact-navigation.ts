@@ -26,6 +26,10 @@ export const ARTIFACT_NAVIGATION = String.raw`(send, listen, { root, pages, asse
     const replace = location.replace.bind(location);
     const draw = window.requestAnimationFrame.bind(window);
     const later = window.setTimeout.bind(window);
+    const listenInDocument = document.addEventListener.bind(document);
+    const forgetInDocument = document.removeEventListener.bind(document);
+    const forgetInWindow = window.removeEventListener.bind(window);
+    const cancelClick = Function.call.bind(Event.prototype.preventDefault);
     const closest = Function.call.bind(Element.prototype.closest);
     const attribute = Function.call.bind(Element.prototype.getAttribute);
     const baseTarget = document.querySelector.bind(document, "base[target]");
@@ -98,8 +102,8 @@ export const ARTIFACT_NAVIGATION = String.raw`(send, listen, { root, pages, asse
         }
     });
 
-    listen("click", (event) => {
-        if (!active || !event.isTrusted || event.defaultPrevented || event.button !== 0 || event.altKey ||
+    const followLink = (event) => {
+        if (!active || !event.cancelable || event.defaultPrevented || event.button !== 0 || event.altKey ||
             event.ctrlKey || event.metaKey || event.shiftKey || !(event.target instanceof Element)) {
             return;
         }
@@ -151,9 +155,40 @@ export const ARTIFACT_NAVIGATION = String.raw`(send, listen, { root, pages, asse
             return;
         }
 
-        event.preventDefault();
-        send({ type: "pocket-viewer-link", asset: name, hash: fragment, from: expected, scroll: scroll() });
-    });
+        // The page did not cancel this link. Suppress the native action, then report after dispatch has ended.
+        cancelClick(event);
+        const visit = { type: "pocket-viewer-link", asset: name, hash: fragment, from: expected, scroll: scroll() };
+        later(() => {
+            if (active && expected === visit.from && hash() === visit.from) {
+                send(visit);
+            }
+        }, 0);
+    };
+
+    listen("click", (click) => {
+        if (!active || !click.isTrusted) {
+            return;
+        }
+
+        // Attach this click's Window listener from Document's bubble phase. It runs after the page's Window handlers,
+        // even ones registered while the page handles this click below Window. Do not change the event they see.
+        const last = (event) => {
+            if (event === click) {
+                followLink(event);
+            }
+        };
+        const beforeWindow = (event) => {
+            if (event === click) {
+                listen("click", last);
+            }
+        };
+
+        listenInDocument("click", beforeWindow);
+        later(() => {
+            forgetInDocument("click", beforeWindow);
+            forgetInWindow("click", last);
+        }, 0);
+    }, true);
 
     return (message) => {
         if (message?.type !== "pocket-viewer-visit") {

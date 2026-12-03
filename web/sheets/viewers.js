@@ -1,11 +1,21 @@
 // Artifacts and images, each in a viewer of its own; and sharing an artifact to anyone with a link.
-import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { useArtifactBridge } from "../artifact-bridge.js";
 import { browserModuleState, openExtPanel } from "../extension-ui.js";
 import { reportFrameSelection } from "../quote-reply.js";
 import { api, attempt, closeSheet, notify, openSheet, store } from "../store.js";
 import { modeOf, paletteOf, themeVars } from "../theme.js";
-import { copyText, formatBytes, formatWhen, html, Icon, Loader, Sheet, timeAgo } from "../ui.js";
+import {
+    copyText,
+    formatBytes,
+    formatWhen,
+    html,
+    Icon,
+    Loader,
+    Sheet,
+    SheetBack,
+    timeAgo,
+} from "../ui.js";
 import { prompts } from "../roles.js";
 import { useArtifactHistory } from "./artifact-history.js";
 import { ArtifactPicker, ArtifactPickerButton, viewableArtifacts } from "./artifact-picker.js";
@@ -247,6 +257,7 @@ export function ArtifactViewer({ sheet }) {
             }
         },
     });
+
     const chooseVersion = (version) => {
         if (artifact?.versions.some((each) => each.version === version)) {
             history.choose(version, bridge.send);
@@ -471,8 +482,12 @@ function ShareRow({ share, base, fresh, canEnd, onRevoke }) {
 export function ArtifactShareSheet({ id, version }) {
     const { view, me } = store.state;
     const artifact = view.artifacts.find((each) => each.id === id);
-    // Opened from the Design canvas, closing it goes back there, not to the viewer.
+    // Return to the original viewer sheet, which owns its location and history. Design closes back to its canvas.
     const fromDesign = store.state.sheet?.back === "design";
+    const sheetBack = useContext(SheetBack);
+    const close = fromDesign
+        ? closeSheet
+        : (sheetBack ?? (() => openSheet({ type: "viewer", id, version })));
     const [list, setList] = useState(null);
     const [base, setBase] = useState(null);
     const [life, setLife] = useState(0);
@@ -529,11 +544,7 @@ export function ArtifactShareSheet({ id, version }) {
             await load();
         });
 
-    return html`<${Sheet}
-        title=${`Share ${artifact?.title ?? id}`}
-        onClose=${() => (fromDesign ? closeSheet() : openSheet({ type: "viewer", id, version }))}
-       
-    >
+    return html`<${Sheet} title=${`Share ${artifact?.title ?? id}`} onClose=${close}>
         <p class="muted small">
             Anyone with the link can view this page without signing in. It runs sandboxed with no access to Pi Pocket.
         </p>
