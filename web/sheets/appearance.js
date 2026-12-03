@@ -884,7 +884,7 @@ export function AppearanceSheet() {
                 p.quoteReply &&
                 html`<${SettingRow}
                     title="Quotes in the message box"
-                    detail="How a passage you reply to shows. In the box, with your words: Fade, a tint that fades out to the right; Tint, a soft block; Ghost, faded words only. Separate: each in a strip over the box, sent first"
+                    detail="How a passage you reply to shows in the box and on waiting messages: Fade, a tint that fades out to the right; Tint, a soft block; Ghost, faded words only. Separate: each in a strip, sent first"
                 >
                     <div class="segmented">
                         ${QUOTE_STYLES.map(

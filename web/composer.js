@@ -13,7 +13,7 @@ import {
     schedulesAvailable,
     suggestCommands,
 } from "./commands.js";
-import { QuoteLayer, QuoteStripText, quoteStyleOf } from "./quote-box.js";
+import { QuoteLayer, QuoteStripText, quoteStyleOf, WaitingQuoteText } from "./quote-box.js";
 import {
     changedRange,
     insertQuote,
@@ -799,7 +799,7 @@ function queuedMode(item, mode) {
 const FROM = /^\[from: [^\]\n]{1,60}\] /;
 
 /** What a waiting message says (its row names who sent it); subagents' reports say whose, as their text is long. */
-function queuedText(item) {
+function queuedText(item, quoteStyle, open) {
     // An input an extension presents: its label and summary, as the transcript shows it, never its body.
     if (typeof item.label === "string" && item.label !== "") {
         return html`<span class="presented-label">${item.label}</span>${
@@ -812,7 +812,11 @@ function queuedText(item) {
     const names = queuedSenders(item);
 
     if (!names) {
-        return (item.text ?? "").replace(FROM, "");
+        const text = (item.text ?? "").replace(FROM, "");
+
+        return item.mode === "write"
+            ? text
+            : html`<${WaitingQuoteText} text=${text} quoteStyle=${quoteStyle} open=${open} />`;
     }
 
     const { sessions, view } = store.state;
@@ -902,7 +906,7 @@ function DriverBar() {
  * What a Stop held out of the queue: it waits until someone sends it. Send sends them all, in their order; Show lists
  * them, each with Edit (its sender's) and a × to withdraw it.
  */
-function HeldBar({ blocked, onEdit }) {
+function HeldBar({ blocked, onEdit, quoteStyle }) {
     const { view, me, users } = store.state;
     const held = view.held ?? [];
     const [open, setOpen] = useState(false);
@@ -946,7 +950,12 @@ function HeldBar({ blocked, onEdit }) {
                             ${item.mode === "steer" ? "Steer" : "Queue"}
                             <span class="muted">${heldBy(item)}</span>
                         </span>
-                        <span class="queued-text">${(item.text ?? "").replace(FROM, "")}</span>
+                        <span class="queued-text">
+                            <${WaitingQuoteText}
+                                text=${(item.text ?? "").replace(FROM, "")}
+                                quoteStyle=${quoteStyle}
+                            />
+                        </span>
                         ${
                             steer &&
                             !blocked &&
@@ -2569,7 +2578,7 @@ export function Composer() {
     return html`<footer class="composer-wrap" data-part="composer">
         <div class="dock" data-part="dock" ref=${dock}>
             <${TypingLine} where="pi" />
-            <${HeldBar} blocked=${blocked} onEdit=${editHeld} />
+            <${HeldBar} blocked=${blocked} onEdit=${editHeld} quoteStyle=${quoteStyle} />
             ${
                 // How many wait: shown when the queue does not show them all (`dock.js`).
                 waitingCount > 0 &&
@@ -2600,7 +2609,7 @@ export function Composer() {
                                 disabled=${waiting}
                                 onClick=${() => setReading(reading === item.id ? null : item.id)}
                             >
-                                ${queuedText(item)}
+                                ${queuedText(item, quoteStyle, reading === item.id)}
                                 <${Icon}
                                     name="chevron"
                                     size=${12}
@@ -2696,7 +2705,10 @@ export function Composer() {
                                 <span class="muted"> · you</span>
                             </span>
                             <button class="queued-text" disabled>
-                                ${card.text.replace(FROM, "")}
+                                <${WaitingQuoteText}
+                                    text=${card.text.replace(FROM, "")}
+                                    quoteStyle=${quoteStyle}
+                                />
                             </button>
                             ${
                                 card.state === "slow" &&

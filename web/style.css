@@ -26314,12 +26314,14 @@ pre.gallery-code {
     display: block;
 }
 
-[data-quote-style="fade"] .quote-block,
-[data-quote-style="tint"] .quote-block {
+:is([data-quote-style="fade"], [data-quote-style="tint"]) .quote-block {
+    --quote-fill: color-mix(in srgb, var(--accent) 20%, transparent);
+}
+
+:is([data-quote-style="fade"], [data-quote-style="tint"]) .quote-box-drawing .quote-block {
     /* Out to the left by as much as it goes in: the words stay where the box has them. */
     margin-left: -6px;
     padding-left: 6px;
-    --quote-fill: color-mix(in srgb, var(--accent) 20%, transparent);
 }
 
 [data-quote-style="fade"] .quote-block {
@@ -26360,6 +26362,36 @@ pre.gallery-code {
    so the words stay where the box's caret has them. */
 .quote-line + .quote-line .quote-line-mark {
     color: transparent;
+}
+
+/* The same looks in the queue, inside its text area instead of under a textarea. */
+.waiting-quote-text:is([data-quote-style="fade"], [data-quote-style="tint"]) .quote-block {
+    padding-inline: 4px;
+}
+
+.waiting-quote-text .quote-strip {
+    margin: 0;
+}
+
+.queued-text.open .waiting-quote-text :is(.quote-block, .quote-strip) {
+    margin-block-end: 4px;
+}
+
+.waiting-quote-text .quote-strip-text {
+    display: block;
+    overflow: visible;
+    white-space: inherit;
+}
+
+/* A closed row remains one line and uses the card's usual ellipsis, even when it has several quote lines. */
+.queued-text:not(.open)
+    .waiting-quote-text
+    :is(.quote-block, .quote-box-line, .quote-strip, .quote-strip-text) {
+    display: inline;
+}
+
+.queued-text:not(.open) .waiting-quote-text .quote-strip {
+    padding-block: 0;
 }
 
 .quote-remove {
