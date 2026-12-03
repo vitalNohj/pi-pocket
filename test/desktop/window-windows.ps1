@@ -332,6 +332,13 @@ try {
         Wait-For 'open the main window' { [NativeWindowFixture]::Windows($app.Id).Length -eq 1 }
         $window = [NativeWindowFixture]::Windows($app.Id)[0]
         $work = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+        # The app keeps the maximized state from the last close (the caption button pass ends maximized), and
+        # SetWindowPos moves a maximized window without restoring it: restore it first.
+        if ([NativeWindowFixture]::IsZoomed($window)) {
+            [NativeWindowFixture]::MarkAction("restore the window that opened maximized ($chrome)", $window)
+            [void][NativeWindowFixture]::ShowWindow($window, 9) # SW_RESTORE
+            Wait-For "restore the window that opened maximized ($chrome)" { -not [NativeWindowFixture]::IsZoomed($window) }
+        }
         [void][NativeWindowFixture]::SetWindowPos($window, [IntPtr]::Zero, ($work.X + 36), ($work.Y + 36), 900, 625, 0x14)
         [void][NativeWindowFixture]::SetForegroundWindow($window)
         Start-Sleep -Seconds 2
