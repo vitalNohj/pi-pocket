@@ -3444,6 +3444,10 @@ function LiveThought({ generation, entries, id }) {
 function LiveLine({ live, approvals, start, entries, conversationId, sending }) {
     const [, tick] = useState(0);
     const [whyOpen, setWhyOpen] = useState(false);
+    // A press of Retry now on its way to the server: a second press would only be refused. The ref holds before the
+    // next draw, so two taps in one frame send one request.
+    const [retrySending, setRetrySending] = useState(false);
+    const retryOut = useRef(false);
     const line = useRef(null);
     /** Where the line was on screen as the thought above it opened or closed, to keep it there. */
     const was = useRef(null);
@@ -3529,6 +3533,35 @@ function LiveLine({ live, approvals, start, entries, conversationId, sending }) 
         state = "Thinking";
     }
 
+    // Retry now goes when the gate takes it: not while its request is out, nor within the gap after a person's try.
+    const retryLeft =
+        limit?.retryNowAt === undefined ? 0 : fromServer(limit.retryNowAt) - Date.now();
+    const retryHeld = limit?.probing === true || retryLeft > 0 || retrySending;
+    const retryTitle = limit?.probing
+        ? "A retry is already in progress."
+        : retryLeft > 0
+          ? `You can retry again in ${Math.ceil(retryLeft / 1000)}s.`
+          : "Send the request now. Stop ends the wait.";
+
+    const retryNow = async () => {
+        if (retryHeld || retryOut.current) {
+            return;
+        }
+
+        retryOut.current = true;
+        setRetrySending(true);
+
+        const result = await attempt(() => actions.retryLimit(conversationId));
+
+        retryOut.current = false;
+        setRetrySending(false);
+
+        // The gate changed between the view and the press: the line shows its new state soon.
+        if (result?.ok === false) {
+            notify("info", "Retry now is not available yet: wait a moment.");
+        }
+    };
+
     // The message's last try did not go: the next one comes by itself, and the line says why meanwhile, beside what
     // Pi does when it works.
     const trying = sending?.error;
@@ -3593,15 +3626,9 @@ function LiveLine({ live, approvals, start, entries, conversationId, sending }) 
                 type="button"
                 class="live-retry"
                 data-part="live-retry"
-                disabled=${limit.probing}
-                title=${limit.probing ? "A retry is already in progress." : "Send the request now. Stop ends the wait."}
-                onClick=${() =>
-                    attempt(async () => {
-                        // The gate takes one try each 30 seconds: a press it ignores says so.
-                        if ((await actions.retryLimit(conversationId))?.ok === false) {
-                            notify("info", "Already trying: wait a moment.");
-                        }
-                    })}
+                disabled=${retryHeld}
+                title=${retryTitle}
+                onClick=${retryNow}
             >Retry now</button>`
         }
         ${

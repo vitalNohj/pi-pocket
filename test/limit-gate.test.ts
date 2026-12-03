@@ -549,7 +549,16 @@ test("Retry now is one try each 30 seconds, and pressing it cannot make a shared
     g.install(rt.models);
     void ask(rt, "m", "p", { sessionId: "s" });
     await until(() => g.waitFor(7) !== undefined);
+    assert.equal(g.waitFor(7)?.retryNowAt, undefined, "no person has tried yet");
+
+    const pressed = Date.now();
+
     assert.equal(g.retryNow(7), true);
+
+    // The view says when the next press can go, so the page need not offer one the gate refuses.
+    const next = g.waitFor(7)?.retryNowAt;
+
+    assert.ok(next !== undefined && next >= pressed + 30_000 && next <= Date.now() + 30_000);
     assert.equal(g.retryNow(7), false, "a second press within 30 seconds does nothing");
     await until(() => rt.calls.length === 2);
     await until(() => g.waitFor(7)?.kind === "backoff");

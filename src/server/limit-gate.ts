@@ -133,6 +133,8 @@ export type LimitTuning = {
     longWaitMs: number;
     /** A canary out this long with no content no longer holds the others: the next waiter may go too. */
     canaryStallMs: number;
+    /** The least time between two of people's tries of one gate (Retry now). */
+    manualGapMs: number;
 };
 
 export const DEFAULT_TUNING: LimitTuning = {
@@ -146,6 +148,7 @@ export const DEFAULT_TUNING: LimitTuning = {
     maxTries: 40,
     longWaitMs: 10 * 60_000,
     canaryStallMs: 2 * 60_000,
+    manualGapMs: 30_000,
 };
 
 /** Shared keys are strings. A symbol belongs only to the stream that created it and is never stored. */
@@ -168,6 +171,8 @@ export type WaitView = {
     tries: number;
     /** The canary is out now. */
     probing: boolean;
+    /** After a person's try (Retry now): the soonest the next one may go. It can be past. */
+    retryNowAt?: number;
     /** The gate gave up: its requests fail at once, until `until`. */
     refusing?: true;
 };
@@ -221,9 +226,6 @@ type Gate = {
     waiters: Set<Waiter>;
     timer?: NodeJS.Timeout;
 };
-
-/** The least time between two manual tries of one gate. */
-const MANUAL_GAP_MS = 30_000;
 
 /** What the app gives the gate. */
 export type GateDeps = {
@@ -520,7 +522,7 @@ export class LimitGate {
                     // while a canary is out.
                     if (
                         gate.state !== "waiting" ||
-                        now - (gate.manualAt ?? -Infinity) < MANUAL_GAP_MS
+                        now - (gate.manualAt ?? -Infinity) < this.#tuning.manualGapMs
                     ) {
                         return false;
                     }
@@ -1375,6 +1377,9 @@ export class LimitGate {
             reason: gate.reason,
             tries: gate.tries,
             probing: gate.state === "probing",
+            ...(gate.manualAt === undefined
+                ? {}
+                : { retryNowAt: gate.manualAt + this.#tuning.manualGapMs }),
             ...(gate.state === "refusing" ? { refusing: true as const } : {}),
         };
     }

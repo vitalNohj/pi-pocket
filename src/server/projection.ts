@@ -319,6 +319,8 @@ export type ClientLimit = {
     tries: number;
     /** The request that finds out is out now. */
     probing: boolean;
+    /** After a person's try: the soonest Retry now may go again. It can be past. */
+    retryNowAt?: number;
 };
 
 export type ClientLive = {
@@ -752,6 +754,7 @@ export function projectLimit(wait: WaitView): ClientLimit {
         reason: wait.reason,
         tries: wait.tries,
         probing: wait.probing,
+        ...(wait.retryNowAt === undefined ? {} : { retryNowAt: wait.retryNowAt }),
     };
 }
 
