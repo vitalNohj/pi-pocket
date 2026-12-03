@@ -83,16 +83,48 @@ public static class NativeWindowFixture {
         if (!ClientToScreen(w, ref p)) { throw new InvalidOperationException("Cannot locate the click target."); }
         ClickScreen(w, p);
     }
-    public static void ClickMaximize(IntPtr w) {
-        MarkAction("click the native maximize button", w);
+    public static void ClickMaximize(IntPtr w) { ClickCaptionButton(w, 1); }
+    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr w);
+    [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr w, uint message, IntPtr wp, IntPtr lp);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr w, StringBuilder name, int size);
+    static readonly string[] ButtonNames = { "minimize", "maximize", "close" };
+    // HTMINBUTTON, HTMAXBUTTON, HTCLOSE: what the window must answer over each of its caption buttons.
+    static readonly int[] ButtonHits = { 8, 9, 20 };
+    // The center of a caption button on the screen: DWM's button group, split in three (minimize, maximize, close).
+    public static Point CaptionButton(IntPtr w, int index) {
         Rect window, buttons;
         if (!GetWindowRect(w, out window) || DwmGetWindowAttribute(w, 5, out buttons, Marshal.SizeOf(typeof(Rect))) != 0 ||
             buttons.Right <= buttons.Left || buttons.Bottom <= buttons.Top) {
             throw new InvalidOperationException("No native caption bounds");
         }
-        var point = new Point { X = window.Left + (buttons.Left + buttons.Right) / 2,
+        int width = (buttons.Right - buttons.Left) / 3;
+        return new Point { X = window.Left + buttons.Left + width * index + width / 2,
             Y = window.Top + (buttons.Top + buttons.Bottom) / 2 };
-        ClickScreen(w, point);
+    }
+    // What a pointer over the button reaches: the window under it, and the frame's hit test there. A child window
+    // there (the page) takes the click from the button.
+    public static string ButtonProblem(IntPtr w, int index) {
+        Point p = CaptionButton(w, index);
+        IntPtr under = WindowFromPoint(p);
+        int hit = SendMessage(w, 0x0084, IntPtr.Zero, new IntPtr((p.X & 0xffff) | ((p.Y & 0xffff) << 16))).ToInt32();
+        var name = new StringBuilder(100);
+        GetClassName(under, name, name.Capacity);
+        Rect window, buttons;
+        GetWindowRect(w, out window);
+        DwmGetWindowAttribute(w, 5, out buttons, Marshal.SizeOf(typeof(Rect)));
+        var origin = new Point();
+        ClientToScreen(w, ref origin);
+        string seen = String.Format("{0} at {1},{2} (window {3},{4} to {5},{6}, client top {7}, DWM buttons {8},{9} to {10},{11}, " +
+            "zoomed {12}): under 0x{13:x} '{14}', hit test {15}",
+            ButtonNames[index], p.X, p.Y, window.Left, window.Top, window.Right, window.Bottom, origin.Y,
+            buttons.Left, buttons.Top, buttons.Right, buttons.Bottom, IsZoomed(w), under.ToInt64(), name, hit);
+        Console.WriteLine(seen);
+        return under != w ? "a child window covers the " + seen : hit != ButtonHits[index] ? "the frame does not answer the " + seen : null;
+    }
+    // A real pointer click on the button, as a person makes it: the pointer moves there, then presses and releases.
+    public static void ClickCaptionButton(IntPtr w, int index) {
+        MarkAction("click the native " + ButtonNames[index] + " button", w);
+        ClickScreen(w, CaptionButton(w, index));
     }
     static void ClickScreen(IntPtr target, Point p) {
         if (!SetCursorPos(p.X, p.Y)) { throw new InvalidOperationException("Cannot position the pointer."); }
@@ -127,6 +159,50 @@ function Wait-For($reason, $condition) {
         Record-WindowFailure $_.Exception.Message
         throw
     }
+}
+
+# Real pointer clicks on the three caption buttons, restored and maximized: minimize, then maximize and restore, then
+# close. Before each state, the pointer's view of each button (the window under it, the frame's hit test) is recorded,
+# so a failure says whether the page covers the button or the frame does not answer it.
+function Test-CaptionButtons($app, $window, $label) {
+    $problems = @()
+    foreach ($state in @('restored', 'maximized')) {
+        [void][NativeWindowFixture]::SetForegroundWindow($window)
+        Wait-For "bring the $state window to the foreground" { [NativeWindowFixture]::GetForegroundWindow() -eq $window }
+        if ($state -eq 'maximized') {
+            [NativeWindowFixture]::ClickCaptionButton($window, 1)
+            Wait-For "maximize with the native button ($label)" { [NativeWindowFixture]::IsZoomed($window) }
+            Start-Sleep -Seconds 1
+        }
+        Screenshot "$label-$state-buttons"
+        foreach ($index in 0..2) {
+            $problem = [NativeWindowFixture]::ButtonProblem($window, $index)
+            if ($problem) { $problems += "$label, $($state): $problem" }
+        }
+        [NativeWindowFixture]::ClickCaptionButton($window, 0)
+        Wait-For "minimize with the native button ($label, $state)" { [NativeWindowFixture]::IsIconic($window) }
+        [NativeWindowFixture]::MarkAction("show the $state window again", $window)
+        [void][NativeWindowFixture]::ShowWindow($window, 9) # SW_RESTORE: back to the state it had
+        Wait-For "show the window again ($label, $state)" {
+            -not [NativeWindowFixture]::IsIconic($window) -and
+                [NativeWindowFixture]::IsZoomed($window) -eq ($state -eq 'maximized')
+        }
+        Start-Sleep -Seconds 1
+    }
+    [void][NativeWindowFixture]::SetForegroundWindow($window)
+    [NativeWindowFixture]::ClickCaptionButton($window, 1)
+    Wait-For "restore with the native button ($label)" { -not [NativeWindowFixture]::IsZoomed($window) }
+    Start-Sleep -Seconds 1
+    [NativeWindowFixture]::ClickCaptionButton($window, 1)
+    Wait-For "maximize again with the native button ($label)" { [NativeWindowFixture]::IsZoomed($window) }
+    Start-Sleep -Seconds 1
+    # Close keeps the app in the tray (closeToTray is on by default): the window goes, the app stays.
+    [NativeWindowFixture]::ClickCaptionButton($window, 2)
+    Wait-For "close with the native button ($label)" { [NativeWindowFixture]::Windows($app.Id).Length -eq 0 }
+    $app.Refresh()
+    if ($app.HasExited) { throw "Close quit the app instead of keeping it in the tray ($label)" }
+    # A click can work even where the pointer's view looks wrong; report both.
+    if ($problems.Count -gt 0) { throw ($problems -join '; ') }
 }
 
 function Request-Quit {
@@ -233,12 +309,14 @@ try {
     Copy-Item $page "$page.saved"
     node "${PSScriptRoot}/window-fixture.mjs" $env:MANIFEST (Join-Path $env:RUNNER_TEMP 'window-files')
     if ($LASTEXITCODE -ne 0) { throw 'Could not prepare the window fixture' }
-    foreach ($chrome in @('system', 'seamless')) {
+    foreach ($chrome in @('system', 'seamless', 'see-through')) {
         $fixtureState.phase = $chrome
         [NativeWindowFixture]::MarkAction("start Pi Pocket with $chrome title bar", [IntPtr]::Zero)
         # The existing chrome/download proof covers both styles. The Settings proof changes these with the UI.
+        # See-through is the seamless title bar over the window's material, at the usual opacity.
         @{ schemaVersion = 1; windowPreferencesVersion = 2; preferences = @{
-            home = @{ mode = 'local' }; window = @{ titleBar = $chrome }
+            home = @{ mode = 'local' }; window = @{ closeToTray = $true; titleBar = $(if ($chrome -eq 'system') { 'system' } else { 'seamless' }) }
+            appearance = @{ transparent = $chrome -eq 'see-through'; opacity = 82 }
         } } | ConvertTo-Json -Depth 4 -Compress | Set-Content $preferences -Encoding utf8NoBOM
         if (Test-Path $log) { Move-Item -Force $log (Join-Path $env:RUNNER_TEMP "window-before-$chrome.log") }
         $app = Start-Process -FilePath $appExe -PassThru
@@ -251,6 +329,12 @@ try {
         [void][NativeWindowFixture]::SetForegroundWindow($window)
         Start-Sleep -Seconds 2
         Screenshot "$chrome-light"
+        if ($chrome -eq 'see-through') {
+            Test-CaptionButtons $app $window $chrome
+            Request-Quit
+            Wait-For 'quit' { $app.Refresh(); $app.HasExited }
+            continue
+        }
         if ($chrome -eq 'seamless') {
             [NativeWindowFixture]::ClickMaximize($window)
             Wait-For 'maximize with the native button' { [NativeWindowFixture]::IsZoomed($window) }
@@ -294,6 +378,13 @@ try {
         [void][NativeWindowFixture]::SetWindowPos($extra, [IntPtr]::Zero, ($work.X + 340), ($work.Y + 160), 620, 510, 0x14)
         Start-Sleep -Seconds 2
         Screenshot "$chrome-two-windows"
+        if ($chrome -eq 'seamless') {
+            [void][NativeWindowFixture]::SetForegroundWindow($extra)
+            Wait-For 'bring the second window to the foreground' { [NativeWindowFixture]::GetForegroundWindow() -eq $extra }
+            [NativeWindowFixture]::ClickCaptionButton($extra, 2)
+            Wait-For 'close the second window with its native button' { [NativeWindowFixture]::Windows($app.Id).Length -eq 1 }
+            Test-CaptionButtons $app $window $chrome
+        }
         Request-Quit
         Wait-For 'quit' { $app.Refresh(); $app.HasExited }
     }
@@ -305,7 +396,7 @@ try {
     [NativeWindowFixture]::MarkAction('run the installed session download tests', [IntPtr]::Zero)
     node "$PSScriptRoot/window-evidence.mjs" downloads $appExe $inputDriver $out
     if ($LASTEXITCODE -ne 0) { throw 'The installed session download tests failed' }
-    'System and Seamless; light and dark; native maximize; a second window; existing name kept; Save dialog cancelled.' |
+    'System and Seamless; light and dark; native maximize; a second window; existing name kept; Save dialog cancelled; minimize, maximize, restore and close clicked, restored and maximized, Seamless and See-through.' |
         Set-Content (Join-Path $out 'assertions.txt')
 } catch {
     Record-WindowFailure $_.Exception.Message
