@@ -116,6 +116,37 @@ const httpError = (status: number, body: string) => ({
     fetch: async () => new Response(body, { status }),
 });
 
+test("a session can leave a model wait for another account without releasing the old gate", async () => {
+    const g = gate({
+        accounts: async () => [{ id: "p" }, { id: "second", token: async () => "second-key" }],
+        withAccountToken: (_model, _key, request) => request(),
+        conversationOf: Number,
+        tuning: { ...TUNING, backoffMs: [60_000] },
+    });
+    const rt = fake([overloaded, { ok: true }]);
+    const stop = new AbortController();
+
+    g.install(rt.models);
+    const result = ask(rt, "m", "p", { sessionId: "1", signal: stop.signal });
+
+    try {
+        await until(() => g.waitFor(1)?.nextAccount === true);
+        assert.equal(g.useNextAccount(2), false);
+        assert.equal(g.useNextAccount(1), true);
+        assert.equal(g.useNextAccount(1), false);
+        assert.equal((await result).stopReason, "stop");
+        assert.equal(rt.calls.length, 2);
+        assert.deepEqual(
+            g.gates().map(({ key }) => key),
+            ["p/m"],
+        );
+    } finally {
+        stop.abort();
+        await result;
+        g.close();
+    }
+});
+
 test("a conversation's 502s back off and give up without holding other sessions on its model", async () => {
     const g = gate({
         conversationOf: (id) => Number(id),

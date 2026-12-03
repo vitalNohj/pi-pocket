@@ -4,8 +4,8 @@
  * the timing wrapper, so each attempt is measured on its own.
  *
  * A request that fails before any content, with a limit `classify` (`limits.ts`) says clears with time, closes a gate
- * for that provider and model. One provider can route requests to many accounts, so other models keep running.
- * Requests that meet a closed gate wait until the next try. Then ONE request, the
+ * for that model and sign-in. A pool can move a session on an identified account quota, but it never changes the
+ * provider or model. Requests that meet a closed gate wait until the next try. Then ONE request, the
  * canary, goes out. That is the real request: one the provider rejects costs nothing. When it gets content, the gate
  * opens and the others leave one by one, a second or more apart. A conversation failure instead backs off inside
  * that request, with its own time and try count; it never closes a shared gate.
@@ -108,8 +108,8 @@ async function recordResponse(response: Response): Promise<ResponseFacts> {
 export const NO_WAIT = Symbol("pocket.noWait");
 
 /** `options`, marked so that its request does not wait for a limit. */
-export function noWait<const T extends object>(options: T): T {
-    return { ...options, [NO_WAIT]: true };
+export function noWait<const T extends object>(options: T, cacheReplay = false): T {
+    return { ...options, [NO_WAIT]: cacheReplay ? "replay" : true };
 }
 
 export type LimitTuning = {
@@ -156,6 +156,9 @@ export type WaitView = {
     key: GateKey;
     provider: string;
     modelId: string;
+    /** Present for an extra sign-in. The primary still uses the original provider key. */
+    accountId?: string;
+    nextAccount?: true;
     scope: "model" | "request";
     /** `reset`: a reset time is known. `backoff`: no reset time is known. */
     kind: "reset" | "backoff";
@@ -191,6 +194,8 @@ type Waiter = {
     tries: number;
     /** Its private backoff, separate from the time and try count for shared gates. */
     retry?: Gate;
+    another?: () => string | undefined;
+    switchTo?: string;
     /** The gate this request is in the set of. */
     at?: Gate | undefined;
 };
@@ -200,6 +205,9 @@ type Gate = {
     scope: WaitView["scope"];
     provider: string;
     modelId: string;
+    accountId?: string;
+    /** The provider identified a subscription quota, not a general overload or transport error. */
+    accountQuota?: true;
     kind: "reset" | "backoff";
     since: number;
     until: number;
@@ -224,9 +232,20 @@ type Gate = {
 
 /** The least time between two manual tries of one gate. */
 const MANUAL_GAP_MS = 30_000;
+const MAX_ACCOUNT_ASSIGNMENTS = 4096;
+
+export type LimitAccount = {
+    /** The primary has the provider ID; extra sign-ins have their own IDs and token resolvers. */
+    id: string;
+    token?: (signal?: AbortSignal) => Promise<string | undefined>;
+};
 
 /** What the app gives the gate. */
 export type GateDeps = {
+    /** Undefined for models without an account pool. Resolving the list must not refresh any token. */
+    accounts?: (model: Model<Api>) => Promise<readonly LimitAccount[]> | undefined;
+    /** Install a per-request credential for the runtime without changing the selected model. */
+    withAccountToken?: <T>(model: Model<Api>, apiKey: string, request: () => T) => T;
     /** Hours to wait for a known reset at most; 0 turns the gate off. */
     hours: () => number;
     /**
@@ -243,6 +262,8 @@ export type GateDeps = {
      * limit headers, for the usage the owner sees (`usage.ts`). Never its body.
      */
     seen?: (provider: string, facts: ResponseFacts) => void;
+    /** Codex emits subscription windows as a stream event, including on WebSocket. */
+    seenCodexLimits?: (account: string, event: unknown) => void;
     /** A wait of `longWaitMs` or more began for this conversation. */
     started?: (conversationId: number, view: WaitView) => void;
     log: (line: string) => void;
@@ -397,6 +418,8 @@ export class LimitGate {
     readonly #deps: GateDeps;
     readonly #tuning: LimitTuning;
     readonly #gates = new Map<GateKey, Gate>();
+    /** Most recently used provider-session assignments, without any credentials. */
+    readonly #assigned = new Map<string, string>();
     readonly #now: () => number;
     readonly #random: () => number;
 
@@ -415,19 +438,19 @@ export class LimitGate {
         const underlying = models.streamSimple.bind(models);
 
         models.streamSimple = (model, context, options) => {
-            const marked = options as (SimpleStreamOptions & { [NO_WAIT]?: true }) | undefined;
+            const marked = options as
+                (SimpleStreamOptions & { [NO_WAIT]?: true | "replay" }) | undefined;
+            const replay = marked?.[NO_WAIT] === "replay";
+            const wait = marked?.[NO_WAIT] === undefined && this.#deps.hours() > 0;
+            const pool = options?.apiKey === undefined ? this.#deps.accounts?.(model) : undefined;
+            const { [NO_WAIT]: _marked, ...rest } = marked ?? {};
+            const request = _marked === undefined ? options : rest;
 
-            if (marked?.[NO_WAIT] === true) {
-                const { [NO_WAIT]: _marked, ...rest } = marked;
-
-                return underlying(model, context, this.#observing(model, rest));
+            if (!wait && pool === undefined) {
+                return underlying(model, context, this.#observing(model, request));
             }
 
-            if (this.#deps.hours() <= 0) {
-                return underlying(model, context, this.#observing(model, options));
-            }
-
-            return this.#stream(underlying, model, context, options);
+            return this.#stream(underlying, model, context, request, pool, wait, replay);
         };
     }
 
@@ -439,6 +462,7 @@ export class LimitGate {
         model: Model<Api>,
         options: SimpleStreamOptions | undefined,
     ): SimpleStreamOptions | undefined {
+        options = this.#observeCodexLimits(model, options);
         const seen = this.#deps.seen;
 
         if (seen === undefined || !RECORDS_FETCH.has(model.api)) {
@@ -456,6 +480,44 @@ export class LimitGate {
         };
 
         return { ...options, fetch: watching };
+    }
+
+    #observeCodexLimits(
+        model: Model<Api>,
+        options: SimpleStreamOptions | undefined,
+        accountId?: string,
+    ): SimpleStreamOptions | undefined {
+        const seen = this.#deps.seenCodexLimits;
+
+        if (
+            seen === undefined ||
+            model.api !== "openai-codex-responses" ||
+            (accountId === undefined && options?.apiKey !== undefined)
+        ) {
+            return options;
+        }
+
+        const account = accountId ?? model.provider;
+        const epoch = this.#deps.epoch(account);
+        const caller = options?.onProviderStreamEvent;
+
+        return {
+            ...options,
+            onProviderStreamEvent: (event, actual) => {
+                if (
+                    (event as { type?: unknown } | null)?.type === "codex.rate_limits" &&
+                    this.#deps.epoch(account) === epoch
+                ) {
+                    try {
+                        seen(account, event);
+                    } catch {
+                        this.#deps.log("Codex usage event could not be recorded");
+                    }
+                }
+
+                return caller?.(event, actual);
+            },
+        };
     }
 
     /** Hand a response's status and limit headers to `seen`. A failure there never reaches the request. */
@@ -478,7 +540,12 @@ export class LimitGate {
 
             for (const waiter of gate.waiters) {
                 if (waiter.conversationId === conversationId) {
-                    return this.#view(gate);
+                    return {
+                        ...this.#view(gate),
+                        ...(gate.canary !== waiter && waiter.another?.() !== undefined
+                            ? { nextAccount: true as const }
+                            : {}),
+                    };
                 }
             }
         }
@@ -503,6 +570,34 @@ export class LimitGate {
         }
 
         return out;
+    }
+
+    useNextAccount(conversationId: number): boolean {
+        for (const gate of this.#gates.values()) {
+            for (const waiter of gate.waiters) {
+                if (
+                    gate.scope !== "model" ||
+                    gate.state === "refusing" ||
+                    gate.canary === waiter ||
+                    waiter.conversationId !== conversationId ||
+                    waiter.switchTo !== undefined ||
+                    isAborted(waiter.signal)
+                ) {
+                    continue;
+                }
+
+                const next = waiter.another?.();
+
+                if (next !== undefined) {
+                    waiter.switchTo = next;
+                    waiter.poke?.();
+
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     /** Send the canary of the gate this conversation waits at now, rather than at its time. False: it is in no wait. */
@@ -548,7 +643,7 @@ export class LimitGate {
     /** A sign-in or a sign-out: what a provider's gates knew is about an account that is gone. Its waiters go on. */
     reset(provider: string): void {
         for (const gate of [...this.#gates.values()]) {
-            if (gate.provider === provider) {
+            if ((gate.accountId ?? gate.provider) === provider) {
                 this.#open(gate, false);
             }
         }
@@ -619,15 +714,20 @@ export class LimitGate {
         model: Model<Api>,
         context: TranscriptContext,
         options: SimpleStreamOptions | undefined,
+        pool: Promise<readonly LimitAccount[]> | undefined,
+        wait: boolean,
+        replay: boolean,
     ): AssistantMessageEventStream {
         const out = createAssistantMessageEventStream();
 
-        void this.#run(underlying, model, context, options, out).catch((error: unknown) => {
-            const message = failure(model, this.#now(), "error", String(error));
+        void this.#run(underlying, model, context, options, out, pool, wait, replay).catch(
+            (error: unknown) => {
+                const message = failure(model, this.#now(), "error", String(error));
 
-            out.push({ type: "error", reason: "error", error: message });
-            out.end(message);
-        });
+                out.push({ type: "error", reason: "error", error: message });
+                out.end(message);
+            },
+        );
 
         return out;
     }
@@ -638,6 +738,9 @@ export class LimitGate {
         context: TranscriptContext,
         options: SimpleStreamOptions | undefined,
         out: AssistantMessageEventStream,
+        pool: Promise<readonly LimitAccount[]> | undefined,
+        wait: boolean,
+        replay: boolean,
     ): Promise<void> {
         const signal = options?.signal;
         const started = this.#now();
@@ -660,16 +763,52 @@ export class LimitGate {
         };
 
         try {
+            const listed = pool === undefined ? undefined : await pool;
+            const accounts = listed?.some((account) => account.token !== undefined)
+                ? listed
+                : undefined;
+            const assignment =
+                options?.sessionId === undefined
+                    ? undefined
+                    : JSON.stringify([model.provider, options.sessionId]);
+            let preferred = assignment === undefined ? undefined : this.#assigned.get(assignment);
+
             for (;;) {
                 if (isAborted(signal)) {
                     return end(failure(model, started, "aborted", "Request was aborted"));
                 }
 
-                const gate = this.#closed(model);
+                const route = this.#route(model, accounts, preferred, wait);
+                const accountId = route?.token === undefined ? undefined : route.id;
+
+                if (replay && accounts?.length && route?.id !== preferred) {
+                    return end(
+                        failure(model, started, "error", "No active account for cache refresh"),
+                    );
+                }
+
+                const gate = wait ? this.#closed(model, accountId) : undefined;
                 let canary: Gate | undefined;
 
                 if (gate !== undefined) {
+                    waiter.another = () =>
+                        accounts?.find(
+                            (candidate) =>
+                                candidate.id !== route?.id &&
+                                this.#closed(
+                                    model,
+                                    candidate.token === undefined ? undefined : candidate.id,
+                                ) === undefined,
+                        )?.id;
                     const turn = await this.#wait(gate, waiter);
+
+                    delete waiter.another;
+
+                    if (waiter.switchTo !== undefined) {
+                        preferred = waiter.switchTo;
+                        delete waiter.switchTo;
+                        delete waiter.releaseAt;
+                    }
 
                     if (turn === "aborted") {
                         return end(failure(model, started, "aborted", "Request was aborted"));
@@ -686,7 +825,36 @@ export class LimitGate {
                     canary = gate;
                 }
 
-                const epoch = this.#deps.epoch(model.provider);
+                const epoch = this.#deps.epoch(accountId ?? model.provider);
+                let apiKey: string | undefined;
+
+                if (route?.token !== undefined) {
+                    apiKey = await route.token(signal).catch(() => undefined);
+
+                    if (isAborted(signal)) {
+                        return end(failure(model, started, "aborted", "Request was aborted"));
+                    }
+
+                    if (apiKey === undefined) {
+                        return end(
+                            failure(
+                                model,
+                                started,
+                                "error",
+                                "The selected account could not sign in",
+                            ),
+                        );
+                    }
+                }
+
+                if (route !== undefined) {
+                    preferred = route.id;
+
+                    if (assignment !== undefined && !replay && wait) {
+                        this.#remember(assignment, route.id);
+                    }
+                }
+
                 // The canary's first content opens its gate, while the answer still streams: the others need not wait for
                 // the end of a long one.
                 const attempt = await this.#attempt(
@@ -694,6 +862,8 @@ export class LimitGate {
                     model,
                     context,
                     options,
+                    accountId,
+                    apiKey,
                     out,
                     () => {
                         if (canary !== undefined) {
@@ -706,6 +876,12 @@ export class LimitGate {
                 // stays probing with a canary that cannot finish it.
                 if (attempt.type === "done") {
                     this.#leave(waiter);
+
+                    return;
+                }
+
+                if (!wait) {
+                    this.#flush(attempt, out);
 
                     return;
                 }
@@ -726,7 +902,7 @@ export class LimitGate {
                 }
 
                 // Signed in or out meanwhile: the limit is the old account's. Try again with the new one.
-                if (this.#deps.epoch(model.provider) !== epoch) {
+                if (this.#deps.epoch(accountId ?? model.provider) !== epoch) {
                     this.#leave(waiter);
 
                     continue;
@@ -753,11 +929,14 @@ export class LimitGate {
                     verdict.reason,
                     attempt.facts,
                 );
-                const gated = this.#limited(model, verdict, reason, waiter);
+                const gated = this.#limited(model, verdict, reason, waiter, accountId);
 
                 this.#leave(waiter);
 
-                if (gated.state === "refusing") {
+                if (
+                    gated.state === "refusing" &&
+                    this.#route(model, accounts, route?.id, wait) === route
+                ) {
                     this.#flush(attempt, out, gated.refusal ?? gated.reason);
 
                     return;
@@ -778,6 +957,8 @@ export class LimitGate {
         model: Model<Api>,
         context: TranscriptContext,
         options: SimpleStreamOptions | undefined,
+        accountId: string | undefined,
+        apiKey: string | undefined,
         out: AssistantMessageEventStream,
         onContent: () => void,
     ): Promise<
@@ -798,7 +979,7 @@ export class LimitGate {
 
             const response = await (base ?? globalThis.fetch)(input, init);
 
-            this.#hear(model.provider, response);
+            this.#hear(accountId ?? model.provider, response);
 
             // The SDK and the copy can read at the same time. Only a pre-content failure needs these facts.
             facts = recordResponse(response);
@@ -807,11 +988,23 @@ export class LimitGate {
         };
 
         // Only the adapters that take a fetch get ours: the Google ones refuse any other than the global one.
-        const stream = underlying(
-            model,
-            context,
-            RECORDS_FETCH.has(model.api) ? { ...options, fetch: recording } : options,
-        );
+        const observed = this.#observeCodexLimits(model, options, accountId);
+        const routed = apiKey === undefined ? observed : { ...observed, apiKey };
+        const request = () =>
+            underlying(
+                model,
+                context,
+                RECORDS_FETCH.has(model.api) ? { ...routed, fetch: recording } : routed,
+            );
+        const stream =
+            apiKey === undefined
+                ? request()
+                : this.#deps.withAccountToken?.(model, apiKey, request);
+
+        if (stream === undefined) {
+            throw new Error("Account routing is not available");
+        }
+
         const held: AssistantMessageEvent[] = [];
         let flowing = false;
         let terminal: AssistantMessage | undefined;
@@ -930,11 +1123,44 @@ export class LimitGate {
 
     // ─── Gates ──────────────────────────────────────────────────────────────
 
-    // The key has no sign-in in it: a token changes at each renewal, and a counter starts again at each start, so
-    // neither could name the account across a wait or a restart. A sign-in or sign-out here drops the provider's
-    // gates (`reset`), and `#run` ignores a failure of a request sent before one.
-    #modelKey(provider: string, modelId: string): string {
-        return `${provider}/${modelId}`;
+    #remember(session: string, account: string): void {
+        const before = this.#assigned.get(session);
+
+        this.#assigned.delete(session);
+        this.#assigned.set(session, account);
+
+        if (this.#assigned.size > MAX_ACCOUNT_ASSIGNMENTS) {
+            this.#assigned.delete(this.#assigned.keys().next().value!);
+        }
+
+        if (before !== account) {
+            this.#save();
+        }
+    }
+
+    #route(
+        model: Model<Api>,
+        accounts: readonly LimitAccount[] | undefined,
+        preferred: string | undefined,
+        wait: boolean,
+    ): LimitAccount | undefined {
+        const assigned = accounts?.find((account) => account.id === preferred) ?? accounts?.[0];
+        const gateOf = (account: LimitAccount) =>
+            this.#closed(model, account.token === undefined ? undefined : account.id);
+
+        if (!wait || (assigned !== undefined && gateOf(assigned)?.accountQuota !== true)) {
+            return assigned;
+        }
+
+        // Retry a known quota on an open account only. If none is open, stay put and use the usual wait.
+        return accounts?.find((account) => gateOf(account) === undefined) ?? assigned;
+    }
+
+    // Keep the old key for the primary. An extra slot is keyed by ID, not by a token that changes at renewal.
+    #modelKey(provider: string, modelId: string, accountId?: string): string {
+        return accountId === undefined
+            ? `${provider}/${modelId}`
+            : JSON.stringify([provider, modelId, accountId]);
     }
 
     /** When a wait that began at `since` must end: the owner's maximum for a known reset, less for load with no time. */
@@ -959,8 +1185,8 @@ export class LimitGate {
     }
 
     /** The closed shared gate a request for this model meets. */
-    #closed(model: Model<Api>): Gate | undefined {
-        const gate = this.#gates.get(this.#modelKey(model.provider, model.id));
+    #closed(model: Model<Api>, accountId?: string): Gate | undefined {
+        const gate = this.#gates.get(this.#modelKey(model.provider, model.id, accountId));
 
         // A gate nobody waits at, past its deadline (stopped waits, or one kept from before a restart): one canary
         // can check if it cleared, without a new wait budget. For long limits, keep the interval between checks.
@@ -978,12 +1204,24 @@ export class LimitGate {
     }
 
     /** A failed model request closes its gate or moves its next try. */
-    #limited(model: Model<Api>, verdict: Limit, reason: string, waiter: Waiter): Gate {
+    #limited(
+        model: Model<Api>,
+        verdict: Limit,
+        reason: string,
+        waiter: Waiter,
+        accountId?: string,
+    ): Gate {
         const tuning = this.#tuning;
         const now = this.#now();
-        const key = this.#modelKey(model.provider, model.id);
+        const key = this.#modelKey(model.provider, model.id, accountId);
         const existing = this.#gates.get(key);
         const late = existing !== undefined && existing.canary !== waiter;
+        const accountQuota = verdict.usage || verdict.subscription;
+
+        if (existing !== undefined && accountQuota && !existing.accountQuota) {
+            existing.accountQuota = true;
+            this.#save();
+        }
 
         // A request sent before the gate closed is not its canary. Its failure cannot settle an active probe,
         // restart a cooldown, or postpone a long limit's scheduled check.
@@ -1010,6 +1248,8 @@ export class LimitGate {
             scope: verdict.scope,
             provider: model.provider,
             modelId: model.id,
+            ...(accountId === undefined ? {} : { accountId }),
+            ...(accountQuota ? { accountQuota: true } : {}),
             kind: "backoff",
             since: waiter.since,
             until: now,
@@ -1242,6 +1482,10 @@ export class LimitGate {
                     return (turn = "aborted");
                 }
 
+                if (waiter.switchTo !== undefined) {
+                    return (turn = "go");
+                }
+
                 if (this.#gates.get(gate.key) !== gate) {
                     // Open: leave at the time the gate gave this request.
                     const left = (waiter.releaseAt ?? 0) - this.#now();
@@ -1367,6 +1611,7 @@ export class LimitGate {
             key: gate.key,
             provider: gate.provider,
             modelId: gate.modelId,
+            ...(gate.accountId === undefined ? {} : { accountId: gate.accountId }),
             scope: gate.scope,
             kind: gate.kind,
             since: gate.since,
@@ -1398,6 +1643,8 @@ export class LimitGate {
                 scope: gate.scope,
                 provider: gate.provider,
                 modelId: gate.modelId,
+                accountId: gate.accountId,
+                accountQuota: gate.accountQuota,
                 kind: gate.kind,
                 since: gate.since,
                 until: gate.until,
@@ -1409,8 +1656,12 @@ export class LimitGate {
                 tries: gate.tries,
             }));
 
+        const assignments = this.#assigned.size === 0 ? undefined : [...this.#assigned];
+
         try {
-            writeFileSync(`${file}.tmp`, JSON.stringify({ version: 2, gates }), { mode: 0o600 });
+            writeFileSync(`${file}.tmp`, JSON.stringify({ version: 2, gates, assignments }), {
+                mode: 0o600,
+            });
             renameSync(`${file}.tmp`, file);
         } catch (error) {
             this.#deps.log(`Provider limits not saved: ${String(error)}`);
@@ -1434,10 +1685,29 @@ export class LimitGate {
         }
 
         try {
-            const saved = JSON.parse(text) as { version?: unknown; gates?: unknown };
+            const saved = JSON.parse(text) as {
+                version?: unknown;
+                gates?: unknown;
+                assignments?: unknown;
+            };
 
             if ((saved.version !== 1 && saved.version !== 2) || !Array.isArray(saved.gates)) {
                 return;
+            }
+
+            if (Array.isArray(saved.assignments)) {
+                for (const assignment of saved.assignments.slice(-MAX_ACCOUNT_ASSIGNMENTS)) {
+                    if (
+                        Array.isArray(assignment) &&
+                        assignment.length === 2 &&
+                        typeof assignment[0] === "string" &&
+                        assignment[0].length <= 256 &&
+                        typeof assignment[1] === "string" &&
+                        assignment[1].length <= 100
+                    ) {
+                        this.#assigned.set(assignment[0], assignment[1]);
+                    }
+                }
             }
 
             const now = this.#now();
@@ -1459,9 +1729,10 @@ export class LimitGate {
             typeof value === "string" && value.length <= max ? value : undefined;
         const number = (value: unknown) =>
             typeof value === "number" && Number.isFinite(value) ? value : undefined;
-        const key = text(each.key, 200);
+        const key = text(each.key, 512);
         const provider = text(each.provider, 100);
         const modelId = text(each.modelId, 200);
+        const accountId = text(each.accountId, 100);
         const since = number(each.since);
         const until = number(each.until);
         const tries = number(each.tries);
@@ -1488,7 +1759,7 @@ export class LimitGate {
 
         const resetAt = number(each.resetAt);
 
-        if (key !== this.#modelKey(provider, modelId)) {
+        if (key !== this.#modelKey(provider, modelId, accountId)) {
             return undefined;
         }
 
@@ -1506,6 +1777,8 @@ export class LimitGate {
             scope: each.scope,
             provider,
             modelId,
+            ...(accountId === undefined ? {} : { accountId }),
+            ...(each.accountQuota === true ? { accountQuota: true } : {}),
             kind: each.kind,
             since,
             until,

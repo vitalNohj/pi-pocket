@@ -302,6 +302,7 @@ export type ClientLimit = {
     modelId: string;
     /** `model`: one model waits. `request`: only this request waits. */
     scope: WaitView["scope"];
+    nextAccount?: true;
     /** `reset`: a reset time is known. `backoff`: no reset time is known. */
     kind: "reset" | "backoff";
     /** When the next request goes out. */
@@ -740,6 +741,7 @@ export function projectLimit(wait: WaitView): ClientLimit {
         provider: wait.provider,
         modelId: wait.modelId,
         scope: wait.scope,
+        ...(wait.nextAccount ? { nextAccount: true as const } : {}),
         kind: wait.kind,
         until: wait.until,
         ...(wait.resetAt === undefined ? {} : { resetAt: wait.resetAt }),

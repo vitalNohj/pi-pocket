@@ -11,12 +11,20 @@
  * fails on it marks it.
  */
 import { randomUUID } from "node:crypto";
-import type { AuthPrompt } from "@earendil-works/pi-ai";
+import type { Api, AuthPrompt, Model } from "@earendil-works/pi-ai";
 import type { ModelRef } from "@earendil-works/pi-durable";
 import type { PocketApp } from "./app.ts";
 import type { User } from "./config.ts";
 import { describe, HttpError } from "./errors.ts";
+import type { LimitAccount } from "./limit-gate.ts";
 import { ModelRefresh } from "./model-refresh.ts";
+import {
+    AccountRequestAuth,
+    canRouteCodexAccount,
+    CODEX_PROVIDER,
+    ProviderAccounts,
+    providerAccountsAuthPath,
+} from "./provider-accounts.ts";
 
 /** How long asking a provider's sign-in afresh may take: a renewal's own limit is 15 seconds. */
 const CHECK_MS = 20_000;
@@ -77,6 +85,8 @@ export class Providers {
     readonly #app: PocketApp;
     readonly #flows = new Map<string, AuthFlow>();
     readonly modelRefresh: ModelRefresh;
+    readonly requestAuth = new AccountRequestAuth();
+    #accountPool: Promise<ProviderAccounts> | undefined;
     /** Providers whose sign-in could not be renewed, and what they said. In memory: asked again after a restart. */
     readonly #expired = new Map<string, string>();
     /** Checks under way, by provider, so asking twice at once asks once. */
@@ -90,6 +100,45 @@ export class Providers {
     constructor(app: PocketApp) {
         this.#app = app;
         this.modelRefresh = new ModelRefresh(app);
+    }
+
+    get accountPool(): Promise<ProviderAccounts> {
+        return (this.#accountPool ??= ProviderAccounts.open(
+            this.#app.models,
+            providerAccountsAuthPath(this.#app.dataDir),
+        ).catch((error: unknown) => {
+            this.#accountPool = undefined;
+
+            throw error;
+        }));
+    }
+
+    accountRoutes(model: Model<Api>): Promise<readonly LimitAccount[]> | undefined {
+        if (!canRouteCodexAccount(model)) {
+            return undefined;
+        }
+
+        return this.accountPool
+            .then(async (pool) =>
+                (await pool.list()).map(({ id, primary }) =>
+                    primary
+                        ? { id }
+                        : { id, token: (signal?: AbortSignal) => pool.token(id, signal) },
+                ),
+            )
+            .catch(() => {
+                this.#app.log(
+                    "The Codex account pool could not be read; using the original sign-in",
+                );
+
+                return [];
+            });
+    }
+
+    async settleAccounts(): Promise<void> {
+        const pool = await this.#accountPool;
+
+        await pool?.settle();
     }
 
     /** How many sign-ins and sign-outs here a provider has had: a limit that one account hit is not the next one's. */
@@ -277,8 +326,39 @@ export class Providers {
         });
     }
 
-    startLogin(user: User, providerId: string, type: "api_key" | "oauth"): string {
+    async accountRows() {
+        const pool = await this.accountPool;
+        const rows = await pool.list();
+
+        return rows.map((account) => ({
+            ...account,
+            windows: this.#app.usage.view({ id: account.id, name: "", kind: "subscription" })
+                .windows,
+        }));
+    }
+
+    async removeAccount(id: string): Promise<void> {
+        const pool = await this.accountPool;
+
+        if (!(await pool.remove(id))) {
+            throw new HttpError(404, "No such extra account");
+        }
+
+        this.#signedInOrOut(id);
+        this.#changed();
+    }
+
+    startLogin(
+        user: User,
+        providerId: string,
+        type: "api_key" | "oauth",
+        addAccount = false,
+    ): string {
         const app = this.#app;
+
+        if (addAccount && (providerId !== CODEX_PROVIDER || type !== "oauth")) {
+            throw new HttpError(400, "This provider does not support extra accounts.");
+        }
 
         // An endpoint's key goes in its form, which keeps it to its address. A sign-in open here would
         // also hold Pi's queue of the endpoint's sign-ins, and with it every endpoint save.
@@ -332,19 +412,28 @@ export class Providers {
             notify: (event: unknown) => send({ step: "event", event }),
         };
 
-        void this.#signIn(providerId, type, interaction)
+        const login = addAccount
+            ? this.accountPool.then(async (pool) => {
+                  await pool.add(interaction, {
+                      getDeviceId: () => app.settings.getOrCreateDeviceId(),
+                  });
+                  this.#changed();
+              })
+            : this.#signIn(providerId, type, interaction);
+
+        void login
             .then(
                 () => send({ step: "done", ok: true }),
                 (error: unknown) =>
                     send({
                         step: "done",
                         ok: false,
-                        loginType: type,
+                        loginType: addAccount ? "add_account" : type,
                         error:
                             type === "oauth" && lastPromptType === "manual_code"
                                 ? "That code was not accepted."
                                 : "Sign-in did not finish. Try again.",
-                        details: describe(error),
+                        ...(addAccount ? {} : { details: describe(error) }),
                     }),
             )
             .finally(() => this.#flows.delete(flow.id));

@@ -3591,13 +3591,29 @@ function LiveLine({ live, approvals, start, entries, conversationId }) {
             >Switch model</button>`
         }
         ${
+            limit?.nextAccount &&
+            !waiting &&
+            canSteer() &&
+            html`<button
+                type="button"
+                class="live-retry"
+                data-part="live-next-account"
+                onClick=${() =>
+                    attempt(async () => {
+                        if ((await actions.useNextAccount(conversationId))?.ok === false) {
+                            notify("info", "No other account is available now.");
+                        }
+                    })}
+            >Use next account</button>`
+        }
+        ${
             limit &&
             !waiting &&
             canSteer() &&
             html`<button
                 class="live-retry live-stop"
                 data-part="live-stop"
-                onClick=${() => attempt(actions.abort)}
+                onClick=${() => attempt(() => actions.abort(conversationId))}
             >Stop</button>`
         }
         ${

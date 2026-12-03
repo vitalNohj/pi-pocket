@@ -198,6 +198,7 @@ import { THEME_ID } from "./themes/format.ts";
 import { LimitGate, type LimitTuning } from "./limit-gate.ts";
 import {
     canRefreshUsage,
+    parseCodexRateLimitEvent,
     UsageRefresher,
     UsageStore,
     type UsageProvider,
@@ -207,6 +208,7 @@ import {
 import { CacheKeeper } from "./cache-keeper.ts";
 import { idleFiles } from "./keep-warm-store.ts";
 import { measureModelStreams } from "./timing.ts";
+import { isExtraCodexAccount } from "./provider-accounts.ts";
 import { Providers } from "./providers.ts";
 import { CustomProviders } from "./custom-providers.ts";
 import { type EmbedderMessage, PushStore } from "./push.ts";
@@ -1044,7 +1046,15 @@ export class PocketApp {
             ...(options.usageFetch === undefined ? {} : { fetch: options.usageFetch }),
         });
         this.limits = new LimitGate({
+            accounts: (model) => this.providers.accountRoutes(model),
+            withAccountToken: (model, key, run) =>
+                this.providers.requestAuth.withToken(model, key, run),
             seen: (provider, facts) => this.usage.record(provider, facts),
+            seenCodexLimits: (account, event) => {
+                const at = Date.now();
+
+                this.usage.recordWindows(account, parseCodexRateLimitEvent(event, at), at);
+            },
             hours: () => this.config.limitWaitHours,
             epoch: (provider) => this.providers.signInEpoch(provider),
             conversationOf: (sessionId) => this.#conversationOfSession(sessionId),
@@ -1417,6 +1427,7 @@ export class PocketApp {
         }
 
         this.models = await ModelRuntime.create();
+        this.providers.requestAuth.install(this.models);
         // Innermost: observe the adapter payload only after the caller and all extension shapers finish.
         this.cacheKeeper.installPayloadObserver(this.models);
         installRequestShaping(this.models, this.#shapers, this.#log);
@@ -3515,12 +3526,14 @@ export class PocketApp {
 
         // A provider that answered but is not listed as signed in (a key in the environment) still has numbers.
         for (const id of this.usage.seen()) {
-            if (!known.has(id)) {
+            if (!known.has(id) && !isExtraCodexAccount(id)) {
                 known.set(id, entryOf(id, this.models.getProvider(id)?.name ?? id));
             }
         }
 
-        const gates = this.limits.gates().filter((gate) => gate.scope !== "request");
+        const gates = this.limits
+            .gates()
+            .filter((gate) => gate.scope !== "request" && gate.accountId === undefined);
 
         return {
             at: now,
@@ -9642,6 +9655,9 @@ export class PocketApp {
                 }
 
                 storageClosed = true;
+                await this.providers
+                    .settleAccounts()
+                    .catch(() => this.#log("Codex account credentials did not settle"));
 
                 for (const env of this.#envs.values()) {
                     await env.cleanup(context);

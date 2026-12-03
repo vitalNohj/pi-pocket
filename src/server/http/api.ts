@@ -2170,6 +2170,30 @@ export function createApi(options: HttpOptions, auth: Auth) {
 
         if (
             first === "providers" &&
+            second === "accounts" &&
+            third === undefined &&
+            method === "GET"
+        ) {
+            app.policy.requireManagesServer(user);
+
+            return json(response, 200, await app.providers.accountRows());
+        }
+
+        if (
+            first === "providers" &&
+            second === "accounts" &&
+            third !== undefined &&
+            fourth === undefined &&
+            method === "DELETE"
+        ) {
+            app.policy.requireManagesServer(user);
+            await app.providers.removeAccount(third);
+
+            return json(response, 200, { ok: true });
+        }
+
+        if (
+            first === "providers" &&
             second !== undefined &&
             third === "login" &&
             method === "POST"
@@ -2181,7 +2205,8 @@ export function createApi(options: HttpOptions, auth: Auth) {
                 flowId: app.providers.startLogin(
                     user,
                     second,
-                    body.type === "oauth" ? "oauth" : "api_key",
+                    body.type === "oauth" || body.type === "add_account" ? "oauth" : "api_key",
+                    body.type === "add_account",
                 ),
             });
         }

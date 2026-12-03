@@ -511,9 +511,29 @@ function RowPanel({ open, children }) {
 /** The endpoint form's value while it adds one: no endpoint id has a colon. */
 const ADDING = ":add";
 
+function AccountWindows({ account }) {
+    return html`<span class="provider-account-windows muted small">
+        ${account.windows.length === 0 && "Usage not reported yet"}
+        ${account.windows.map(
+            (window) => html`<span key=${window.id}>
+            ${window.tag || window.label}: ${
+                window.resetAt !== undefined && window.resetAt <= Date.now()
+                    ? "reset"
+                    : window.state === "limited"
+                      ? "limited"
+                      : window.left === undefined
+                        ? "open"
+                        : `${window.left}% left`
+            }
+        </span>`,
+        )}
+    </span>`;
+}
+
 export function ProvidersSheet() {
     const { auth } = store.state;
     const [providers, setProviders] = useState(null);
+    const [accounts, setAccounts] = useState([]);
     const [loadError, setLoadError] = useState(null);
     const [query, setQuery] = useState("");
     const loginButton = useRef(null);
@@ -538,6 +558,30 @@ export function ProvidersSheet() {
         }
     }, [auth]);
     const canManageServer = managesServer();
+
+    useEffect(() => {
+        if (!canManageServer) {
+            return undefined;
+        }
+
+        let active = true;
+        const readAccounts = () =>
+            api("providers/accounts")
+                .then((rows) => {
+                    if (active) {
+                        setAccounts(rows);
+                    }
+                })
+                .catch(() => {});
+
+        readAccounts();
+        const timer = setInterval(readAccounts, 15_000);
+
+        return () => {
+            active = false;
+            clearInterval(timer);
+        };
+    }, [canManageServer, providers]);
     const custom = useCustomProviders(canManageServer);
     // The endpoint form: ADDING, an endpoint's id, or null when closed.
     const [endpointForm, setEndpointForm] = useState(null);
@@ -624,6 +668,50 @@ export function ProvidersSheet() {
             (endpointForm === ADDING && provider.id === "openai-compatible"));
     const isOpen = (provider) => auth?.providerId === provider.id || formFor(provider);
 
+    const accountsOf = (provider) =>
+        canManageServer ? accounts.filter((row) => row.provider === provider.id) : [];
+
+    const logoutAccount = (account) =>
+        confirm("Log out of this account?") &&
+        attempt(async () => {
+            await api(`providers/accounts/${encodeURIComponent(account.id)}`, undefined, {
+                method: "DELETE",
+            });
+            setAccounts((rows) => rows.filter((row) => row.id !== account.id));
+            await load();
+        });
+
+    const accountRows = (provider) => {
+        const rows = accountsOf(provider);
+
+        return rows.map((account, index) => {
+            const windows = html`<${AccountWindows} account=${account} />`;
+            const signOut = html`<button
+                type="button"
+                class="button small ghost"
+                onClick=${() => (account.primary ? logout(provider) : logoutAccount(account))}
+            >Log out</button>`;
+
+            if (rows.length === 1) {
+                return html`<div class="provider-account" key=${account.id}>
+                    ${windows}${!account.primary && signOut}
+                </div>`;
+            }
+
+            return html`<details class="provider-account" key=${account.id} onToggle=${(event) => {
+                if (event.currentTarget.open) {
+                    event.currentTarget.scrollIntoView({ block: "nearest" });
+                }
+            }}>
+                <summary>
+                    ${account.primary ? "Original account" : `Account ${index + 1}`}
+                    ${windows}
+                </summary>
+                ${signOut}
+            </details>`;
+        });
+    };
+
     // A row, and under it, inside the list, what its buttons opened: its sign-in, or the endpoint form.
     const row = (provider) => html`<div class="provider-item" key=${provider.id}>
         ${providerRow(provider)}
@@ -640,6 +728,7 @@ export function ProvidersSheet() {
                       />`
             }
         <//>
+        ${accountRows(provider)}
     </div>`;
     const providerRow = (
         provider,
@@ -699,6 +788,9 @@ export function ProvidersSheet() {
                 }
                 ${
                     provider.oauth &&
+                    (accountsOf(provider).length < 2 ||
+                        !provider.configured ||
+                        provider.needsSignIn) &&
                     html`<button
                         class="button small"
                         onClick=${(event) => login(provider, "oauth", event.currentTarget)}
@@ -717,7 +809,17 @@ export function ProvidersSheet() {
                     </button>`
                 }
                 ${
+                    provider.id === "openai-codex" &&
+                    provider.oauth &&
+                    accountsOf(provider).length !== 0 &&
+                    html`<button
+                        class="button small"
+                        onClick=${(event) => login(provider, "add_account", event.currentTarget)}
+                    >Add account</button>`
+                }
+                ${
                     provider.configured &&
+                    accountsOf(provider).length < 2 &&
                     provider.source === "stored" &&
                     html`<button class="button small ghost" onClick=${() => logout(provider)}>
                         Log out
