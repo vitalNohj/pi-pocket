@@ -122,6 +122,13 @@ public static class NativeWindowFixture {
         return under != w ? "a child window covers the " + seen : hit != ButtonHits[index] ? "the frame does not answer the " + seen : null;
     }
     // A real pointer click on the button, as a person makes it: the pointer moves there, then presses and releases.
+    // Foreground is not enough after a minimize: the runner's console can stay above the restored window in the z-order.
+    // Topmost and back puts the window at the top, where a person sees a window they just restored.
+    public static void Raise(IntPtr w) {
+        SetWindowPos(w, new IntPtr(-1), 0, 0, 0, 0, 0x13); // HWND_TOPMOST, SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE
+        SetWindowPos(w, new IntPtr(-2), 0, 0, 0, 0, 0x13); // HWND_NOTOPMOST
+        SetForegroundWindow(w);
+    }
     public static void ClickCaptionButton(IntPtr w, int index) {
         MarkAction("click the native " + ButtonNames[index] + " button", w);
         ClickScreen(w, CaptionButton(w, index));
@@ -167,7 +174,7 @@ function Wait-For($reason, $condition) {
 function Test-CaptionButtons($app, $window, $label) {
     $problems = @()
     foreach ($state in @('restored', 'maximized')) {
-        [void][NativeWindowFixture]::SetForegroundWindow($window)
+        [NativeWindowFixture]::Raise($window)
         Wait-For "bring the $state window to the foreground" { [NativeWindowFixture]::GetForegroundWindow() -eq $window }
         if ($state -eq 'maximized') {
             [NativeWindowFixture]::ClickCaptionButton($window, 1)
@@ -189,7 +196,7 @@ function Test-CaptionButtons($app, $window, $label) {
         }
         Start-Sleep -Seconds 1
     }
-    [void][NativeWindowFixture]::SetForegroundWindow($window)
+    [NativeWindowFixture]::Raise($window)
     [NativeWindowFixture]::ClickCaptionButton($window, 1)
     Wait-For "restore with the native button ($label)" { -not [NativeWindowFixture]::IsZoomed($window) }
     Start-Sleep -Seconds 1
