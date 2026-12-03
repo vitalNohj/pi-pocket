@@ -215,6 +215,9 @@ async function offered(id: ConversationId, name = "team") {
  * sections in effect, not from what an earlier message said. `section` is where the line belongs: a session's
  * environment, or PiP's.
  */
+const offLine =
+    "Work on other computers is off for this session; ask before running a task here that was requested elsewhere.";
+
 function lineIn(marker: string, section = "environment"): string | undefined {
     const request = requests.findLast((each) => each.includes(marker));
 
@@ -243,7 +246,7 @@ function lineIn(marker: string, section = "environment"): string | undefined {
     const lines = [...shown].flatMap(([key, text]) =>
         text
             .split("\n")
-            .filter((line) => line.startsWith("Computers: "))
+            .filter((line) => line.startsWith("Computers: ") || line === offLine)
             .map((line) => ({ key, line })),
     );
 
@@ -702,12 +705,12 @@ describe("the Computers line of the system prompt", () => {
             `Computers: This server (${own}, this one), Laptop (${system()})`,
         );
         assert.equal(app.computersLine(on), await lineOf(on, owner(app)));
-        assert.equal(await lineOf(off, owner(app)), undefined);
-        assert.equal(app.computersLine(off), undefined);
+        assert.equal(await lineOf(off, owner(app)), offLine);
+        assert.equal(app.computersLine(off), offLine);
 
-        // Switched off again: the line goes.
+        // Switched off again: the names go, and the off note takes their place.
         await app.commands.otherComputers(on, owner(app), false);
-        assert.equal(await lineOf(on, owner(app)), undefined);
+        assert.equal(await lineOf(on, owner(app)), offLine);
 
         // From a session there, that computer is "this one".
         assert.equal(
@@ -746,7 +749,7 @@ describe("the Computers line of the system prompt", () => {
         assert.ok(
             requests
                 .filter((each) => each.includes("You are the subagent"))
-                .every((each) => !each.includes("Computers: ")),
+                .every((each) => !each.includes("Computers: ") && !each.includes(offLine)),
             "no request of a subagent carries the line",
         );
         // Its session still has it.
@@ -759,6 +762,14 @@ describe("the Computers line of the system prompt", () => {
         assert.equal(await lineOf(theirs, sam), undefined);
         // The owner, with two computers, writes in Sam's session: the line is still Sam's, so the prompt does not change.
         assert.equal(await lineOf(theirs, owner(app)), undefined);
+    });
+
+    it("does not mention the off switch to a session shared outside its computer audience", async () => {
+        const source = await sourceOf(gale, { on: false });
+
+        assert.equal(await lineOf(source, gale), offLine);
+        await app.commands.shareSession(source, owner(app), [sam.id]);
+        assert.equal(await lineOf(source, gale), undefined);
     });
 
     it("holds only computers that everyone who sees the session is told of, and says nothing of the rest", async () => {

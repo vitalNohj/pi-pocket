@@ -222,8 +222,8 @@ export default function createPrompt(host: PocketHost) {
                     computer === undefined
                         ? `Working directory: ${cwdOf(input)}\nPlatform: ${process.platform}`
                         : `Working directory: ${cwdOf(input)}, on the computer "${computer.name}"\nPlatform: ${computer.os ?? "unknown"}${computer.arch === undefined ? "" : ` (${computer.arch})`}\nYour tools (read, write, edit, bash) run on that computer, not on the Pi Pocket server. Files people attach are copied to that computer: the message lists their paths there.`;
-                // The computers work can start on, by name: only in a session a person switched "Other computers" on
-                // for. Names and systems only, which change seldom: load and whether one is connected come from a tool.
+                // A session may get a stable line: names and systems with the switch on, or a short note while off.
+                // Load and whether a computer is connected come from a tool.
                 const computers =
                     typeof host.computersLine === "function"
                         ? host.computersLine(input.conversationId)

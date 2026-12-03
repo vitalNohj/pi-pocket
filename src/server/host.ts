@@ -654,9 +654,8 @@ export interface PocketHost {
     /** Whether a person switched on, for this conversation's session, that Pi starts work on other computers. Built-in modules only. */
     otherComputers(conversationId: ConversationId): boolean;
     /**
-     * The `Computers:` line of a conversation's system prompt: names and systems only, of the computers its session's
-     * starter can start work on; undefined with the switch off, in a subagent, and with fewer than two. Built-in modules
-     * only.
+     * The computer line of a conversation's system prompt: names and systems with the switch on, or an off note in
+     * an eligible session. Undefined in subagents and when fewer than two computers can be shown. Built-in modules only.
      */
     computersLine(conversationId: ConversationId): string | undefined;
     /** The session-bound environment, with its existing runner permission. Built-in modules only. */

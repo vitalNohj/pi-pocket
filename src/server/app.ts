@@ -2731,7 +2731,7 @@ export class PocketApp {
         return OTHER_COMPUTERS_EXTENSIONS.some((name) => names.includes(name));
     }
 
-    /** The `Computers:` line of conversation `id`'s system prompt (`agent-computers.ts` `computersLine`). */
+    /** The computer line of conversation `id`'s system prompt (`agent-computers.ts` `computersLine`). */
     computersLine(id: ConversationId): string | undefined {
         return computersLine(this, id);
     }

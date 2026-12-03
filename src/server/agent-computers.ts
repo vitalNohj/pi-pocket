@@ -287,8 +287,8 @@ const OWN_SYSTEM =
 
 /**
  * The `Computers:` line of conversation `id`'s system prompt: the names and systems of the computers its session's
- * starter may start sessions on, with "this one" at the session's own. Undefined with the session's switch off, in a
- * subagent, and with fewer than two computers: every other prompt stays as it was.
+ * starter may start sessions on, with "this one" at the session's own. While the switch is off, a regular session
+ * that could use it gets one line about the switch instead. PiP and subagents get neither here.
  *
  * It holds nothing that changes often (connected or not, load): each change would rewrite the prompt cache. For the
  * same reason it is the starter's list, not that of whoever sent the last message; a start still asks the rights of
@@ -299,7 +299,7 @@ const OWN_SYSTEM =
 export function computersLine(app: PocketApp, id: ConversationId): string | undefined {
     const meta = app.sessionMeta(id);
 
-    if (meta === undefined || meta.pip !== undefined || !app.otherComputers(id)) {
+    if (meta === undefined || meta.pip !== undefined) {
         return undefined;
     }
 
@@ -311,7 +311,24 @@ export function computersLine(app: PocketApp, id: ConversationId): string | unde
 
     const audience = app.config.users.filter((each) => app.canSee(each, id));
 
-    return lineOf(app, starter, app.runnerOf(id) ?? THIS_SERVER, audience);
+    if (app.otherComputers(id)) {
+        return lineOf(app, starter, app.runnerOf(id) ?? THIS_SERVER, audience);
+    }
+
+    if (
+        meta.linkedFrom !== undefined ||
+        !app.policy.mayStartThere(starter, String(id)) ||
+        !app.loader.extensionNames().some((name) => OTHER_COMPUTERS_EXTENSIONS.includes(name)) ||
+        shownComputers(app, starter, audience).length < 2
+    ) {
+        return undefined;
+    }
+
+    return "Work on other computers is off for this session; ask before running a task here that was requested elsewhere.";
+}
+
+function shownComputers(app: PocketApp, user: User, audience: readonly Pick<User, "id">[]) {
+    return startable(app, user).filter((id) => audience.every((who) => app.policy.lists(who, id)));
 }
 
 /** The `Computers:` line for `user`, whose work starts on `own` when it names no computer; `audience` reads it. */
@@ -321,18 +338,13 @@ export function lineOf(
     own: string,
     audience: readonly Pick<User, "id">[],
 ): string | undefined {
-    const open = startable(app, user);
-
-    if (open.length < 2) {
-        return undefined;
-    }
-
-    const linked = new Map(app.runners.list(user).map((each) => [each.id, each]));
-    const shown = open.filter((each) => audience.every((who) => app.policy.lists(who, each)));
+    const shown = shownComputers(app, user, audience);
 
     if (shown.length < 2) {
         return undefined;
     }
+
+    const linked = new Map(app.runners.list(user).map((each) => [each.id, each]));
 
     return `Computers: ${shown
         .map((each) => {

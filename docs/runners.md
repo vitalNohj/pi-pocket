@@ -212,7 +212,9 @@ A session can let Pi start subagents and linked sessions on another computer tha
 
 Both show only to a person who may start sessions on two computers or more, and only while the Subagents extension or Agent Teams is on. The person who changes it must be able to start sessions on the session's computer, and must hold the turn when turns are on. A person invited to one session cannot change it. PiP has no such switch: see [PiP](#pip-on-other-computers) below.
 
-While it is on, three things change in what Pi reads in that session, and nothing else:
+While the switch is off, a regular session that could use it gets one line in its environment block: `Work on other computers is off for this session; ask before running a task here that was requested elsewhere.` The line names no computer. It is absent when fewer than two computers can be shown to everyone who can see the session. It does not go to linked sessions, subagents, or PiP.
+
+While it is on, three things change in what Pi reads in that session:
 
 - **The system prompt** has one more line in its environment block, with the names and systems of the computers the session's starter can start on: `Computers: This server (linux, this one), Macbook (macos), Monolith (windows)`. It says nothing of load or of which is connected, so it changes only when a computer is linked, unlinked, or renamed. It is the starter's list also while someone else writes in the session. It names only computers that everyone who sees the session is told of. A session whose starter has one computer has no such line.
 - **The `subagent` tool** has two more parameters for `spawn`: `computer`, a computer's name, and `folder`, the subagent's folder there. With neither, a subagent runs as before, on its session's computer and in its folder.
