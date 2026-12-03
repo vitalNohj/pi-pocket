@@ -690,7 +690,24 @@ test("a person pauses a schedule and resumes it: paused, nothing goes out; resum
 
     // Past both times: nothing goes out, and both are kept.
     await restartLater(25);
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    // A paused schedule's task decides in its wait phase: it sleeps a long time to look again, and sends nothing
+    // (`schedules.ts`). Both asleep that way is the decision the asserts below need.
+    await until(async () => {
+        const states = await Promise.all(
+            (await items(id)).map(
+                async (each) =>
+                    (await app.harness.getTask(each.taskId, context))?.state as
+                        { status: string; checkpoint?: { phase?: string } } | undefined,
+            ),
+        );
+
+        return (
+            states.length === 2 &&
+            states.every(
+                (state) => state?.status === "sleeping" && state.checkpoint?.phase === "wait",
+            )
+        );
+    }, "both paused schedules asleep after the restart");
     assert.equal((await userTexts(id)).filter((text) => text.includes("[scheduled]")).length, 0);
     assert.equal((await items(id)).length, 2);
     // Edited while paused, it stays paused.

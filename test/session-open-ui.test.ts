@@ -202,7 +202,10 @@ before(async () => {
         load: async () => undefined,
         save: () => {},
     });
-    page = await browsers.open(1);
+    // The size these tests' fixtures are measured for (the Desktop preset until upstream 0.31 made it 1920×1080).
+    page = await browsers.open(1, {
+        viewport: { width: 1280, height: 800, scale: 1, mobile: false },
+    });
     await page.navigate(`${base}/login?token=${encodeURIComponent(app.config.ownerToken)}`);
     await ready();
 });

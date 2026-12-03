@@ -60,7 +60,7 @@ test("a home screen app keeps the session list under back, also at its root", as
         go(delta: number) {
             at = Math.max(0, Math.min(entries.length - 1, at + delta));
             goTo(current().path);
-            setTimeout(fire, 0);
+            setImmediate(fire);
         },
         back() {
             this.go(-1);
@@ -106,15 +106,20 @@ test("a home screen app keeps the session list under back, also at its root", as
     const back = (await import(new URL("../web/back.js", import.meta.url).href)) as {
         startHistory(options: { home: boolean }): void;
     };
-    const settle = () => new Promise((resolve) => setTimeout(resolve, 60));
 
     const swipeBack = async () => {
-        history.back();
-        await settle();
+        await new Promise<void>((resolve) => {
+            const done = () => {
+                remove("popstate", done);
+                resolve();
+            };
+
+            add("popstate", done);
+            history.back();
+        });
     };
 
     back.startHistory({ home: true });
-    await settle();
     assert.equal(where.pathname, "/s/3");
     assert.deepEqual(history.state, { pocket: { layers: 0, back: 1 } });
 

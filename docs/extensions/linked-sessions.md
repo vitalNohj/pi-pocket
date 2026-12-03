@@ -8,15 +8,16 @@ A tool can start a session from the session that it runs in, send messages betwe
 
 A linked session is an ordinary session. The session list shows it under the session that started it (the source).
 
-- It works in `cwd` when supplied, otherwise the source's folder. It does not get a worktree of its own.
+- It works on the source's computer unless the extension names another. It works in `cwd` when supplied and does not get a worktree of its own.
 - It starts with a copy of the source's agent settings. It does not get the source's history, plan mode, or budget. The source's budget covers it (see [Limits of a team](#limits-of-a-team)).
 - The link (`linkedFrom` in its session entry) gives no access, and owns nothing.
 
 ## Start a session
 
-`start(source, { title?, message, model?, thinking?, cwd?, extraFolders?, extraFiles?, report? }, key)` makes the session, and sends `message` to it as its first message. It returns `{ session, address }`: the id of the new session, and the source's address for it.
+`start(source, { title?, message, model?, thinking?, cwd?, computer?, extraFolders?, extraFiles?, report? }, key, signal?)` makes the session, and sends `message` to it as its first message. It returns `{ session, address }`: the id of the new session, and the source's address for it.
 
 - `cwd` selects an existing working folder using the same path rules as the folder picker (including `~`). Prefer an absolute path. A blank `cwd` counts as no `cwd`. A relative `cwd` resolves against the folder of the server process, not the folder of the source. The child loads that folder's project context and tools; the source stays in its own folder. A missing path or a file is rejected before a session is created. Since 0.19.0: an older Pi Pocket ignores `cwd` and uses the source's folder, so a gallery entry that needs it sets `minPocket` to `0.19.0`.
+- `computer` selects a computer by name or id. Without it, the start stays on the source's computer, even when the source is on a runner. A named computer requires **Work on other computers** to be on in the source and the person to have access to the computer and folder. An offline destination on another computer is refused; there is no fallback. Without `cwd`, the child uses the source's folder on the same computer or the new-session default on another. An optional `signal` ends the wait for folder approval. See [Work on other computers](../runners.md#work-on-other-computers).
 - Without `title`, the title is the first line of the message.
 - `model` is `provider/modelId`. While the owner's list (Menu → Providers → Subagent models) is empty, it must be the source's model. Once the list has models, it must be one of them, and the source's own model counts only when it is listed. Without `model`, the session uses the source's model if the list is empty or has it. If the list does not have it, the call is refused with an error that names the allowed models: the caller must choose one (the error is a 400 for a human route).
 - `send` refuses a session that runs on a model off the list (a person changed it, or the owner changed the list), when the list is not empty. A message from a linked session to the session that started it is a reply, not work: it goes whatever model that session runs on.
@@ -56,8 +57,8 @@ Check for `web.conversationRoute` at runtime and set gallery `minPocket: "0.16.0
 
 - Since 0.28.0 the message lands at the session's next pause, after its current tool round, as `steer: true` did before. With `steer: false` it waits for the session's run to end. Before 0.28.0 the default was to wait.
 - `send` returns when the session takes the message, not when it answers.
-- It returns `{ answers }` (since 0.28.0; before, nothing): whether the target's final answer comes back to the source by itself, which it does only when the source started the target (see below).
-- The session that gets the message reads it in a fence. Words before it say that another session's agent wrote it, that it is a request and not an order from a person, and which address to write to. With automatic reports on, a message from the lead asks for one short update if a blocker, handoff, or changed expectation affects the lead’s next decision. It discourages routine progress and acknowledgments: the final answer goes back by itself. When the final answer will not go back automatically, the message asks the recipient to send the answer once if requested.
+- It returns `{ answers }` (since 0.28.0; before, nothing): whether the target's final answer comes back to the source by itself, which it does only when the source started the target and left automatic reports on (see below). With `report: "none"`, `answers` is false.
+- The session that gets the message reads it in a fence. Words before it say that another session's agent wrote it, that it is a request and not an order from a person, and which address to write to. With automatic reports on, a message from the lead asks for one short update if a blocker, handoff, or changed expectation affects the lead’s next decision. It discourages routine progress and acknowledgments: the final answer goes back by itself. If the lead started the session with `report: "none"`, they instead say reports are off and to follow the message's return instructions, without asking for a second return channel. In all other cases when the final answer will not go back automatically, the message asks the recipient to send the answer once if requested.
 - Every message that waits in a session's queue goes in together at its next pause (Pi Pocket sets Pi's `steeringMode` and `followUpMode` to `all` unless the owner set them in Pi's settings): a queue of agents' messages costs one turn, not one each.
 
 ## A session's final answer comes back by itself
@@ -101,6 +102,7 @@ With `report: "none"`, the extension must deliver results, failures, and stops t
 `list(source)` gives the sessions linked to the source, at any distance, that the person whom Pi works for can see.
 
 - Each one has an `address` of the source's own, so no session's id goes into the source's transcript.
+- A session on another computer has a `computer` name only when everyone who sees the source can see that session and is allowed to know the computer's name. Same-computer sessions omit it.
 - Each one has its title, folder, and state only when all the people who see the source also see it. Since 0.28.0 that state includes `failed`: why its last run gave up, the same short line the session list shows, and only while that failure stands. A later run clears it. A run that was stopped is not a failure.
 
 Addresses belong to the session that has them. A fork starts with none, so it leaves the team: the addresses in the history that it copied do not work there.

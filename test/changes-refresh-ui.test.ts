@@ -1,4 +1,4 @@
-import { root, say, until } from "./helpers.ts";
+import { cleanUp, root, say, until } from "./helpers.ts";
 import {
     changeRow,
     changesLab,
@@ -45,6 +45,7 @@ before(async () => {
 after(async () => {
     await browsers?.closeAll({ final: true });
     await lab?.close();
+    cleanUp();
 });
 
 const check = async (expression: string) => (await page.evaluate(expression)) === "true";
@@ -226,6 +227,7 @@ test("a tool turn does not scan Changes while the Files tab is selected", real, 
     const { forSession } = trackLists(t);
 
     await turn(id, "hidden.txt");
+    // Opening Changes would itself scan, so no same-path barrier proves the hidden tab stayed quiet.
     await wait(1400);
     assert.equal(forSession(id).length, 0, "no scan for the hidden Changes tab");
     await tap('.files-tabs [role="tab"]:last-child');

@@ -23,7 +23,7 @@ import { createHandler } from "../src/server/http.ts";
 const real = {
     skip: findBrowser() === undefined ? "no Chromium-based browser on this machine" : false,
 } as const;
-const state = { limited: true, answered: false };
+const state = { limited: true, answered: false, holdRetry: undefined as Promise<void> | undefined };
 let app: App;
 let server: Server;
 let browsers: Browsers;
@@ -35,17 +35,22 @@ before(async () => {
         return;
     }
 
-    const model = scriptedModel(() => {
+    const model = scriptedModel(async () => {
         if (state.limited) {
             throw new Error("529 overloaded_error");
         }
 
+        await state.holdRetry;
         state.answered = true;
 
         return fauxAssistantMessage([fauxText("answered")]);
     });
 
-    app = await openApp(model, undefined, undefined, { minWaitMs: 50, backoffMs: [60_000] });
+    app = await openApp(model, undefined, undefined, {
+        minWaitMs: 50,
+        backoffMs: [60_000],
+        manualGapMs: 3_000,
+    });
     server = createServer(
         createHandler({ app, listen: { host: "127.0.0.1", port: 0 }, restart: () => {} }),
     );
@@ -114,9 +119,70 @@ test(
             "Stop is available on a phone",
         );
 
+        const retry = '[data-part="live-retry"]';
+        const retryState = () =>
+            page.evaluate(`return document.querySelector(${JSON.stringify(retry)})?.disabled`);
+        const retryTitle = async () =>
+            JSON.parse(
+                await page.evaluate(
+                    `return JSON.stringify(document.querySelector(${JSON.stringify(retry)})?.title ?? "")`,
+                ),
+            ) as string;
+        const presses: number[] = [];
+        const press = app.commands.retryLimit.bind(app.commands);
+
+        app.commands.retryLimit = (...args) => {
+            presses.push(Date.now());
+
+            return press(...args);
+        };
+
+        assert.equal(await retryState(), "false", "Retry now is enabled during the countdown");
+
+        // A press whose try meets the limit again: the button stays, says when it can go again, and goes no sooner.
+        await page.evaluate(
+            `const button = document.querySelector(${JSON.stringify(retry)}); button.click(); button.click();`,
+        );
+        await until(() => presses.length > 0, "the first press");
+        await until(
+            async () =>
+                (await retryState()) === "true" &&
+                /retry again in \d+s/.test(await retryTitle()) &&
+                !(await line()).includes("trying now"),
+            "the gap after a press",
+        );
+        assert.equal(presses.length, 1, "two taps in one frame send one request");
+        assert.match(await line(), /Retry now/, "Retry now stays visible after a failed try");
+
+        // The gap ends: the button can be pressed again. The test shortens it, not the code's 30 seconds.
+        const wait = app.limits.waitFor(Number(id));
+
+        assert.ok(wait?.retryNowAt !== undefined, "the view says when Retry now can go again");
+        await until(
+            async () => (await retryState()) === "false",
+            "Retry now enabled after the gap",
+            20_000,
+        );
+
+        const held = Promise.withResolvers<void>();
+
         state.limited = false;
-        await page.click({ selector: ".live-retry" });
+        state.holdRetry = held.promise;
+
+        try {
+            await page.click({ selector: retry });
+            await until(async () => (await line()).includes("trying now"), "the retry in flight");
+            assert.match(await line(), /Retry now/, "Retry now stays visible during an attempt");
+            assert.equal(await retryState(), "true", "Retry now cannot start a duplicate attempt");
+            assert.equal(await retryTitle(), "A retry is already in progress.");
+        } finally {
+            held.resolve();
+            state.holdRetry = undefined;
+        }
+
         await until(() => state.answered, "the answer");
+        await until(async () => !(await line()).includes("Retry now"), "the wait ends");
+        assert.equal(presses.length, 2, "one request for each enabled press");
     },
 );
 

@@ -3,6 +3,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSy
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { defaultShape, freeShape, isShapeId } from "../../web/computer-shapes.js";
 import { THIS_SERVER } from "./access.ts";
 import type { AuthenticatorStore, StoredAuthenticator } from "./approval-methods.ts";
 import type { AccountMinutes } from "./auth.ts";
@@ -78,7 +79,7 @@ export interface User {
      */
     authenticator?: StoredAuthenticator;
     /**
-     * They were a user until their authenticator was removed (`app.ts` `removeAuthenticator`). They view until they
+     * They were a user until their authenticator was removed (`access-changes.ts` `removeAuthenticator`). They view until they
      * link one again, and then are a user again, with what is kept here. A change of their role by who manages them
      * ends it.
      */
@@ -98,10 +99,10 @@ export interface User {
     rights?: PersonRight[];
     /**
      * A temporary account, as its invite said: it links no authenticator, so it stays a viewer. Only the owner ends
-     * that, and it never comes back (`app.ts` `setAccess`).
+     * that, and it never comes back (`access-changes.ts` `setAccess`).
      */
     temporary?: true;
-    /** When this temporary account ends and is removed (`app.ts` `expireAccounts`). Absent: it does not end. */
+    /** When this temporary account ends and is removed (`access-changes.ts` `expireAccounts`). Absent: it does not end. */
     expiresAt?: number;
     /** Their other devices, each signed in with a link from one of their own (`auth.ts` `createDeviceLink`). */
     devices?: StoredDevice[];
@@ -243,14 +244,14 @@ export interface ComputerAccess {
     /** The people who is in charge chose: they may use this computer. Viewers among them only see. */
     users?: string[];
     /**
-     * People no longer chosen here whose shares and sessions here are not taken back yet (`app.ts` `#finishLeaving`).
+     * People no longer chosen here whose shares and sessions here are not taken back yet (`access-changes.ts` `#finishLeaving`).
      * Set in the same save that drops them from `users`, so no share here counts for them from then on (`access.ts`
      * `Computer.leaving`), also after a restart that cut the rest short.
      */
     leaving?: string[];
     /**
      * People from whom a folder here, or all sessions in one, was taken back, whose sessions and tasks there are not
-     * handed over yet (`app.ts` `#finishHandOvers`). Set in the same save that takes it back, so a restart that cut
+     * handed over yet (`access-changes.ts` `#finishHandOvers`). Set in the same save that takes it back, so a restart that cut
      * the hand-over short still finishes it.
      */
     handOver?: string[];
@@ -282,8 +283,6 @@ export interface ComputerAccess {
      * charge always may.
      */
     rights?: Partial<Record<ComputerRight, string[]>>;
-    /** For each giver, who their new sessions here are shared with (`access.ts` `initialShares`). */
-    sharesNew?: Record<string, string[]>;
 }
 
 /**
@@ -316,6 +315,11 @@ export interface StoredRunner extends ComputerAccess {
      * false, its sessions' browsers do not use its network; `downloads`, an absolute folder there for their downloads.
      */
     settings?: { network?: false; downloads?: string };
+    /**
+     * The shape its sessions are marked with (an id of `web/computer-shapes.js`). Given when it is linked: the first
+     * shape no computer has. Absent (linked before shapes): a linked computer's default, the triangle.
+     */
+    shape?: string;
 }
 
 /**
@@ -324,6 +328,13 @@ export interface StoredRunner extends ComputerAccess {
  * Absent: no one chosen, no folders given, new sessions shared with no one.
  */
 export interface StoredServer extends ComputerAccess {
+    /**
+     * The name whoever is in charge gave this server, as a computer's name is kept (`cleanComputerName`). Absent: not
+     * named, and shown as "This server" (`ConfigStore.serverName`).
+     */
+    name?: string;
+    /** The shape its sessions are marked with, once someone chose one (`StoredRunner.shape`). Absent: the circle. */
+    shape?: string;
     /**
      * Tasks that run on their own (webhooks, schedules, watches) stop with their session's approval: a week after it
      * ends, with reminders, until someone renews it. Off (absent): they run for good once set up.
@@ -433,7 +444,7 @@ interface PocketConfig {
     access?: 1;
     /**
      * A file from before the access rules, not finished yet: the people who keep the sessions that were here, still to
-     * be shared with them when the app starts (`keepAccess`, `app.ts` `#finishUpgrade`). Empty: nobody to share with,
+     * be shared with them when the app starts (`keepAccess`, `access-changes.ts` `#finishUpgrade`). Empty: nobody to share with,
      * and the sessions people were invited to are still to approve. Absent: done, or never such a file.
      */
     accessUpgrade?: string[];
@@ -444,6 +455,20 @@ interface PocketConfig {
  * only `downloads`.
  */
 export type ComputerSettings = { network?: boolean; downloads?: string | null };
+
+/** The longest name a computer keeps. */
+export const COMPUTER_NAME_MAX = 60;
+
+/**
+ * A computer's name as it is kept, this server's and a linked one's alike: one line, with single spaces, no longer than
+ * `COMPUTER_NAME_MAX`. Empty when nothing is left of it.
+ */
+export function cleanComputerName(name: string): string {
+    return name.replace(/\s+/g, " ").trim().slice(0, COMPUTER_NAME_MAX).trim();
+}
+
+/** What this server is called until someone names it: as a name, and inside a sentence ("on this server"). */
+export const UNNAMED_SERVER = { name: "This server", inSentence: "this server" } as const;
 
 /** The hours a run waits for a model's limit to clear, until the owner says otherwise. */
 export const DEFAULT_LIMIT_WAIT_HOURS = 6;
@@ -595,7 +620,7 @@ function dropGiver(target: ComputerAccess, giver: string): void {
  */
 function setList(
     target: ComputerAccess,
-    key: "given" | "sees" | "sharesNew",
+    key: "given" | "sees",
     person: string,
     list: readonly string[],
 ): void {
@@ -678,8 +703,8 @@ function knowsAccess(config: PocketConfig): boolean {
  * session had the whole server: a guest started sessions in any folder, prompted every session, and invited people;
  * a viewer read every session. So each of them is chosen for this server, and a guest is given every folder (`/`
  * holds them all, `access.ts` `inFolder`) and may invite. The sessions that are here are shared with them once the
- * app starts (`app.ts` `#finishUpgrade`), which takes the people returned here. It is what they had, not a rule for
- * what comes: a later session starts private unless its starter shares their new sessions (`ComputerAccess.sharesNew`).
+ * app starts (`access-changes.ts` `#finishUpgrade`), which takes the people returned here. It is what they had, not a rule for
+ * what comes: a later session starts private until it is shared, or a folder's level shows it (`access.ts` `seesFolder`).
  * A person held to sessions has those as before, and nothing changes for them.
  */
 function keepAccess(config: PocketConfig): string[] {
@@ -780,58 +805,26 @@ function gatherRights(config: PocketConfig): boolean {
     return changed;
 }
 
-/** Keep only people who still have a record when turning the computer's switch into each giver's list. */
-function migrateSharesNew(
-    target: ComputerAccess | undefined,
-    linker: string | undefined,
-    people: ReadonlySet<string>,
-): boolean {
-    if (target === undefined || !("shareNew" in target)) {
+/**
+ * Drop what a computer kept of sharing new sessions, which is no more: its old switch (`shareNew`) and each giver's
+ * list (`sharesNew`). The sessions that were shared by them stay shared. Whether anything changed.
+ */
+function dropNewSessionShares(target: ComputerAccess | undefined): boolean {
+    if (target === undefined) {
         return false;
     }
 
-    if (target.shareNew === true) {
-        const users = [...new Set(target.users)].filter((each) => people.has(each));
-        const givers = new Set(users);
+    const old = target as unknown as Record<string, unknown>;
+    let changed = false;
 
-        if (linker !== undefined && people.has(linker)) {
-            givers.add(linker);
-        }
-
-        delete target.sharesNew;
-
-        for (const giver of givers) {
-            setList(
-                target,
-                "sharesNew",
-                giver,
-                users.filter((each) => each !== giver),
-            );
+    for (const key of ["shareNew", "sharesNew"]) {
+        if (key in old) {
+            delete old[key];
+            changed = true;
         }
     }
 
-    delete target.shareNew;
-
-    return true;
-}
-
-/** Drop `people` as both givers and receivers of new sessions here. */
-function dropSharesNew(target: ComputerAccess, people: readonly string[]): void {
-    if (target.sharesNew === undefined) {
-        return;
-    }
-
-    const dropped = new Set(people);
-    const kept = Object.entries(target.sharesNew)
-        .filter(([giver]) => !dropped.has(giver))
-        .map(([giver, list]) => [giver, list.filter((each) => !dropped.has(each))] as const)
-        .filter(([, list]) => list.length > 0);
-
-    if (kept.length === 0) {
-        delete target.sharesNew;
-    } else {
-        target.sharesNew = Object.fromEntries(kept);
-    }
+    return changed;
 }
 
 /** The people `chosen` no longer names are leaving `target`: marked before its list changes, for the same save. */
@@ -840,7 +833,6 @@ function markLeaving(target: ComputerAccess, chosen: readonly string[]): void {
 
     if (dropped.length > 0) {
         target.leaving = [...new Set([...(target.leaving ?? []), ...dropped])];
-        dropSharesNew(target, dropped);
     }
 }
 
@@ -995,6 +987,8 @@ export const MAX_DEVICES = 20;
 export class ConfigStore {
     readonly file: string;
     #config: PocketConfig;
+    /** How many hand-overs were marked as owed since this start (`handOverMarks`). */
+    #handOverMarks = 0;
 
     constructor(directory: string) {
         mkdirSync(directory, { recursive: true, mode: 0o700 });
@@ -1073,14 +1067,12 @@ export class ConfigStore {
             changed = true;
         }
 
-        const people = new Set(old.users.map((each) => each.id));
-
-        if (migrateSharesNew(old.server, this.linkerOf(THIS_SERVER), people)) {
+        if (dropNewSessionShares(old.server)) {
             changed = true;
         }
 
         for (const runner of old.runners ?? []) {
-            if (migrateSharesNew(runner, runner.createdBy, people)) {
+            if (dropNewSessionShares(runner)) {
                 changed = true;
             }
 
@@ -1487,7 +1479,7 @@ export class ConfigStore {
     }
 
     /**
-     * Make person `id` a user or a viewer, as who manages them decided (`app.ts` `setAccess`), with whatever else that
+     * Make person `id` a user or a viewer, as who manages them decided (`access-changes.ts` `setAccess`), with whatever else that
      * decision changes, in one save. It ends a pause: what was kept for when they link an authenticator again is no
      * longer owed. The owner stays the owner.
      */
@@ -1496,7 +1488,7 @@ export class ConfigStore {
     }
 
     /**
-     * Person `id` was a user and their authenticator is gone (`app.ts` `removeAuthenticator`): they view until they
+     * Person `id` was a user and their authenticator is gone (`access-changes.ts` `removeAuthenticator`): they view until they
      * link one again. A right that lapses once they are a viewer (`rights.ts` `lapses`) is kept for then.
      */
     pauseUser(id: string): void {
@@ -1511,7 +1503,7 @@ export class ConfigStore {
     }
 
     /**
-     * Person `id` was paused and linked an authenticator again (`app.ts` `confirmAuthenticator`): a user again, with
+     * Person `id` was paused and linked an authenticator again (`access-changes.ts` `confirmAuthenticator`): a user again, with
      * the rights kept when they were paused. Nothing for someone who is not paused.
      */
     resumeUser(id: string): void {
@@ -1550,6 +1542,7 @@ export class ConfigStore {
         }
 
         const couldManage = user.role !== "viewer" && user.sessions === undefined;
+        const limit = user.sessions;
 
         Object.assign(user, patch);
 
@@ -1630,7 +1623,23 @@ export class ConfigStore {
                 }
 
                 if (couldManage || !keep) {
-                    markOwed(computer, id);
+                    this.#owe(computer, id);
+                }
+            }
+        }
+
+        // Limited to sessions, or to fewer of them: they use no computer now (`access.ts` `mayUse`), and see those
+        // sessions alone. The others they started, and the tasks they set up on the ones they no longer see, are owed
+        // a hand-over on each computer they were chosen for, in this same save, as when a folder is taken back.
+        const now = user.sessions;
+
+        if (
+            now !== undefined &&
+            (limit === undefined || limit.some((each) => !now.includes(each)))
+        ) {
+            for (const computer of [this.#config.server, ...(this.#config.runners ?? [])]) {
+                if (computer?.users?.includes(id) === true) {
+                    this.#owe(computer, id);
                 }
             }
         }
@@ -1674,7 +1683,7 @@ export class ConfigStore {
                 (invite) => invite.createdBy !== id && invite.person !== id,
             );
 
-            // Nothing they were given outlives them; their sessions and tasks move to who is in charge (`app.ts`).
+            // Nothing they were given outlives them; their sessions and tasks move to who is in charge (`access-changes.ts`).
             for (const computer of [this.#config.server, ...(this.#config.runners ?? [])]) {
                 if (computer !== undefined) {
                     setList(computer, "given", id, []);
@@ -1682,7 +1691,6 @@ export class ConfigStore {
                     setGivers(computer, id, {});
                     dropGiver(computer, id);
                     trimRights(computer, (each) => each !== id);
-                    dropSharesNew(computer, [id]);
                     dropLeaving(computer, [id]);
                     dropOwed(computer, [id]);
                 }
@@ -1834,7 +1842,10 @@ export class ConfigStore {
         return runner;
     }
 
-    /** Add a computer with its runner's public key; its private key stays on that computer. */
+    /**
+     * Add a computer with its runner's public key; its private key stays on that computer. Its sessions are marked
+     * with the first shape no computer has yet, so a new computer is told apart at once; who is in charge can change it.
+     */
     addRunner(name: string, createdBy: string, publicKey: string): StoredRunner {
         const runner: StoredRunner = {
             id: randomUUID(),
@@ -1842,6 +1853,11 @@ export class ConfigStore {
             publicKey,
             createdAt: Date.now(),
             createdBy,
+            shape: freeShape(
+                [THIS_SERVER, ...this.runners.map((each) => each.id)].map((id) =>
+                    this.computerShape(id),
+                ),
+            ),
         };
 
         this.#config.runners = [...(this.#config.runners ?? []), runner];
@@ -1931,7 +1947,7 @@ export class ConfigStore {
         return this.#config.accessUpgrade;
     }
 
-    /** Those sessions are shared and approved: only `app.ts` `#finishUpgrade` says so, after its saves. */
+    /** Those sessions are shared and approved: only `access-changes.ts` `#finishUpgrade` says so, after its saves. */
     clearAccessUpgrade(): void {
         if (this.#config.accessUpgrade !== undefined) {
             delete this.#config.accessUpgrade;
@@ -1945,7 +1961,7 @@ export class ConfigStore {
     }
 
     /**
-     * What `people` had on computer `id` is taken back: they are no longer leaving it. Only `app.ts` `#finishLeaving`
+     * What `people` had on computer `id` is taken back: they are no longer leaving it. Only `access-changes.ts` `#finishLeaving`
      * says so, after its saves; choosing a person again does not.
      */
     clearLeaving(id: string, people: readonly string[]): void {
@@ -1958,7 +1974,22 @@ export class ConfigStore {
     }
 
     /**
-     * `people`'s hand-overs on computer `id` are saved: no longer owed. Only `app.ts` `#finishHandOvers` says so,
+     * How many times a hand-over was marked as owed since this start, on any computer, also for someone marked
+     * already. Not saved. A pass that hands over compares it before and after (`access-changes.ts` `#finishHandOvers`): a mark
+     * made meanwhile, which the list alone cannot show for someone already in it, is finished and not ended.
+     */
+    get handOverMarks(): number {
+        return this.#handOverMarks;
+    }
+
+    /** `person`'s hand-over on `target` is owed (`markOwed`), and counted (`handOverMarks`). */
+    #owe(target: ComputerAccess, person: string): void {
+        markOwed(target, person);
+        this.#handOverMarks += 1;
+    }
+
+    /**
+     * `people`'s hand-overs on computer `id` are saved: no longer owed. Only `access-changes.ts` `#finishHandOvers` says so,
      * after its saves.
      */
     clearHandOvers(id: string, people: readonly string[]): void {
@@ -2001,7 +2032,7 @@ export class ConfigStore {
             trimRights(computer, () => true);
 
             if (right === "manages" && !on && holders.includes(person)) {
-                markOwed(computer, person);
+                this.#owe(computer, person);
             }
 
             return true;
@@ -2034,7 +2065,7 @@ export class ConfigStore {
             const givers = target.givenBy?.[person] ?? {};
 
             if (had.some((each) => !unique.includes(each))) {
-                markOwed(target, person);
+                this.#owe(target, person);
             }
 
             setGivers(
@@ -2133,7 +2164,7 @@ export class ConfigStore {
                 (saw && (level === "none" || level === "start")) ||
                 older
             ) {
-                markOwed(target, person);
+                this.#owe(target, person);
             }
 
             if (level === "none") {
@@ -2201,7 +2232,7 @@ export class ConfigStore {
 
             // Off: the tasks they set up on sessions they had by it are owed a hand-over, marked in this same save.
             if (!on && rest.length !== had.length) {
-                markOwed(target, person);
+                this.#owe(target, person);
             }
 
             setList(target, "sees", person, on ? [...rest, folder] : rest);
@@ -2254,29 +2285,80 @@ export class ConfigStore {
         });
     }
 
-    /** Who receives new sessions that `giver` starts on computer `id`. */
-    sharesNew(id: string, giver: string): readonly string[] {
-        const all = this.computer(id)?.sharesNew;
-
-        return all !== undefined && Object.hasOwn(all, giver) ? (all[giver] ?? []) : [];
+    /** The name this server was given; undefined while it is not named. */
+    get serverName(): string | undefined {
+        return this.#config.server?.name;
     }
 
-    /** Share new sessions `giver` starts on computer `id` with `person`, or stop sharing them. */
-    setSharesNew(id: string, giver: string, person: string, on: boolean): void {
-        const list = this.sharesNew(id, giver);
+    /**
+     * Name this server, or with null or a name that cleans to nothing, take its name away. Whether it changed. The
+     * caller refuses a name a linked computer has (`PocketApp.nameServer`).
+     */
+    setServerName(name: string | null): boolean {
+        const clean = name === null ? "" : cleanComputerName(name);
 
-        if (list.includes(person) !== on) {
-            this.#change(id, (computer) => {
-                setList(
-                    computer,
-                    "sharesNew",
-                    giver,
-                    on ? [...list, person] : list.filter((each) => each !== person),
-                );
+        if ((this.#config.server?.name ?? "") === clean) {
+            return false;
+        }
+
+        return this.#changeServer((server) => {
+            if (clean === "") {
+                delete server.name;
+            } else {
+                server.name = clean;
+            }
+
+            return true;
+        });
+    }
+
+    /**
+     * The shape computer `id`'s sessions are marked with: the one kept for it, else the default of its kind (this
+     * server's circle, a linked computer's triangle). Also for a computer that is no longer linked, and for a kept
+     * shape this version does not draw.
+     */
+    computerShape(id: string): string {
+        const kept = id === THIS_SERVER ? this.#config.server?.shape : this.runnerById(id)?.shape;
+
+        return isShapeId(kept) ? kept : defaultShape(id !== THIS_SERVER);
+    }
+
+    /**
+     * Choose the shape of computer `id`'s sessions, or with null go back to the default of its kind. The caller checked
+     * that `shape` is a shape's id. Whether it changed.
+     */
+    setComputerShape(id: string, shape: string | null): boolean {
+        if (id === THIS_SERVER) {
+            if ((this.#config.server?.shape ?? null) === shape) {
+                return false;
+            }
+
+            return this.#changeServer((server) => {
+                if (shape === null) {
+                    delete server.shape;
+                } else {
+                    server.shape = shape;
+                }
 
                 return true;
             });
         }
+
+        const runner = this.runnerById(id);
+
+        if (runner === undefined || (runner.shape ?? null) === shape) {
+            return false;
+        }
+
+        if (shape === null) {
+            delete runner.shape;
+        } else {
+            runner.shape = shape;
+        }
+
+        this.save();
+
+        return true;
     }
 
     /** This server's folder for its sessions' browser downloads, when who is in charge named one. */

@@ -425,7 +425,7 @@ describe("a session's folder on another computer", () => {
 
         // Shared with them, and they may see the computer, but cannot start sessions there: that grants reading what
         // Pi can there. A person invited to this one session is such a person.
-        app.setAccess(owner(app), guest.id, { sessions: [String(id)] });
+        app.accessChanges.setAccess(owner(app), guest.id, { sessions: [String(id)] });
 
         try {
             const file = await app.workspace.viewFile(id, guest, "sub/b.txt");
@@ -452,7 +452,7 @@ describe("a session's folder on another computer", () => {
             );
             assert.equal((await get(`/api/c/${id}/file?path=picture.png`, token)).status, 200);
         } finally {
-            await app.removeUser(owner(app), guest.id);
+            await app.accessChanges.removeUser(owner(app), guest.id);
         }
     });
 

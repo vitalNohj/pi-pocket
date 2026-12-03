@@ -1,7 +1,7 @@
 // Showing a path in the server machine's file manager (Ctrl+click on a path): the commands for each system, and that
 // only the owner may, for a path that is there. No window opens: the commands are only recorded.
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -46,10 +46,11 @@ test("Linux needs a display; other systems have a desktop", () => {
     assert.equal(hasDesktop({}, "darwin"), true);
 });
 
-test("the first command that works wins; a path that is not there is a 404", async () => {
+test("the first command that works wins; a path that is not there is a 404", async (t) => {
     const folder = mkdtempSync(join(tmpdir(), "reveal-"));
     const file = join(folder, "notes.txt");
 
+    t.after(() => rmSync(folder, { recursive: true, force: true }));
     writeFileSync(file, "x");
     mkdirSync(join(folder, "sub"));
 

@@ -204,6 +204,8 @@ test("a prepared input requires current steering access at admission", async () 
         pip: { ownerOf: () => undefined },
         spend: { check: noop },
         parentOf: () => undefined,
+        runnerOf: () => undefined,
+        admission: () => BACKGROUND_CONTEXT,
         conversation: () => ({ id, admit: () => assert.fail("no submission") }),
         hidden: { replace: (text: string) => text },
         agentState: () => ({ model: {} }),
@@ -212,8 +214,6 @@ test("a prepared input requires current steering access at admission", async () 
             users: [requester],
             userById: (key: string) => (key === requester.id ? requester : undefined),
         },
-        admission: () => BACKGROUND_CONTEXT,
-        runnerOf: () => undefined,
         harness: { commit: (fn: (t: typeof tx) => unknown) => fn(tx) },
         now: () => 0,
         turnNotes: {

@@ -1556,6 +1556,7 @@ test(
             })()`);
 
         try {
+            // By default (on since the live trial), the newest call alone shows the card.
             await until(async () => (await cards()) === 1, "one card, at the newest call");
             assert.equal(
                 await inPage<string>(`
@@ -1650,6 +1651,8 @@ test(
         await page.setViewport(VIEWPORTS.desktop);
         await page.evaluate(`
         (await import("/person-storage.js")).personStorage.set("pip.draft", "a draft");
+        // Not tried again here: as after its 90 seconds, the words are given back.
+        (await import("/outbox.js")).sendLimits.waits = [1e6];
         const fetched = window.fetch;
         window.fetch = (url, init) =>
             String(url).endsWith("/submit") ? Promise.reject(new TypeError("offline")) : fetched(url, init);
@@ -2515,7 +2518,7 @@ test("a session no longer shared is not kept, whatever the tab hears first", rea
 
         // The owner stops sharing it: the tab hears its new rights and list, not that the session is missing. Wherever
         // it goes then, nothing of the session is kept.
-        app.setAccess(owner(app), guest.user.id, { sessions: [String(other)] });
+        app.accessChanges.setAccess(owner(app), guest.user.id, { sessions: [String(other)] });
         await until(
             async () =>
                 (await inPage<boolean>(`
@@ -2716,7 +2719,7 @@ test(
                 card: card && {
                     title: card.querySelector(".approval-ask").textContent.trim(),
                     buttons: [...card.querySelectorAll(".approval-actions button")].map((each) => each.textContent.trim()),
-                    note: /Only whoever is in charge of this computer can allow your command\. You can deny it\./.test(card.textContent),
+                    note: /Only whoever is in charge of this server can allow your command\. You can deny it\./.test(card.textContent),
                 },
                 waiting: waiting && [waiting.querySelector(".muted").textContent.trim(), waiting.querySelector("button").textContent.trim()],
                 entries: [...document.querySelectorAll(".shell-row:not(.pending)")].map((each) => each.querySelector(".shell-head .muted").textContent.trim()),
@@ -2812,7 +2815,7 @@ test(
             assert.equal(readFileSync(ran, "utf8"), "typed\n", "the cancelled one did not run");
 
             // With Allow their own calls on for her here, she allows her own: the guard still asks first.
-            app.setRight(owner(app), {
+            app.accessChanges.setRight(owner(app), {
                 computer: THIS_SERVER,
                 person: guest.id,
                 right: "allows",
@@ -3330,7 +3333,7 @@ test(
 
         const requests = await inPage<{ before: number; after: number }>(`
         const { store } = await import("/store.js");
-        const { DiffReview, reloadChanges } = await import("/diff.js");
+        const { DiffReview } = await import("/diff.js");
         const { h, render } = await import("preact");
         const box = document.createElement("div");
         const fetched = window.fetch;
@@ -3350,35 +3353,33 @@ test(
 
             return fetched(url, ...args);
         };
-        document.body.append(box);
-        store.set({ conversationId: ${Number(first)} });
-        // The real app loads the list after the session view arrives. This fixture mounts only the review.
-        await reloadChanges();
-        const draw = () => render(h(DiffReview, { active: false }), box);
-        const unsubscribe = store.subscribe(draw);
-        const waitForDiff = async (expected) => {
-            const end = Date.now() + 6000;
+        /** Wait until \`done\` holds: at most 10 s. */
+        const until = async (done, what) => {
+            for (const end = Date.now() + 10_000; !done(); ) {
+                if (Date.now() > end) {
+                    throw new Error("Timed out waiting for " + what);
+                }
 
-            while (diffs < expected && Date.now() < end) {
-                await new Promise((resolve) => setTimeout(resolve, 40));
+                await new Promise((resolve) => setTimeout(resolve, 20));
             }
-
-            return diffs;
         };
 
-        try {
-            draw();
-            const before = await waitForDiff(1);
+        document.body.append(box);
+        render(h(DiffReview, { active: false }), box);
+        store.subscribe(() => render(h(DiffReview, { active: false }), box));
+        // Changes are read for a session whose view is there, as in the app.
+        (await import("/store.js")).navigate(${Number(first)});
+        await until(() => box.querySelector('[aria-label="Refresh"]') !== null && diffs > 0, "the diff on screen");
+        await new Promise((resolve) => setTimeout(resolve, 300));
 
-            box.querySelector('[aria-label="Refresh"]').click();
+        const before = diffs;
 
-            return JSON.stringify({ before, after: await waitForDiff(2) });
-        } finally {
-            unsubscribe();
-            render(null, box);
-            box.remove();
-            window.fetch = fetched;
-        }
+        box.querySelector('[aria-label="Refresh"]').click();
+        await until(() => diffs > before, "the diff read again");
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        window.fetch = fetched;
+
+        return JSON.stringify({ before, after: diffs });
     `);
 
         assert.equal(requests.before, 1);

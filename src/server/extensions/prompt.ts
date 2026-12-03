@@ -218,10 +218,17 @@ export default function createPrompt(host: PocketHost) {
             ),
             section("environment", (input) => {
                 const computer = computerOf(input);
-                const base =
+                const place =
                     computer === undefined
                         ? `Working directory: ${cwdOf(input)}\nPlatform: ${process.platform}`
                         : `Working directory: ${cwdOf(input)}, on the computer "${computer.name}"\nPlatform: ${computer.os ?? "unknown"}${computer.arch === undefined ? "" : ` (${computer.arch})`}\nYour tools (read, write, edit, bash) run on that computer, not on the Pi Pocket server. Files people attach are copied to that computer: the message lists their paths there.`;
+                // A session may get a stable line: names and systems with the switch on, or a short note while off.
+                // Load and whether a computer is connected come from a tool.
+                const computers =
+                    typeof host.computersLine === "function"
+                        ? host.computersLine(input.conversationId)
+                        : undefined;
+                const base = computers === undefined ? place : `${place}\n${computers}`;
 
                 // Off by default: a date in the system prompt changes once a day and rewrites the whole prompt cache.
                 // PI_POCKET_PROMPT_DATE=1 adds the local date back.

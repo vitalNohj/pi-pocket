@@ -16,7 +16,7 @@ import {
     openSheet,
     store,
 } from "../store.js";
-import { copyText, html, Loader, replyText, Sheet, writtenText } from "../ui.js";
+import { copyText, html, Loader, replyText, Sheet, Spinner, writtenText } from "../ui.js";
 import {
     choosePresentationMode,
     onPresentationMode,
@@ -270,6 +270,7 @@ export function MessageSheet({ entryId }) {
         return html`<${ReplySheet} entry=${entry} canBranch=${canBranch} />`;
     }
 
+    // What an agent or the app sent shows as a card; here is the exact text Pi received.
     const fromAgent =
         parseAgentMessage({
             text: entry.text,
@@ -364,7 +365,7 @@ function ReplySheet({ entry, canBranch }) {
             canBranch &&
             html`<${PlaceRows} sessionId=${sessionId} draft=${draft} choices=${choices} verb="Fork" />
                 <${CopyAction}
-                    label="Fork from here"
+                    label=${busy ? html`<${Spinner} hidden /> Opening the fork…` : "Fork from here"}
                     choices=${choices}
                     disabled=${busy || !copyReady(draft)}
                     onClick=${go}
@@ -449,6 +450,7 @@ function OwnMessageSheet({ entry, canBranch, text, waiting }) {
                       aria-label="Your message"
                       placeholder=${filesAlone ? "(attachments only)" : ""}
                       value=${written}
+                      disabled=${busy}
                       onInput=${(event) => updateDraft({ text: event.currentTarget.value })}
                   ></textarea>`
                 : html`<div class="copy-what copy-preview">
@@ -460,7 +462,13 @@ function OwnMessageSheet({ entry, canBranch, text, waiting }) {
             again &&
             html`<${PlaceRows} sessionId=${sessionId} draft=${draft} choices=${choices} verb="Send again" />
                 <${CopyAction}
-                    label=${edited ? "Send edited in a new session" : "Send again in a new session"}
+                    label=${
+                        busy
+                            ? html`<${Spinner} hidden /> Opening new session…`
+                            : edited
+                              ? "Send edited in a new session"
+                              : "Send again in a new session"
+                    }
                     choices=${choices}
                     disabled=${busy || !copyReady(draft) || written.trim() === ""}
                     onClick=${go}

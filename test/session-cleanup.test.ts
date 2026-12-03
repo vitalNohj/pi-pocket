@@ -210,8 +210,8 @@ test("11: only a person in charge of a session's computer can plan, clean up, or
     await assert.rejects(app.sessionCleanup.remove(plain.id, ids), forbidden);
     assert.equal(existsSync(worktree.path), true);
 
-    await app.choosePerson(THIS_SERVER, manager.user.id, true);
-    app.setRight(owner(app), {
+    await app.accessChanges.choosePerson(THIS_SERVER, manager.user.id, true);
+    app.accessChanges.setRight(owner(app), {
         person: manager.user.id,
         right: "manages",
         on: true,
@@ -713,7 +713,7 @@ test("R2-S1: removing a guest after removing a session with an open card never f
     assert.equal(removed.data.outcomes[0].done, true);
 
     // Removing the guest triggers PendingActions.cancelRevoked against session's SurfacesDoc and MUST NOT fail Harness!
-    await app.removeUser(owner(app), tempGuest.user.id);
+    await app.accessChanges.removeUser(owner(app), tempGuest.user.id);
     const closedCard = (await app.harness.snapshot(SurfacesDoc, session, context))?.items["s1"];
 
     assert.equal(

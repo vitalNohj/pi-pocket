@@ -10,6 +10,7 @@ import type {
     TaskId,
     Tx,
 } from "@earendil-works/pi-durable";
+import type { Placed } from "./agent-computers.ts";
 import type { Browsers } from "./browser.ts";
 import type { ClassifyRequest } from "./classify.ts";
 import type { Gallery } from "./gallery.ts";
@@ -52,6 +53,8 @@ export interface LinkedSession {
     /** Only when everyone who sees the asking session sees this one too. */
     title?: string;
     cwd?: string;
+    /** Its computer's name if different from the source's and known to everyone in the source. */
+    computer?: string;
     busy?: boolean;
     archived?: boolean;
     /**
@@ -101,6 +104,14 @@ export interface LinkedSessionsApi {
             model?: string;
             thinking?: string;
             cwd?: string;
+            /**
+             * Another computer to start it on, by its name (or its id): one the person Pi works for may start sessions
+             * on, with their folders and approval there, as a new session of theirs. Left out: the source's. Without
+             * `cwd` it starts where a new session does there. Read only once a person switched "Other computers" on for
+             * the source's session (`host.otherComputers`): otherwise no computer has that name. Refused at once while
+             * that computer is offline, and for a source in a sandbox.
+             */
+            computer?: string;
             /** Up to 16 folders on the child's computer, with the same approval as a new session there. */
             extraFolders?: readonly { path: string; access: "read" | "read-write" }[];
             /** Up to 16 regular files. Each needs start approval for its real parent, but grants only the file. */
@@ -109,6 +120,8 @@ export interface LinkedSessionsApi {
             report?: "all" | "none";
         },
         key: string,
+        /** Ends the wait for an approval on another computer (the person's code, or Allow by who is in charge). */
+        signal?: AbortSignal,
     ): Promise<{ session: ConversationId; address: string; answers?: boolean }>;
     /**
      * Send `message` to the linked session at address `to`: at its next pause, or with `steer: false` after its run.
@@ -628,6 +641,25 @@ export interface PocketHost {
     requesterOf(conversationId: ConversationId): string | undefined;
     /** The computer this conversation and its subagents run on; undefined for this server. Built-in modules only. */
     runnerOf(conversationId: ConversationId): string | undefined;
+    /**
+     * Where a subagent of `source` runs when its spawn names a computer or a folder, with the rights of `requester`
+     * there (`agent-computers.ts` `placeFor`); undefined: as every subagent, with its session. Built-in modules only.
+     */
+    placeSubagent(
+        source: ConversationId,
+        requester: string | undefined,
+        request: { computer?: unknown; folder?: unknown },
+        signal?: AbortSignal,
+    ): Promise<Placed | undefined>;
+    /** A line per computer the person Pi works for in `source` can start work on (`agent-computers.ts`). Built-in modules only. */
+    computerLines(source: ConversationId): Promise<string[]>;
+    /** Whether a person switched on, for this conversation's session, that Pi starts work on other computers. Built-in modules only. */
+    otherComputers(conversationId: ConversationId): boolean;
+    /**
+     * The computer line of a conversation's system prompt: names and systems with the switch on, or an off note in
+     * an eligible session. Undefined in subagents and when fewer than two computers can be shown. Built-in modules only.
+     */
+    computersLine(conversationId: ConversationId): string | undefined;
     /** The session-bound environment, with its existing runner permission. Built-in modules only. */
     envFor(conversationId: ConversationId): ExecutionEnv;
     /**
@@ -803,6 +835,8 @@ export interface PocketHost {
         | "addRepoWatch"
         | "repoWatches"
         | "removeRepoWatch"
+        | "computers"
+        | "computersLine"
     >;
     /** PiP's compactions: its extension's hook has PiP write its own summaries. */
     readonly pipCompaction: Pick<PipCompaction, "summarize">;

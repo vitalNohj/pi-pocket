@@ -109,6 +109,8 @@ export class Shell {
                     // Set before the command starts: finding it set means a restart cut the command off.
                     const started = await runtime.memo<number>("started", context);
                     let data: ShellData | undefined;
+                    // Why a held command did not run: this app's own words, recorded whoever its person is now.
+                    let refusal = false;
 
                     if (started !== undefined) {
                         data = { ...input, output: "", status: "interrupted", taskId };
@@ -150,6 +152,7 @@ export class Shell {
                             held,
                             answer,
                         );
+                        refusal = data !== undefined;
                     }
 
                     if (data === undefined) {
@@ -170,7 +173,7 @@ export class Shell {
                                 : await this.#run(input, taskId, env.found, context);
                     }
 
-                    await this.#record(runtime.conversationId, data, context);
+                    await this.#record(runtime.conversationId, data, context, refusal);
                     this.#tails.delete(taskId);
                     await runtime.commit(() => finished, context);
                 },
@@ -321,7 +324,12 @@ export class Shell {
     }
 
     /** Write a command's entry, once per command whatever runs it again. */
-    async #record(id: ConversationId, raw: ShellData, context: Context): Promise<void> {
+    async #record(
+        id: ConversationId,
+        raw: ShellData,
+        context: Context,
+        refusal = false,
+    ): Promise<void> {
         const app = this.#app;
         const data = { ...raw, output: raw.output.replace(ANSI, "") };
         const entry: EntryDraft = {
@@ -353,7 +361,10 @@ export class Shell {
             : `shell:${data.taskId}`;
         const conversation = await app.conversation(id);
 
-        if (app.steeringUser(id, data.by) !== undefined) {
+        // What a command printed is recorded only for a person who still steers here. `refusal`: a held command that
+        // did not run (`#refused`) is no output of theirs: Pi does not see it, so it is nobody's request, and the people
+        // still here read what became of the question they were asked.
+        if (refusal || app.steeringUser(id, data.by) !== undefined) {
             await conversation.submit({ type: "write", entry, requestId }, context);
         }
     }

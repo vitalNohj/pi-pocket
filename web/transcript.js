@@ -25,6 +25,7 @@ import { firstNear, nearSpacer } from "./near-rows.js";
 import { personStorage } from "./person-storage.js";
 import { quoteParts } from "./quote-text.js";
 import { fromServer } from "./seen.js";
+import { sendStatus } from "./outbox.js";
 import { arranged, defineItem, slotItems, slotKey } from "./slots.js";
 import { Highlighted, InlineArtifact } from "./rich.js";
 import { SurfaceCard } from "./surfaces.js";
@@ -41,6 +42,7 @@ import {
     navigate,
     noteTabPlace,
     notify,
+    openComputer,
     openSheet,
     scheduleAheadIdle,
     store,
@@ -2043,11 +2045,8 @@ function savedAsk(form, approval) {
 function AskCard({ approval }) {
     const { me, users } = store.state;
     const form = approval.form;
-    // With nobody known, who is in charge of this computer answers it: the server says whether that is me.
-    const mine =
-        approval.requestedBy === undefined
-            ? store.state.view.conversation?.inCharge === true
-            : approval.requestedBy === me?.id;
+    // With nobody known to have asked, nobody answers it: it can only be declined (`App.cannotAllow`).
+    const mine = approval.requestedBy === me?.id;
     const [values, setValues] = useState(() => {
         const saved = mine ? savedAsk(form, approval) : null;
 
@@ -2175,7 +2174,9 @@ function AskCard({ approval }) {
                           What you type goes to the page or tool that asked. Pi does not see it.
                       </div>`
                   }`
-                : html`<div class="muted small">Waiting for ${who} to answer.</div>`
+                : html`<div class="muted small">
+                      ${approval.requestedBy === undefined ? "Nobody is known to have asked for this. It can only be declined." : `Waiting for ${who} to answer.`}
+                  </div>`
         }
         ${
             canSteer() &&
@@ -2250,6 +2251,8 @@ function ApprovalCard({ approval }) {
         server?.approvalRule === "others" &&
         !allowsOwn(store.state.view.conversation) &&
         approval.requestedBy === me?.id;
+    // Nobody is known to have asked for it: nobody allows it, whoever they are and whatever the rule.
+    const unknown = approval.requestedBy === undefined;
 
     return html`<div class="approval" data-part="approval">
         <div class="approval-head">
@@ -2272,9 +2275,15 @@ function ApprovalCard({ approval }) {
                       </div>`
                   }
                   ${
+                      unknown &&
+                      html`<div class="muted small">
+                          Nobody is known to have asked for this call. It can only be denied.
+                      </div>`
+                  }
+                  ${
                       notMine &&
                       html`<div class="muted small">
-                          ${`Only whoever is in charge of this computer can allow ${mine ? "your command" : "someone else's command"}. You can deny it.`}
+                          ${`Only whoever is in charge of ${openComputer()} can allow ${mine ? "your command" : "someone else's command"}. You can deny it.`}
                       </div>`
                   }
                 <div class="approval-actions">
@@ -2284,6 +2293,7 @@ function ApprovalCard({ approval }) {
                     ${
                         !ownCall &&
                         !notMine &&
+                        !unknown &&
                         html`<button
                             class="button primary"
                             disabled=${busy}
@@ -2517,7 +2527,7 @@ function AnswerEnd({ entry, latest = false, busy = false }) {
             : null;
 
     return html`${
-        entry.stopReason === "error" &&
+        failed &&
         html`<div class="error-box">
             <div>${errorText}</div>
             ${latest && !busy && html`<${TurnRecovery} errorText=${errorText} />`}
@@ -3242,19 +3252,19 @@ function canAnswer(approvals) {
     return (
         canSteer() &&
         approvals.some((approval) =>
-            // An ask (`host.ask`) is for the person Pi works for, or who is in charge of this computer when nobody is known.
-            approval.form
-                ? approval.requestedBy === undefined
-                    ? inCharge
-                    : approval.requestedBy === me?.id
-                : approval.typedBy !== undefined
-                  ? // A command someone typed: who is in charge of this computer allows it, and its person where let.
-                    inCharge || (approval.typedBy === me?.id && allowsOwn(view.conversation))
-                  : !(
-                        server?.approvalRule === "others" &&
-                        !allowsOwn(view.conversation) &&
-                        approval.requestedBy === me?.id
-                    ),
+            // Nobody known to have asked: nobody answers it. An ask (`host.ask`) is for the person Pi works for.
+            approval.requestedBy === undefined
+                ? false
+                : approval.form
+                  ? approval.requestedBy === me?.id
+                  : approval.typedBy !== undefined
+                    ? // A command someone typed: who is in charge of this computer allows it, and its person where let.
+                      inCharge || (approval.typedBy === me?.id && allowsOwn(view.conversation))
+                    : !(
+                          server?.approvalRule === "others" &&
+                          !allowsOwn(view.conversation) &&
+                          approval.requestedBy === me?.id
+                      ),
         )
     );
 }
@@ -3394,9 +3404,13 @@ function LiveThought({ generation, entries, id }) {
  * seconds counting. With Appearance → Show thinking on, Pi's newest thought shows above the line, and a chevron before
  * the line's dot folds it; folded, nothing of the thought is drawn or looked for.
  */
-function LiveLine({ live, approvals, start, entries, conversationId }) {
+function LiveLine({ live, approvals, start, entries, conversationId, sending }) {
     const [, tick] = useState(0);
     const [whyOpen, setWhyOpen] = useState(false);
+    // A press of Retry now on its way to the server: a second press would only be refused. The ref holds before the
+    // next draw, so two taps in one frame send one request.
+    const [retrySending, setRetrySending] = useState(false);
+    const retryOut = useRef(false);
     const line = useRef(null);
     /** Where the line was on screen as the thought above it opened or closed, to keep it there. */
     const was = useRef(null);
@@ -3413,7 +3427,8 @@ function LiveLine({ live, approvals, start, entries, conversationId }) {
         setWhyOpen(false);
     }, [whyText]);
 
-    const thinking = prefs().showThinking === true;
+    // Only a run has a thought to show: a message on its way before it starts has none.
+    const thinking = prefs().showThinking === true && (live.busy || !sending);
     const open = thinking && !thinkingFolded.has(conversationId);
 
     // Only as the thought opens or closes: not on the line's every tick.
@@ -3471,12 +3486,48 @@ function LiveLine({ live, approvals, start, entries, conversationId }) {
         state = "Retrying";
     } else if ((live.compactions ?? []).length > 0) {
         state = "Compacting context";
+    } else if (sending && !live.busy) {
+        // A message on its way (`outbox.js`) while Pi is idle: until it shows, this line says so, where Thinking
+        // will. While Pi works, the line stays the run's: the message box alone shows the send.
+        state = "Sending…";
     } else if (working || (partial.length > 0 && partial.at(-1).type !== "thinking")) {
         state = "Working";
     } else {
         state = "Thinking";
     }
 
+    // Retry now goes when the gate takes it: not while its request is out, nor within the gap after a person's try.
+    const retryLeft =
+        limit?.retryNowAt === undefined ? 0 : fromServer(limit.retryNowAt) - Date.now();
+    const retryHeld = limit?.probing === true || retryLeft > 0 || retrySending;
+    const retryTitle = limit?.probing
+        ? "A retry is already in progress."
+        : retryLeft > 0
+          ? `You can retry again in ${Math.ceil(retryLeft / 1000)}s.`
+          : "Send the request now. Stop ends the wait.";
+
+    const retryNow = async () => {
+        if (retryHeld || retryOut.current) {
+            return;
+        }
+
+        retryOut.current = true;
+        setRetrySending(true);
+
+        const result = await attempt(() => actions.retryLimit(conversationId));
+
+        retryOut.current = false;
+        setRetrySending(false);
+
+        // The gate changed between the view and the press: the line shows its new state soon.
+        if (result?.ok === false) {
+            notify("info", "Retry now is not available yet: wait a moment.");
+        }
+    };
+
+    // The message's last try did not go: the next one comes by itself, and the line says why meanwhile, beside what
+    // Pi does when it works.
+    const trying = sending?.error;
     const thoughtId = `live-thought-${conversationId}`;
 
     return html`${
@@ -3512,6 +3563,12 @@ function LiveLine({ live, approvals, start, entries, conversationId }) {
         }
         ${start !== undefined && html`<span class="live-time" aria-hidden="true">${span(Date.now() - start)}</span>`}
         ${
+            trying !== undefined &&
+            html`<span class="live-why" data-part="live-sending" title=${`Trying again, after: ${trying}`}>
+                ${live.busy ? "Your message: trying again" : "Trying again"}: ${trying}
+            </span>`
+        }
+        ${
             limit &&
             !waiting &&
             html`<button
@@ -3528,18 +3585,13 @@ function LiveLine({ live, approvals, start, entries, conversationId }) {
             limit &&
             !waiting &&
             canSteer() &&
-            !limit.probing &&
             html`<button
+                type="button"
                 class="live-retry"
                 data-part="live-retry"
-                title="Send the request now. Stop ends the wait."
-                onClick=${() =>
-                    attempt(async () => {
-                        // The gate takes one try each 30 seconds: a press it ignores says so.
-                        if ((await actions.retryLimit(conversationId))?.ok === false) {
-                            notify("info", "Already trying: wait a moment.");
-                        }
-                    })}
+                disabled=${retryHeld}
+                title=${retryTitle}
+                onClick=${retryNow}
             >Retry now</button>`
         }
         ${
@@ -4668,7 +4720,10 @@ export function Transcript() {
     const busy = view.live.busy;
     const compacting = (view.live.compactions ?? []).length > 0;
     const conversation = view.conversation;
-    const started = runStart(conversation.id, entries, busy);
+    const sending = sendStatus(conversation.id);
+    // Called on every render: an idle one lets the run before go, so the next run's time starts fresh.
+    const run = runStart(conversation.id, entries, busy);
+    const started = busy ? run : sending?.started;
     // Only a session this person can see is in their list.
     const { sessions, sessionsLoaded } = store.state;
     const source =
@@ -4766,13 +4821,14 @@ export function Transcript() {
                 </div>`
             }
             ${
-                (busy || compacting) &&
+                (busy || compacting || sending) &&
                 html`<${LiveLine}
                     live=${view.live}
                     approvals=${approvals}
                     start=${started}
                     entries=${entries}
                     conversationId=${conversation.id}
+                    sending=${sending}
                 />`
             }
         </div>

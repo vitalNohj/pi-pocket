@@ -5,6 +5,7 @@
 import { randomBytes } from "node:crypto";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { ConversationId } from "@earendil-works/pi-durable";
+import { THIS_SERVER } from "./access.ts";
 import type { PocketApp } from "./app.ts";
 import type { User } from "./config.ts";
 import { type ArtifactShare, ArtifactSharesDoc, ArtifactsDoc } from "./docs.ts";
@@ -124,7 +125,7 @@ export class Shares {
         this.#requireManage(
             user,
             conversation,
-            "Only people who may start sessions on this computer can publish to anyone.",
+            `Only people who may start sessions on ${app.policy.called(user, app.runnerOf(conversation) ?? THIS_SERVER)} can publish to anyone.`,
         );
 
         const id = String(request.id ?? "");
@@ -210,13 +211,15 @@ export class Shares {
      * (`mayManage`). A share of another conversation is not found here.
      */
     async revoke(user: User, conversation: ConversationId, token: string): Promise<void> {
+        const app = this.#app;
+
         this.#requireManage(
             user,
             conversation,
-            "Only people who may start sessions on this computer end one.",
+            `Only people who may start sessions on ${app.policy.called(user, app.runnerOf(conversation) ?? THIS_SERVER)} end one.`,
         );
 
-        const gone = await this.#app.harness.commit(async (tx) => {
+        const gone = await app.harness.commit(async (tx) => {
             const doc = await tx.doc(ArtifactSharesDoc);
 
             if (

@@ -3,6 +3,7 @@
 // click goes into it; on a touch screen, a tap goes into it. Open takes the selected folder, or the one you are in.
 // It opens in the folder of the session you are in, so New session here is a tap away without walking the tree;
 // favorites, each person's own and on all their devices, sit first among the places; Ctrl/⌘+1…9 starts in one.
+// With Appearance's Extra folders on, the places end with the new session's extra folders.
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import {
     actions,
@@ -13,7 +14,9 @@ import {
     navigate,
     notify,
     openSheet,
+    otherComputersOffered,
     runnersOffered,
+    serverTitle,
     store,
 } from "../store.js";
 import { sessionStarted } from "../extension-ui.js";
@@ -34,11 +37,13 @@ import { AHEAD_CHILDREN } from "../folder-cache.js";
 import { computerStarts, folderListings, HIDDEN_KEY } from "../folder-listings.js";
 import { FolderRows } from "../folder-rows.js";
 import { isOwner } from "../roles.js";
-import { ExtraFolderFields } from "./extra-folder-fields.js";
+import { prefs } from "../theme.js";
 /** Whether new sessions always open in the server's default workspace: kept per browser. */
 const ALWAYS_DEFAULT_KEY = "pocket.folderAlwaysDefault";
 /** Touch screens go into a folder on a tap; a mouse selects on a click and goes in on a double click. */
 const touch = matchMedia("(pointer: coarse)").matches;
+/** The most extra folders a session takes, as the server allows (`MAX_EXTRA_PATHS`). */
+const MAX_EXTRA_FOLDERS = 16;
 
 /** Whether a failure says a folder is not there yet, and so could be made: only a whole path, as the server makes no other. */
 const notThere = (error, target) =>
@@ -107,7 +112,7 @@ function RunsOn({ runner, runners, onPick }) {
     const choices = [
         ...(store.state.me?.mayStart === false
             ? []
-            : [{ id: null, name: "This server", online: true }]),
+            : [{ id: null, name: serverTitle(), online: true }]),
         ...runners.filter((each) => each.mayStart !== false),
     ];
 
@@ -182,8 +187,10 @@ export function CwdSheet({
     const [selected, setSelected] = useState(null);
     const [hidden, setHidden] = useState(() => localStorage.getItem(HIDDEN_KEY) === "1");
     const [worktree, setWorktree] = useState(false);
+    const [elsewhere, setElsewhere] = useState(false);
+    // The new session's extra folders, each `{ path, access }`, and whether the picker for one more shows over this one.
     const [extraFolders, setExtraFolders] = useState([]);
-    const [extraPicker, setExtraPicker] = useState(null);
+    const [extraPicker, setExtraPicker] = useState(false);
     // Typing a new folder's name, or a path to go to; and a path typed that is not there yet.
     const [naming, setNaming] = useState(false);
     const [editing, setEditing] = useState(null);
@@ -399,10 +406,12 @@ export function CwdSheet({
                 closeSheet();
             } else {
                 // A new folder waits for its approval in Pi Pocket (`folder-requests.js`), here as on a runner.
+                // With Appearance's Extra folders off, the list does not show, so none go with the session.
                 const created = await actions.createSession(path, {
                     runner,
                     worktree,
-                    extraFolders,
+                    extraFolders: prefs().pickerExtraFolders === true ? extraFolders : [],
+                    otherComputers: elsewhere,
                 });
 
                 if (!created) {
@@ -451,7 +460,7 @@ export function CwdSheet({
     // Ctrl/⌘+1…9 starts a session in a favorite, while this is the New session picker on top. Caught before the
     // app's own keys; Alt+1…9 (sessions) has Alt, so it never gets here.
     useEffect(() => {
-        if (changing || picking || extraPicker !== null) {
+        if (changing || picking || extraPicker) {
             return;
         }
 
@@ -485,7 +494,7 @@ export function CwdSheet({
         addEventListener("keydown", shortcut, true);
 
         return () => removeEventListener("keydown", shortcut, true);
-    }, [changing, picking, favorites, worktree, extraFolders, extraPicker]);
+    }, [changing, picking, favorites, worktree, elsewhere, extraFolders, extraPicker]);
 
     const toggleHidden = () => {
         const next = !hidden;
@@ -621,6 +630,65 @@ export function CwdSheet({
         })),
     ];
 
+    // The new session's extra folders, the last part of the places: only for a new session, with Appearance's switch on.
+    const showExtras = !changing && !picking && prefs().pickerExtraFolders === true;
+    const extraLabels = recentLabels(
+        extraFolders.map((each) => each.path),
+        home,
+    );
+    const extrasFull = extraFolders.length >= MAX_EXTRA_FOLDERS;
+
+    /** An extra folder's access, read only or read and write, the other way round. */
+    const switchAccess = (path) =>
+        setExtraFolders((now) =>
+            now.map((each) =>
+                each.path === path
+                    ? { ...each, access: each.access === "read-write" ? "read" : "read-write" }
+                    : each,
+            ),
+        );
+
+    const removeExtra = (path) =>
+        setExtraFolders((now) => now.filter((each) => each.path !== path));
+
+    /**
+     * An extra folder among the places: not a place to go to, so its name is no button. Its access shows as a word a
+     * tap switches, and its remove button shows as the default workspace's pin does.
+     */
+    const extra = (each, label) => {
+        const write = each.access === "read-write";
+        const short = shortPath(each.path, home);
+
+        return html`<div key=${each.path} class="fp-place-row fp-extra" title=${short}>
+            <${Icon} name="folder" size=${15} />
+            <span class="fp-extra-name">${label}</span>
+            <button
+                type="button"
+                class=${`fp-extra-access ${write ? "write" : ""}`}
+                title=${write ? "Read and write" : "Read only"}
+                aria-label=${
+                    write
+                        ? `Read and write: ${each.path}. Switch to read only`
+                        : `Read only: ${each.path}. Switch to read and write`
+                }
+                disabled=${busy}
+                onClick=${() => switchAccess(each.path)}
+            >
+                ${write ? "Write" : "Read"}
+            </button>
+            <button
+                type="button"
+                class="fp-pin fp-extra-remove"
+                title="Remove extra folder"
+                aria-label=${`Remove ${each.path}`}
+                disabled=${busy}
+                onClick=${() => removeExtra(each.path)}
+            >
+                <${Icon} name="close" size=${13} />
+            </button>
+        </div>`;
+    };
+
     const place = (path, name, icon, key = null, pin = false) => {
         const button = html`<button
             key=${pin ? undefined : path}
@@ -654,18 +722,19 @@ export function CwdSheet({
         </div>`;
     };
 
-    if (extraPicker !== null) {
+    if (extraPicker) {
         return html`<${CwdSheet}
             mode="pick"
             runner=${runner}
             start=${folder}
             title="Choose an extra folder"
-            onCancel=${() => setExtraPicker(null)}
+            onCancel=${() => setExtraPicker(false)}
             onPick=${(path) => {
-                setExtraPicker(null);
+                setExtraPicker(false);
 
+                // A folder added starts read only: a tap on its access gives it read and write.
                 if (!extraFolders.some((each) => each.path === path)) {
-                    setExtraFolders([...extraFolders, { path, access: extraPicker }]);
+                    setExtraFolders([...extraFolders, { path, access: "read" }]);
                 } else {
                     notify("error", "This extra folder is already added.");
                 }
@@ -815,6 +884,21 @@ export function CwdSheet({
                     )}
                     ${recent.length > 0 && html`<div class="fp-places-title">Recent</div>`}
                     ${recent.map((path, index) => place(path, labels[index], "folder"))}
+                    ${
+                        showExtras &&
+                        html`<div class="fp-places-title">Extra folders</div>
+                            ${extraFolders.map((each, index) => extra(each, extraLabels[index]))}
+                            <button
+                                type="button"
+                                class="fp-place fp-extra-add"
+                                title=${extrasFull ? `${MAX_EXTRA_FOLDERS} folders added` : undefined}
+                                disabled=${busy || extrasFull}
+                                onClick=${() => setExtraPicker(true)}
+                            >
+                                <${Icon} name="plus" size=${15} />
+                                <span>Add folder…</span>
+                            </button>`
+                    }
                 </nav>
                 ${
                     !changing &&
@@ -857,16 +941,6 @@ export function CwdSheet({
                 ${listing && dirs.length === 0 && html`<p class="fp-note">No folders in here.</p>`}
             </div>
         </div>
-        ${
-            !changing &&
-            !picking &&
-            html`<${ExtraFolderFields}
-                folders=${extraFolders}
-                disabled=${busy}
-                onAdd=${setExtraPicker}
-                onRemove=${(path) => setExtraFolders(extraFolders.filter((each) => each.path !== path))}
-            />`
-        }
         <div class="fp-foot">
             <div class="fp-target" title=${target ? shortPath(target, home) : ""}>
                 <span class="muted">Folder:</span>
@@ -901,6 +975,22 @@ export function CwdSheet({
                             onChange=${(event) => setWorktree(event.currentTarget.checked)}
                         />
                         Own git worktree
+                    </label>`
+                }
+                ${
+                    !changing &&
+                    !picking &&
+                    otherComputersOffered() &&
+                    html`<label
+                        class="check fp-elsewhere"
+                        title="Pi may start work on your other computers, with your rights there"
+                    >
+                        <input
+                            type="checkbox"
+                            checked=${elsewhere}
+                            onChange=${(event) => setElsewhere(event.currentTarget.checked)}
+                        />
+                        Work on other computers
                     </label>`
                 }
                 <label class="check">

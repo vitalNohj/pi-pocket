@@ -3,7 +3,6 @@ import test from "node:test";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import { AgentDoc, type ConversationId } from "@earendil-works/pi-durable";
 import type { PocketApp } from "../src/server/app.ts";
-import { HttpError } from "../src/server/errors.ts";
 import { Commands } from "../src/server/commands.ts";
 import {
     LinkedSessionCallsDoc,
@@ -11,6 +10,7 @@ import {
     PlanDoc,
     TurnsDoc,
 } from "../src/server/docs.ts";
+import { HttpError } from "../src/server/errors.ts";
 import { ExtensionSessions } from "../src/server/extension-sessions.ts";
 import { LinkedSessions } from "../src/server/linked-sessions.ts";
 import { TurnNotes } from "../src/server/turn-notes.ts";
@@ -32,7 +32,10 @@ function delivery(kind: Delivery) {
     const messages: string[] = [];
     const notices: string[] = [];
     const calls = { items: {} };
-    const sessions = [{ id: lead }, { id: child, linkedFrom: { id: lead } }];
+    const sessions = [
+        { id: lead, title: "Lead" },
+        { id: child, title: "Child", linkedFrom: { id: lead } },
+    ];
 
     const doc = (kind: unknown, id: ConversationId) => {
         if (kind === TurnsDoc) {
@@ -60,12 +63,29 @@ function delivery(kind: Delivery) {
         latestEntryId: () => 1,
         scanEntries: () => ({ items: [] }),
     };
+
+    const requireSteer = (_person: typeof user, id: ConversationId) => {
+        if (!allowed.has(id)) {
+            throw new HttpError(404, "This session is not shared with you.");
+        }
+    };
+
+    // Only the live access and wheel checks are under test. Read the fixture's turns, not a snapshot.
+    const requireTurn = (id: ConversationId, person: typeof user) => {
+        requireSteer(person, id);
+
+        if (drivers.has(id) && drivers.get(id) !== person.id) {
+            throw new HttpError(409, "Take turns is on: take the wheel first.");
+        }
+    };
+
     let inCommit = false;
     let report!: (event: object) => Promise<void>;
     const app = {
         now: () => 1,
         hidden: { replace: (text: string) => text },
         sessions: () => sessions,
+        sessionsIn: () => ({ items: Object.fromEntries(sessions.map((meta) => [meta.id, meta])) }),
         sessionMeta: (id: ConversationId) => sessions.find((session) => session.id === id),
         attribution: { requesterOf: () => user.id },
         steeringUser: (id: ConversationId, by: string) =>
@@ -75,7 +95,8 @@ function delivery(kind: Delivery) {
                 throw new HttpError(404, "This session is not shared with you.");
             }
         },
-        requireSteer: () => {},
+        requireSteer,
+        requireTurn,
         requireDriver: async (
             id: ConversationId,
             person: typeof user,
@@ -93,15 +114,15 @@ function delivery(kind: Delivery) {
             _user: typeof user,
             options: { parent?: typeof context },
         ) => options.parent ?? context,
-        runnerOf: () => undefined,
-        sessionsIn: () => ({ items: {} }),
         commit: (change: (transaction: typeof tx) => unknown) => change(tx),
         rootOf: (id: ConversationId) => id,
         parentOf: () => undefined,
+        runnerOf: () => undefined,
         isIsolatedWorkspace: () => false,
         isIsolatedConversation: () => false,
         spend: { check: () => {} },
         pip: { ownerOf: () => undefined },
+        policy: { starter: () => user.id },
         config: {
             subagentModels: [],
             users: [user],
@@ -135,7 +156,12 @@ function delivery(kind: Delivery) {
                     inCommit = false;
                 }
             },
-            submission: () => ({ id: 1, wait: async () => ({ status: "answered" }) }),
+            submission: () => ({
+                id: 1,
+                wait: async () => ({ status: "answered" }),
+                // Where the message is, for the tab that sent it (`Commands.submit` answers with it).
+                status: async () => ({ status: "placed", entry: 1 }),
+            }),
         },
         conversation: (id: ConversationId) => ({
             id,
@@ -153,7 +179,7 @@ function delivery(kind: Delivery) {
     const notes = new TurnNotes(app);
     const commands = new Commands(app);
 
-    Object.assign(app, { commands, turnNotes: notes });
+    Object.assign(app, { commands, turnNotes: notes, commit: app.harness.commit });
     Object.assign(commands, {
         createSession: async (
             _user: unknown,
@@ -244,9 +270,7 @@ for (const kind of ["send", "report", "extension first message"] as const) {
             f.annotation.resolve("fixture note");
 
             if (rejected && kind !== "report") {
-                await assert.rejects(result, {
-                    status: change === "source access" ? (kind === "send" ? 404 : 403) : 409,
-                });
+                await assert.rejects(result, { status: change === "source access" ? 403 : 409 });
             } else {
                 await result;
             }
@@ -261,7 +285,7 @@ for (const kind of ["send", "report", "extension first message"] as const) {
                     change === "source plan"
                         ? /plan mode/i
                         : change === "source access"
-                          ? /not shared/
+                          ? /where Pi works for someone/
                           : /drive|wheel/i,
                 );
             } else if (kind === "report") {

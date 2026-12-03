@@ -90,7 +90,7 @@ function Usage({ row, max }) {
     ><span></span></span>`;
 }
 
-function SessionRow({ session, max, budget, lead, owner, save }) {
+function SessionRow({ session, max, budget, lead, canManageServer, save }) {
     return html`<div class="spend-row">
         <span class="grow" title=${session.title}>${session.title}</span>
         <${Usage} row=${{ spent: session.spent, budget }} max=${max} />
@@ -101,7 +101,7 @@ function SessionRow({ session, max, budget, lead, owner, save }) {
                   <span class="spend-change" aria-hidden="true"></span>`
                 : html`<${SpendLimit}
                     budget=${budget}
-                    editable=${owner}
+                    editable=${canManageServer}
                     save=${save({ session: session.id })}
                     label=${`Change limit for ${session.title}`}
                 />`
@@ -109,7 +109,7 @@ function SessionRow({ session, max, budget, lead, owner, save }) {
     </div>`;
 }
 
-function SessionSpend({ data, owner, save }) {
+function SessionSpend({ data, canManageServer, save }) {
     const teams = data.teams ?? [];
     const members = new Set(teams.flatMap((team) => team.members.map((member) => member.id)));
     const budgets = new Map(data.sessions.map((session) => [session.id, session.budget]));
@@ -138,7 +138,7 @@ function SessionSpend({ data, owner, save }) {
                         <strong class="mono">${money(team.spent)}</strong>
                         <${SpendLimit}
                             budget=${budget}
-                            editable=${owner}
+                            editable=${canManageServer}
                             save=${save({ session: team.lead })}
                             label=${`Change team limit for ${title}`}
                         />
@@ -150,7 +150,7 @@ function SessionSpend({ data, owner, save }) {
                             max=${max}
                             budget=${member.id === team.lead ? undefined : budgets.get(member.id)}
                             lead=${member.id === team.lead}
-                            owner=${owner}
+                            canManageServer=${canManageServer}
                             save=${save}
                         />`,
                     )}
@@ -172,7 +172,7 @@ function SessionSpend({ data, owner, save }) {
                                   session=${session}
                                   max=${max}
                                   budget=${session.budget}
-                                  owner=${owner}
+                                  canManageServer=${canManageServer}
                                   save=${save}
                               />`,
                           )}
@@ -241,7 +241,7 @@ export function SpendSheet() {
                     )}
                 </div>
             </div>
-            <${SessionSpend} data=${data} owner=${canManageServer} save=${save} />`
+            <${SessionSpend} data=${data} canManageServer=${canManageServer} save=${save} />`
         }
     <//>`;
 }

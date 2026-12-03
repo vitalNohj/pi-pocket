@@ -159,6 +159,16 @@ export function modelText(agent, { thinking = true } = {}) {
 }
 
 /**
+ * The computer a subagent runs on, in words: "↗ Laptop" when it is not its session's computer. Nothing on a server with
+ * no linked computer, where the server names none.
+ */
+export function computerText(agent) {
+    const computer = agent.computer;
+
+    return computer ? `${computer.other ? "↗ " : ""}${computer.name}` : "";
+}
+
+/**
  * The model a subagent runs on, in a small pill: "↗" before it when it is not its session's model. Nothing before the
  * server knows it.
  */
@@ -207,6 +217,12 @@ function AgentRow({ agent, session }) {
                     <span class="agent-name">${agent.name}</span>
                     ${when && html`<span class="agent-when">${when}</span>`}
                     <${SubagentModel} agent=${agent} />
+                    ${
+                        agent.computer &&
+                        html`<span class="agent-computer" title=${`Runs on ${agent.computer.name}`}>
+                            ${computerText(agent)}
+                        </span>`
+                    }
                     ${
                         status === "waiting" &&
                         html`<span class="agent-chip waiting">needs approval</span>`

@@ -7,14 +7,17 @@
  */
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import type { Dirent } from "node:fs";
 import { lstat, opendir } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { promisify } from "node:util";
 import { gzip as gzipCallback } from "node:zlib";
-import { type FolderAccess, localAccess, Unreachable } from "./folder-access.ts";
-import { git } from "./git.ts";
+import {
+    type FolderAccess,
+    type FolderEntries,
+    localAccess,
+    Unreachable,
+} from "./folder-access.ts";
 import { type ReadableFile, withUploadBytes } from "./upload-content.ts";
 
 const gzip = promisify(gzipCallback);
@@ -46,6 +49,7 @@ const SKIP = new Set([
     "dist-newstyle",
 ]);
 
+/** A request's view of the server's disk. Linked computers are scoped by their file environment. */
 export type FileFilter = {
     /** The canonical workspace encloses no protected roots. Git can discover names, but each still needs `allow`. */
     ordinaryTree?: boolean;
@@ -73,19 +77,21 @@ type Entry = { at: number; freshFor: number; listing: Promise<FileListing> };
  * The files git lists in `cwd`, or undefined when it is not in a repository (or git is not installed, or failed). A
  * computer that cannot be reached is no reason to walk instead: that throws.
  */
-async function gitFiles(cwd: string, access: FolderAccess): Promise<string[] | undefined> {
+async function gitFiles(
+    cwd: string,
+    access: FolderAccess,
+    timeoutMs = 10_000,
+): Promise<string | undefined> {
     try {
         // Past this much, a walk (which stops at its own limits) does instead.
         const out = await access.git(
             cwd,
             ["ls-files", "-z", "--cached", "--others", "--exclude-standard"],
-            { timeoutMs: 10_000, maxBuffer: 32 * 1024 * 1024 },
+            { timeoutMs, maxBuffer: 32 * 1024 * 1024 },
         );
-        // A conflicted file is listed once per stage.
-        const files = [...new Set(out.split("\0"))].filter((path) => path !== "");
 
         // A folder git ignores entirely, inside a repository, is still worth a walk.
-        return files.length === 0 ? undefined : files;
+        return out === "" ? undefined : out;
     } catch (error) {
         if (error instanceof Unreachable) {
             throw error;
@@ -98,17 +104,14 @@ async function gitFiles(cwd: string, access: FolderAccess): Promise<string[] | u
 /** How many entries past what fits a walk reads of one folder: room for its subfolders. */
 const DIR_EXTRA = 1000;
 
-/**
- * At most `limit` entries of a folder, read as they come: a folder of a million files costs no more than `limit`.
- * `more` says some were left. Stops early, with `more`, past `deadline`.
- */
-async function readSome(
+/** At most `limit` allowed entries from a server folder, within the time and scan budgets. */
+async function readFilteredDirectory(
     path: string,
     limit: number,
-    deadline = Number.POSITIVE_INFINITY,
-    allow?: FileFilter["allow"],
-): Promise<{ entries: Dirent[]; more: boolean }> {
-    const entries: Dirent[] = [];
+    deadline: number,
+    allow: FileFilter["allow"],
+): Promise<FolderEntries> {
+    const entries: FolderEntries["entries"] = [];
     const dir = await opendir(path, { bufferSize: 256 });
     let scanned = 0;
 
@@ -118,7 +121,7 @@ async function readSome(
             return { entries, more: true };
         }
 
-        if (allow !== undefined && !(await allow(join(path, entry.name)))) {
+        if (!(await allow(join(path, entry.name)))) {
             continue;
         }
 
@@ -126,7 +129,7 @@ async function readSome(
             return { entries, more: true };
         }
 
-        entries.push(entry);
+        entries.push({ name: entry.name, dir: entry.isDirectory() });
     }
 
     return { entries, more: false };
@@ -230,22 +233,6 @@ function nearest(files: string[], max: number): { files: string[]; truncated: bo
     return { files: kept, truncated: true };
 }
 
-async function localGitFiles(cwd: string, timeoutMs = 10_000): Promise<string | undefined> {
-    try {
-        // Past this much, a walk (which stops at its own limits) does instead.
-        const out = await git(
-            cwd,
-            ["ls-files", "-z", "--cached", "--others", "--exclude-standard"],
-            { timeoutMs, maxBuffer: 32 * 1024 * 1024 },
-        );
-
-        // A folder git ignores entirely, inside a repository, is still worth a walk.
-        return out === "" ? undefined : out;
-    } catch {
-        return undefined;
-    }
-}
-
 type WalkEntry = { name: string; dir: boolean };
 
 /** A partial directory is never opened. Even a missing candidate consumes one unit of scan work. */
@@ -323,9 +310,9 @@ async function filteredFiles(cwd: string, max: number, filter: FileFilter) {
 
     const repository =
         (
-            await git(root, ["rev-parse", "--is-inside-work-tree"], { timeoutMs: WALK_MS }).catch(
-                () => "",
-            )
+            await localAccess
+                .git(root, ["rev-parse", "--is-inside-work-tree"], { timeoutMs: WALK_MS })
+                .catch(() => "")
         ).trim() === "true";
     const visibleLimit = repository ? max : Math.min(max, WALK_FILES);
     const queue = [""];
@@ -495,42 +482,29 @@ function sortFrom(paths: string[], start: number): void {
     }
 }
 
-/** The files in `cwd`, filtered before computing the version of a restricted listing. */
+/** The files in `cwd` on the chosen computer. Filter restricted server listings before computing their version. */
 export async function listFiles(
     cwd: string,
     max = MAX_FILES,
-    accessOrFilter: FolderAccess | FileFilter = localAccess,
+    access: FolderAccess = localAccess,
     filter?: FileFilter,
 ): Promise<FileList> {
-    const access = "git" in accessOrFilter ? accessOrFilter : localAccess;
-
-    filter ??= "allow" in accessOrFilter ? accessOrFilter : undefined;
-
-    if (access !== localAccess) {
-        const listed = await gitFiles(cwd, access);
-        const result =
-            listed === undefined
-                ? await walkFiles(cwd, Math.min(max, WALK_FILES), WALK_MS, access)
-                : nearest(listed, max);
-
-        return versioned(result);
+    if (filter !== undefined && access !== localAccess) {
+        throw new Error("A server file filter cannot be used on a linked computer.");
     }
 
-    const root = resolve(cwd);
+    const root = access === localAccess ? resolve(cwd) : cwd;
     const ordinary =
         filter === undefined || (filter.ordinaryTree && filter.children(root) === undefined);
-    const listed = ordinary ? await localGitFiles(root, filter && WALK_MS) : undefined;
+    // A walk reads paths Git can ignore, so it must not start until the Git list falls back.
+    const listed = ordinary ? await gitFiles(root, access, filter && WALK_MS) : undefined;
     const { files, truncated } =
         listed !== undefined
             ? await fromGit(listed, root, max, filter)
             : filter !== undefined
               ? await filteredFiles(root, ordinary ? Math.min(max, WALK_FILES) : max, filter)
-              : await walkFiles(root, Math.min(max, WALK_FILES), WALK_MS, localAccess);
+              : await walkFiles(root, Math.min(max, WALK_FILES), WALK_MS, access);
 
-    return versioned({ files, truncated });
-}
-
-function versioned({ files, truncated }: Omit<FileList, "version">): FileList {
     const version = createHash("sha1")
         .update(files.join("\0"))
         .update(truncated ? "+" : "")
@@ -549,16 +523,12 @@ export class FileLists {
         this.#now = now;
     }
 
-    /** The list for `cwd` on the machine `access` reaches: a fresh one kept here, the one being made, or a new one. */
+    /** Only unrestricted callers on the same computer share an in-flight or cached list. */
     get(
         cwd: string,
-        accessOrFilter: FolderAccess | FileFilter = localAccess,
+        access: FolderAccess = localAccess,
         filter?: FileFilter,
     ): Promise<FileListing> {
-        const access = "git" in accessOrFilter ? accessOrFilter : localAccess;
-
-        filter ??= "allow" in accessOrFilter ? accessOrFilter : undefined;
-
         if (filter !== undefined) {
             return this.#make(cwd, access, filter);
         }
@@ -637,36 +607,33 @@ function viewBytes(file: string, buffer: Buffer, size = buffer.length): FileView
     return { kind: "text", size, text: bytes.toString("utf8"), truncated: size > bytes.length };
 }
 
-/** What the viewer shows of `file`, on the machine `access` reaches. Throws when it is not there. */
+/** What the viewer shows of `file`. A bound upload is verified on this server before its bytes are used. */
 export async function viewFile(
     file: ReadableFile,
-    accessOrAllow: FolderAccess | FileFilter["allow"] = localAccess,
+    access: FolderAccess = localAccess,
     allow?: FileFilter["allow"],
 ): Promise<FileView> {
-    const access = typeof accessOrAllow === "function" ? localAccess : accessOrAllow;
-
-    allow ??= typeof accessOrAllow === "function" ? accessOrAllow : undefined;
-
     if (typeof file !== "string") {
         return withUploadBytes(file, async (bytes) => viewBytes(file.path, bytes));
+    }
+
+    if (allow !== undefined && access !== localAccess) {
+        throw new Error("A server file filter cannot be used on a linked computer.");
     }
 
     // An image loads through the image route: only its size is needed here.
     const peek = await access.peek(file, IMAGE_EXTENSIONS.test(file) ? 0 : VIEW_BYTES);
 
     if (peek.kind === "directory") {
-        // Only a directory can be listed. For other paths the peek already has the result.
+        // Filter before taking a result slot, not after limiting the listing.
         const { entries, more } =
             allow === undefined
                 ? await access.list(file, VIEW_ENTRIES)
-                : await readSome(resolve(file), VIEW_ENTRIES, Date.now() + WALK_MS, allow).then(
-                      (read) => ({
-                          entries: read.entries.map((entry) => ({
-                              name: entry.name,
-                              dir: entry.isDirectory(),
-                          })),
-                          more: read.more,
-                      }),
+                : await readFilteredDirectory(
+                      resolve(file),
+                      VIEW_ENTRIES,
+                      Date.now() + WALK_MS,
+                      allow,
                   );
         const listed = entries.sort(
             (a, b) => Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name),
@@ -680,23 +647,7 @@ export async function viewFile(
         return { kind: "other", size: peek.size };
     }
 
-    if (IMAGE_EXTENSIONS.test(file)) {
-        return { kind: "image", size: peek.size };
-    }
-
-    const { bytes, size } = peek;
-
-    // Text files have no NUL bytes; nearly every other kind does, early on.
-    if (bytes.subarray(0, 8000).includes(0)) {
-        return { kind: "binary", size };
-    }
-
-    return {
-        kind: "text",
-        size,
-        text: bytes.toString("utf8"),
-        truncated: size > bytes.length,
-    };
+    return viewBytes(file, peek.bytes, peek.size);
 }
 
 /**

@@ -14,7 +14,14 @@ import { entryText, projectEntry, snippet } from "./projection.ts";
 import { span, type WaitView } from "./limit-gate.ts";
 import { controlsFor } from "./surfaces/bindings.ts";
 import type { Surface } from "./surfaces/types.ts";
-import { DEFAULT_PREFS, type EmbedderMessage, type PushMessage, type PushPrefs } from "./push.ts";
+import {
+    clip,
+    DEFAULT_PREFS,
+    MAX_TITLE,
+    type EmbedderMessage,
+    type PushMessage,
+    type PushPrefs,
+} from "./push.ts";
 import type { Lockout } from "./approval-methods.ts";
 import type { FolderRequestView } from "./folder-requests.ts";
 import type { TrustRequestView } from "./trust-requests.ts";
@@ -43,6 +50,24 @@ export class Alerts {
 
     constructor(app: PocketApp) {
         this.#app = app;
+    }
+
+    /**
+     * `message` as it leaves this server: once the server has a name (`ConfigStore.serverName`), its title ends with
+     * " · NAME", so a phone that gets notifications from several servers shows which one sent it. Unchanged while the
+     * server is not named. A long title is cut to make room (`MAX_TITLE`); the name is not, since a cut name says
+     * nothing. Every notification goes through here, for push services and embedders alike.
+     */
+    named<T extends Omit<PushMessage, "approval">>(message: T): T {
+        const name = this.#app.config.serverName;
+
+        if (name === undefined) {
+            return message;
+        }
+
+        const suffix = ` · ${name}`;
+
+        return { ...message, title: clip(message.title, MAX_TITLE - suffix.length) + suffix };
     }
 
     #wantsPush(userId: string, id: ConversationId, kind: keyof PushPrefs): boolean {
@@ -77,7 +102,8 @@ export class Alerts {
             return;
         }
 
-        const { approval, ...rest } = message;
+        const named = this.named(message);
+        const { approval, ...rest } = named;
         const embedded: EmbedderMessage = { ...rest, urgency };
 
         if (approval !== undefined) {
@@ -97,7 +123,7 @@ export class Alerts {
         // Push services want a real contact; Apple rejects placeholders. A tunnel's https address will do.
         const subject = app.access?.url?.startsWith("https://") ? app.access.url : undefined;
 
-        await store.notify(userId, message, {
+        await store.notify(userId, named, {
             urgency,
             ...(subject === undefined ? {} : { subject }),
         });
@@ -147,12 +173,12 @@ export class Alerts {
                 continue;
             }
 
-            const message = {
+            const message = this.named({
                 title: "Authenticator codes locked out",
                 body,
                 url: "/",
                 tag: `lockout-${lockout.person}`,
-            } satisfies PushMessage;
+            });
 
             app.notifyEmbedders(recipient.id, { ...message, urgency: "high" });
             void store
@@ -207,13 +233,15 @@ export class Alerts {
     #peoplePush(userId: string, push: Omit<PushMessage, "approval">): void {
         const app = this.#app;
 
-        app.notifyEmbedders(userId, { ...push, urgency: "normal" });
+        const named = this.named(push);
+
+        app.notifyEmbedders(userId, { ...named, urgency: "normal" });
 
         // Push services want a real contact; Apple rejects placeholders. A tunnel's https address will do.
         const subject = app.access?.url?.startsWith("https://") ? app.access.url : undefined;
 
         void app.pushStore
-            ?.notify(userId, push, {
+            ?.notify(userId, named, {
                 urgency: "normal",
                 ...(subject === undefined ? {} : { subject }),
             })
@@ -296,13 +324,15 @@ export class Alerts {
             return;
         }
 
-        app.notifyEmbedders(person, { ...message, urgency: "high" });
+        const named = this.named(message);
+
+        app.notifyEmbedders(person, { ...named, urgency: "high" });
 
         // Push services want a real contact; Apple rejects placeholders. A tunnel's https address will do.
         const subject = app.access?.url?.startsWith("https://") ? app.access.url : undefined;
 
         void store
-            ?.notify(person, message, {
+            ?.notify(person, named, {
                 urgency: "high",
                 ...(subject === undefined ? {} : { subject }),
             })

@@ -687,6 +687,15 @@ export const canInviteNew = () => store.state.me?.mayInvite ?? (canStart() && ca
  */
 export const managesPeople = () => hasRight("managesUsers") ?? isOwner(store.state.me);
 
+/** This server's name where it stands alone (a row, a head, a choice): the name it was given, or "This server". */
+export const serverTitle = () => store.state.server?.name ?? "This server";
+
+/** This server's name inside a sentence: the name it was given, or "this server". */
+export const serverInSentence = () => store.state.server?.name ?? "this server";
+
+/** The computer of the open session inside a sentence: a linked computer's name, or this server's. */
+export const openComputer = () => store.state.view.conversation?.runnerName ?? serverInSentence();
+
 /** Is this person in charge of this server: its owner, or someone with Manage this computer here. */
 export const managesThisServer = () =>
     hasRight("manages", "this-server") ?? isOwner(store.state.me);
@@ -698,6 +707,18 @@ export const runnersOffered = () =>
     store.state.runners.some(
         (each) => each.inCharge ?? (each.createdBy === store.state.me?.id && !each.blocked),
     );
+
+/** What a session's switch for other computers selects (`agent-computers.ts` `OTHER_COMPUTERS_EXTENSIONS`): the part of Subagents, and the part of Agent Teams. */
+const OTHER_COMPUTERS = ["pocket-other-computers", "pocket-other-computers-team"];
+
+/** Offer a session's switch for work on other computers: Subagents or Agent Teams is on, and this person may start sessions on two computers or more. */
+export const otherComputersOffered = () =>
+    OTHER_COMPUTERS.some((name) => store.state.server?.extensions?.includes(name) === true) &&
+    canSteer() &&
+    !scoped() &&
+    (store.state.me?.mayStart !== false ? 1 : 0) +
+        store.state.runners.filter((each) => each.mayStart !== false).length >=
+        2;
 
 /**
  * Does this person manage this server (`access.ts` `managesServer`): the owner, and a user the owner lets. The app
@@ -1559,7 +1580,7 @@ function newestOf(view) {
  * null). This person's access changed (a role, the sessions shared with them), another person signed in, or a session
  * left the list. Until the server answers again, a kept view could show what they may no longer see.
  */
-function forgetKept() {
+function forgetKept(lost = () => true) {
     accessRevision++;
     requestedViews.clear();
 
@@ -1579,6 +1600,7 @@ function forgetKept() {
     // A read ahead from the device that is under way keeps nothing it read before this.
     warmedFor = null;
     void disk.clear().catch(() => {});
+    sessionForgotten(lost);
 
     const { view } = store.state;
 
@@ -2042,6 +2064,24 @@ async function warmFromDevice() {
     }
 
     trimKept();
+}
+
+const sessionForgottenListeners = new Set();
+
+/**
+ * A tab keeps nothing of a session its person may no longer see: a module that keeps something per session outside
+ * the store drops it here. The listener gets `lost(id)`, which says whether the session with that id (as text) is one
+ * to forget: one session the server calls missing, every session that left the list, or all of them when the person
+ * or their rights changed. A session that stays keeps what it has.
+ */
+export function onSessionForgotten(listener) {
+    sessionForgottenListeners.add(listener);
+}
+
+function sessionForgotten(lost) {
+    for (const listener of sessionForgottenListeners) {
+        listener(lost);
+    }
 }
 
 /** Drop what the device kept of one session (the server says it is missing, or it did not go on from what it had). */
@@ -2658,10 +2698,13 @@ const handlers = {
         // included, and the view shown is not kept when the tab leaves it, though the list may come before the server
         // says it is missing (a reconnect). Rare: only a person's access takes a session out of their list.
         if (sessions !== state.sessions) {
-            const listed = new Set(sessions.map((session) => session.id));
+            const listed = new Set(sessions.map((session) => String(session.id)));
 
-            if (state.sessions.some((each) => !listed.has(each.id))) {
-                forgetKept();
+            if (state.sessions.some((each) => !listed.has(String(each.id)))) {
+                // The views go for every session: a subagent's is not in the list. What a module keeps beside them
+                // (`onSessionForgotten`) goes only for the sessions that are not listed, so a session deleted
+                // elsewhere does not empty the Files and Changes of the one on screen.
+                forgetKept((id) => !listed.has(id));
             }
         }
 
@@ -2753,6 +2796,16 @@ const handlers = {
     runners: (runners) => store.set({ runners }),
     // This server's people, saved folders, or rules changed (`sheets/computers.js`): the owner's alone.
     "this-server": (thisServer) => store.set({ thisServer }),
+    // This server was named, or its name was taken away (`PocketApp.nameServer`): everyone signed in hears.
+    "server-name": ({ name }) => {
+        const { server } = store.state;
+
+        if (server) {
+            const { name: _had, ...rest } = server;
+
+            store.set({ server: name === null ? rest : { ...rest, name } });
+        }
+    },
     // New folders waiting for an approval came or went (`folder-requests.js`).
     "folder-requests": (folderRequests) => store.set({ folderRequests }),
     // A project began to wait for who is in charge to trust it, or was decided or put away (`trust.js`): everyone
@@ -2771,17 +2824,23 @@ const handlers = {
             return;
         }
 
+        const gone = String(id);
+
         keptViews.delete(id);
         dropFromDevice(id);
+        sessionForgotten((each) => each === gone);
 
         if (selected) {
             projectLoad?.controller.abort();
+            // A sheet opened over the session (an image, a file) and its older entries are the session's too.
             store.set({
                 missing: message,
                 holding: null,
                 view: emptyView(),
-                projectChat: null,
-                projectChatRead: 0,
+                ...peopleFor(id),
+                browser: null,
+                history: null,
+                sheet: null,
             });
         }
 
@@ -4199,6 +4258,8 @@ function nextAhead(state, pass, remaining, build) {
         }
     }
 
+    // Not `workspaceOrder` alone, which holds only the sidebar's shortcuts, pins, and roots: a quiet linked session
+    // would never be a guess.
     for (const session of sessionOrder(state)) {
         if (!eligibleAhead(session)) {
             continue;
@@ -4406,7 +4467,10 @@ function viewReadsReady() {
     );
 }
 
-/** Keep the two pin slots in workspace order. Only use the idle time left over from them for guesses. */
+/**
+ * Read active pins in pin order, including linked sessions outside the shortcuts, once per person and build: two at
+ * a time. Only the idle time left over from them goes to guesses.
+ */
 function queuePinReads() {
     if (!viewReadsReady()) {
         pausePinReads();
@@ -4819,7 +4883,10 @@ async function actOnQueued(item, change, request) {
         // A conflict can mean the row is out of date. An unclear reply does not say whether the server acted.
         if (
             !signal.aborted &&
-            (error.status === undefined || error.status === 409 || error.status >= 500)
+            (error.status === undefined ||
+                error.status === 0 ||
+                error.status === 409 ||
+                error.status >= 500)
         ) {
             refreshQueue(action);
         }
@@ -4843,16 +4910,21 @@ const answered = (key) => (answer) => {
 };
 
 export const actions = {
-    /** `inlineFiles`: the files the message mentions with @ go along with it. */
+    /**
+     * Send `text` to the open session at once, for a button that sends words of its own (Continue and Retry under a
+     * turn that stopped). The message box keeps its words until its send goes through `outbox.js` or moves to a card.
+     * `inlineFiles`: the files the message mentions with @ go along with it.
+     */
     submit: (text, attachments, mode, inlineFiles = false, requestId = uid()) =>
         actions.submitTo(current(), text, attachments, mode, inlineFiles, requestId),
-    /** `submit` to conversation `id`, which the tab may have left meanwhile. */
-    submitTo: (id, text, attachments, mode, inlineFiles, requestId) =>
+    /** `submit` to conversation `id`. A send card names its person on every try, as the outbox does. */
+    submitTo: (id, text, attachments, mode, inlineFiles, requestId, person) =>
         api(`c/${id}/submit`, {
             text,
             attachments,
             mode,
             requestId,
+            ...(person === undefined ? {} : { person }),
             ...(inlineFiles ? { inlineFiles } : {}),
         }).then(answered("submissionId")),
     continueTurn: () =>
@@ -4941,8 +5013,9 @@ export const actions = {
                 const answer = await api(`c/${id}/withdraw`, { submissionId }, { signal });
                 const result = answer?.result;
 
+                // True: the server withdrew it. Nothing comes back when the card was busy or no longer there.
                 if (result === "aborted") {
-                    return;
+                    return true;
                 }
 
                 if (result === "already_placed" || result === "settled" || result === "not_found") {
@@ -4956,9 +5029,11 @@ export const actions = {
             },
         ),
     /** Move one's own queued message to "steer" or "followUp", or send it now with "interrupt". */
-    move: (item, mode) =>
+    move: (itemOrId, mode) =>
         actOnQueued(
-            item,
+            typeof itemOrId === "object"
+                ? itemOrId
+                : store.state.view.inbox.find((item) => item.id === itemOrId),
             mode === "interrupt" ? { sending: true } : { mode },
             async (id, submissionId, signal) => {
                 const result = await api(`c/${id}/move`, { submissionId, mode }, { signal });
@@ -4969,6 +5044,8 @@ export const actions = {
                         "The server did not confirm the move. Check the queue.",
                     );
                 }
+
+                return result;
             },
         ),
     editQueued: (item) =>
@@ -5027,6 +5104,7 @@ export const actions = {
             { signal },
         ),
     setPlan: (on) => api(`c/${current()}/plan`, { on }),
+    setOtherComputers: (id, on) => api(`c/${id}/other-computers`, { on }),
     approvePlan: () => api(`c/${current()}/plan`, { approve: true }),
     prompts: () => api(`c/${current()}/prompts`),
     trust: () => api(`c/${current()}/trust`),
@@ -5077,7 +5155,11 @@ export const actions = {
             ...(values ? { values } : {}),
         }),
     /** `worktree`: the session works in a git worktree of its own, made from the folder. */
-    createSession: (cwd, { worktree = false, runner, extraFolders = [] } = {}, signal) =>
+    createSession: (
+        cwd,
+        { worktree = false, runner, extraFolders = [], otherComputers } = {},
+        signal,
+    ) =>
         api(
             "sessions",
             {
@@ -5085,6 +5167,7 @@ export const actions = {
                 ...(worktree ? { worktree } : {}),
                 ...(runner ? { runner } : {}),
                 ...(extraFolders.length ? { extraFolders } : {}),
+                ...(otherComputers === true ? { otherComputers: true } : {}),
             },
             { signal },
         ),

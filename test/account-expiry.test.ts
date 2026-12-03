@@ -125,15 +125,15 @@ test("expireAccounts removes the person, their token, and their session share", 
     const session = await newSession(app);
     const tab = fakeTab(undefined, user);
 
-    await app.choosePerson(THIS_SERVER, user.id, true);
+    await app.accessChanges.choosePerson(THIS_SERVER, user.id, true);
     assert.deepEqual(await app.commands.shareSession(session, owner(app), [user.id]), [user.id]);
     assert.deepEqual(app.sessionMeta(session)?.sharedWith, [user.id]);
     assert.equal(app.config.userByToken(token)?.id, user.id);
     await app.attach(tab.client);
 
     try {
-        assert.equal(await app.expireAccounts(end - 1), 0);
-        assert.equal(await app.expireAccounts(end), 1);
+        assert.equal(await app.accessChanges.expireAccounts(end - 1), 0);
+        assert.equal(await app.accessChanges.expireAccounts(end), 1);
         assert.ok(!app.config.users.some((each) => each.id === user.id));
         assert.equal(app.config.userByToken(token), undefined);
         assert.equal(app.sessionMeta(session)?.sharedWith, undefined);
@@ -255,7 +255,7 @@ test("opening the app removes accounts that ended while it was closed", async ()
         const lasting = opened.config.addUser("Still here", "viewer", undefined, true, end + DAY);
         const session = await newSession(opened);
 
-        await opened.choosePerson(THIS_SERVER, user.id, true);
+        await opened.accessChanges.choosePerson(THIS_SERVER, user.id, true);
         await opened.commands.shareSession(session, owner(opened), [user.id]);
         await opened.close();
         now = end;

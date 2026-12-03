@@ -18,10 +18,10 @@ import {
 } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import { after, before, test } from "node:test";
 import { THIS_SERVER } from "../src/server/access.ts";
 import { Browsers } from "../src/server/browser.ts";
@@ -30,6 +30,7 @@ import type { BrowserPage } from "../src/server/browser/page.ts";
 import { type Viewport, VIEWPORTS } from "../src/server/browser/viewport.ts";
 import type { User } from "../src/server/config.ts";
 import { createHandler } from "../src/server/http.ts";
+import { savedTrust, TRUST_FILE } from "../src/server/remote-context.ts";
 
 const chromium = findBrowser();
 const real = {
@@ -201,68 +202,187 @@ async function grid(): Promise<void> {
     `);
 }
 
-test("the sheet opens from each opener at the right view", real, async () => {
-    const openers: [string, string, string][] = [
-        // [what is pressed, how, the view it opens]
-        [
-            "the rail's Account → Access",
-            `(async () => {
-                document.querySelector('[data-nav="account"]').click();
-                for (let i = 0; i < 50 && ![...document.querySelectorAll(".list-item")].some((each) => each.textContent.startsWith("Access")); i++) {
-                    await new Promise((resolve) => setTimeout(resolve, 50));
-                }
-                [...document.querySelectorAll(".list-item")].find((each) => each.textContent.startsWith("Access")).click();
-            })()`,
-            "People",
-        ],
-        [
-            "Menu → Settings → Access",
-            `(async () => {
-                const { openSheet } = await import("/store.js");
-                openSheet({ type: "menu", section: "settings" });
-                for (let i = 0; i < 50 && ![...document.querySelectorAll(".list-item")].some((each) => each.textContent.startsWith("Access")); i++) {
-                    await new Promise((resolve) => setTimeout(resolve, 50));
-                }
-                [...document.querySelectorAll(".list-item")].find((each) => each.textContent.startsWith("Access")).click();
-            })()`,
-            "People",
-        ],
-        [
-            "the launcher's Access",
-            `(async () => {
-                const { store } = await import("/store.js");
-                store.set({ launcher: true });
-                for (let i = 0; i < 50 && !document.querySelector(".launcher input"); i++) {
-                    await new Promise((resolve) => setTimeout(resolve, 50));
-                }
+/** Wait for the exact control and click it in the same browser evaluation. */
+async function clickWhenReady(target: string, what: string): Promise<void> {
+    await until(
+        () =>
+            inPage<boolean>(`
+                const button = ${target};
+
+                button?.click();
+
+                return JSON.stringify(Boolean(button));
+            `),
+        what,
+    );
+}
+
+async function launch(label: "Access" | "Notifications"): Promise<void> {
+    await page.evaluate(`
+        const { store } = await import("/store.js");
+
+        store.set({ launcher: true });
+
+        return null;
+    `);
+    await until(
+        () =>
+            inPage<boolean>(`
                 const input = document.querySelector(".launcher input");
-                input.value = "Access";
+
+                if (!input) {
+                    return JSON.stringify(false);
+                }
+
+                input.value = ${JSON.stringify(label)};
                 input.dispatchEvent(new Event("input", { bubbles: true }));
-                await new Promise((resolve) => setTimeout(resolve, 200));
-                [...document.querySelectorAll(".launcher-item")].find((each) => each.textContent.includes("Access")).click();
-            })()`,
+
+                return JSON.stringify(true);
+            `),
+        "the launcher input",
+    );
+    // The marked match distinguishes the filtered result from a row already present before typing.
+    await clickWhenReady(
+        `[...document.querySelectorAll(".launcher-item .launcher-title")].find(
+            (each) => each.textContent.trim() === ${JSON.stringify(label)} && each.querySelector("mark"),
+        )?.closest(".launcher-item")`,
+        `the filtered ${label} result`,
+    );
+}
+
+test("the sheet opens from each opener at the right view", real, async () => {
+    const from = async (open: string, button: string, what: string) => {
+        await page.evaluate(`${open}\nreturn null;`);
+        await clickWhenReady(button, what);
+    };
+
+    type Opener = [name: string, press: () => Promise<void>, view: string];
+    const openers: Opener[] = [
+        // Upstream 0.31's places rail has no Access button and no account button: its Account place lists Your name
+        // and the row that opens this sheet, which has the sheet's name, Access (upstream's own row says People).
+        ...["Access", "Your name"].map((row): Opener => [
+            `the rail's Account → ${row}`,
+            () =>
+                from(
+                    `document.querySelector('[data-part="rail-button"][data-nav="account"]').click();`,
+                    `[...document.querySelectorAll(".menu-row")].find((each) => each.textContent.startsWith(${JSON.stringify(row)}))`,
+                    `the Account row for ${row}`,
+                ),
+            "People",
+        ]),
+        [
+            "Menu → Access",
+            () =>
+                from(
+                    `const { openSheet } = await import("/store.js");
+                    openSheet({ type: "menu", section: "settings" });`,
+                    `[...document.querySelectorAll(".list-item")].find((each) => each.textContent.startsWith("Access"))`,
+                    "the Access item in App settings",
+                ),
             "People",
         ],
+        ["the launcher's Access", () => launch("Access"), "People"],
         [
             "the folder picker's Manage computers…",
-            `(async () => {
-                const { openSheet } = await import("/store.js");
-                openSheet({ type: "cwd", mode: "new" });
-                for (let i = 0; i < 80 && ![...document.querySelectorAll(".fp-link")].some((each) => each.textContent.trim() === "Manage computers…"); i++) {
-                    await new Promise((resolve) => setTimeout(resolve, 50));
-                }
-                [...document.querySelectorAll(".fp-link")].find((each) => each.textContent.trim() === "Manage computers…").click();
-            })()`,
-            "Computer",
+            () =>
+                from(
+                    `const { openSheet } = await import("/store.js");
+                    openSheet({ type: "cwd", mode: "new" });`,
+                    `[...document.querySelectorAll(".fp-link")].find((each) => each.textContent.trim() === "Manage computers…")`,
+                    "the folder picker's Manage computers link",
+                ),
+            "Computers",
         ],
     ];
 
     for (const [name, press, view] of openers) {
         await load();
-        await page.evaluate(`await ${press}; return null;`);
+        await press();
         await until(async () => (await shown()).view === view, `${name} to open ${view}`);
         assert.equal((await shown()).type, "access", name);
     }
+
+    // The Account place's rows, by name: none says People, the name of a view inside the sheet.
+    await load();
+    await inPage(`
+        document.querySelector('[data-part="rail-button"][data-nav="account"]').click();
+
+        return JSON.stringify(true);
+    `);
+
+    const rows = () =>
+        inPage<string[]>(
+            `return JSON.stringify([...document.querySelectorAll(".menu-row .menu-name")].map((each) => each.textContent.trim()))`,
+        );
+
+    await until(async () => (await rows()).includes("Sign out"), "the Account place's rows");
+    assert.deepEqual(await rows(), [
+        "Your name",
+        "Access",
+        "Notifications",
+        "Sign out",
+        "Appearance",
+        "App settings",
+    ]);
+});
+
+test("the head says Settings at the Settings view, and Access at the others", real, async () => {
+    /** The head's word, and the name the sheet has for a screen reader. */
+    const head = () =>
+        inPage<{ word: string | null; label: string | null }>(`
+            const sheet = document.querySelector(".access-sheet");
+
+            return JSON.stringify({
+                word: sheet?.querySelector(".sheet-head h2")?.textContent.trim() ?? null,
+                label: sheet?.getAttribute("aria-label") ?? null,
+            });
+        `);
+
+    /** Where the switch of views starts, from the sheet's left edge, once the sheet's opening has ended. */
+    const switchAt = () =>
+        inPage<number>(`
+            const sheet = document.querySelector(".access-sheet");
+
+            // An opening sheet is drawn scaled, which scales what is measured.
+            await Promise.all(
+                document.getAnimations().filter((each) => each.effect?.getComputedTiming().iterations !== Infinity).map((each) => each.finished.catch(() => {})),
+            );
+
+            return JSON.stringify(
+                sheet.querySelector(".ac-views").getBoundingClientRect().left - sheet.getBoundingClientRect().left,
+            );
+        `);
+
+    const press = async (view: string) => {
+        await inPage(`
+            [...document.querySelectorAll(".access-sheet .ac-views button")]
+                .find((each) => each.textContent.trim() === ${JSON.stringify(view)})
+                .click();
+
+            return JSON.stringify(true);
+        `);
+        await until(async () => (await shown()).view === view, `the ${view} view`);
+    };
+
+    await load();
+    await openAt("person");
+    assert.deepEqual(await head(), { word: "Access", label: "Access" });
+
+    const at = await switchAt();
+
+    await press("Settings");
+    assert.deepEqual(await head(), { word: "Settings", label: "Settings" });
+    // The longer word does not push the switch away from under the pointer that pressed it.
+    assert.equal(await switchAt(), at, "the switch stays where it was at Settings");
+
+    await press("Computers");
+    assert.deepEqual(await head(), { word: "Access", label: "Access" });
+    assert.equal(await switchAt(), at, "the switch stays where it was at Computers");
+
+    // Opened at Settings from outside (a notice, the rail's Notifications row): the same word.
+    await load();
+    await openSettings();
+    assert.deepEqual(await head(), { word: "Settings", label: "Settings" });
 });
 
 test("a viewer has People and Settings, and no Computer", real, async () => {
@@ -277,7 +397,7 @@ test("a viewer has People and Settings, and no Computer", real, async () => {
     try {
         // Chosen for the Laptop, so they are told of it: a viewer still asks nothing of what can be shared there
         // (`GET /api/runners/:id/sharing` refuses a viewer).
-        await app.choosePerson(laptop, people[1]!.id, true);
+        await app.accessChanges.choosePerson(laptop, people[1]!.id, true);
         page = await theirs.open(1);
         await page.navigate(`${base}/login?token=${encodeURIComponent(viewerToken)}`);
         await load();
@@ -313,7 +433,7 @@ test("a viewer has People and Settings, and no Computer", real, async () => {
             true,
             "the viewer is told of the Laptop",
         );
-        // The refresh after the list of computers is in runs at once, and again a second after a change.
+        // Keep the wait: the viewer's immediate and delayed refreshes have no permitted read to mark completion.
         await new Promise((done) => setTimeout(done, 1500));
         assert.deepEqual(
             await inPage<string[]>(`return JSON.stringify(window.sharingReads)`),
@@ -323,7 +443,7 @@ test("a viewer has People and Settings, and no Computer", real, async () => {
     } finally {
         page = owners;
         await theirs.closeAll({ final: true });
-        await app.choosePerson(laptop, people[1]!.id, false);
+        await app.accessChanges.choosePerson(laptop, people[1]!.id, false);
     }
 });
 
@@ -407,7 +527,8 @@ test(
         await inPage(`
         const { openSheet } = await import("/store.js");
 
-        openSheet({ type: "menu" });
+        // The menu's App settings, where Access and the other settings rows are (since upstream 0.31).
+        openSheet({ type: "menu", section: "settings" });
 
         return JSON.stringify(true);
     `);
@@ -426,19 +547,7 @@ test(
         );
 
         await load();
-        await page.evaluate(`
-        const { store } = await import("/store.js");
-        store.set({ launcher: true });
-        for (let i = 0; i < 50 && !document.querySelector(".launcher input"); i++) {
-            await new Promise((resolve) => setTimeout(resolve, 50));
-        }
-        const input = document.querySelector(".launcher input");
-        input.value = "Notifications";
-        input.dispatchEvent(new Event("input", { bubbles: true }));
-        await new Promise((resolve) => setTimeout(resolve, 200));
-        [...document.querySelectorAll(".launcher-item")].find((each) => each.textContent.includes("Notifications")).click();
-        return null;
-    `);
+        await launch("Notifications");
         await until(async () => (await shown()).view === "Settings", "Access at Settings");
         await until(
             async () => (await settingsShown()).page === "Notifications",
@@ -634,25 +743,39 @@ test("the menu on the last row opens upward and stays inside the sheet", real, a
     await openAt("computer", THIS_SERVER);
     await grid();
 
+    await page.evaluate(`
+        // The last row of folders, at the grid's bottom edge, and its first Access menu that can be changed.
+        const last = [...document.querySelectorAll(".ag-row.ag-group")].at(-1);
+
+        last.scrollIntoView({ block: "end" });
+        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        last.querySelector(".ag-cell .at-level:not([disabled])").click();
+
+        return null;
+    `);
+    const menuSelector = '.at-level[aria-expanded="true"] + .at-level-menu';
+
+    await until(
+        () =>
+            inPage<boolean>(`
+                const menu = document.querySelector(${JSON.stringify(menuSelector)});
+
+                return JSON.stringify(menu !== null && getComputedStyle(menu).visibility === "visible");
+            `),
+        "the positioned Access menu",
+    );
     const placed = await inPage<{
         up: boolean;
         inside: boolean;
         sheet: [number, number];
         menu: [number, number];
     }>(`
-        // The last row of folders, at the grid's bottom edge, and its first Access menu that can be changed.
-        const rows = [...document.querySelectorAll(".ag-row.ag-group")];
+        const pop = document.querySelector(${JSON.stringify(menuSelector)});
 
-        rows.at(-1).scrollIntoView({ block: "end" });
-        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        await Promise.all(pop.getAnimations().map((each) => each.finished.catch(() => undefined)));
 
-        const last = rows.at(-1).querySelector(".ag-cell .at-level:not([disabled])");
-
-        last.click();
-        await new Promise((resolve) => setTimeout(resolve, 150));
-
-        const menu = document.querySelector(".at-level-menu").getBoundingClientRect();
-        const button = last.getBoundingClientRect();
+        const menu = pop.getBoundingClientRect();
+        const button = pop.previousElementSibling.getBoundingClientRect();
         const sheet = document.querySelector(".sheet").getBoundingClientRect();
 
         return JSON.stringify({
@@ -871,11 +994,19 @@ test(
         assert.equal((await heads())[people[1]!.name], "Viewer");
 
         try {
-            app.setRight(owner(app), { person: gil.id, right: "managesUsers", on: true });
+            app.accessChanges.setRight(owner(app), {
+                person: gil.id,
+                right: "managesUsers",
+                on: true,
+            });
             await until(async () => (await heads())[gil.name] === "Admin", "Admin in the open tab");
         } finally {
-            app.setRight(owner(app), { person: gil.id, right: "managesUsers", on: false });
-            app.setRight(owner(app), { person: gil.id, right: "invites", on: false });
+            app.accessChanges.setRight(owner(app), {
+                person: gil.id,
+                right: "managesUsers",
+                on: false,
+            });
+            app.accessChanges.setRight(owner(app), { person: gil.id, right: "invites", on: false });
         }
 
         await until(async () => (await heads())[gil.name] === "User", "User again");
@@ -979,7 +1110,7 @@ test(
         await until(
             async () =>
                 await inPage<boolean>(
-                    `return JSON.stringify([...document.querySelectorAll(".pages-detail .group-title")].some((each) => each.textContent.trim() === "Tools on this computer"))`,
+                    `return JSON.stringify([...document.querySelectorAll(".pages-detail .group-title")].some((each) => each.textContent.trim() === "Tools on this server"))`,
                 ),
             "This server's settings, with its tools",
         );
@@ -1010,10 +1141,10 @@ test(
             page_.list.includes("This server") && page_.list.includes("Laptop"),
             "a page per computer",
         );
-        assert.deepEqual(page_.titles, ["Approvals last", "Tools on this computer"]);
-        // This server's row says what it is, not its name again; Linking limits says what it is for.
+        assert.deepEqual(page_.titles, ["Approvals last", "Tools on this server"]);
+        // This server's row says what it is, not its name again. Linking limits is no page of its own.
         assert.equal(page_.details["This server"], "Pi Pocket itself");
-        assert.equal(page_.details["Linking limits"], "For runners");
+        assert.ok(!page_.list.includes("Linking limits"), JSON.stringify(page_.list));
         // What a time means, once under the heading; a person's row has only a viewer's line.
         assert.deepEqual(page_.notes, [
             "A session of theirs locks this long after they last used it. The same on every computer.",
@@ -1038,6 +1169,123 @@ test(
 );
 
 test(
+    "Linking limits is a folded section, last on This server's settings page, that opens by itself while something is banned",
+    real,
+    async () => {
+        const laptop = app.config.runners.find((each) => each.name === "Laptop")!.id;
+
+        /** The section as it shows on the page open now, and the badge on This server's row in the list. */
+        const limits = () =>
+            inPage<{
+                there: boolean;
+                last: boolean;
+                open: boolean;
+                head: string;
+                seen: boolean;
+                text: string;
+                badge: string | null;
+            }>(`
+                const section = document.querySelector('.pages-detail [data-part="linking-limits"]');
+                const body = section?.querySelector(".runner-locks");
+                const row = [...document.querySelectorAll(".pages-list .pages-item")].find((each) => each.querySelector(".pages-item-title")?.textContent.trim() === "This server");
+
+                return JSON.stringify({
+                    there: section !== null,
+                    last: section !== null && section === document.querySelector(".pages-detail .sheet-page").lastElementChild,
+                    open: section?.open === true,
+                    head: [...(section?.querySelector("summary").children ?? [])].map((each) => each.textContent.trim()).filter((each) => each !== "").join(" "),
+                    // A closed section keeps its content laid out but not drawn: asked of the browser, not measured.
+                    seen: body?.checkVisibility() === true,
+                    // Each part's words, with a space between two parts: the page puts none between two paragraphs.
+                    text: [...(body?.children ?? [])].map((each) => each.textContent.replace(/\\s+/g, " ").trim()).join(" "),
+                    badge: row?.querySelector(".pages-badge")?.textContent.trim() ?? null,
+                });
+            `);
+        const settled = (text: string) =>
+            until(async () => (await limits()).text.includes(text), `the limits to say ${text}`);
+
+        await load(DESKTOP);
+        await openAt("settings", THIS_SERVER);
+        await settled("Nothing is locked or banned.");
+
+        // Nothing locked: closed, last on the page, and no count anywhere.
+        assert.deepEqual(
+            { ...(await limits()), text: "" },
+            {
+                there: true,
+                last: true,
+                open: false,
+                head: "Linking limits",
+                seen: false,
+                text: "",
+                badge: null,
+            },
+        );
+
+        // A tap on its head opens it.
+        await inPage(`
+            document.querySelector('[data-part="linking-limits"] summary').click();
+
+            return JSON.stringify(true);
+        `);
+        await until(async () => (await limits()).seen, "the section to open");
+        assert.equal(
+            (await limits()).text,
+            "Wrong link codes are limited. An address locked out 3 times in a week is banned. Nothing is locked or banned.",
+        );
+
+        // A linked computer's page has no such section: the limits are this server's, one set for all linking.
+        await openAt("settings", laptop);
+        await until(
+            async () =>
+                await inPage<boolean>(
+                    `return JSON.stringify(document.querySelector(".pages-detail .sheet-page-title")?.textContent.trim() === "Laptop")`,
+                ),
+            "Laptop's settings",
+        );
+        assert.equal((await limits()).there, false);
+
+        // With a ban, the sheet opened anew shows it without a tap, and This server's row counts it.
+        app.config.runnerLinkLimits = {
+            blocks: [],
+            bans: [{ address: "192.0.2.7", since: app.now() }],
+        };
+
+        try {
+            await load(DESKTOP);
+            await openAt("settings", THIS_SERVER);
+            await settled("192.0.2.7");
+
+            const banned = await limits();
+
+            assert.deepEqual(
+                [banned.open, banned.seen, banned.head, banned.badge],
+                [true, true, "Linking limits 1", "1"],
+            );
+            assert.ok(banned.text.includes("Banned from linking"), banned.text);
+
+            // Lift ends the ban: the count goes, and the section stays open under the pointer that pressed.
+            await inPage(`
+                document.querySelector('[data-part="linking-limits"] .runner-ban button').click();
+
+                return JSON.stringify(true);
+            `);
+            await settled("Nothing is locked or banned.");
+            assert.deepEqual(app.config.runnerLinkLimits?.bans, []);
+
+            const lifted = await limits();
+
+            assert.deepEqual(
+                [lifted.open, lifted.head, lifted.badge],
+                [true, "Linking limits", null],
+            );
+        } finally {
+            app.config.runnerLinkLimits = { blocks: [], bans: [] };
+        }
+    },
+);
+
+test(
     "Settings on This server has its downloads folder, changed in place, and its tools; no network switch or key",
     real,
     async () => {
@@ -1045,8 +1293,13 @@ test(
 
         /** A picture of the page once the sheet stands still, with its Downloads row and tools in sight. */
         const picture = async (file: string) => {
+            // The Shape card draws a working mark, which turns for as long as it shows: only what ends is waited for.
             await inPage(`
-                await Promise.all(document.getAnimations().map((each) => each.finished.catch(() => undefined)));
+                await Promise.all(
+                    document.getAnimations()
+                        .filter((each) => each.effect?.getComputedTiming().iterations !== Infinity)
+                        .map((each) => each.finished.catch(() => undefined)),
+                );
                 document.querySelector(".pages-detail .sheet-pane").scrollIntoView({ block: "center" });
 
                 return JSON.stringify(true);
@@ -1058,7 +1311,7 @@ test(
             inPage<{ downloads: string; tools: string; switches: string[]; text: string }>(`
                 const detail = document.querySelector(".pages-detail");
                 const row = [...detail.querySelectorAll(".setting")].find((each) => each.querySelector(".grow > .small")?.textContent.trim() === "Downloads");
-                const title = [...detail.querySelectorAll(".group-title")].find((each) => each.textContent.trim() === "Tools on this computer");
+                const title = [...detail.querySelectorAll(".group-title")].find((each) => each.textContent.trim() === "Tools on this server");
 
                 return JSON.stringify({
                     downloads: row?.querySelector(".muted")?.textContent.trim() ?? "",
@@ -1170,9 +1423,9 @@ test("a user who cannot link has Computer exactly when they have a computer", re
         await asPerson(person.token, async () => {
             await openAt("person");
             assert.deepEqual(await viewNames(), ["People", "Settings"]);
-            await app.choosePerson(THIS_SERVER, person.user.id, true);
-            await until(async () => (await viewNames()).length === 3, "the Computer view");
-            assert.deepEqual(await viewNames(), ["People", "Computer", "Settings"]);
+            await app.accessChanges.choosePerson(THIS_SERVER, person.user.id, true);
+            await until(async () => (await viewNames()).length === 3, "the Computers view");
+            assert.deepEqual(await viewNames(), ["People", "Computers", "Settings"]);
             await openAt("computer", THIS_SERVER);
             await until(
                 async () => (await partText("nothing-to-share")) !== null,
@@ -1195,15 +1448,15 @@ test("a user who cannot link has Computer exactly when they have a computer", re
                 ),
                 false,
             );
-            await app.choosePerson(THIS_SERVER, person.user.id, false);
+            await app.accessChanges.choosePerson(THIS_SERVER, person.user.id, false);
             await until(
                 async () => (await viewNames()).length === 2,
-                "the Computer view goes away again",
+                "the Computers view goes away again",
             );
             assert.deepEqual(await viewNames(), ["People", "Settings"]);
         });
     } finally {
-        await app.removeUser(owner(app), person.user.id);
+        await app.accessChanges.removeUser(owner(app), person.user.id);
     }
 });
 
@@ -1259,7 +1512,7 @@ test(
             );
         } finally {
             await app.unlinkRunner(runner);
-            await app.removeUser(owner(app), linker.id);
+            await app.accessChanges.removeUser(owner(app), linker.id);
         }
     },
 );
@@ -1277,11 +1530,11 @@ test(
 
         try {
             for (const person of [giver.user, recipient, passer]) {
-                await app.choosePerson(THIS_SERVER, person.id, true);
+                await app.accessChanges.choosePerson(THIS_SERVER, person.id, true);
             }
 
-            await app.giveFolders(owner(app), THIS_SERVER, giver.user.id, [folder]);
-            app.setRight(owner(app), {
+            await app.accessChanges.giveFolders(owner(app), THIS_SERVER, giver.user.id, [folder]);
+            app.accessChanges.setRight(owner(app), {
                 computer: THIS_SERVER,
                 person: giver.user.id,
                 right: "reshares",
@@ -1394,7 +1647,7 @@ test(
             stop();
 
             for (const person of [giver.user, recipient, passer, outsider]) {
-                await app.removeUser(owner(app), person.id);
+                await app.accessChanges.removeUser(owner(app), person.id);
             }
         }
     },
@@ -1429,24 +1682,27 @@ test(
 
         try {
             for (const each of [manager.user, giver.user, other]) {
-                await app.choosePerson(THIS_SERVER, each.id, true);
+                await app.accessChanges.choosePerson(THIS_SERVER, each.id, true);
             }
 
-            app.setRight(owner(app), {
+            app.accessChanges.setRight(owner(app), {
                 computer: THIS_SERVER,
                 person: manager.user.id,
                 right: "manages",
                 on: true,
             });
-            await app.giveFolders(owner(app), THIS_SERVER, giver.user.id, [folder, second]);
-            app.setRight(owner(app), {
+            await app.accessChanges.giveFolders(owner(app), THIS_SERVER, giver.user.id, [
+                folder,
+                second,
+            ]);
+            app.accessChanges.setRight(owner(app), {
                 computer: THIS_SERVER,
                 person: giver.user.id,
                 right: "reshares",
                 on: true,
             });
             // The owner gave the second folder to the other person: not the giver's to change.
-            await app.giveFolders(owner(app), THIS_SERVER, other.id, [second]);
+            await app.accessChanges.giveFolders(owner(app), THIS_SERVER, other.id, [second]);
             await app.commands.createSession(giver.user, { cwd: folder, title: "Control: hers" });
             const owners = (
                 await app.commands.createSession(owner(app), {
@@ -1537,7 +1793,7 @@ test(
 
             for (const person of [manager.user, giver.user, other, invited]) {
                 if (person !== undefined) {
-                    await app.removeUser(owner(app), person.id);
+                    await app.accessChanges.removeUser(owner(app), person.id);
                 }
             }
         }
@@ -1553,8 +1809,8 @@ test(
         const folder = realpathSync(mkdtempSync(join(root, "refused-")));
 
         try {
-            await app.choosePerson(THIS_SERVER, giver.user.id, true);
-            await app.giveFolders(owner(app), THIS_SERVER, giver.user.id, [folder]);
+            await app.accessChanges.choosePerson(THIS_SERVER, giver.user.id, true);
+            await app.accessChanges.giveFolders(owner(app), THIS_SERVER, giver.user.id, [folder]);
             await app.commands.createSession(giver.user, {
                 cwd: folder,
                 title: "Visible after a good read",
@@ -1591,7 +1847,7 @@ test(
             });
         } finally {
             stop();
-            await app.removeUser(owner(app), giver.user.id);
+            await app.accessChanges.removeUser(owner(app), giver.user.id);
         }
     },
 );
@@ -1603,8 +1859,10 @@ test("a sharing answer that left before a share does not undo the newer answer",
     const folder = realpathSync(mkdtempSync(join(root, "recent-")));
 
     try {
-        await app.choosePerson(THIS_SERVER, giver.user.id, true);
-        await app.giveFolders(owner(app), THIS_SERVER, giver.user.id, [folder]);
+        // The recipient must have no access before the share, including through the test folder.
+        app.config.setSeenFolder(THIS_SERVER, to.id, root, false);
+        await app.accessChanges.choosePerson(THIS_SERVER, giver.user.id, true);
+        await app.accessChanges.giveFolders(owner(app), THIS_SERVER, giver.user.id, [folder]);
         const { id } = await app.commands.createSession(giver.user, {
             cwd: folder,
             title: "A recent session",
@@ -1655,8 +1913,9 @@ test("a sharing answer that left before a share does not undo the newer answer",
             assert.equal(app.sessionMeta(id)?.sharedWith?.includes(to.id), true);
         });
     } finally {
+        app.config.setSeenFolder(THIS_SERVER, to.id, root, true);
         stop();
-        await app.removeUser(owner(app), giver.user.id);
+        await app.accessChanges.removeUser(owner(app), giver.user.id);
     }
 });
 
@@ -1880,7 +2139,13 @@ test(
                 "its cell to say so",
             );
         } finally {
-            await app.setFolderLevel(owner(app), THIS_SERVER, first.id, fresh, "none");
+            await app.accessChanges.setFolderLevel(
+                owner(app),
+                THIS_SERVER,
+                first.id,
+                fresh,
+                "none",
+            );
         }
     },
 );
@@ -1926,6 +2191,7 @@ test(
                     ),
                 "the line",
             );
+            // Keep the wait: no allowed folder read on this runner can follow the offline expansion.
             await new Promise((resolve) => setTimeout(resolve, 300));
             assert.deepEqual(
                 (await inPage<string[]>(`return JSON.stringify(window.fsReads)`)).filter((each) =>
@@ -1944,7 +2210,7 @@ test(
 /** Open the folder rows of the grid that lead to `path`, and its own. */
 async function openGridTo(path: string): Promise<void> {
     for (let round = 0; round < 12; round++) {
-        const opened = await inPage<boolean>(`
+        const opened = await inPage<string | null>(`
             const path = ${JSON.stringify(path)};
             const row = [...document.querySelectorAll(".ag-group .ag-toggle")].find(
                 (each) => each.getAttribute("aria-expanded") !== "true" && (each.title === path || path.startsWith(each.title + "/")),
@@ -1952,14 +2218,21 @@ async function openGridTo(path: string): Promise<void> {
 
             row?.click();
 
-            return JSON.stringify(row !== undefined);
+            return JSON.stringify(row?.title ?? null);
         `);
 
-        if (!opened) {
+        if (opened === null) {
             return;
         }
 
-        await new Promise((resolve) => setTimeout(resolve, 100));
+        await until(
+            () =>
+                inPage<boolean>(`
+                    return JSON.stringify([...document.querySelectorAll('.ag-group .ag-toggle[aria-expanded="true"]')]
+                        .some((each) => each.title === ${JSON.stringify(opened)}));
+                `),
+            `the expanded row for ${opened}`,
+        );
     }
 }
 
@@ -2049,10 +2322,11 @@ test(
             return id;
         };
 
-        await make("Made before");
-        await new Promise((resolve) => setTimeout(resolve, 5));
-
         try {
+            // New sessions must be the viewer's only folder access, not an inherited All sessions grant.
+            app.config.setSeenFolder(THIS_SERVER, viewer.id, root, false);
+            await make("Made before");
+            await new Promise((resolve) => setTimeout(resolve, 5));
             await load(DESKTOP);
             await openAt("computer", THIS_SERVER);
             await grid();
@@ -2135,7 +2409,7 @@ test(
                 Buffer.from((await page.screenshot()).data, "base64"),
             );
 
-            // Current sessions: its checked item says up to when; the later session leaves their column.
+            // Current sessions: its checked item says up to when.
             await pickItem("Current sessions");
             await until(
                 () => app.config.folderLevel(THIS_SERVER, viewer.id, real_) === "past",
@@ -2198,7 +2472,14 @@ test(
                 Buffer.from((await page.screenshot()).data, "base64"),
             );
         } finally {
-            await app.setFolderLevel(owner(app), THIS_SERVER, viewer.id, real_, "none");
+            app.config.setSeenFolder(THIS_SERVER, viewer.id, root, true);
+            await app.accessChanges.setFolderLevel(
+                owner(app),
+                THIS_SERVER,
+                viewer.id,
+                real_,
+                "none",
+            );
         }
     },
 );
@@ -2298,5 +2579,164 @@ test(
             app.config.setUsers(THIS_SERVER, all);
             app.accessChanged();
         }
+    },
+);
+
+/** The grid's Project trust column, as it is drawn: its head, and what each trust button says by its row's folder. */
+const trustColumn = () =>
+    inPage<{ head: boolean; wide: boolean; says: [string, string][]; notes: string[] }>(`
+        return JSON.stringify({
+            head: document.querySelector(".ag-trust-head") !== null,
+            wide: document.querySelector(".ag-scroll").classList.contains("with-trust"),
+            says: [...document.querySelectorAll(".ag-group")].flatMap((row) => {
+                const button = row.querySelector(":scope > .ag-trust-cell .ag-trust-button");
+
+                return button ? [[row.querySelector(".ag-toggle").title, button.textContent.trim()]] : [];
+            }),
+            notes: [...document.querySelectorAll(".ag-group > .ag-note")].map((each) => each.textContent.trim()),
+        });
+    `);
+
+/** Ask the server again for the projects and folder trust of every computer, as the sheet does when it opens. */
+const readProjects = () =>
+    inPage(`
+        const access = await import("/sheets/access.js");
+
+        await access.loadProjects();
+
+        return JSON.stringify(true);
+    `);
+
+test(
+    "Project trust is a column only with something in it: none on a computer with no project, one once a folder there has a decision",
+    real,
+    async () => {
+        const laptop = app.config.runners.find((each) => each.name === "Laptop")!.id;
+        const given = "/srv/app";
+        const saved = () => savedTrust(app.dataDir, laptop, given, posix);
+
+        app.config.setUsers(laptop, [people[0]!.id]);
+        app.config.setGivenFolders(laptop, people[0]!.id, [given, "/srv/other"]);
+        app.accessChanged();
+
+        try {
+            await load(DESKTOP);
+            await openAt("computer", laptop);
+            await until(
+                async () =>
+                    await inPage<boolean>(`
+                        const access = await import("/sheets/access.js");
+                        const computer = access.computers().find((each) => each.id === ${JSON.stringify(laptop)});
+
+                        return JSON.stringify(
+                            access.projectsOf(computer) !== undefined &&
+                                document.querySelector(${JSON.stringify(`.ag-group .ag-toggle[title=${JSON.stringify(given)}]`)}) !== null,
+                        );
+                    `),
+                "the Laptop's grid, with its projects answered",
+            );
+
+            // No project there and nothing decided: no column, not an empty one.
+            assert.deepEqual(await trustColumn(), {
+                head: false,
+                wide: false,
+                says: [],
+                notes: [],
+            });
+
+            // A decision saved for a folder given there (as a session's Project trust saves it): its row says it, and
+            // the other folder's row says nothing.
+            app.setFolderTrust(owner(app), laptop, [given], "trust");
+            await readProjects();
+            await until(async () => (await trustColumn()).head, "the column");
+            assert.deepEqual(await trustColumn(), {
+                head: true,
+                wide: true,
+                says: [[given, "Trusted"]],
+                notes: [],
+            });
+
+            // The row's menu changes it, for that folder.
+            await inPage(
+                `document.querySelector(".ag-group .ag-trust-button").click(); return JSON.stringify(true);`,
+            );
+            await until(
+                async () =>
+                    await inPage<boolean>(
+                        `return JSON.stringify(document.querySelectorAll(".ag-trust-cell .at-level-menu [role=menuitemradio]").length === 3)`,
+                    ),
+                "the trust menu",
+            );
+            await inPage(`
+                [...document.querySelectorAll(".ag-trust-cell .at-level-menu [role=menuitemradio]")]
+                    .find((each) => each.querySelector(".at-level-name").textContent.trim() === "Don't trust")
+                    .click();
+
+                return JSON.stringify(true);
+            `);
+            await until(() => saved()?.trusted === false, "the decision saved");
+            assert.deepEqual(saved(), { path: given, trusted: false });
+            await until(
+                async () => (await trustColumn()).says[0]?.[1] === "Not trusted",
+                "the row to say so",
+            );
+            assert.deepEqual((await trustColumn()).notes, [
+                "Its own skills and model defaults stay off.",
+            ]);
+
+            // The decision gone: the column goes with it.
+            rmSync(join(app.dataDir, TRUST_FILE), { force: true });
+            await readProjects();
+            await until(async () => !(await trustColumn()).head, "no column again");
+            assert.deepEqual(await trustColumn(), {
+                head: false,
+                wide: false,
+                says: [],
+                notes: [],
+            });
+        } finally {
+            rmSync(join(app.dataDir, TRUST_FILE), { force: true });
+            app.config.setGivenFolders(laptop, people[0]!.id, []);
+            app.config.setUsers(laptop, []);
+            app.accessChanged();
+        }
+    },
+);
+
+test(
+    "grouped by folder, a project's top folder has its trust control, and a folder with nothing to decide has none",
+    real,
+    async () => {
+        await load(DESKTOP);
+        await openAt("computer", THIS_SERVER);
+        await grid();
+        await inPage(`
+            [...document.querySelectorAll(".ak-group [role=radio]")]
+                .find((each) => each.textContent.trim() === "Folders")
+                .click();
+
+            return JSON.stringify(true);
+        `);
+        await until(
+            async () =>
+                await inPage<boolean>(
+                    `return JSON.stringify(document.querySelector(".ag-first-head span").textContent.trim() === "Folder")`,
+                ),
+            "the grid by folder",
+        );
+        // Not shop: an earlier test leaves a decision saved for it.
+        const docs = join(projects, "docs");
+
+        await openGridTo(docs);
+
+        const column = await trustColumn();
+
+        assert.equal(column.head, true);
+        // The test folder above it is a row too (given to each person here), with nothing to decide: no control.
+        assert.deepEqual(
+            column.says.filter(([folder]) => folder === docs || folder === root),
+            [[docs, "Not decidedPi asks"]],
+            JSON.stringify(column.says),
+        );
     },
 );

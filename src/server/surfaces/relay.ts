@@ -12,7 +12,7 @@ import type { ConversationId } from "@earendil-works/pi-durable";
 import type { PocketApp } from "../app.ts";
 import { SurfacesDoc } from "../docs.ts";
 import { describe, HttpError } from "../errors.ts";
-import { isViewer, VIEWER } from "../roles.ts";
+import { LEAST_ROLE } from "../roles.ts";
 import { type Actor, actAs } from "./act.ts";
 import { controlsFor } from "./bindings.ts";
 import { cardAuthorized } from "./store.ts";
@@ -80,7 +80,7 @@ export function relayActor(message: RelayMessage, person: Actor | undefined): Ac
         : {
               id: `relay:${message.author.id}`,
               name: message.author.name ?? message.author.id,
-              role: VIEWER,
+              role: LEAST_ROLE,
           };
 }
 
@@ -418,7 +418,7 @@ export async function fromRelay(
 
     // Only the owner's own accounts hear why: others get the same short refusal whatever went wrong.
     const said = (detail: string) =>
-        isViewer(actor) ? `That did not work on card ${surface.id}.` : detail;
+        app.policy.prompts(actor) ? detail : `That did not work on card ${surface.id}.`;
 
     if (view.pv !== surface.pv) {
         return { handled: false, refusal: `Card ${surface.id} changed. Look at the new one.` };
@@ -427,7 +427,7 @@ export async function fromRelay(
     const made = plan(surface, view, picked, fill === null ? undefined : fill[3]!.trim());
 
     if (typeof made === "string") {
-        return isViewer(actor) ? { handled: false } : { handled: false, refusal: made };
+        return app.policy.prompts(actor) ? { handled: false, refusal: made } : { handled: false };
     }
 
     try {

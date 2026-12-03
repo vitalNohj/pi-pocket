@@ -161,7 +161,7 @@ test(
         );
         assert.deepEqual(await buttons(ownerPage), ["Session", "Project"]);
         assert.deepEqual(await buttons(guestPage), []);
-        await app.giveFolders(owner(app), THIS_SERVER, guest.id, [work]);
+        await app.accessChanges.giveFolders(owner(app), THIS_SERVER, guest.id, [work]);
         await until(
             async () => (await buttons(guestPage)).includes("Project"),
             "the guest's Project toggle",
@@ -203,13 +203,13 @@ test(
         );
 
         // Taking the folder back may leave the shared session visible. Its project text must still go away.
-        await app.giveFolders(owner(app), THIS_SERVER, guest.id, []);
+        await app.accessChanges.giveFolders(owner(app), THIS_SERVER, guest.id, []);
         await until(
             async () => (await buttons(guestPage)).length === 0,
             "no Project toggle after revocation",
         );
         assert.ok(!(await textIn(guestPage, ".chat-log"))?.includes("Hello from another session"));
-        await app.giveFolders(owner(app), THIS_SERVER, guest.id, [work]);
+        await app.accessChanges.giveFolders(owner(app), THIS_SERVER, guest.id, [work]);
         await until(
             async () => (await buttons(guestPage)).includes("Project"),
             "the toggle after restoring the folder",

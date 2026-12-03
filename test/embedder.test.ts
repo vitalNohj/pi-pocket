@@ -48,6 +48,32 @@ function embedderTab(id: ConversationId | undefined, user = owner(app)) {
     return { client, sent };
 }
 
+/**
+ * See the "Pi finished" push of a session end. `alerts.push` decides and tells the embedders before its first wait, so
+ * what an embedder got can be checked as soon as the push has ended: no sleep, and no later notification to wait for.
+ */
+function doneAttempt(id: ConversationId) {
+    const original = app.alerts.push;
+    let finished = false;
+
+    app.alerts.push = async (...args) => {
+        try {
+            await original.apply(app.alerts, args);
+        } finally {
+            if (args[1] === id && args[2] === "done") {
+                finished = true;
+            }
+        }
+    };
+
+    return {
+        finished: () => finished,
+        restore: () => {
+            app.alerts.push = original;
+        },
+    };
+}
+
 test("/api/pocket/info answers without a sign-in, with the app bridge version and no Pi Pocket version", async () => {
     const server = createServer(
         createHandler({ app, listen: { host: "127.0.0.1", port: 0 }, restart: () => {} }),
@@ -97,13 +123,14 @@ test("a page from before 0.28.0-beta.7 (`host=notify`), open across an update, s
 test("an embedder hidden in its tray gets Pi finished; one that shows the session gets nothing", async () => {
     const id = await newSession(app);
     const embedder = embedderTab(id);
+    const attempted = doneAttempt(id);
 
     await app.attach(embedder.client);
 
     try {
         // Shown, on this session: no notification.
         await say(app, id, "first");
-        await new Promise((resolve) => setTimeout(resolve, 3500));
+        await until(attempted.finished, "the shown session's done push to be processed");
         assert.deepEqual(embedder.sent(), []);
 
         // Hidden in the tray: the same rules as Web Push let it through.
@@ -119,6 +146,7 @@ test("an embedder hidden in its tray gets Pi finished; one that shows the sessio
         assert.equal(message?.tag, `done-${String(id)}`);
         assert.equal(message?.urgency, "normal");
     } finally {
+        attempted.restore();
         app.detach(embedder.client);
     }
 });
@@ -126,19 +154,30 @@ test("an embedder hidden in its tray gets Pi finished; one that shows the sessio
 test("an ordinary tab never gets embedder notifications", async () => {
     const id = await newSession(app);
     const tab = fakeTab(id, owner(app));
+    const embedder = embedderTab(id);
+    const attempted = doneAttempt(id);
 
     await app.attach(tab.client);
+    await app.attach(embedder.client);
 
     try {
         app.setVisible(owner(app), tab.client.id, false);
+        app.setVisible(owner(app), embedder.client.id, false);
         await say(app, id, "hello");
-        await new Promise((resolve) => setTimeout(resolve, 3500));
+        await until(attempted.finished, "the done push to be processed");
+        // The embedder of the same person got it: the push went out, and not to the ordinary tab.
+        assert.deepEqual(
+            embedder.sent().map((message) => message.body),
+            ["echo: hello"],
+        );
         assert.equal(
             tab.events.some((each) => each.event === "embedder-notify"),
             false,
         );
     } finally {
+        attempted.restore();
         app.detach(tab.client);
+        app.detach(embedder.client);
     }
 });
 
@@ -221,6 +260,7 @@ test("another person's embedder gets nothing of a session they cannot see", asyn
 test("Push notifications turned off for a kind stay off on embedders", async () => {
     const id = await newSession(app);
     const embedder = embedderTab(id);
+    const attempted = doneAttempt(id);
 
     app.pushStore!.setPrefs(owner(app).id, { done: false });
     await app.attach(embedder.client);
@@ -228,9 +268,10 @@ test("Push notifications turned off for a kind stay off on embedders", async () 
     try {
         app.setVisible(owner(app), embedder.client.id, false);
         await say(app, id, "quiet");
-        await new Promise((resolve) => setTimeout(resolve, 3500));
+        await until(attempted.finished, "the disabled done push to be processed");
         assert.deepEqual(embedder.sent(), []);
     } finally {
+        attempted.restore();
         app.detach(embedder.client);
         app.pushStore!.setPrefs(owner(app).id, { done: true });
     }

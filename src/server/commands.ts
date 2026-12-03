@@ -8,7 +8,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, statSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { basename, extname, join } from "node:path";
+import { basename, extname, join, sep } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
 import { copyJson, type JsonValue } from "@earendil-works/chord/json";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
@@ -35,6 +35,7 @@ import {
     type ModelRef,
     type SettledSubmissionRecord,
     type SubmissionId,
+    type SubmissionRecord,
     type Task,
     type TaskId,
     type TaskRuntime,
@@ -71,6 +72,7 @@ import {
     attachmentsHeading,
     FILE_BLOCK,
     FROM_PREFIX,
+    lastAttachments,
     NOTE_ENTRY,
     splitAttachments,
 } from "./entry-format.ts";
@@ -94,6 +96,7 @@ import {
     modelImageOf,
 } from "./model-images.ts";
 import { noteShares, THIS_SERVER } from "./access.ts";
+import { OTHER_COMPUTERS_EXTENSIONS, switched } from "./agent-computers.ts";
 import { localAccess, Unreachable } from "./folder-access.ts";
 import { clearUploads, copyUploads, uploadedThere, uploadsFolder } from "./remote-context.ts";
 import { type FileView, mentionedPaths, viewFile } from "./files.ts";
@@ -145,8 +148,6 @@ import {
 
 const context = BACKGROUND_CONTEXT;
 
-export type { Attachment } from "./upload-references.ts";
-
 /** A mentioned file's text as it goes with a message, cut to `room` and `MAX_MENTIONED_FILE`; none without room. */
 function fileBlock(
     file: string,
@@ -166,6 +167,59 @@ function fileBlock(
         part: { type: "text", text: `${FILE_BLOCK}${file}">\n${content}${cut}\n</file>` },
         length: content.length,
     };
+}
+
+export type { Attachment } from "./upload-references.ts";
+
+/**
+ * The copy here of a file a session on another computer got as `<temp>/pi-pocket-uploads/<conversation>/<name>` there
+ * (`copyUploads`): the same name in the conversation's uploads, when it is still there.
+ */
+function uploadedCopy(path: string, uploads: string): string | undefined {
+    // `<session>`: the session's permission id since 0.28.0, its number before.
+    const stored = /[/\\]pi-pocket-uploads[/\\][A-Za-z0-9._-]+[/\\]([^/\\]+)$/.exec(path)?.[1];
+
+    if (stored === undefined || stored === "." || stored === "..") {
+        return undefined;
+    }
+
+    const copy = join(uploads, stored);
+
+    try {
+        return statSync(copy).isFile() ? copy : undefined;
+    } catch {
+        return undefined;
+    }
+}
+
+// A name can hold " (", so the path is the part that ends with "-name". Exported for tests.
+export function attachedFile(line: string, uploads: string): Attachment[] {
+    const tail = /, ([^,]+), (\d+) bytes\)(?: \[Image: .*)?$/.exec(line);
+
+    if (!line.startsWith("- ") || tail === null) {
+        return [];
+    }
+
+    const head = line.slice(2, tail.index);
+
+    for (let at = head.indexOf(" ("); at !== -1; at = head.indexOf(" (", at + 1)) {
+        const path = head.slice(0, at);
+        const name = head.slice(at + 2);
+
+        if (!path.endsWith(`-${name}`)) {
+            continue;
+        }
+
+        const here = path.startsWith(uploads + sep) ? path : uploadedCopy(path, uploads);
+
+        if (here !== undefined) {
+            const mime = tail[1] === "unknown type" ? "" : tail[1]!;
+
+            return [{ path: here, name, mime, size: Number(tail[2]) }];
+        }
+    }
+
+    return [];
 }
 
 function attachmentLine(file: Attachment): string {
@@ -205,24 +259,42 @@ async function editableInput(
         throw unsafe();
     }
 
-    const at = written.lastIndexOf(ATTACHMENTS_HEADING);
+    // The last heading, of either kind (`attachmentsHeading`): what a person typed can hold a heading's words.
+    const [text, files] = lastAttachments(written);
 
-    if (at < 0) {
+    if (files === undefined) {
         throw unsafe();
     }
 
-    const lines = written.slice(at + ATTACHMENTS_HEADING.length).split("\n");
+    const lines = files.split("\n");
     const attachments = await checkedUploads(app, id, { refs }).catch(() => {
         throw unsafe();
     });
+    const uploads = app.workspace.uploadDirectory(id);
+
+    const names = (line: string, file: Attachment): boolean => {
+        const exact = attachmentLine(file);
+
+        if (line === exact || line.startsWith(exact + " [Image: ")) {
+            return true;
+        }
+
+        // A session on another computer names the copy there (`#placeAttachments`): `attachedFile` takes it back to
+        // the file here, which must be this one.
+        const [here] = attachedFile(line, uploads);
+
+        return (
+            here !== undefined &&
+            here.path === file.path &&
+            here.name === file.name &&
+            here.mime === file.mime &&
+            here.size === file.size
+        );
+    };
 
     if (
         lines.length !== attachments.length ||
-        !attachments.every((file, index) => {
-            const line = attachmentLine(file);
-
-            return lines[index] === line || lines[index]!.startsWith(line + " [Image: ");
-        })
+        !attachments.every((file, index) => names(lines[index]!, file))
     ) {
         throw unsafe();
     }
@@ -250,7 +322,7 @@ async function editableInput(
         }
     }
 
-    return { text: written.slice(0, at), attachments };
+    return { text, attachments };
 }
 
 export interface SubmitRequest {
@@ -263,6 +335,12 @@ export interface SubmitRequest {
     mode?: "steer" | "followUp" | "interrupt";
     /** Client-generated, so a retried POST does not submit twice. */
     requestId: string;
+    /**
+     * Whose message it is, as the tab that sends it knows (the person signed in there when it was sent). Over HTTP, a
+     * message for another person than the one signed in is refused: a tab's retry after someone else signed in on
+     * its browser would be a second message, theirs.
+     */
+    person?: string;
     /** Send the files the message mentions with `@` along with it, so Pi need not read them first. */
     inlineFiles?: boolean;
     /**
@@ -444,6 +522,9 @@ function settle(
 /** What someone who sees a session but may not share it is told (`access.ts` `mayShare`). */
 const CANNOT_SHARE =
     "Only the person who started this session, whoever is in charge of its computer, or someone who shares what they were given there can share it.";
+/** What someone is told whose share to end is no longer theirs to end as it is saved (`access.ts` `mayUnshare`). */
+const CANNOT_UNSHARE =
+    "Only whoever shared this session with them, its starter, or whoever is in charge of its computer can take it back.";
 
 /**
  * One session `user` may share with one person, or take back from them, with how that person has it now (`Commands`
@@ -685,6 +766,7 @@ export class Commands {
         request: { cwd?: string; worktree?: unknown },
         title: string | undefined,
         extraFolders: unknown,
+        elsewhere: boolean,
         signal?: AbortSignal,
     ): Promise<{ id: ConversationId }> {
         const app = this.#app;
@@ -726,13 +808,15 @@ export class Commands {
                             // two, and "Current sessions" and "New sessions" (`access.ts` `seesFolder`) go by this time.
                             const now = Date.now();
 
-                            (await tx.doc(AgentDoc, id)).extensions = app.remoteExtensions();
+                            (await tx.doc(AgentDoc, id)).extensions = switched(
+                                app.remoteExtensions(),
+                                elsewhere,
+                            );
                             sessions.items[String(id)] = {
                                 cwd: place.cwd,
                                 createdAt: now,
                                 updatedAt: now,
                                 createdBy: user.id,
-                                ...app.initialShares(runner, user),
                                 runner,
                                 runnerPermission,
                                 title: label,
@@ -771,11 +855,14 @@ export class Commands {
             thinkingLevel,
             init,
             extraFolders,
+            otherComputers,
             signal,
         }: {
             projectDefaults?: boolean;
             /** Folder grants supplied by a person in New session, never by a tool. */
             extraFolders?: unknown;
+            /** The session's switch for work on other computers (`otherComputers`): a person's, never a tool's. */
+            otherComputers?: unknown;
             /** A model the caller already checked: it replaces the default, in the commit that makes the session. */
             model?: ModelRef;
             thinkingLevel?: ModelThinkingLevel;
@@ -791,8 +878,22 @@ export class Commands {
         const title = (given === undefined ? undefined : oneLine(given)) || undefined;
         const runner = optionalText(request.runner, "runner");
 
+        const elsewhere = optionalFlag(otherComputers, "otherComputers") === true;
+
+        if (elsewhere) {
+            this.#requireOtherComputersOffered();
+        }
+
         if (runner !== undefined) {
-            return this.#createRemote(user, runner, request, title, extraFolders, signal);
+            return this.#createRemote(
+                user,
+                runner,
+                request,
+                title,
+                extraFolders,
+                elsewhere,
+                signal,
+            );
         }
 
         // Starting a session here: whoever the owner chose for this server, and steers.
@@ -851,13 +952,17 @@ export class Commands {
                                 createdAt: now,
                                 updatedAt: now,
                                 createdBy: user.id,
-                                ...app.initialShares(undefined, user),
                                 ...(extras.folders.length === 0
                                     ? {}
                                     : { extraFolders: extras.folders }),
                                 ...(title === undefined ? {} : { title }),
                                 ...(worktree === undefined ? {} : { worktree }),
                             };
+
+                            if (elsewhere) {
+                                (await tx.doc(AgentDoc, id)).extensions = switched(undefined, true);
+                            }
+
                             await init?.(tx, id);
                         },
                     },
@@ -1029,7 +1134,6 @@ export class Commands {
                         createdAt: now,
                         updatedAt: now,
                         createdBy: user.id,
-                        ...app.initialShares(runner, user),
                         fromPi: { session: session.id, count: session.count },
                         ...(runner === undefined ? {} : { runner, runnerPermission }),
                     };
@@ -1131,12 +1235,14 @@ export class Commands {
                   join(await realFolder(this.#app.dataDir), "worktrees")
                 : access.path.join(info.home, ".pi-pocket", "worktrees", remote.scope.id);
         const storage = this.#app.managedStorage;
+        // Here, the worktree is in the managed folder, checked as it is made. On another computer, it is that
+        // computer's own folder.
         const made = await createWorktree(
             cwd,
             folder,
             label,
             access,
-            remote === undefined
+            access === undefined
                 ? {
                       root: () => storage.root("worktrees"),
                       created: (worktree) => storage.recordWorktree(basename(worktree.path)),
@@ -1151,7 +1257,7 @@ export class Commands {
             await discardWorktree(
                 made.worktree,
                 access,
-                remote === undefined ? () => this.#checkWorktree(made.worktree) : undefined,
+                access === undefined ? () => this.#checkWorktree(made.worktree) : undefined,
             ).catch((cleanup: unknown) =>
                 this.#app.log(`worktree ${made.worktree.path} left behind: ${describe(cleanup)}`),
             );
@@ -1217,6 +1323,8 @@ export class Commands {
 
         // Checked again after the reads above: the worktree goes only for who still drives the session.
         app.recheck(id, user);
+        // Here, the worktree is checked against the managed folder before it goes. On another computer, the folder is
+        // that computer's own.
         await removeWorktree(
             worktree,
             force === true,
@@ -1377,7 +1485,8 @@ export class Commands {
         const computer = meta.runner ?? THIS_SERVER;
         const starter = app.policy.starter({ id: String(root), computer, ...meta });
 
-        const shared = meta.sharedWith ?? [];
+        // As the policy counts it: a share still saved for someone who is leaving the computer is not theirs.
+        const shared = app.policy.sharedNow(computer, meta.sharedWith ?? []);
         const people = app.config.users
             .filter(
                 (person) =>
@@ -1402,7 +1511,7 @@ export class Commands {
             // Only the people listed: an id of someone who left, or who is in charge now, is not sent back on a save.
             sharedWith: shared.filter((id) => people.some((person) => person.id === id)),
             people,
-            computer: computer === THIS_SERVER ? "This server" : app.runners.name(computer),
+            computer: app.computerTitle(computer),
         };
     }
 
@@ -1456,13 +1565,13 @@ export class Commands {
                 continue;
             }
 
-            // Their share is ending (`app.ts` `#finishLeaving`): this save does not keep it.
+            // Their share is ending (`access-changes.ts` `#finishLeaving`): this save does not keep it.
             if (had.has(person.id) && !before.has(person.id)) {
                 continue;
             }
 
             if (!before.has(person.id) && !app.policy.mayUse(person, computer)) {
-                const place = computer === THIS_SERVER ? "this server" : app.runners.name(computer);
+                const place = app.computerName(computer);
 
                 throw new HttpError(
                     400,
@@ -1489,7 +1598,12 @@ export class Commands {
      * Save whom session `root` is shared with: `next` gives the new list from the list as it is when this is saved, so a
      * change of one person and a change of another made at the same moment both count. Who is leaving its computer, or
      * may no longer use it, is not shared with anew. Whoever it takes off hands the tasks they set up on the session to
-     * who is in charge of its computer, in the same save. The checks of who may share, and with whom, are the caller's.
+     * who is in charge of its computer, in the same save.
+     *
+     * Whether the change is `user`'s to make is asked here again, as it is saved: someone it adds only while `user` may
+     * share the session (`access.ts` `mayShare`), and someone it takes off only while that share is `user`'s to end
+     * (`mayUnshare`). The caller asked before; this save may have waited behind another, and the right may be gone.
+     * Refused, nothing is saved.
      */
     async #saveShares(
         root: ConversationId,
@@ -1518,6 +1632,25 @@ export class Commands {
             const now = [...(item.sharedWith ?? [])];
             const wanted = next(now);
 
+            if (
+                wanted.some((each) => !now.includes(each)) &&
+                !app.policy.mayShare(user, String(root))
+            ) {
+                throw new HttpError(403, CANNOT_SHARE);
+            }
+
+            // Whom `user` takes off: not who only leaves the list because they are leaving its computer.
+            if (
+                now.some(
+                    (each) =>
+                        !wanted.includes(each) &&
+                        !leaving().includes(each) &&
+                        !app.policy.mayUnshare(user, String(root), each),
+                )
+            ) {
+                throw new HttpError(403, CANNOT_UNSHARE);
+            }
+
             was = now.filter((each) => !leaving().includes(each));
 
             saved = wanted.filter(
@@ -1541,14 +1674,16 @@ export class Commands {
 
             // Whoever this save takes off hands the tasks they set up on the session to who is in charge of its
             // computer, in this same save: nothing that cuts it short leaves a task with someone who lost the session.
-            // Who still has it another way (by its folder, or invited to it) keeps theirs (`app.ts` `handTasks`).
+            // Who still has it another way (by its folder, or invited to it) keeps theirs (`access-changes.ts` `handTasks`).
             const lost: [string, Map<string, string>][] = [];
 
             for (const each of now) {
                 if (!saved.includes(each)) {
                     lost.push([
                         each,
-                        await app.handTasks(tx, sessions, each, { only: String(root) }),
+                        await app.accessChanges.handTasks(tx, sessions, each, {
+                            only: String(root),
+                        }),
                     ]);
                 }
             }
@@ -1642,7 +1777,7 @@ export class Commands {
 
     /** A computer's name, as the sheets show it. */
     #placed(computer: string): string {
-        return computer === THIS_SERVER ? "This server" : this.#app.runners.name(computer);
+        return this.#app.computerTitle(computer);
     }
 
     /**
@@ -1713,7 +1848,7 @@ export class Commands {
                     give: row.mayShare === true && (state === "none" || state === "folder"),
                     // A share ends for who made it, the session's starter, and who is in charge of its computer
                     // (`mayUnshare`); one they started, or were invited to alone, only for who is in charge
-                    // (`app.ts` `revokeSession`).
+                    // (`access-changes.ts` `revokeSession`).
                     take:
                         state === "shared"
                             ? app.policy.mayUnshare(user, String(id), person.id)
@@ -1813,8 +1948,6 @@ export class Commands {
      *
      * `computers`: where `user` is not in charge, the folders they can give that person, and the ones they gave them
      * (`#sharingFolders`).
-     *
-     * `shareNew`: where `user` can share the sessions they start from now on, and whether they do.
      */
     sharingWith(
         user: User,
@@ -1824,7 +1957,6 @@ export class Commands {
         sessions: SharingRow[];
         charge: { id: string; name: string }[];
         computers: SharingComputer[];
-        shareNew: { id: string; name: string; on: boolean }[];
     } {
         const app = this.#app;
         const person = this.#sharee(user, personId);
@@ -1837,13 +1969,6 @@ export class Commands {
             sessions,
             charge: [...charge].map(([id, name]) => ({ id, name })),
             computers: places.flatMap((id) => this.#sharingFolders(user, person, id) ?? []),
-            shareNew: places
-                .filter((id) => app.policy.mayShareNew(user, id, person))
-                .map((id) => ({
-                    id,
-                    name: this.#placed(id),
-                    on: app.config.sharesNew(id, user.id).includes(person.id),
-                })),
         };
     }
 
@@ -1920,7 +2045,7 @@ export class Commands {
      * `user` shares the sessions in `share` with `personId`, and takes the ones in `revoke` back, each alone: one that is
      * refused (not theirs to share, a person who cannot use its computer) is named in `refused` with the reason, and the
      * others are done. Sharing is `shareSession`'s, for that one person, with the others it is shared with left as they
-     * are at that moment. Taking back is `app.ts` `revokeSession` for who is in charge of the session's computer (also
+     * are at that moment. Taking back is `access-changes.ts` `revokeSession` for who is in charge of the session's computer (also
      * one they started, or were invited to alone); anyone else ends only a share, and only one that is theirs to end
      * (`access.ts` `mayUnshare`: they started the session, or made that share).
      */
@@ -1933,7 +2058,6 @@ export class Commands {
         sessions: SharingRow[];
         charge: { id: string; name: string }[];
         computers: SharingComputer[];
-        shareNew: { id: string; name: string; on: boolean }[];
         refused: { id: number; reason: string }[];
     }> {
         const app = this.#app;
@@ -1967,8 +2091,7 @@ export class Commands {
         }
 
         const refused: { id: number; reason: string }[] = [];
-        const place = (meta: SessionMeta): string =>
-            meta.runner === undefined ? "this server" : app.runners.name(meta.runner);
+        const place = (meta: SessionMeta): string => app.computerName(meta.runner ?? THIS_SERVER);
 
         const each = async (id: ConversationId, change: () => Promise<void>): Promise<void> => {
             try {
@@ -2024,7 +2147,7 @@ export class Commands {
                 const { root, meta } = this.#sharable(user, id, person.id);
 
                 if (app.policy.inCharge(user, meta.runner ?? THIS_SERVER)) {
-                    await app.revokeSession(user, root, person.id);
+                    await app.accessChanges.revokeSession(user, root, person.id);
 
                     return;
                 }
@@ -2186,18 +2309,29 @@ export class Commands {
         task?: boolean,
         checkCurrent?: () => void,
         checkPolicy?: (tx: Tx) => Promise<void>,
-    ): Promise<{ submissionId: SubmissionId; requestId: string }> {
+    ): Promise<{
+        submissionId: SubmissionId;
+        requestId: string;
+        /** Where the message is now, from its durable record: a retry of one sent long ago says so too. */
+        status: SubmissionRecord["status"];
+        /** Its entry in the transcript, once it is placed there. */
+        entry?: EntryId;
+    }> {
         const app = this.#app;
 
-        app.requireSee(user, id);
+        // First, so each is told why: who may not see the session, then a viewer (`access.ts` `requireSteer`).
+        app.requireSteer(user, id);
         const current = app.config.userById(user.id);
 
         if (current === undefined) {
             throw new HttpError(404, "This session is not shared with you.");
         }
 
-        // Keep the initial role, turn and blocked-computer errors. After any approval wait, check the requester again.
+        // The wheel and a blocked computer are refused here, each in its own words, and a session whose approval ended
+        // waits for its renewal. A task's run follows the session's tasks rule (`app.ts` `tasksMayRun`), not a person's
+        // use of it.
         await app.requireDriver(id, current, task);
+        // Who they are now, after that wait, while they may still steer here (`app.ts` `steeringUser`).
         user = this.#requireRequester(id, current.id);
 
         // PiP turned off takes nothing, from its person either: it would run without its rules, and be compacted without
@@ -2428,7 +2562,15 @@ export class Commands {
             });
         }
 
-        return { submissionId: submission.id, requestId };
+        // What the tab that sent it waits to see (`web/outbox.js`): its queue item, or this entry.
+        const record = await submission.status(context);
+
+        return {
+            submissionId: submission.id,
+            requestId,
+            status: record.status,
+            ...(record.entry === undefined ? {} : { entry: record.entry }),
+        };
     }
 
     /** A retry (`known`) asks no annotator again, and PiP's conversation gets no notes. */
@@ -2806,11 +2948,7 @@ export class Commands {
                 const view = await viewFile(file);
                 const part =
                     view.kind === "text"
-                        ? fileBlock(
-                              typeof file === "string" ? file : file.path,
-                              view,
-                              MAX_MENTIONED_TOTAL - total,
-                          )
+                        ? fileBlock(path, view, MAX_MENTIONED_TOTAL - total)
                         : undefined;
 
                 if (part !== undefined) {
@@ -3855,15 +3993,22 @@ export class Commands {
     }
 
     /** Moving a session or changing its extra folders needs the right to start sessions on its computer. */
-    #requireFolderChange(id: ConversationId, user: User): void {
+    #requireFolderChange(id: ConversationId, user: User, moving = false): void {
         const app = this.#app;
 
         if (!app.policy.mayStartThere(user, String(id))) {
+            const action = moving
+                ? "move a session to another folder"
+                : "change a session's folders";
+            const computer = moving
+                ? app.policy.called(user, app.runnerOf(id) ?? THIS_SERVER)
+                : "this computer";
+
             throw new HttpError(
                 403,
                 app.config.userById(user.id)?.sessions === undefined
-                    ? "Only people who may start sessions on this computer can change a session's folders."
-                    : "You were invited to one session and cannot change its folders.",
+                    ? `Only people who may start sessions on ${computer} can ${action}.`
+                    : `You were invited to one session and cannot ${moving ? "move it to another folder" : "change its folders"}.`,
             );
         }
     }
@@ -3929,6 +4074,88 @@ export class Commands {
         return { extraFolders: app.sessionMeta(id)?.extraFolders ?? [] };
     }
 
+    /**
+     * Switch on or off, for session `id`, that Pi may start work on other computers and in other folders
+     * (`agent-computers.ts`): the session's main conversation selects the extensions that add `computer` and `folder`
+     * to the subagent tool and to the team tool. Only a person does this, and only one who could start a session on its
+     * computer: the work gets the rights of the person Pi works for there, never more (`placeFor`,
+     * `linked-sessions.ts`). Off in every session nobody switched.
+     */
+    async otherComputers(id: ConversationId, user: User, on: unknown): Promise<void> {
+        const app = this.#app;
+
+        app.requireSee(user, id);
+
+        if (typeof on !== "boolean") {
+            throw new HttpError(400, "on must be true or false");
+        }
+
+        const meta = app.sessionMeta(id);
+
+        if (meta === undefined || meta.pip !== undefined) {
+            throw new HttpError(
+                400,
+                "Other computers are set for a whole session, in its main conversation.",
+            );
+        }
+
+        this.#requireOtherComputers(id, user);
+        await app.requireDriver(id, user);
+
+        if (on) {
+            this.#requireOtherComputersOffered();
+        }
+
+        if (app.otherComputers(id) === on) {
+            return;
+        }
+
+        await app.harness.commit(
+            async (tx) => {
+                const agent = await tx.doc(AgentDoc, id);
+                const next = switched(agent.extensions, on);
+
+                if (next === undefined) {
+                    delete agent.extensions;
+                } else {
+                    agent.extensions = next;
+                }
+            },
+            app.admission(id, user, { also: () => this.#requireOtherComputers(id, user) }),
+        );
+        app.refreshViews();
+        await app.collab.activity(
+            id,
+            user,
+            on
+                ? "let Pi start work on other computers"
+                : "stopped Pi from starting work on other computers",
+        );
+    }
+
+    /** The switch has something to switch: Subagents or Agent Teams is on (each brings its own part of it). */
+    #requireOtherComputersOffered(): void {
+        const installed = this.#app.loader.extensionNames();
+
+        if (!OTHER_COMPUTERS_EXTENSIONS.some((name) => installed.includes(name))) {
+            throw new HttpError(409, "Subagents and Agent Teams are turned off in Extensions.");
+        }
+    }
+
+    /** The switch for work on other computers needs the right to start sessions on the session's computer. */
+    #requireOtherComputers(id: ConversationId, user: User): void {
+        const app = this.#app;
+
+        if (!app.policy.mayStartThere(user, String(id))) {
+            throw new HttpError(
+                403,
+                app.config.userById(user.id)?.sessions === undefined
+                    ? `Only people who may start sessions on ${app.policy.called(user, app.runnerOf(id) ?? THIS_SERVER)} can let Pi start work on other computers.`
+                    : "You were invited to one session and cannot let Pi start work on other computers.",
+            );
+        }
+    }
+
     async configure(
         id: ConversationId,
         user: User,
@@ -3963,7 +4190,7 @@ export class Commands {
 
         // Anyone else sees files in its folder only: moving it would move what they see.
         if (request.cwd !== undefined) {
-            this.#requireFolderChange(id, user);
+            this.#requireFolderChange(id, user, true);
             app.requireWorkspaceOwner(user, request.cwd);
         }
 
@@ -4088,8 +4315,8 @@ export class Commands {
                 if (meta !== undefined) {
                     meta.cwd = cwd;
                     // Moved out of a folder someone accesses all sessions in, it leaves them: the tasks they set up
-                    // on it go to who is in charge of its computer, in this same save (`app.ts` `handMoved`).
-                    handed = await app.handMoved(tx, sessions, String(id));
+                    // on it go to who is in charge of its computer, in this same save (`access-changes.ts` `handMoved`).
+                    handed = await app.accessChanges.handMoved(tx, sessions, String(id));
                 }
             }
         }, saving);
@@ -4934,7 +5161,10 @@ export class Commands {
 
         // The copy is made in one commit here: one on another computer would need that computer's permission first.
         if (app.runnerOf(id) !== undefined) {
-            throw new HttpError(400, "Undo works for sessions on this server only.");
+            throw new HttpError(
+                400,
+                `Undo works for sessions on ${app.computerName(THIS_SERVER)} only.`,
+            );
         }
 
         // It is made as a fork is: only who may start sessions here undoes, not a person invited to one session.
@@ -4943,11 +5173,14 @@ export class Commands {
         starts();
         await app.requireDriver(id, user);
         const entryId = entryIdOf(request.entryId);
-        const inheritedUploadContent = await this.#forkUploads(id, entryId - 1);
 
         // Where it is saved: the session is still theirs to steer, with the wheel, its approval live, and they may
         // still start sessions here.
         const saving = app.admission(id, user, { also: starts });
+        // The uploads the history before the message refers to, which the fork may pass on as a copy does
+        // (`#forkUploads`): a second Undo restores the files of an earlier message from them. Read before the save:
+        // entries are only ever added, and the save refuses unless `entryId` is still the newest message.
+        const inheritedUploadContent = await this.#forkUploads(id, entryId - 1);
         // Check the queue and newest message on the same commit that makes the fork and archives its source.
         const { forked, entry, wasArchived } = await app.commit(async (tx) => {
             const live = await tx.doc(LiveDoc, id);
@@ -5014,7 +5247,6 @@ export class Commands {
                 title: source.title,
                 cwd,
                 worktree: source.worktree === undefined ? undefined : { ...source.worktree },
-                inheritedUploadContent,
                 // It takes the session's place, so it stays its starter's, shared with the same people.
                 keeps: {
                     createdBy: source.createdBy,
@@ -5023,6 +5255,8 @@ export class Commands {
                     sharedBy: source.sharedBy === undefined ? undefined : { ...source.sharedBy },
                     usedBy: source.usedBy === undefined ? undefined : { ...source.usedBy },
                 },
+                // A session that starts again from nothing has no history to refer to them.
+                ...(previous === undefined ? {} : { inheritedUploadContent }),
             });
             const wasArchived = source.archived === true;
 
@@ -5123,6 +5357,7 @@ export class Commands {
 
         do {
             const page = await tx.scanEntries({ conversationId, minEntryId }, 64, cursor);
+            // A message with files is placed as an upload input (`upload-references.ts` `uploadInput`).
             const entry = page.items.find(
                 (each) => each.kind === "pi.user" || each.kind === UPLOAD_INPUT,
             );
@@ -5165,7 +5400,7 @@ export class Commands {
     /** A computer and a folder on it, as people read them: "Macbook in ~/work/app", "This server in ~/pi-pocket". */
     #where(runner: string | undefined, cwd: string): string {
         if (runner === undefined) {
-            return `This server in ${homePath(cwd)}`;
+            return `${this.#app.computerTitle(THIS_SERVER)} in ${homePath(cwd)}`;
         }
 
         const home = this.#app.runners.stored(runner)?.platform?.home;
@@ -5204,6 +5439,9 @@ export class Commands {
         }
     }
 
+    /** The repository lookups that have not saved their answer yet (`recordRepo`). */
+    readonly #noting = new Set<Promise<void>>();
+
     /**
      * Note session `id`'s repository (`SessionMeta.repo`) for its folder `cwd`, after it was made or moved: in the
      * background, so nothing waits for git. A folder that changed again meanwhile keeps the newer answer.
@@ -5212,7 +5450,7 @@ export class Commands {
         const app = this.#app;
         const runner = app.sessionMeta(id)?.runner;
 
-        return this.repoOf(runner, cwd, id)
+        const noting: Promise<void> = this.repoOf(runner, cwd, id)
             .then((repo) =>
                 app.commit(async (tx) => {
                     const meta = (await app.sessionsIn(tx)).items[String(id)];
@@ -5228,7 +5466,17 @@ export class Commands {
                     }
                 }, context),
             )
-            .catch((error: unknown) => app.log(`repository of ${cwd}: ${describe(error)}`));
+            .catch((error: unknown) => app.log(`repository of ${cwd}: ${describe(error)}`))
+            .finally(() => this.#noting.delete(noting));
+
+        this.#noting.add(noting);
+
+        return noting;
+    }
+
+    /** Every repository lookup started so far has saved its answer (`recordRepo`): no save of theirs is on its way. */
+    async reposNoted(): Promise<void> {
+        await Promise.all(this.#noting);
     }
 
     /**
@@ -5374,7 +5622,12 @@ export class Commands {
         const title = `${sourceTitle} · ${branch.label}`.slice(0, MAX_TITLE);
         const destination = await this.#destination(id, user, branch.place, branch.worktree);
 
-        if (branch.worktree && this.#app.workspaceScheme(destination.cwd) !== undefined) {
+        // A workspace has no git of its own here: said before anything is approved or copied.
+        if (
+            branch.worktree &&
+            destination.runner === undefined &&
+            this.#app.workspaceScheme(destination.cwd) !== undefined
+        ) {
             throw new HttpError(400, "Remote workspaces do not support worktrees.");
         }
 
@@ -5552,20 +5805,20 @@ export class Commands {
                 : `made this copy to run on ${this.#where(runner, place.cwd)}. Paths earlier in this conversation were on ${this.#where(from.runner, from.cwd)}`;
 
         const init: ConversationCreateOptions["init"] = (tx, forked) => {
+            // Where it is saved: they may still steer the session and fork it (`steeringUser`).
             this.#requireForkable(id, this.#requireRequester(id, user.id));
 
             return this.#initFork(tx, id, user, forked, {
                 at,
                 title,
                 cwd: place.cwd,
-                inheritedUploadContent,
                 worktree: place.worktree,
-                // A copy is a new session: it takes its starter's shares, not the shares of the original.
-                ...app.initialShares(runner, user),
+                // A copy is a new session: it starts private, without the shares of the original.
                 ...(runner === undefined ? {} : { runner, runnerPermission }),
                 fromRunner,
                 ...(moved === undefined ? {} : { moved }),
                 ...(fork.resend === undefined ? {} : { resend: fork.resend }),
+                inheritedUploadContent,
             });
         };
 
@@ -5658,7 +5911,6 @@ export class Commands {
                 sharedBy?: Record<string, string> | undefined;
                 usedBy?: Record<string, number> | undefined;
             };
-            inheritedUploadContent?: Record<string, UploadContent>;
             /** The computer it runs on, with its permission there; absent: this server. */
             runner?: string;
             runnerPermission?: string;
@@ -5667,6 +5919,8 @@ export class Commands {
             /** The note for Pi when it runs on another computer or folder than its session. */
             moved?: string;
             resend?: Resend;
+            /** The uploads it may pass on, with their content (`#forkUploads`); absent: none. */
+            inheritedUploadContent?: Record<string, UploadContent>;
         },
     ): Promise<void> {
         const app = this.#app;

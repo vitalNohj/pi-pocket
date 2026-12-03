@@ -109,7 +109,7 @@ const GUIDE = `The browser tool is a real Chromium on this machine. The people i
 function remoteGuide(computer: string): string {
     return `The browser tool is a real Chromium that runs on the Pi Pocket server, but every page it opens loads through "${computer}": addresses such as localhost:5173 are that computer's. The people in this conversation see its page live in the Browser panel and can use it too.
 - Start a dev server there with bash first (\`nohup npm run dev > /tmp/dev.log 2>&1 &\`), then navigate to it. File paths and file:// URLs do not open: serve the files instead.
-- snapshot gives refs like [e12] for click, type, select, and hover, valid until the next snapshot. screenshot shows the layout; viewport changes the size. After a change, check console for errors.
+- snapshot gives refs like [e12] for click, type, select, and hover, valid until the next snapshot. screenshot shows the layout; viewport changes the size, for example ${presetHint("desktop")}. After a change, check console for errors.
 - screenshot with path saves a full-resolution .png, .jpg/.jpeg, or .webp on that computer, relative to the session's working folder (16384px and 50 MB limits), while you still see the smaller JPEG. Use ref or selector for one element instead of fullPage.
 - A download goes to that computer; its result gives its path. wait with download: true waits for it.`;
 }
@@ -397,27 +397,20 @@ export default function createBrowser(host: PocketHost, web?: ExtensionWeb) {
                 case "screenshot": {
                     const format =
                         args.path === undefined ? undefined : screenshotFormat(args.path);
-                    const element = args.ref !== undefined || args.selector !== undefined;
-                    const screenshot = () =>
+                    const element = target.ref !== undefined || target.selector !== undefined;
+                    const screenshotTarget = {
+                        ...(target.ref === undefined ? {} : { ref: target.ref }),
+                        ...(target.selector === undefined ? {} : { selector: target.selector }),
+                    };
+                    const capture = () =>
                         run(
                             page.screenshot({
                                 fullPage: args.fullPage === true,
-                                ...(element
-                                    ? {
-                                          target: {
-                                              ...(target.ref === undefined
-                                                  ? {}
-                                                  : { ref: target.ref }),
-                                              ...(target.selector === undefined
-                                                  ? {}
-                                                  : { selector: target.selector }),
-                                          },
-                                      }
-                                    : {}),
+                                ...(element ? { target: screenshotTarget } : {}),
                                 ...(format === undefined ? {} : { format }),
                             }),
                         );
-                    let shot = await screenshot();
+                    let shot = await capture();
                     let triage: TriageLabel | undefined;
 
                     /** One classifier read of a shot: its label, or undefined to attach no line. */
@@ -465,7 +458,7 @@ export default function createBrowser(host: PocketHost, web?: ExtensionWeb) {
 
                         if (triage === "loading") {
                             await new Promise((resolve) => setTimeout(resolve, LOADING_RETRY_MS));
-                            shot = await screenshot();
+                            shot = await capture();
                             triage = await read(shot.data, shot.mimeType);
                         }
                     }

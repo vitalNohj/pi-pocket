@@ -10,7 +10,7 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, totalmem } from "node:os";
 import { join, sep } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
@@ -32,6 +32,7 @@ import {
     tailscaleAddress,
 } from "./access.ts";
 import { RUNNING_FILE, removeRunning, writeRunning } from "./desktop.ts";
+import { serverHeapFlags } from "./heap.ts";
 import { fail, parseArgs } from "./options.ts";
 import { removeStaleServe, TailscaleServe } from "./serve.ts";
 import { createStopWatchdog } from "./stop-watchdog.ts";
@@ -620,7 +621,15 @@ function startServer(first: boolean): void {
     }
 
     // Node 22 calls node:sqlite experimental and says so at every start, right above the panel.
-    const flags = ["--disable-warning=ExperimentalWarning", ...SERVER_FLAGS];
+    const flags = [
+        "--disable-warning=ExperimentalWarning",
+        // Node's own heap limit stops near 4 GB: a machine with more memory gives the server more (`heap.ts`).
+        ...serverHeapFlags(
+            { total: totalmem(), constrained: process.constrainedMemory() },
+            process.env.NODE_OPTIONS,
+        ),
+        ...SERVER_FLAGS,
+    ];
     const proc = spawn(process.execPath, [...flags, ...args], {
         stdio: ["ignore", "pipe", "pipe", "ipc"],
         // PI_POCKET_ROLLBACK: this launcher goes back to the version before an update that does not start.

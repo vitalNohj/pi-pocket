@@ -14,7 +14,7 @@
 import { execFile } from "node:child_process";
 import { constants, lstatSync, readFileSync } from "node:fs";
 import { access, mkdir, realpath, rm, writeFile } from "node:fs/promises";
-import { isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { npmCommand, npmInstallKind, npmWritable, type InstallKind } from "./npm-install.ts";
 import { describe, HttpError } from "./errors.ts";
 import { stageNpmUpdate } from "./npm-update.ts";
@@ -34,6 +34,7 @@ import {
     finishPartial,
     type UpdateOutcome,
     updatePaths,
+    workspaceFolders,
     writePending,
 } from "./update-state.ts";
 import { atLeast, compareReleases } from "./versions.ts";
@@ -1438,16 +1439,43 @@ export class Updates {
         await rm(staging, { recursive: true, force: true });
         await mkdir(staging, { recursive: true });
 
-        for (const file of ["package.json", "package-lock.json"]) {
-            await writeFile(
-                join(staging, file),
-                await git(this.#root, ["show", `${commit}:${file}`]),
-            );
-        }
+        const stageFiles = async (files: string[]) => {
+            // All writes must stop before the caller can clean up a failed install.
+            const results = await Promise.allSettled(
+                files.map(async (file) => {
+                    const data = await git(this.#root, ["show", `${commit}:${file}`]);
+                    const path = join(staging, file);
 
+                    await mkdir(dirname(path), { recursive: true });
+                    await writeFile(path, data);
+
+                    return data;
+                }),
+            );
+
+            return results.map((result) => {
+                if (result.status === "rejected") {
+                    throw result.reason;
+                }
+
+                return result.value;
+            });
+        };
+
+        const [lock] = await stageFiles(["package-lock.json", "package.json"]);
         const { file, shell } = npmCommand();
 
         try {
+            const workspaces = workspaceFolders(lock!);
+
+            for (let start = 0; start < workspaces.length; start += 2) {
+                await stageFiles(
+                    workspaces
+                        .slice(start, start + 2)
+                        .map((workspace) => `${workspace}/package.json`),
+                );
+            }
+
             // Through a shell (Windows' npm.cmd), a path with spaces needs its quotes.
             await run(
                 shell ? `"${file}"` : file,
@@ -1455,6 +1483,22 @@ export class Updates {
                 staging,
                 NPM_TIMEOUT_MS,
                 shell,
+            );
+
+            const before = await git(this.#root, ["show", "HEAD:package-lock.json"]).catch(
+                () => undefined,
+            );
+            const allWorkspaces = new Set([
+                ...workspaces,
+                ...(before === undefined ? [] : workspaceFolders(before)),
+            ]);
+
+            await writeFile(
+                join(staging, "folders.json"),
+                JSON.stringify([
+                    "node_modules",
+                    ...[...allWorkspaces].map((workspace) => `${workspace}/node_modules`).sort(),
+                ]),
             );
         } catch (error) {
             throw new HttpError(500, `Installing the new packages failed: ${describe(error)}`);

@@ -9,6 +9,7 @@
 import { Component } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { AgentTile } from "./agent-tile.js";
+import { markOf, StateMark } from "./state-mark.js";
 import { folderColor } from "./avatar.js";
 import { describeCall } from "./calls.js";
 import { onPageVisibility, pageVisible } from "./host.js";
@@ -561,10 +562,12 @@ function PeekApproval({ approval, me, rule, own, whole, inCharge }) {
 
     // `own`: they may allow a call their own message led to on this computer (`store.js` `allowsOwn`).
     // A command someone typed (`!`) is allowed by who is in charge of its computer, and by its person where let.
+    // Nobody known to have asked: nobody allows it.
     const ownCall =
-        approval.typedBy !== undefined
+        approval.requestedBy === undefined ||
+        (approval.typedBy !== undefined
             ? !inCharge && !(own && approval.typedBy === me?.id)
-            : rule === "others" && !own && approval.requestedBy === me?.id;
+            : rule === "others" && !own && approval.requestedBy === me?.id);
 
     // An extension's question (`host.ask`) is answered on its card, where its fields are: from here, open it or decline.
     if (approval.form) {
@@ -643,6 +646,7 @@ function agentsOf(session, peek, peeks) {
                 peek: peeks?.[agent.conversationId],
                 folder: folderColor(session.cwd, session.runner),
                 runner: session.runner,
+                shape: markOf(session).shape,
                 ...(approval === undefined
                     ? {}
                     : {
@@ -678,6 +682,7 @@ function AgentRows({ agents, compact }) {
                     agent=${agent}
                     folder=${agent.folder}
                     runner=${agent.runner}
+                    shape=${agent.shape}
                     onActivate=${() => navigate(agent.conversationId)}
                 />`,
         )}
@@ -778,11 +783,11 @@ class PeekTile extends Component {
         >
             <button class="peek-head" title=${`Open ${title}`} onClick=${open}>
                 <span class="peek-name">
-                    <span
-                        class=${`state-mark ${session.runner ? "remote " : ""}${SHAPES[status]}`}
-                        style=${`--folder:${folderColor(session.cwd, session.runner)}`}
-                        aria-hidden="true"
-                    ></span>
+                    <${StateMark}
+                        ...${markOf(session)}
+                        state=${SHAPES[status]}
+                        color=${folderColor(session.cwd, session.runner)}
+                    />
                     <span class="peek-title">${title}</span>
                     ${
                         number !== undefined &&

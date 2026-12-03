@@ -596,13 +596,10 @@
     font-weight: 400;
 }
 
-/* The local square: 10px, the state's own color, and quiet when read. Remote triangles keep the computer's color. */
-.state-mark:not(.remote) {
-    --q: 4px;
-    width: 10px;
-    height: 10px;
-}
-
+/*
+ * The state mark of this server's sessions: the app's shapes and sizes, in the state's own color, and quiet when read.
+ * A linked computer's mark (`.state-mark.remote`) keeps its folder's color, which tells its folders apart.
+ */
 .state-mark.fresh:not(.remote) {
     color: var(--text);
 }
@@ -616,33 +613,9 @@
     color: var(--accent);
 }
 
-.state-mark.working:not(.remote)::before {
-    animation-name: bold-quadrant;
-}
-
-@keyframes bold-quadrant {
-    0% {
-        transform: translate(0, calc(var(--q) + 2px));
-    }
-    25% {
-        transform: translate(0, 0);
-    }
-    50% {
-        transform: translate(calc(var(--q) + 2px), 0);
-    }
-    75% {
-        transform: translate(calc(var(--q) + 2px), calc(var(--q) + 2px));
-    }
-}
-
-.state-mark.waiting:not(.remote) {
-    color: var(--warn);
-    background: linear-gradient(90deg, currentColor 0 4px, transparent 0 6px, currentColor 0);
-}
-
+.state-mark.waiting:not(.remote),
 .state-mark.limited:not(.remote) {
     color: var(--warn);
-    background: radial-gradient(circle at center, currentColor 0 1.5px, transparent 1.75px);
 }
 
 .state-mark.failed:not(.remote) {

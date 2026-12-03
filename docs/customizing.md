@@ -14,7 +14,11 @@ Use them for rules that belong to one piece of work. A tool cannot set them: tel
 
 ## Extra folders for one session
 
-In **New session**, or in Menu → **Session commands** → **Manage session** → **Extra folders**, choose **Read only** or **Read and write**, then **Add folder…**. The list shows what the session has. Remove a folder with the × next to it. You can add up to 16 folders that already exist on the session's computer and where you could start a session.
+In **New session**, the folder picker shows extra folders after you turn on Appearance → **New session** → **Extra folders**. They are the last part of the places on the left, under **Extra folders**. **Add folder…** adds a folder as read only. Tap **Read** to make it **Write** (read and write), and tap again to go back. Remove a folder with the × next to it. With the switch off, the picker shows no extra folders and a new session starts with none.
+
+In Menu → **Session commands** → **Manage session** → **Extra folders**, choose **Read only** or **Read and write**, then **Add folder…**. The list shows what the session has. Remove a folder with the × next to it.
+
+You can add up to 16 folders that already exist on the session's computer and where you could start a session.
 
 A [linked computer](runners.md#what-a-session-can-reach-on-the-computer) checks this list for its file requests. **This server** saves and shows the same list but does not change what its sessions can read or write. Extra folders do not change the working folder, load project settings, or copy files between computers.
 

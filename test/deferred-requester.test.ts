@@ -84,9 +84,12 @@ for (const who of ["allowed", "revoked before commit", "missing"] as const) {
             config: { userById: () => person },
             steeringUser: (_id: unknown, by: string | undefined) =>
                 allowed && by === person.id ? person : undefined,
-            sessionMeta: () => ({}),
             tasksMayRun: () => true,
             pausedPerson: () => false,
+            policy: {
+                maySteer: (candidate: { id: string }) => allowed && candidate.id === person.id,
+            },
+            sessionMeta: () => ({}),
             spend: { heldBack: () => undefined },
         } as never);
         const items = {
@@ -146,10 +149,11 @@ test("a resumed shell task checks the stored requester before preparing its comm
 });
 
 test("a resumed subagent courier separates requesters and excludes revoked and legacy reports", async () => {
-    const extension = createSubagents({
+    // The module's extensions: the subagent tools, then a session's switch for other computers.
+    const [extension] = createSubagents({
         canSteer: (_id: unknown, by: string) => by === "a" || by === "b",
     } as never);
-    const courier = extension.tasks!.find(
+    const courier = extension!.tasks!.find(
         (task) => task.definition.name === "pocket.subagent-courier",
     )!;
     const outbox = ["a", "former-guest", "b", undefined, "a"].map((requestedBy, i) => ({

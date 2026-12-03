@@ -344,7 +344,7 @@ export function ArtifactShareSheet({ id, version }) {
     return html`<${Sheet}
         title=${`Share ${artifact?.title ?? id}`}
         onClose=${() => (fromDesign ? closeSheet() : openSheet({ type: "viewer", id, version }))}
-       
+
     >
         <p class="muted small">
             A published page needs no sign-in: anyone with its address can open it. It is the artifact's own sandboxed

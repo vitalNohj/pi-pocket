@@ -9,7 +9,15 @@ import { fingerprint, firstLine, hunkRows, markRanges, parseDiff } from "./diff-
 import { highlight, highlightLines, langOf } from "./highlight.js";
 import { personStorage } from "./person-storage.js";
 import { prefetchBranches, workAvailable } from "./branch-board.js";
-import { actions, attempt, canSteer, notify, openBranches, store } from "./store.js";
+import {
+    actions,
+    attempt,
+    canSteer,
+    notify,
+    onSessionForgotten,
+    openBranches,
+    store,
+} from "./store.js";
 import { html, Icon, Loader, openFile, shortPath } from "./ui.js";
 
 // ─── Preferences ────────────────────────────────────────────────────────────────────
@@ -124,17 +132,28 @@ const FILE_TEXTS = 40;
  * null until read, and false when the file cannot give them (not text, or too big to read whole).
  */
 function useFileText(path, key, wanted) {
-    const id = `${store.state.conversationId}\u0000${path}\u0000${key}`;
+    const { conversationId } = store.state;
+    const id = `${conversationId}\u0000${path}\u0000${key}`;
+    const known = wanted && path && conversationId !== null ? changesFor(conversationId) : null;
     const [, setRead] = useState(0);
 
     useEffect(() => {
-        if (!wanted || !path || fileTexts.has(id)) {
+        if (
+            !known ||
+            changesCache.get(conversationId) !== known ||
+            store.state.conversationId !== conversationId ||
+            fileTexts.has(id)
+        ) {
             return;
         }
 
         let live = true;
 
         const keep = (lines) => {
+            if (changesCache.get(conversationId) !== known) {
+                return;
+            }
+
             if (fileTexts.size >= FILE_TEXTS) {
                 fileTexts.delete(fileTexts.keys().next().value);
             }
@@ -160,7 +179,7 @@ function useFileText(path, key, wanted) {
         return () => {
             live = false;
         };
-    }, [wanted, id]);
+    }, [known, id]);
 
     return fileTexts.get(id) ?? null;
 }
@@ -792,7 +811,10 @@ const BUSY_WAIT = 4000;
 /** While Pi works, the longest new entries can put off another read. */
 const BUSY_MAX = 8000;
 
-/** What changed, per conversation: the last answer, and one read on its way, shared by everything that shows it. */
+/**
+ * What changed, per conversation: the last answer, and one read on its way, shared by everything that shows it.
+ * Removing an entry also rules out answers to diff and file reads that started under it.
+ */
 const changesCache = new Map();
 
 function changesFor(id) {
@@ -826,13 +848,19 @@ export function reloadChanges(id = store.state.conversationId) {
         .changes(id)
         .then(
             (data) => {
+                if (changesCache.get(id) !== known) {
+                    return;
+                }
+
                 // The same answer keeps its object, so what is built from it is not built again.
                 const same = JSON.stringify(data) === JSON.stringify(known.data);
 
                 Object.assign(known, { data: same ? known.data : data, error: null, entry, busy });
             },
             (failure) => {
-                known.error = failure.message;
+                if (changesCache.get(id) === known) {
+                    known.error = failure.message;
+                }
             },
         )
         .finally(() => {
@@ -840,6 +868,10 @@ export function reloadChanges(id = store.state.conversationId) {
 
             known.pending = null;
             known.trailing = null;
+
+            if (changesCache.get(id) !== known) {
+                return;
+            }
 
             if (
                 id === store.state.conversationId &&
@@ -874,16 +906,23 @@ function lastTurnUsedTools(view) {
 export function useChanges({ live = false, refresh = false } = {}) {
     const { conversationId: id, view } = store.state;
     const ready = view.conversation?.id === id;
-    const known = changesCache.get(id);
+    const known = ready ? changesFor(id) : changesCache.get(id);
     const lastEntry = view.order.at(-1);
     const busy = view.live.busy;
     const opened = useRef(null);
 
     useEffect(() => {
-        if (ready && !document.hidden && !live && (refresh || !changesCache.get(id)?.data)) {
+        if (
+            ready &&
+            changesCache.get(id) === known &&
+            id === store.state.view.conversation?.id &&
+            !document.hidden &&
+            !live &&
+            (refresh || !known.data)
+        ) {
             reloadChanges(id);
         }
-    }, [id, ready, live, refresh]);
+    }, [id, known, ready, live, refresh]);
 
     useLayoutEffect(() => {
         if (!live || !ready) {
@@ -892,12 +931,12 @@ export function useChanges({ live = false, refresh = false } = {}) {
             return;
         }
 
-        const known = changesFor(id);
-        let force = opened.current !== id;
+        let force = opened.current !== known;
         let timer;
 
         const look = () => {
             if (
+                changesCache.get(id) !== known ||
                 document.hidden ||
                 id !== store.state.conversationId ||
                 id !== store.state.view.conversation?.id
@@ -932,7 +971,7 @@ export function useChanges({ live = false, refresh = false } = {}) {
             look();
         };
 
-        opened.current = id;
+        opened.current = known;
 
         if (force) {
             // The folder can change in an editor, terminal, or another session while this tab is away.
@@ -951,7 +990,7 @@ export function useChanges({ live = false, refresh = false } = {}) {
             cancel();
             document.removeEventListener("visibilitychange", shown);
         };
-    }, [lastEntry, busy, live, ready, id]);
+    }, [lastEntry, busy, live, ready, id, known]);
 
     return { changes: known?.data ?? null, error: known?.error ?? null };
 }
@@ -986,18 +1025,38 @@ function keepDiff(key, made) {
     diffCache.set(key, made);
 }
 
-/** Forget a conversation's diffs and files, so Refresh reads every one again, those on screen included. */
-function forgetDiffs(id) {
-    refreshes.set(id, (refreshes.get(id) ?? 0) + 1);
-
+/** Drop the diffs and file texts of the conversations `lost` names (by id, as text): both keys start with the id. */
+function dropDiffs(lost) {
     for (const cache of [diffCache, fileTexts]) {
         for (const key of cache.keys()) {
-            if (key.startsWith(`${id}\u0000`)) {
+            if (lost(key.slice(0, key.indexOf("\u0000")))) {
                 cache.delete(key);
             }
         }
     }
 }
+
+/** Forget a conversation's diffs and files, so Refresh reads every one again, those on screen included. */
+function forgetDiffs(id) {
+    const refreshed = String(id);
+
+    refreshes.set(id, (refreshes.get(id) ?? 0) + 1);
+    dropDiffs((each) => each === refreshed);
+}
+
+// A session this person may no longer see: its list of changes, its diffs and its file texts go, and an answer on
+// its way finds its entry gone (`changesCache`) and writes nothing.
+onSessionForgotten((lost) => {
+    for (const cache of [changesCache, refreshes]) {
+        for (const id of cache.keys()) {
+            if (lost(String(id))) {
+                cache.delete(id);
+            }
+        }
+    }
+
+    dropDiffs(lost);
+});
 
 /** Fetches of diffs at once: a folder of 300 changed files asks for them a few at a time. */
 const DIFF_FETCHES = 4;
@@ -1178,6 +1237,7 @@ function ReviewFile({
 }) {
     const ref = useRef(null);
     const key = diffKey(id, file, base);
+    const known = changesCache.get(id);
     const [entry, setEntry] = useState(() => diffCache.get(key) ?? null);
     const [error, setError] = useState(null);
     const [near, setNear] = useState(false);
@@ -1201,6 +1261,10 @@ function ReviewFile({
     }, [near]);
 
     useEffect(() => {
+        if (!known || changesCache.get(id) !== known) {
+            return;
+        }
+
         const cached = diffCache.get(key);
 
         if (cached) {
@@ -1219,6 +1283,10 @@ function ReviewFile({
         setEntry(null);
         fetchDiff(id, file.path).then(
             (text) => {
+                if (changesCache.get(id) !== known) {
+                    return;
+                }
+
                 const parsed = parseDiff(text, file.path).files[0] ?? null;
                 const made = { parsed, print: fingerprint(text) };
 
@@ -1229,13 +1297,13 @@ function ReviewFile({
                     onLoaded(file.path, made.print);
                 }
             },
-            (failure) => live && setError(failure.message),
+            (failure) => live && changesCache.get(id) === known && setError(failure.message),
         );
 
         return () => {
             live = false;
         };
-    }, [key, near]);
+    }, [key, near, known]);
 
     // The same object while nothing changed: the diff's colors and rows are worked out once per version.
     const shown = useMemo(

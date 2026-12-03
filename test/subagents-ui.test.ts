@@ -28,6 +28,7 @@ import type { BrowserPage } from "../src/server/browser/page.ts";
 import { VIEWPORTS } from "../src/server/browser/viewport.ts";
 import { createHandler } from "../src/server/http.ts";
 import { SubagentsDoc } from "../src/server/docs.ts";
+import { newIdentity } from "../src/server/runner-link/secure-link.ts";
 
 const chromium = findBrowser();
 const real = {
@@ -79,6 +80,7 @@ let model: ReturnType<typeof scriptedModel>;
 let server: Server;
 let browsers: Browsers;
 let page: BrowserPage;
+let laptop: string;
 let base = "";
 
 async function inPage<T>(script: string): Promise<T> {
@@ -143,6 +145,7 @@ before(async () => {
     model = scriptedModel(route);
     app = await openApp(model);
     offerSubagents(app);
+    laptop = app.config.addRunner("Laptop", owner(app).id, newIdentity().publicKey).id;
     server = createServer(
         createHandler({ app, listen: { host: "127.0.0.1", port: 0 }, restart: () => {} }),
     );
@@ -214,8 +217,8 @@ test(
         );
         // Only the finished one has × once its report reaches Pi; the working one has Stop.
         await see(
-            `return JSON.stringify(document.querySelectorAll(".agent-hide").length > 0)`,
-            "Hide once reported",
+            `return JSON.stringify([...document.querySelectorAll(".agent-row.done")].some((row) => row.querySelector(".agent-name")?.textContent === "quick" && row.querySelector(".agent-chip") === null))`,
+            "quick's report with Pi",
         );
         assert.equal(
             await inPage<string[]>(
@@ -251,6 +254,85 @@ test(
         const slow = (await app.harness.snapshot(SubagentsDoc, id, context))!.agents.slow!;
 
         await app.commands.abort(slow.conversationId, owner(app));
+    },
+);
+
+test(
+    "the bar and board name each subagent's computer, with an arrow before one that is not its session's",
+    real,
+    async () => {
+        const id = await started(0);
+
+        await says(".agents-count", /^1 working · 1 done$/);
+        const { quick, slow } = (await app.harness.snapshot(SubagentsDoc, id, context))!.agents;
+        const quickId = Number(quick!.conversationId);
+        const slowId = Number(slow!.conversationId);
+
+        await app.commands.abort(slow!.conversationId, owner(app));
+        await app.harness.commit(async (tx) => {
+            (await tx.doc(SubagentsDoc, id)).agents.quick!.place = {
+                computer: laptop,
+                permission: "test",
+            };
+        }, context);
+        await see(
+            `const { store } = await import("/store.js"); return JSON.stringify(store.state.view.conversation?.id === ${Number(id)} && store.state.view.subagents.some((agent) => agent.name === "quick" && agent.computer?.name === "Laptop" && agent.computer.other === true))`,
+            "the session view naming the offline computer",
+        );
+        await page.setViewport({ ...VIEWPORTS.desktop, width: 1280 });
+        await page.evaluate(`document.querySelector(".agents-summary").click(); return "true"`);
+        const remote = `.agent-row[data-peek="${quickId}"]`;
+        const local = `.agent-row[data-peek="${slowId}"]`;
+        const pill = `${remote} .agent-model + .agent-computer`;
+
+        await says(pill, /^↗ Laptop$/);
+        assert.equal(await textOf(`${local} .agent-model + .agent-computer`), "This server");
+        assert.equal(
+            await inPage<string>(`return JSON.stringify(document.querySelector('${pill}').title)`),
+            "Runs on Laptop",
+        );
+        const style = await inPage<{ samePill: boolean; inheritsFont: boolean }>(`
+        const tag = document.querySelector('${pill}');
+        const model = getComputedStyle(tag.previousElementSibling);
+        const computer = getComputedStyle(tag);
+        return JSON.stringify({
+            samePill: ["borderRadius", "paddingInline", "whiteSpace", "textOverflow"].every((key) => computer[key] === model[key]),
+            inheritsFont: computer.fontFamily === getComputedStyle(tag.parentElement).fontFamily,
+        });
+    `);
+
+        assert.equal(style.samePill, true, "the computer uses the model's pill rules");
+        assert.equal(style.inheritsFont, true, "the computer uses the row's font");
+
+        await settled();
+        await clickNavigation(page, { selector: '.desktop-rail [data-nav="activity"]' });
+        await clickNavigation(page, { row: "Subagents" });
+
+        const pick = async (agent: number, name: string, detail: string) => {
+            const cell = `.board-cell[data-agent="${agent}"]`;
+
+            await see(`return JSON.stringify(document.querySelector('${cell}') !== null)`, cell);
+            await page.evaluate(`document.querySelector('${cell}').click(); return "true"`);
+            await says(`${detail} .board-detail-name`, new RegExp(`^${name}$`));
+        };
+
+        await pick(quickId, "quick", ".board-detail");
+        assert.deepEqual(
+            await inPage<string[]>(`
+            const computer = document.querySelector(".board-facts .board-computer");
+            return JSON.stringify(computer ? [computer.previousElementSibling.previousElementSibling.textContent.trim(), computer.previousElementSibling.textContent.trim(), computer.textContent.trim()] : []);
+        `),
+            ["faux-1", "Computer", "↗ Laptop"],
+            "the computer is after the model in the detail grid",
+        );
+        await pick(slowId, "slow", ".board-detail");
+        assert.equal(await textOf(".board-facts .board-computer"), "This server");
+
+        await page.setViewport(VIEWPORTS.mobile);
+        await pick(quickId, "quick", ".board-bar");
+        assert.equal(await textOf(".board-bar-session .board-model:last-child"), "· ↗ Laptop");
+        await pick(slowId, "slow", ".board-bar");
+        assert.equal(await textOf(".board-bar-session .board-model:last-child"), "· This server");
     },
 );
 

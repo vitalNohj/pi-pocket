@@ -91,7 +91,7 @@ before(async () => {
     ({ id: computer, runner } = await link("Cleanup laptop", owner(app)));
     // The owner lets Lina link a computer of her own; she does, and chooses the owner for it.
     lina = app.config.addUser("Lina", "guest").user;
-    app.setRight(owner(app), { person: lina.id, right: "linksRunners", on: true });
+    app.accessChanges.setRight(owner(app), { person: lina.id, right: "linksRunners", on: true });
     ({ id: linas, runner: linasRunner } = await link("Lina's laptop", lina));
     app.config.setUsers(linas, [owner(app).id]);
     app.config.setGivenFolders(linas, owner(app).id, [root]);
@@ -208,6 +208,7 @@ test("a session on another computer leaves with its worktree and its tasks there
     // This server's own session in a folder of the same path is on another computer: it does not share the worktree.
     const here = await newSession(app, worktree.path);
 
+    // The server makes its own worktrees folder when it starts (0.31, `managed-storage.ts`): nothing is in it.
     assert.deepEqual(readdirSync(join(app.dataDir, "worktrees")), [], "no worktree on the server");
     assert.equal(running(pid), true);
     await archive(id);

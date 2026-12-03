@@ -927,7 +927,7 @@ export function GallerySheet({
             eyebrow="Pi Pocket / Settings"
             title="Extensions"
             onClose=${closeSheet}
-           
+
             className="extension-hub gallery"
             actions=${tabs}
         >
@@ -962,7 +962,7 @@ export function GallerySheet({
         eyebrow="Pi Pocket / Settings"
         title="Extensions"
         onClose=${closeSheet}
-       
+
         className="extension-hub gallery"
         actions=${tabs}
     >
@@ -1195,7 +1195,7 @@ function EntryFrame({ embedded, title, children }) {
         : html`<${Sheet}
               title=${title}
               onClose=${closeSheet}
-             
+
               className="gallery extension-detail-sheet"
           >
               ${children}
@@ -1954,7 +1954,7 @@ export function GallerySourceSheet({ name }) {
     return html`<${Sheet}
         title=${data ? `Source: ${data.title}` : "Source"}
         onClose=${closeSheet}
-       
+
         className="gallery extension-detail-sheet"
     >
         ${problem && html`<div class="error-box small">${problem}</div>`}
@@ -2097,7 +2097,7 @@ export function GalleryUpdateSheet({ name }) {
         return html`<${Sheet}
             title="Update"
             onClose=${closeSheet}
-           
+
             className="gallery extension-detail-sheet"
         >
             ${
@@ -2114,7 +2114,7 @@ export function GalleryUpdateSheet({ name }) {
     return html`<${Sheet}
         title=${`Update ${data.title}`}
         onClose=${closeSheet}
-       
+
         className="gallery extension-detail-sheet"
     >
         <dl class="pi-facts">

@@ -54,6 +54,7 @@ import {
     openId as markedOpen,
     toggleNavigation,
 } from "./store.js";
+import { markOf, StateMark } from "./state-mark.js";
 import { dismiss as dismissSubagent } from "./subagents.js";
 import { finishedUnseen, fromServer, markSeen, restoreSeen, seenSnapshot } from "./seen.js";
 import { isPinned, isRailPinned, prefs, setPrefs, SIDEBAR_WIDTH, togglePin } from "./theme.js";
@@ -1035,11 +1036,11 @@ const LeadRow = memo(function LeadRow({ session, kids, trouble, onLead }) {
             onClick=${() => onLead(session.id)}
         >
             <span class="session-mark">
-                <span
-                    class="state-mark seen"
-                    style=${`--folder:${folderColor(session.cwd)}`}
-                    aria-hidden="true"
-                ></span>
+                <${StateMark}
+                    ...${markOf(session)}
+                    state="seen"
+                    color=${folderColor(session.cwd, session.runner)}
+                />
             </span>
             <span class="session-title">${title}</span>
             <span class="session-side">
@@ -1193,15 +1194,15 @@ function SessionRow({
                         ? html`<span class="state-check" role="img" aria-label="Selected">
                             <${Icon} name="check" size=${9} />
                         </span>`
-                        : html`<span
-                            class=${`state-mark ${session.runner ? "remote " : ""}${session.offline ? "offline " : ""}${mark.shape}`}
+                        : html`<${StateMark}
+                            ...${markOf(session)}
+                            state=${mark.shape}
+                            color=${folderColor(session.cwd, session.runner)}
+                            offline=${session.offline === true}
                             title=${session.offline ? "Its computer is offline: its work waits for it" : undefined}
-                            data-part="session-mark"
-                            style=${`--folder:${folderColor(session.cwd, session.runner)}`}
-                            role=${mark.label ? "img" : undefined}
-                            aria-label=${mark.label || undefined}
-                            aria-hidden=${mark.label ? undefined : "true"}
-                        ></span>`
+                            part="session-mark"
+                            label=${mark.label}
+                        />`
                 }
             </span>
             <span
@@ -2731,17 +2732,17 @@ function AllSessions({ compact = false, explorer = null }) {
             glow=${moved === session.id && group.slot !== "needs"}
             ownCall=${
                 session.approval !== undefined &&
-                session.inCharge !== true &&
-                // A command someone typed (`!`) is allowed by who is in charge of the session's computer, and by its own
-                // person where they are let (`store.js` `allowsOwn`), whatever the rule.
-                (session.approval.typedBy !== undefined
-                    ? !(session.approval.typedBy === me?.id && allowsOwn(session))
-                    : server?.approvalRule === "others" &&
-                      // Nobody known to have asked is not someone else: the server leaves that one to who is in
-                      // charge of the session's computer.
-                      // Their own call is theirs to allow where who is in charge lets them.
-                      (session.approval.requestedBy === undefined ||
-                          (session.approval.requestedBy === me?.id && !allowsOwn(session))))
+                // Nobody known to have asked: nobody allows it, whoever they are and whatever the rule.
+                (session.approval.requestedBy === undefined ||
+                    (session.inCharge !== true &&
+                        // A command someone typed (`!`) is allowed by who is in charge of the session's computer, and by
+                        // its own person where they are let (`store.js` `allowsOwn`), whatever the rule.
+                        (session.approval.typedBy !== undefined
+                            ? !(session.approval.typedBy === me?.id && allowsOwn(session))
+                            : server?.approvalRule === "others" &&
+                              // Their own call is theirs to allow where who is in charge lets them.
+                              session.approval.requestedBy === me?.id &&
+                              !allowsOwn(session))))
             }
             onReview=${onReview}
             onAnswer=${onAnswer}

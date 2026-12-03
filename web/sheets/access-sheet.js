@@ -42,6 +42,7 @@ import {
     ComputerDot,
     computers as allComputers,
     inCharge,
+    inSentence,
     loadComputers,
     loadProjects,
     loadSharings,
@@ -56,12 +57,15 @@ import {
 import { ApprovalTime } from "./approvals.js";
 import {
     AboutRunners,
+    ComputerShape,
     details,
     Downloads,
     LinkComputer,
     LinkLocks,
+    lockCount,
     LinkSteps,
     RunnerSettings,
+    ServerName,
     status,
     system,
     Tools,
@@ -79,7 +83,7 @@ function viewsOf() {
 
     return [
         ["person", "People"],
-        computer && ["computer", "Computer"],
+        computer && ["computer", "Computers"],
         ["settings", "Settings"],
     ].filter(Boolean);
 }
@@ -212,13 +216,14 @@ function ByPerson({ sheet }) {
 }
 
 /** A computer's row in a list on the left: its state, and who uses it. */
-function ComputerItem({ computer, selected, onSelect, detail }) {
+function ComputerItem({ computer, selected, onSelect, detail, badge }) {
     return html`<${PageItem}
         selected=${selected}
         onSelect=${onSelect}
         lead=${html`<${ComputerDot} computer=${computer} />`}
         title=${computer.name}
         detail=${detail}
+        badge=${badge}
     />`;
 }
 
@@ -408,7 +413,7 @@ function ComputerNotes({ computer }) {
             !mine &&
             !computer.blocked &&
             html`<div class="runner-note" data-part="read-only">
-                ${server ? `${owner} is in charge of This server` : linked}: only they choose its people and change its settings.${
+                ${server ? `${owner} is in charge of ${computer.name}` : linked}: only they choose its people and change its settings.${
                     hasRight("reshares", computer.id) === true
                         ? " You share your sessions here, and give the folders given to you."
                         : " You share the sessions you started here."
@@ -433,7 +438,7 @@ function ComputerNotes({ computer }) {
             computer.relink &&
             html`<div class="runner-relink small" role="alert">
                 ${
-                    mine
+                    computer.mayRelink
                         ? "Linked by an older runner: link it again in Settings to connect. It keeps its sessions and people."
                         : "Linked by an older runner: who linked it links it again to connect."
                 }
@@ -560,7 +565,11 @@ function ComputerView({ computer, only }) {
         : answerSource(computer, {
               people: answer?.people.filter((each) => !hidden.has(each.id)) ?? [],
           });
-    const grid = gridOf(source, { group, projects: projects?.projects });
+    const grid = gridOf(source, {
+        group,
+        projects: projects?.projects,
+        folders: projects?.folders,
+    });
     const starters = new Set(grid.rows.map((each) => each.starter));
     const by = ordered(store.state.users.filter((each) => starters.has(each.id)));
     const words = wordsOf(state.query);
@@ -716,7 +725,9 @@ function ComputerView({ computer, only }) {
                     ...${
                         mine
                             ? {
-                                  trustColumn: group !== "sessions" && projects !== undefined,
+                                  // Only with something in it: a computer with no project and no folder to decide
+                                  // about has no empty column.
+                                  trustColumn: group !== "sessions" && grid.trusts,
                                   fallback: projects?.defaultProjectTrust,
                                   after: html`<${UseSwitches} computer=${computer} people=${everyone} />`,
                                   allFolders: true,
@@ -729,7 +740,8 @@ function ComputerView({ computer, only }) {
 }
 
 /**
- * Settings: what holds for everyone, Notifications here, and each computer I am in charge of. It opens on the page asked
+ * Settings: what holds for everyone, Notifications here, and each computer I am in charge of; This server's page ends
+ * with the limits on linking, and its row counts what they lock. It opens on the page asked
  * for (`page`, or a computer), when it is this person's, else on Settings for who manages Pi Pocket, else on
  * Notifications.
  */
@@ -758,16 +770,13 @@ function SettingsView({ sheet }) {
     const shown =
         (view === "settings" && settings) ||
         view === "notifications" ||
-        (view === "limits" && limits) ||
         own.some((each) => `computer:${each.id}` === view)
             ? view
             : settings
               ? "settings"
               : "notifications";
     const current = own.find((each) => `computer:${each.id}` === shown);
-    const lockCount = locks
-        ? locks.addresses.length + locks.bans.length + (locks.server ? 1 : 0)
-        : 0;
+    const locked = limits ? lockCount(locks) : 0;
 
     const list = html`<div class="group-title">Settings</div>
         ${
@@ -787,17 +796,6 @@ function SettingsView({ sheet }) {
             title="Notifications"
             detail="On this device"
         />
-        ${
-            limits &&
-            html`<${PageItem}
-                selected=${shown === "limits"}
-                onSelect=${() => setView("limits")}
-                lead=${html`<${Icon} name="shield" size=${16} />`}
-                title="Linking limits"
-                detail="For runners"
-                badge=${lockCount > 0 ? String(lockCount) : null}
-            />`
-        }
         ${own.length > 0 && html`<div class="group-title">Computers</div>`}
         ${own.map(
             (computer) => html`<${ComputerItem}
@@ -806,6 +804,7 @@ function SettingsView({ sheet }) {
                 selected=${shown === `computer:${computer.id}`}
                 onSelect=${() => setView(`computer:${computer.id}`)}
                 detail=${computer.id === THIS_SERVER ? "Pi Pocket itself" : status(computer)}
+                badge=${computer.id === THIS_SERVER && locked > 0 ? String(locked) : null}
             />`,
         )}`;
 
@@ -818,17 +817,24 @@ function SettingsView({ sheet }) {
                 <${NotificationsPage} />
             </div>`
         }
-        ${shown === "limits" && html`<${LinkLocks} locks=${locks} reload=${loadLocks} />`}
-        ${current && html`<${ComputerSettings} key=${current.id} computer=${current} />`}
+        ${
+            current &&
+            html`<${ComputerSettings}
+                key=${current.id}
+                computer=${current}
+                limits=${limits && current.id === THIS_SERVER ? { locks, reload: loadLocks } : null}
+            />`
+        }
     <//>`;
 }
 
 /**
  * A computer's own settings, for who is in charge of it: how long each person's approvals last, its rules, its tools,
  * link it again, unlink it. This server has its downloads folder and its tools, which it is asked for when the page
- * shows; its network is its own machine's, and it is never linked, so it has no network rule, key, or link.
+ * shows; its network is its own machine's, and it is never linked, so it has no network rule, key, or link. Its page
+ * ends with the limits on linking (`limits`: what locks, and how to ask again), for who is in charge of it.
  */
-function ComputerSettings({ computer }) {
+function ComputerSettings({ computer, limits = null }) {
     const [again, setAgain] = useState(null);
     const server = computer.id === THIS_SERVER;
     const [tools, setTools] = useState(null);
@@ -878,9 +884,9 @@ function ComputerSettings({ computer }) {
             <h3 class="sheet-page-title">${computer.name}</h3>
             ${
                 !server &&
-                (computer.relink || computer.mayUnlink) &&
+                ((computer.relink && computer.mayRelink) || computer.mayUnlink) &&
                 html`<div class="sheet-page-actions">
-                    ${computer.relink && html`<button class="button small" onClick=${relink}>Link again</button>`}
+                    ${computer.relink && computer.mayRelink && html`<button class="button small" onClick=${relink}>Link again</button>`}
                     ${computer.mayUnlink && html`<button class="button small ghost danger" onClick=${remove}>Unlink</button>`}
                 </div>`
             }
@@ -891,7 +897,11 @@ function ComputerSettings({ computer }) {
         ${
             computer.relink &&
             html`<div class="runner-relink small" role="alert">
-                Linked by an older runner: link it again to connect. It keeps its sessions and people.
+                ${
+                    computer.mayRelink
+                        ? "Linked by an older runner: link it again to connect. It keeps its sessions and people."
+                        : "Linked by an older runner: who linked it links it again to connect."
+                }
             </div>`
         }
         <div class="group-title">Approvals last</div>
@@ -934,14 +944,19 @@ function ComputerSettings({ computer }) {
         ${
             server
                 ? html`<div class="sheet-pane">
+                      <${ServerName} computer=${computer} />
+                      <${ComputerShape} computer=${computer} />
                       <${Downloads} computer=${computer} />
-                      <div class="muted small">Browsers of its sessions use this server's own network.</div>
+                      <div class="muted small">
+                          Browsers of its sessions use ${inSentence(computer)}'s own network.
+                      </div>
                   </div>`
                 : html`<${RunnerSettings} runner=${computer} />`
         }
-        ${(server ? tools?.tools : computer.tools) && html`<div class="group-title">Tools on this computer</div>`}
+        ${(server ? tools?.tools : computer.tools) && html`<div class="group-title">Tools on ${inSentence(computer)}</div>`}
         <${Tools} runner=${server ? (tools ?? {}) : computer} />
         ${computer.fingerprint && html`<div class="muted small runner-key">Key: <code>${computer.fingerprint}</code></div>`}
+        ${limits && html`<${LinkLocks} locks=${limits.locks} reload=${limits.reload} />`}
     </div>`;
 }
 
@@ -978,8 +993,9 @@ export function AccessSheet() {
         )}
     </div>`;
 
+    // The head names what is on screen: Settings holds more than access (notifications, tasks, the project chat).
     return html`<${Sheet}
-        title="Access"
+        title=${shown === "settings" ? "Settings" : "Access"}
         onClose=${closeSheet}
         className=${`pages-sheet access-sheet view-${shown}`}
         style=${`--columns:${columns}`}

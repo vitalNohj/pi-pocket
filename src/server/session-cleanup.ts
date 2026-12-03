@@ -93,32 +93,6 @@ function noUploads(): UploadEstimate {
 
 export type CleanupOutcome = { id: number; done: boolean; why?: string; bytes?: number };
 
-/**
- * Where a session's folder is. `here`: this machine. `there`: its computer, online, with the session's approval
- * live for who cleans up, so a request waits for nobody to renew it. `away`: that cannot be said now, and `why`.
- * `gone`: the computer is no longer linked, or the person who started the session may no longer use it: nothing
- * there is reached.
- */
-type Place =
-    | { at: "here"; access: FolderAccess }
-    | { at: "there"; runner: string; access: FolderAccess }
-    | { at: "away"; why: string }
-    | { at: "gone" };
-
-/** Whether a path is there. A computer that cannot be reached is an error, never "not there". */
-function exists(path: string, access: FolderAccess): Promise<boolean> {
-    return access.info(path).then(
-        () => true,
-        (error: unknown) => {
-            if (error instanceof Unreachable) {
-                throw error;
-            }
-
-            return false;
-        },
-    );
-}
-
 export type ScheduledPurgeSummary = {
     sessions: number;
     compact: boolean;
@@ -171,7 +145,33 @@ export type CleanupJob = {
 
 const yieldTurn = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
 
-/** Links not followed; 0 when it is not there. */
+/**
+ * Where a session's folder is. `here`: this machine. `there`: its computer, online, with the session's approval
+ * live for who cleans up, so a request waits for nobody to renew it. `away`: that cannot be said now, and `why`.
+ * `gone`: the computer is no longer linked, or the person who started the session may no longer use it: nothing
+ * there is reached.
+ */
+type Place =
+    | { at: "here"; access: FolderAccess }
+    | { at: "there"; runner: string; access: FolderAccess }
+    | { at: "away"; why: string }
+    | { at: "gone" };
+
+/** Whether a path is there. A computer that cannot be reached is an error, never "not there". */
+function exists(path: string, access: FolderAccess): Promise<boolean> {
+    return access.info(path).then(
+        () => true,
+        (error: unknown) => {
+            if (error instanceof Unreachable) {
+                throw error;
+            }
+
+            return false;
+        },
+    );
+}
+
+/** On this machine. Links not followed; 0 when it is not there. */
 async function sizeOf(path: string): Promise<number> {
     let bytes = 0;
     let counted = 0;
@@ -381,16 +381,28 @@ export class SessionCleanup {
     readonly #app: PocketApp;
     #resuming: Promise<void> | undefined;
     #job: CleanupJob | undefined;
+    /** Who started `#job`. */
+    #jobBy: string | undefined;
 
     constructor(app: PocketApp) {
         this.#app = app;
     }
 
-    /** Current or most recent background cleanup/compaction job, for live progress polling. */
+    /**
+     * Current or most recent background cleanup job, for live progress polling: to who started it, and to the owner.
+     * Anyone else in charge of a computer sees none.
+     */
     jobStatus(userId: string): CleanupJob | null {
-        this.#requireOwner(userId);
+        const user = this.#user(userId);
 
-        return this.#job === undefined ? null : { ...this.#job };
+        if (
+            this.#job === undefined ||
+            (this.#jobBy !== user.id && !this.#app.policy.isOwner(user))
+        ) {
+            return null;
+        }
+
+        return { ...this.#job };
     }
 
     #isJobRunning(): boolean {
@@ -399,10 +411,15 @@ export class SessionCleanup {
         );
     }
 
-    #requireOwner(userId: string): void {
-        if (!this.#app.policy.isOwner({ id: userId })) {
-            throw new HttpError(403, "Only the owner can clean up sessions.");
+    /** The database is the whole server's: only the owner reads its storage or schedules a purge. */
+    #requireOwner(userId: string): User {
+        const user = this.#user(userId);
+
+        if (!this.#app.policy.isOwner(user)) {
+            throw new HttpError(403, "Only the owner can purge the database.");
         }
+
+        return user;
     }
 
     #user(userId: string): User {
@@ -639,17 +656,17 @@ export class SessionCleanup {
         return this.#app.managedStorage.folder("worktrees", this.#worktreeName(worktree));
     }
 
-    /** Undefined when it cannot be read, here or on a computer that is `gone`: it stays where it is. */
+    /** Undefined when it is not there, here or on a computer that is `gone`: it stays where it is. */
     async #worktree(
         id: ConversationId,
         worktree: Worktree,
         place: Place,
     ): Promise<SessionPlan["worktree"]> {
-        if (place.at !== "here" && place.at !== "there") {
-            return undefined;
-        }
-
-        if (place.at === "here" && this.#worktreeFolder(worktree) === undefined) {
+        // Here, only a worktree in the managed folder; one on a session's computer is in that computer's own folder.
+        if (
+            (place.at !== "here" && place.at !== "there") ||
+            (place.at === "here" && this.#worktreeFolder(worktree) === undefined)
+        ) {
             return undefined;
         }
 
@@ -682,19 +699,8 @@ export class SessionCleanup {
         ) {
             state = "shared";
         } else {
-            const status = await access
-                .git(worktree.path, ["status", "--porcelain"])
-                .catch((error: unknown) => {
-                    if (error instanceof Unreachable) {
-                        throw error;
-                    }
-
-                    return undefined;
-                });
-
-            if (status === undefined) {
-                return undefined;
-            }
+            // A computer that cannot be reached, or a worktree git cannot read: the plan says why it stays.
+            const status = await access.git(worktree.path, ["status", "--porcelain"]);
 
             if (status.trim() !== "") {
                 state = "changes";
@@ -746,12 +752,18 @@ export class SessionCleanup {
         let background = 0;
         let logs = 0;
 
-        for (const each of tree) {
-            background += Object.values(
-                (await app.harness.snapshot(BackgroundDoc, each, context))?.items ?? {},
-            ).filter((task) => task.status === "running" || task.status === "starting").length;
+        if (options.fast !== true || app.runnerOf(id) !== undefined) {
+            for (const each of tree) {
+                // From what is saved: `background.list` would ask a session's computer for what its tasks left. A
+                // fast plan counts them too for a session on another computer: one that cannot be reached keeps it.
+                background += Object.values(
+                    (await app.harness.snapshot(BackgroundDoc, each, context))?.items ?? {},
+                ).filter((task) => task.status === "running" || task.status === "starting").length;
+            }
+        }
 
-            if (options.fast !== true) {
+        if (options.fast !== true) {
+            for (const each of tree) {
                 schedules += (await app.schedules.list(each)).length;
 
                 try {
@@ -771,21 +783,17 @@ export class SessionCleanup {
                 ? place.why
                 : undefined;
         let worktree: SessionPlan["worktree"];
+        let unverified: string | undefined;
 
-        try {
-            worktree =
-                meta.worktree === undefined
-                    ? undefined
-                    : await this.#worktree(id, meta.worktree, place);
-        } catch (error) {
-            if (!(error instanceof Unreachable)) {
-                if (place.at !== "here") {
-                    throw error;
+        if (meta.worktree !== undefined) {
+            try {
+                worktree = await this.#worktree(id, meta.worktree, place);
+            } catch (error) {
+                if (error instanceof Unreachable) {
+                    away = `${app.runners.name(meta.runner ?? "")} could not be reached. Try again.`;
+                } else {
+                    unverified = "Its worktree could not be verified.";
                 }
-
-                away = "Its worktree could not be verified.";
-            } else {
-                away = `${app.runners.name(meta.runner ?? "")} could not be reached. Try again.`;
             }
         }
 
@@ -803,7 +811,7 @@ export class SessionCleanup {
                         ? "Its worktree has uncommitted changes. Commit or discard them first."
                         : worktree?.state === "env"
                           ? ENV_STAYS
-                          : undefined;
+                          : unverified;
 
         let dbBytes = 0;
 
@@ -952,23 +960,30 @@ export class SessionCleanup {
                     continue;
                 }
 
-                const folder =
-                    place.at === "here" ? this.#worktreeFolder(meta.worktree) : undefined;
+                let bytes = 0;
 
-                // On a computer that is `gone`, `removeWorktree` says why it cannot.
-                if (
-                    place.at !== "gone" &&
+                if (place.at === "here") {
+                    // Only a worktree in the managed folder; the same folder when it goes.
+                    const folder = this.#worktreeFolder(meta.worktree);
+
+                    if (folder !== undefined && (await hasIgnoredEnv(folder).catch(() => true))) {
+                        outcomes.push({ id: Number(id), done: false, why: ENV_STAYS });
+                        continue;
+                    }
+
+                    bytes = folder === undefined ? 0 : await sizeOf(folder);
+
+                    if (this.#worktreeFolder(meta.worktree) !== folder) {
+                        throw new Error("The worktree changed during cleanup.");
+                    }
+                } else if (
+                    // On a computer that is `gone`, `removeWorktree` says why it cannot.
+                    place.at === "there" &&
                     (await exists(meta.worktree.path, place.access)) &&
                     (await hasIgnoredEnv(meta.worktree.path, place.access).catch(() => true))
                 ) {
                     outcomes.push({ id: Number(id), done: false, why: ENV_STAYS });
                     continue;
-                }
-
-                const bytes = folder === undefined ? 0 : await sizeOf(folder);
-
-                if (place.at === "here" && this.#worktreeFolder(meta.worktree) !== folder) {
-                    throw new Error("The worktree changed during cleanup.");
                 }
 
                 await this.#app.commands.removeWorktree(id, user, false);
@@ -988,13 +1003,15 @@ export class SessionCleanup {
 
     /** Starts a background session-removal job so large batches never hit proxy timeouts. */
     startRemove(userId: string, ids: readonly unknown[]): CleanupJob {
-        this.#requireOwner(userId);
+        const user = this.#user(userId);
+        const validated = this.#ids(ids);
+
+        this.#requireCharge(user, validated);
 
         if (this.#isJobRunning()) {
             throw new HttpError(409, "A session cleanup job is already running.");
         }
 
-        const validated = this.#ids(ids);
         const job: CleanupJob = {
             id: randomUUID(),
             kind: "remove",
@@ -1009,7 +1026,8 @@ export class SessionCleanup {
         };
 
         this.#job = job;
-        void this.#runRemoveWithProgress(userId, validated, job)
+        this.#jobBy = user.id;
+        void this.#runRemoveWithProgress(user, validated, job)
             .then(() => {
                 job.phase = "done";
                 job.detail =
@@ -1030,15 +1048,17 @@ export class SessionCleanup {
 
     /** Removes the chosen sessions and deletes Pocket's own files (SQLite purge runs only before Harness opens on restart). */
     async removeWithStats(userId: string, ids: readonly unknown[]): Promise<RemoveResult> {
+        const user = this.#user(userId);
         const named = this.#ids(ids);
 
-        this.#requireCharge(this.#user(userId), named);
+        this.#requireCharge(user, named);
 
-        return this.#runRemoveWithProgress(userId, named);
+        return this.#runRemoveWithProgress(user, named);
     }
 
+    /** Each session is checked again as its turn comes: who removes it may no longer be in charge of its computer. */
     async #runRemoveWithProgress(
-        userId: string,
+        user: User,
         named: readonly ConversationId[],
         job?: CleanupJob,
     ): Promise<RemoveResult> {
@@ -1062,9 +1082,9 @@ export class SessionCleanup {
 
         for (let index = 0; index < chosen.length; index++) {
             const id = chosen[index]!;
-            const user = this.#user(userId);
 
             this.#requireCharge(user, [id]);
+
             let outcome: CleanupOutcome;
 
             try {
@@ -1165,9 +1185,15 @@ export class SessionCleanup {
         return { eligible, retainedByForks };
     }
 
-    /** Current database disk usage, removed sessions awaiting purge, and any scheduled startup maintenance. */
-    async storageStatus(userId: string): Promise<StorageStatus> {
-        this.#requireOwner(userId);
+    /**
+     * Current database disk usage, removed sessions awaiting purge, and any scheduled startup maintenance. The
+     * database is the whole server's: undefined for anyone but the owner, whose cleanup plan then shows no database part.
+     */
+    async storageStatus(userId: string): Promise<StorageStatus | undefined> {
+        if (!this.#app.policy.isOwner(this.#user(userId))) {
+            return undefined;
+        }
+
         const sqlite = this.#app.sqliteDatabase();
         const stats =
             sqlite === undefined
@@ -1376,6 +1402,7 @@ export class SessionCleanup {
             const retention = uploadRetention(sessions.items, deleted.items, leaving);
 
             const keepUploads = tree.filter((each) => retention(each) !== undefined);
+            // A worktree on another computer went before this commit (`#clearThere`): after it, nothing says where it is.
             const worktree =
                 runner === undefined && plan.worktree?.state === "clean"
                     ? meta.worktree

@@ -246,7 +246,12 @@ test(
                 (await inPage<string>(`return JSON.stringify(location.pathname)`)) === `/s/${mine}`,
             "the session open",
         );
-        await new Promise((resolve) => setTimeout(resolve, 400));
+        await page.evaluate(`
+        const { setUnread } = await import("/store.js");
+
+        setUnread(${Number(other)}, true);
+    `);
+        await present(rowIn("ready", other), "the other session's unread row");
         assert.ok(await exists(rowIn("ready", mine)), "still in Ready to read while open");
         await page.evaluate(`
         const { navigate } = await import("/store.js");
@@ -325,13 +330,14 @@ test("Undo after Mark all read leaves a session read since as it is", real, asyn
         markSeen(${Number(second)});
         store.state.notices.findLast((each) => /^Marked \\d+ read/.test(each.message)).action();
     `);
+    // The restored first row is the allowed result of the same Undo draw.
     await present(rowIn("ready", first), "the first, to read again");
-    await new Promise((resolve) => setTimeout(resolve, 300));
     assert.equal(await exists(rowIn("ready", second)), false, "the second stays read");
 });
 
 test("an open session that gets a call and has it answered leaves Needs you", real, async () => {
     const id = await newSession(app);
+    const other = await newSession(app);
 
     await click('.sidebar .session-tabs [data-tab="priority"]');
     await app.commands.submit(id, owner(app), { text: "fail now", requestId: "priority-held" });
@@ -341,8 +347,23 @@ test("an open session that gets a call and has it answered leaves Needs you", re
 
         navigate(${Number(id)});
     `);
-    await new Promise((resolve) => setTimeout(resolve, 400));
+    await until(
+        async () =>
+            (await inPage<string>(`return JSON.stringify(location.pathname)`)) === `/s/${id}`,
+        "the session open",
+    );
+    await page.evaluate(`
+        const { setUnread } = await import("/store.js");
+
+        setUnread(${Number(other)}, true);
+    `);
+    await present(rowIn("ready", other), "the other session's unread row");
     assert.ok(await exists(rowIn("needs", id)), "still in Needs you while open");
+    await page.evaluate(`
+        const { setUnread } = await import("/store.js");
+
+        setUnread(${Number(other)}, false);
+    `);
 
     const answer = ask(id, "npm run build", 4_000);
 

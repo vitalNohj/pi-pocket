@@ -57,7 +57,6 @@ function computer(id: string, patch: Partial<Computer> = {}): Computer {
         seesFrom: () => ({}),
         givenBy: () => ({}),
         holders: () => [],
-        sharesNew: () => [],
         ...patch,
     };
 }
@@ -90,6 +89,7 @@ function world(
         ownerId: owner.id,
         person: (id) => byId.get(id),
         computers: () => computers.map((each) => each.id),
+        name: (id) => (id === THIS_SERVER ? "this server" : `computer ${id}`),
         computer: (id) => computers.find((each) => each.id === id),
         session: (id) => sessions.find((each) => each.id === (parents.get(id) ?? id)),
         approved: (id) => approved.has(id),
@@ -222,6 +222,29 @@ describe("may this person use this computer", () => {
         assert.equal(policy.mayUnlink(owner, THIS_SERVER), false);
     });
 
+    it("tells a computer's name to who lists it, and to nobody else", () => {
+        const { policy } = world();
+
+        // This server: everyone, also someone chosen for nothing and someone invited to one session.
+        for (const person of [owner, guest, viewer, stranger, linker, invited]) {
+            assert.equal(policy.lists(person, THIS_SERVER), true, person.id);
+            assert.equal(policy.called(person, THIS_SERVER), "this server", person.id);
+        }
+
+        // A runner: who may use it, and the owner of Pi Pocket, who lists it to unlink it without using it.
+        assert.equal(policy.mayUse(owner, "runner"), false);
+
+        for (const person of [linker, guest, viewer, owner]) {
+            assert.equal(policy.lists(person, "runner"), true, person.id);
+            assert.equal(policy.called(person, "runner"), "computer runner", person.id);
+        }
+
+        for (const person of [stranger, invited]) {
+            assert.equal(policy.lists(person, "runner"), false, person.id);
+            assert.equal(policy.called(person, "runner"), "this computer", person.id);
+        }
+    });
+
     it("lets the owner and the guests the owner lets link computers, and refuses anyone else", () => {
         const { policy } = world();
 
@@ -305,7 +328,8 @@ describe("may this person use this folder", () => {
         }
 
         assert.throws(() => policy.requireFolder(guest, "runner", "/other"), {
-            message: /Ask whoever is in charge of this computer to add it/,
+            message:
+                "You were not given this folder. Ask whoever is in charge of computer runner to add it.",
         });
     });
 
@@ -1253,54 +1277,6 @@ describe("who may share a session", () => {
         assert.deepEqual(left.sharedWith, ["a", "b"], "the shares they made stay");
         assert.deepEqual(left.sharedBy, { b: "y" });
         assert.deepEqual(left.usedBy, { y: 2 });
-    });
-
-    it("lets someone who starts sessions share their new ones with another chosen person", () => {
-        const { policy } = world();
-
-        assert.equal(policy.mayShareNew(guest, THIS_SERVER, viewer), true);
-        assert.equal(policy.mayShareNew(owner, THIS_SERVER, guest), true);
-    });
-
-    it("refuses new-session sharing from a viewer or someone who cannot start there", () => {
-        const { policy } = world();
-
-        assert.equal(policy.mayShareNew(viewer, THIS_SERVER, guest), false, "viewer");
-        assert.equal(policy.mayShareNew(stranger, THIS_SERVER, viewer), false, "not chosen");
-        assert.equal(policy.mayShareNew({ id: "removed" }, THIS_SERVER, viewer), false, "removed");
-    });
-
-    it("refuses new-session sharing with a person who is not chosen or is in charge", () => {
-        const { policy } = world();
-
-        assert.equal(policy.mayShareNew(guest, THIS_SERVER, stranger), false, "not chosen");
-        assert.equal(policy.mayShareNew(guest, THIS_SERVER, owner), false, "in charge");
-        assert.equal(policy.mayShareNew(guest, THIS_SERVER, guest), false, "the giver");
-    });
-
-    it("refuses new-session sharing with someone held to a session, even if still chosen", () => {
-        const { policy } = world([computer(THIS_SERVER, { chosen: [guest.id, invited.id] })]);
-
-        assert.equal(policy.mayShareNew(guest, THIS_SERVER, invited), false);
-    });
-
-    it("uses only the starter's shares for new sessions and drops stale entries", () => {
-        const removed = "removed";
-        const lists = new Map([
-            [guest.id, [viewer.id, stranger.id, removed]],
-            [owner.id, [guest.id]],
-            [removed, [viewer.id]],
-        ]);
-        const { policy } = world([
-            computer(THIS_SERVER, {
-                chosen: [guest.id, viewer.id, removed],
-                sharesNew: (giver) => lists.get(giver) ?? [],
-            }),
-        ]);
-
-        assert.deepEqual(policy.initialShares(THIS_SERVER, guest.id), [viewer.id]);
-        assert.deepEqual(policy.initialShares(THIS_SERVER, owner.id), [guest.id]);
-        assert.deepEqual(policy.initialShares(THIS_SERVER, removed), []);
     });
 
     it("lets a task's maker and who is in charge of its session manage it, and refuses the owner on someone else's runner", () => {

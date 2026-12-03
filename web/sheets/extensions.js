@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { browserModuleState } from "../extension-ui.js";
-import { api, closeSheet, store } from "../store.js";
+import { api, closeSheet, managesServer, store } from "../store.js";
 import { html, Icon, Loader, Sheet, shortPath } from "../ui.js";
 import { ModuleInspector, SafeMode } from "./extension-inspector.js";
 import { groupOrder, iconOf, libraryRows, matchesRow } from "./extension-library-model.js";
@@ -76,6 +76,7 @@ export function ExtensionsContent({
     renderGalleryDetail,
     galleryProblem,
 }) {
+    const canManageServer = managesServer();
     const [data, setData] = useState(null);
     const [error, setError] = useState(null);
     const [query, setQuery] = useState(bookmark?.from?.query ?? "");
@@ -334,6 +335,7 @@ export function ExtensionsContent({
                 ${data && !visible.length && !themes.length && html`<p class="library-empty">No installed extensions match.</p>`}
                 ${galleryProblem}
                 ${
+                    canManageServer &&
                     data?.dropIns &&
                     html`<details class="library-guide">
                     <summary>Add your own extension</summary>

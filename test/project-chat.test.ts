@@ -315,7 +315,7 @@ test("queued project events go when a polling tab loses the folder but keeps the
     try {
         assert.ok(events.some(({ event }) => event === "view"));
         await post(keeper, first, "Do not deliver this after revocation");
-        await app.giveFolders(keeper, THIS_SERVER, user.id, []);
+        await app.accessChanges.giveFolders(keeper, THIS_SERVER, user.id, []);
         assert.ok(app.canSee(user, second));
 
         const next = await ok<Poll>(user, `poll?session=${session}&ack=0`);

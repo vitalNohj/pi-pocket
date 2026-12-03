@@ -1,10 +1,12 @@
 // Runners (`src/server/runners.ts`): this server and other computers that run sessions' tools. The parts of the
 // Access sheet (`access-sheet.js`) about a computer itself, not about who has what there: link one with a one-time
 // code, its state and tools, its browser settings (network and downloads; this server's downloads alone), link it
-// again, unlink it, and the limits on linking.
+// again, unlink it, the shape its sessions are marked with, and the limits on linking.
 // A runner trusts its server after the link: its settings are kept here and sent to it.
-import { useState } from "preact/hooks";
-import { api, attempt, notify, store } from "../store.js";
+import { useRef, useState } from "preact/hooks";
+import { COMPUTER_SHAPES, defaultShape, isShapeId } from "../computer-shapes.js";
+import { StateMark } from "../state-mark.js";
+import { api, attempt, notify, serverInSentence, store } from "../store.js";
 import { copyText, html, Icon, Loader, Switch, timeAgo } from "../ui.js";
 import { inCharge, keep, THIS_SERVER } from "./access.js";
 
@@ -107,27 +109,20 @@ export function TrustNote() {
     </p>`;
 }
 
+/** How many addresses are locked out or banned from linking, the whole server's pause counted as one. */
+export const lockCount = (locks) =>
+    locks ? locks.addresses.length + locks.bans.length + (locks.server ? 1 : 0) : 0;
+
 /**
- * Linking paused, for one address or the whole server, and the addresses banned for guessing codes, which the owner can
- * lift (`link-limits.ts`): for who is in charge of this server.
+ * Linking limits, a section that folds, last on This server's settings page: linking paused, for one address or the
+ * whole server, and the addresses banned for guessing codes, which who is in charge of this server can lift
+ * (`link-limits.ts`). One set for the whole server, whichever computer is linked. Closed until someone opens it, but
+ * open by itself while anything is locked or banned, with the count in its head: a lock is never out of sight.
  */
 export function LinkLocks({ locks, reload }) {
-    const intro = html`<h3 class="sheet-page-title">Linking limits</h3>
-        <p class="muted small">
-            Wrong link codes are limited. An address locked out 3 times in a week is banned.
-        </p>`;
-
-    if (!locks) {
-        return html`<div class="sheet-page">${intro}<${Loader} /></div>`;
-    }
-
-    if (!locks.server && locks.addresses.length === 0 && locks.bans.length === 0) {
-        return html`<div class="sheet-page">
-            ${intro}
-            <p class="muted small">Nothing is locked or banned.</p>
-        </div>`;
-    }
-
+    const count = lockCount(locks);
+    const [chosen, setChosen] = useState(null);
+    const open = chosen ?? count > 0;
     const until = (time) =>
         new Date(time).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
     const since = (time) =>
@@ -145,43 +140,61 @@ export function LinkLocks({ locks, reload }) {
             reload();
         });
 
-    return html`<div class="sheet-page runner-locks">
-        ${intro}
-        ${
-            (locks.server || locks.addresses.length > 0) &&
-            html`<div class="runner-trust small" role="status">
-                ${
-                    locks.server &&
-                    html`<p>
-                        <strong>Linking is paused until ${until(locks.server)}</strong>: too many wrong link codes.
-                        Open codes were voided.
-                    </p>`
-                }
-                ${locks.addresses.map(
-                    (lock) => html`<p key=${lock.address}>
-                        <strong>${lock.address}</strong> is locked out until ${until(lock.until)}. Lockout
-                        ${lock.blocks} of 3 this week.
-                    </p>`,
-                )}
-            </div>`
-        }
-        ${
-            locks.bans.length > 0 &&
-            html`<div class="runner-bans">
-                <div class="group-title">Banned from linking</div>
-                <p class="muted small">
-                    Banned for guessing link codes. Lift a ban to let one link again.
-                </p>
-                ${locks.bans.map(
-                    (ban) => html`<div class="runner-ban" key=${ban.address}>
-                        <span class="mono">${ban.address}</span>
-                        <span class="muted small">since ${since(ban.since)}</span>
-                        <button class="button ghost" onClick=${() => lift(ban.address)}>Lift</button>
-                    </div>`,
-                )}
-            </div>`
-        }
-    </div>`;
+    return html`<details
+        class="link-limits"
+        data-part="linking-limits"
+        open=${open}
+        onToggle=${(event) => setChosen(event.currentTarget.open)}
+    >
+        <summary>
+            <span class="link-limits-title">Linking limits</span>
+            ${count > 0 && html`<span class="pages-badge">${count}</span>`}
+            <${Icon} name="down" size=${12} />
+        </summary>
+        <div class="runner-locks">
+            <p class="muted small">
+                Wrong link codes are limited. An address locked out 3 times in a week is banned.
+            </p>
+            ${!locks && html`<${Loader} />`}
+            ${locks && count === 0 && html`<p class="muted small">Nothing is locked or banned.</p>`}
+            ${
+                locks &&
+                (locks.server || locks.addresses.length > 0) &&
+                html`<div class="runner-trust small" role="status">
+                    ${
+                        locks.server &&
+                        html`<p>
+                            <strong>Linking is paused until ${until(locks.server)}</strong>: too many wrong link
+                            codes. Open codes were voided.
+                        </p>`
+                    }
+                    ${locks.addresses.map(
+                        (lock) => html`<p key=${lock.address}>
+                            <strong>${lock.address}</strong> is locked out until ${until(lock.until)}. Lockout
+                            ${lock.blocks} of 3 this week.
+                        </p>`,
+                    )}
+                </div>`
+            }
+            ${
+                locks &&
+                locks.bans.length > 0 &&
+                html`<div class="runner-bans">
+                    <div class="group-title">Banned from linking</div>
+                    <p class="muted small">
+                        Banned for guessing link codes. Lift a ban to let one link again.
+                    </p>
+                    ${locks.bans.map(
+                        (ban) => html`<div class="runner-ban" key=${ban.address}>
+                            <span class="mono">${ban.address}</span>
+                            <span class="muted small">since ${since(ban.since)}</span>
+                            <button class="button ghost" onClick=${() => lift(ban.address)}>Lift</button>
+                        </div>`,
+                    )}
+                </div>`
+            }
+        </div>
+    </details>`;
 }
 
 /** Link a computer: name it, get a one-time code, and run the runner there with this address and code. */
@@ -276,12 +289,207 @@ export function RunnerSettings({ runner }) {
             hint=${`On: sessions' browsers reach what ${runner.name} reaches, such as its local servers and home network.`}
             on=${runner.network}
         />
+        <${ComputerShape} computer=${runner} />
         <${Downloads} computer=${runner} />
         <div class="muted small">
             ${
                 runner.allowHttp
                     ? "Plain HTTP to this server: allowed. Link again to change."
                     : "Plain HTTP: only to this computer or a tailnet device. Link again to change."
+            }
+        </div>
+    </div>`;
+}
+
+/**
+ * This server's name (`POST /api/runners/this-server/settings`, `app.ts` `nameServer`): the name it was given, or none,
+ * and then it shows as This server. An empty answer takes the name away. The view the server answers is shown at once.
+ */
+export function ServerName({ computer }) {
+    const mine = inCharge(computer);
+
+    const change = () => {
+        const typed = prompt(
+            "Name of this server, up to 60 characters; empty for no name",
+            computer.named ?? "",
+        );
+
+        if (typed !== null) {
+            void attempt(async () =>
+                keep(
+                    await api("runners/this-server/settings", {
+                        name: typed === "" ? null : typed,
+                    }),
+                ),
+            );
+        }
+    };
+
+    return html`<div class=${`setting wrap ${mine ? "" : "disabled"}`} data-part="server-name">
+        <div class="grow">
+            <div class="small">Name</div>
+            <div class="muted small">${computer.named ?? "Not named. It shows as This server."}</div>
+        </div>
+        <button class="button small ghost" disabled=${!mine} onClick=${change}>Change</button>
+    </div>`;
+}
+
+/** The states of a session's mark that the picker shows a shape in: the mark's form, and the words for it. */
+const SHAPE_STATES = [
+    ["fresh", "Not read"],
+    ["seen", "Read"],
+    ["working", "Working"],
+    ["waiting", "Waiting"],
+    ["failed", "Failed"],
+];
+
+/**
+ * The shape a computer's sessions are marked with, wherever a session's state mark is drawn
+ * (`POST /api/runners/:id/settings`, `shape`). One side shows the shape, large, with its name and the mark in each
+ * state as a session list draws it; the other has every shape. A look at a shape (the pointer over it, or the
+ * keyboard's focus on it) shows that one before it is chosen; a tap, or Enter, saves it at once, and every session's
+ * mark follows. Two computers can have the same shape. Only who is in charge of the computer gets the shapes to choose.
+ */
+export function ComputerShape({ computer }) {
+    const mine = inCharge(computer);
+    const linked = computer.id !== THIS_SERVER;
+    // A shape this page does not know (a newer server's) is drawn as the default, as a session's mark is.
+    const saved = isShapeId(computer.shape) ? computer.shape : defaultShape(linked);
+    // The shape just tapped, until the server answers: the choice shows at once.
+    const [pending, setPending] = useState(null);
+    const [looked, setLooked] = useState(null);
+    const asked = useRef(0);
+    const current = pending ?? saved;
+    const shown = COMPUTER_SHAPES.find((shape) => shape.id === (looked ?? current));
+    const trying = shown.id !== current;
+
+    const choose = async (id) => {
+        if (id === current) {
+            return;
+        }
+
+        const turn = ++asked.current;
+
+        setPending(id);
+        keep(
+            await attempt(() =>
+                api(`runners/${encodeURIComponent(computer.id)}/settings`, {
+                    // The default of its kind is kept as no choice.
+                    shape: id === defaultShape(linked) ? null : id,
+                }),
+            ),
+        );
+
+        // An answer to an earlier tap does not end the wait for a later one. Refused: the saved shape shows again.
+        if (asked.current === turn) {
+            setPending(null);
+        }
+    };
+
+    // The arrow keys move through the shapes as they lie, row by row; Home and End go to the first and the last.
+    const move = (event) => {
+        const options = [...event.currentTarget.querySelectorAll('[role="radio"]')];
+        const at = options.indexOf(document.activeElement);
+        const columns = options.filter((each) => each.offsetTop === options[0].offsetTop).length;
+        const to = {
+            ArrowRight: at + 1,
+            ArrowLeft: at - 1,
+            ArrowDown: at + columns,
+            ArrowUp: at - columns,
+            Home: 0,
+            End: options.length - 1,
+        }[event.key];
+
+        if (at < 0 || to === undefined) {
+            return;
+        }
+
+        event.preventDefault();
+        options[to]?.focus();
+    };
+
+    return html`<div class="shape-card" data-part="computer-shape">
+        <div>
+            <div class="small">Shape</div>
+            <div class="muted small">
+                ${
+                    mine
+                        ? "It marks this computer's sessions, wherever they are listed."
+                        : "It marks this computer's sessions. Whoever is in charge of the computer chooses it."
+                }
+            </div>
+        </div>
+        <div class="shape-panel">
+            <div class="shape-preview">
+                <div class="shape-now">
+                    <span class="shape-tile">
+                        <${StateMark}
+                            shape=${shown.id}
+                            remote=${linked}
+                            state="fresh"
+                            color="var(--text)"
+                            big=${true}
+                        />
+                    </span>
+                    <div>
+                        <div class="shape-name">${shown.name}</div>
+                        <div class="muted small" data-part="shape-note">
+                            ${trying ? "Not chosen yet" : "This computer's shape"}
+                        </div>
+                    </div>
+                </div>
+                <div class="shape-states">
+                    ${SHAPE_STATES.map(
+                        ([state, label]) =>
+                            html`<span key=${state} class="shape-state">
+                                <${StateMark}
+                                    shape=${shown.id}
+                                    remote=${linked}
+                                    state=${state}
+                                    color="var(--text)"
+                                />
+                                ${label}
+                            </span>`,
+                    )}
+                </div>
+            </div>
+            ${
+                mine &&
+                html`<div
+                    class="shape-palette"
+                    role="radiogroup"
+                    aria-label="Shape of this computer's sessions"
+                    onKeyDown=${move}
+                >
+                    ${COMPUTER_SHAPES.map(
+                        (shape) =>
+                            html`<button
+                                key=${shape.id}
+                                type="button"
+                                class="shape-option"
+                                role="radio"
+                                data-shape=${shape.id}
+                                aria-checked=${shape.id === current}
+                                aria-label=${shape.name}
+                                title=${shape.name}
+                                tabindex=${shape.id === current ? 0 : -1}
+                                onClick=${() => choose(shape.id)}
+                                onFocus=${() => setLooked(shape.id)}
+                                onBlur=${() => setLooked(null)}
+                                onPointerEnter=${(event) =>
+                                    event.pointerType === "mouse" && setLooked(shape.id)}
+                                onPointerLeave=${() => setLooked(null)}
+                            >
+                                <${StateMark}
+                                    shape=${shape.id}
+                                    remote=${linked}
+                                    state="fresh"
+                                    color="var(--text)"
+                                    big=${true}
+                                />
+                            </button>`,
+                    )}
+                </div>`
             }
         </div>
     </div>`;
@@ -297,7 +505,7 @@ export function Downloads({ computer }) {
     const change = () => {
         const typed = prompt(
             computer.id === THIS_SERVER
-                ? "Downloads folder on this server, absolute; empty for its temporary folder"
+                ? `Downloads folder on ${serverInSentence()}, absolute; empty for its temporary folder`
                 : "Downloads folder there, absolute; empty for its temporary folder",
             computer.downloads ?? "",
         );

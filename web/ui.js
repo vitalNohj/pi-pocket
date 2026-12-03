@@ -896,7 +896,8 @@ export const revealAsked = (event) => (APPLE ? event.metaKey : event.ctrlKey) &&
  */
 export function revealFile(path) {
     const match = /^(.*?):(\d+)(?:-\d+)?$/.exec(path);
-    const computer = store.state.view.conversation?.runnerName;
+    // A linked computer's name, or this server's once it has one; "the server's machine" until then.
+    const computer = store.state.view.conversation?.runnerName ?? store.state.server?.name;
 
     actions.reveal(match ? match[1] : path).then(
         () =>
@@ -1277,14 +1278,19 @@ export const ATTACHMENTS_HEADING = "\n\nAttached files (saved on the server):\n"
  * before 0.14.0, has the heading without the blank line before it.
  */
 export function splitAttachments(text) {
+    // Files copied to a linked computer have their own heading (`entry-format.ts`).
     const heading = /\n\nAttached files \((?:saved on the server|copied to [^()\n]*)\):\n/g;
-    const whole = text.startsWith("Attached files (") ? `\n\n${text}` : text;
-    // Use only the final attachment heading, never one quoted inside a linked session's message.
-    const match = [...whole.matchAll(heading)].at(-1);
+    const whole = /^Attached files \(/.test(text) ? `\n\n${text}` : text;
+    let last;
 
-    return !match || match.index < whole.lastIndexOf("\n</linked-session-message>")
+    for (const match of whole.matchAll(heading)) {
+        last = match;
+    }
+
+    // The server puts the list last. A heading within the linked message is part of that message's text.
+    return !last || last.index < whole.lastIndexOf("\n</linked-session-message>")
         ? [whole]
-        : [whole.slice(0, match.index), whole.slice(match.index + match[0].length)];
+        : [whole.slice(0, last.index), whole.slice(last.index + last[0].length)];
 }
 
 /** What a person wrote in a message to Pi, without the list of attached files. */

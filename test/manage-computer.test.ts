@@ -19,7 +19,7 @@ import { after, before, test } from "node:test";
 import { THIS_SERVER } from "../src/server/access.ts";
 import { ConfigStore, type StoredRunner, type User } from "../src/server/config.ts";
 import { createHandler } from "../src/server/http.ts";
-import { newIdentity } from "../src/server/runner-link/secure-link.ts";
+import { linkInProcess, newIdentity } from "../src/server/runner-link/secure-link.ts";
 import { STEP_MS, totp } from "../src/server/totp.ts";
 
 let app: App;
@@ -33,8 +33,8 @@ const folder = join(root, "manager-only");
 const users = (id: string) => `runners/${id}/users`;
 const rights = (id: string) => `runners/${id}/rights`;
 const manage = (target: User, on = true) => ({ person: target.id, right: "manages", on });
-const whoGives = "Only the owner of this computer chooses who manages it.";
-const whoUnchooses = "Only the owner of this computer takes a manager off it.";
+const whoGives = "Only the owner of this server chooses who manages it.";
+const whoUnchooses = "Only the owner of this server takes a manager off it.";
 const whoUsesLimits = "Only the owner, or someone who manages this server, can do this.";
 
 function person(name: string, role: User["role"] = "guest", sessions?: string[]): User {
@@ -76,7 +76,7 @@ async function call<T = { error?: string }>(
 async function manager(name: string, id = THIS_SERVER, by = owner(app)): Promise<User> {
     const user = person(name);
 
-    await app.choosePerson(id, user.id, true);
+    await app.accessChanges.choosePerson(id, user.id, true);
     await call(by, rights(id), 200, manage(user));
 
     return user;
@@ -114,8 +114,8 @@ test("1: a manager sees every session and starts in any folder on their computer
     const first = await app.commands.createSession(boss, { cwd: path });
     const second = await app.commands.createSession(boss, { cwd: root });
 
-    await app.choosePerson(THIS_SERVER, ada.id, true);
-    await app.choosePerson(THIS_SERVER, plain.id, true);
+    await app.accessChanges.choosePerson(THIS_SERVER, ada.id, true);
+    await app.accessChanges.choosePerson(THIS_SERVER, plain.id, true);
     const tab = fakeTab(undefined, ada);
 
     await app.attach(tab.client);
@@ -161,7 +161,7 @@ test("2: a manager gives wheel but cannot give or take manages", async () => {
     const other = await manager("Other manager");
     const plain = person("Chosen user");
 
-    await app.choosePerson(THIS_SERVER, plain.id, true);
+    await app.accessChanges.choosePerson(THIS_SERVER, plain.id, true);
     const path = rights(THIS_SERVER);
     const wheel = { person: plain.id, right: "wheel", on: true };
 
@@ -180,16 +180,25 @@ test("3: the linker gives manages on the runner, not the Pi Pocket owner", async
     const boss = owner(app);
     const plain = person("Chosen for Laptop");
 
-    await app.choosePerson(laptop.id, plain.id, true);
+    await app.accessChanges.choosePerson(laptop.id, plain.id, true);
 
-    assert.equal((await call(boss, rights(laptop.id), 403, manage(plain))).error, whoGives);
+    // The owner of Pi Pocket is not chosen for Laptop, and lists it all the same (to unlink it): so they are told its
+    // name.
+    assert.equal(app.policy.mayUse(boss, laptop.id), false);
+    assert.equal(
+        (await call(boss, rights(laptop.id), 403, manage(plain))).error,
+        "Only the owner of Laptop chooses who manages it.",
+    );
     await call(linker, rights(laptop.id), 200, manage(plain));
     assert.equal(app.policy.inCharge(plain, laptop.id), true);
     assert.equal(app.policy.inCharge(boss, laptop.id), false);
-    await app.choosePerson(laptop.id, boss.id, true);
+    await app.accessChanges.choosePerson(laptop.id, boss.id, true);
     await call(linker, rights(laptop.id), 200, manage(boss));
     assert.equal(app.policy.inCharge(boss, laptop.id), true);
-    assert.equal((await call(boss, rights(laptop.id), 403, manage(plain, false))).error, whoGives);
+    assert.equal(
+        (await call(boss, rights(laptop.id), 403, manage(plain, false))).error,
+        "Only the owner of Laptop chooses who manages it.",
+    );
     await call(linker, rights(laptop.id), 200, manage(boss, false));
 });
 
@@ -201,12 +210,12 @@ test("4: only a chosen user who is not limited to sessions can be given manages"
     const path = rights(THIS_SERVER);
     const chosen = person("Can manage");
 
-    await app.choosePerson(THIS_SERVER, viewer.id, true);
+    await app.accessChanges.choosePerson(THIS_SERVER, viewer.id, true);
     await call(boss, path, 400, manage(viewer));
     await call(boss, path, 400, manage(unchosen));
     await call(boss, path, 400, manage(limited));
     await call(boss, path, 400, manage(boss));
-    await app.choosePerson(THIS_SERVER, chosen.id, true);
+    await app.accessChanges.choosePerson(THIS_SERVER, chosen.id, true);
     await call(boss, path, 200, manage(chosen));
 });
 
@@ -240,6 +249,60 @@ test("6: the Pi Pocket owner and the linker can unlink but a manager cannot", as
     assert.equal(app.config.runnerById(second.id), undefined);
 });
 
+test("6b: only its linker links a runner again; a manager with Link runners does not", async () => {
+    const spare = app.config.addRunner("Relinked", linker.id, newIdentity().publicKey);
+    const user = await manager("Relink manager", spare.id, linker);
+    const key = () => app.config.runnerById(spare.id)?.publicKey;
+    const first = key();
+    const again = { runner: spare.id };
+    const flag = (reader: User) =>
+        app.runners.list(reader).find((row) => row.id === spare.id)?.mayRelink;
+
+    // The manager links computers of their own, and still not this one again: a new key decides which machine its
+    // sessions run on.
+    app.accessChanges.setRight(owner(app), { person: user.id, right: "linksRunners", on: true });
+    await call(user, "runners/code", 200, { name: "The manager's own" });
+    assert.equal(
+        (await call(user, "runners/code", 403, again)).error,
+        "Only who linked Relinked can link it again.",
+    );
+    assert.equal(flag(user), undefined);
+    // Nor the owner of Pi Pocket, who unlinks it and did not link it.
+    assert.equal(
+        (await call(owner(app), "runners/code", 403, again)).error,
+        "Only who linked Relinked can link it again.",
+    );
+    assert.equal(flag(owner(app)), undefined);
+
+    // A code in the manager's name links nothing when it is used: the same question is asked again there.
+    app.config.addRunnerCode("AAAA-BBBB-CCCC", spare.name, user.id, Date.now() + 60_000, spare.id);
+    assert.throws(() => linkInProcess((each) => app.runners.redeem(each), "AAAA-BBBB-CCCC"));
+    assert.equal(key(), first);
+
+    // Its linker, only while they may link computers.
+    assert.equal(
+        (await call(linker, "runners/code", 403, again)).error,
+        "You do not have the Link runners permission.",
+    );
+    assert.equal(flag(linker), undefined);
+    app.accessChanges.setRight(owner(app), { person: linker.id, right: "linksRunners", on: true });
+    assert.equal(flag(linker), true);
+
+    const made = await call<{ code: string }>(linker, "runners/code", 200, again);
+
+    assert.equal(linkInProcess((each) => app.runners.redeem(each), made.code).id, spare.id);
+    assert.notEqual(key(), first);
+    assert.equal(app.config.runnerById(spare.id)?.createdBy, linker.id);
+
+    // A code the linker made is worth nothing once their right to link is taken back.
+    const late = await call<{ code: string }>(linker, "runners/code", 200, again);
+    const second = key();
+
+    app.accessChanges.setRight(owner(app), { person: linker.id, right: "linksRunners", on: false });
+    assert.throws(() => linkInProcess((each) => app.runners.redeem(each), late.code));
+    assert.equal(key(), second);
+});
+
 test("7: linking limits belong to people in charge of this server", async () => {
     const local = await manager("Local manager");
     const remote = await manager("Remote manager", laptop.id, linker);
@@ -257,7 +320,7 @@ test("7: linking limits belong to people in charge of this server", async () => 
 test("8: revocation, demotion, limits and pauses owe only their computers a hand-over", async () => {
     const user = await manager("Manager to revoke");
 
-    await app.choosePerson(desktop.id, user.id, true);
+    await app.accessChanges.choosePerson(desktop.id, user.id, true);
     await call(owner(app), rights(desktop.id), 200, manage(user));
     const { id } = await app.commands.createSession(user, { cwd: folder });
 
@@ -267,32 +330,32 @@ test("8: revocation, demotion, limits and pauses owe only their computers a hand
     assert.deepEqual(app.config.handOvers(THIS_SERVER), [user.id]);
     assert.deepEqual(app.config.handOvers(desktop.id), []);
     assert.deepEqual(app.config.handOvers(laptop.id), []);
-    await app.settle();
+    await app.accessChanges.settle();
     assert.equal(app.sessionMeta(id)?.createdBy, owner(app).id);
 
     app.config.giveRole(user.id, "viewer");
     assert.deepEqual(app.config.rightHolders(desktop.id, "manages"), []);
     assert.deepEqual(app.config.handOvers(desktop.id), [user.id]);
-    await app.settle();
+    await app.accessChanges.settle();
 
     const limited = await manager("Manager to limit");
 
     app.config.updateUser(limited.id, { sessions: [String(id)] });
     assert.equal(app.config.rightHolders(THIS_SERVER, "manages").includes(limited.id), false);
     assert.ok(app.config.handOvers(THIS_SERVER).includes(limited.id));
-    await app.settle();
+    await app.accessChanges.settle();
 
     const paused = await manager("Manager to pause");
 
     linkAuthenticator(app, paused);
-    app.removeAuthenticator(paused.id, owner(app));
+    app.accessChanges.removeAuthenticator(paused.id, owner(app));
     assert.ok(app.config.rightHolders(THIS_SERVER, "manages").includes(paused.id));
     assert.ok(app.config.handOvers(THIS_SERVER).includes(paused.id));
     assert.equal(app.policy.inCharge(paused, THIS_SERVER), false);
-    await app.settle();
+    await app.accessChanges.settle();
     const { secret } = app.authenticators.begin(paused.id, paused.name);
 
-    app.confirmAuthenticator(
+    app.accessChanges.confirmAuthenticator(
         app.config.userById(paused.id)!,
         totp(secret, Math.floor(app.now() / STEP_MS)),
     );
@@ -306,26 +369,125 @@ test("8: revocation, demotion, limits and pauses owe only their computers a hand
 
 test("8b: Manage this computer taken back by its route hands their work over before the answer", async () => {
     const user = await manager("Manager revoked by the route");
-    const { id } = await app.commands.createSession(user, { cwd: folder });
-    // A hand-over made slow: an answer that does not wait for it comes back first.
-    const settle = app.settle.bind(app);
-    let settled = 0;
+    const witness = person("Another chosen user");
 
-    app.settle = async () => {
+    await app.accessChanges.choosePerson(THIS_SERVER, witness.id, true);
+    const { id } = await app.commands.createSession(user, { cwd: folder });
+    // Hold both the automatic settle and the route's settle until a later rights request passes through the same route.
+    const settle = app.accessChanges.settle.bind(app.accessChanges);
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+        release = resolve;
+    });
+    let entered = 0;
+    let settled = 0;
+    let allowLater = false;
+    let answered = false;
+
+    app.accessChanges.settle = async () => {
+        const wait = !allowLater;
+
         await settle();
-        await new Promise((resolve) => setTimeout(resolve, 300));
-        settled += 1;
+
+        if (wait) {
+            entered += 1;
+            await held;
+            settled += 1;
+        }
     };
 
+    const first = call(owner(app), rights(THIS_SERVER), 200, manage(user, false)).then(() => {
+        answered = true;
+    });
+
+    void first.catch(() => {});
+
     try {
-        await call(owner(app), rights(THIS_SERVER), 200, manage(user, false));
+        await until(() => entered >= 2, "the automatic and route hand-over waits");
+        allowLater = true;
+        await call(owner(app), rights(THIS_SERVER), 200, {
+            person: witness.id,
+            right: "wheel",
+            on: true,
+        });
+        assert.equal(answered, false, "the answer still waits while the hand-over is held");
+        release();
+        await first;
         assert.ok(settled > 0, "the answer waited for the hand-over");
     } finally {
-        app.settle = settle;
+        release();
+        await first.catch(() => {});
+        app.accessChanges.settle = settle;
     }
 
     assert.deepEqual(app.config.handOvers(THIS_SERVER), [], "nothing is still owed");
     assert.equal(app.sessionMeta(id)?.createdBy, owner(app).id);
+});
+
+test("8c: charge taken back while another hand-over is saved is still handed over, and its mark not ended early", async (t) => {
+    const boss = owner(app);
+    const given = join(root, "manager-given");
+
+    mkdirSync(given);
+
+    const pam = await manager("Pam, charge ends meanwhile");
+    const quin = person("Quin, handed over first");
+
+    await app.accessChanges.choosePerson(THIS_SERVER, quin.id, true);
+    await app.accessChanges.giveFolders(boss, THIS_SERVER, pam.id, [given]);
+    await app.accessChanges.giveFolders(boss, THIS_SERVER, quin.id, [given]);
+
+    // Pam, in charge, has a session outside the folder given to her.
+    const { id } = await app.commands.createSession(pam, { cwd: folder });
+
+    // Both are owed a hand-over. Pam's moves nothing yet: she is in charge.
+    app.config.setGivenFolders(THIS_SERVER, pam.id, []);
+    app.config.setGivenFolders(THIS_SERVER, quin.id, []);
+    assert.deepEqual([...app.config.handOvers(THIS_SERVER)].sort(), [pam.id, quin.id].sort());
+
+    // Her charge is taken back while Quin's hand-over is saved, after hers was.
+    const handOver = app.accessChanges.handOver.bind(app.accessChanges);
+    const order: string[] = [];
+    let taken = false;
+
+    t.mock.method(
+        app.accessChanges,
+        "handOver",
+        async (...args: Parameters<App["accessChanges"]["handOver"]>) => {
+            order.push(args[0]);
+
+            if (args[0] === quin.id && !taken) {
+                taken = true;
+                app.accessChanges.setRight(boss, {
+                    person: pam.id,
+                    right: "manages",
+                    on: false,
+                    computer: THIS_SERVER,
+                });
+            }
+
+            await handOver(...args);
+        },
+    );
+    await app.accessChanges.settle();
+    t.mock.restoreAll();
+    assert.ok(
+        order.indexOf(pam.id) < order.indexOf(quin.id),
+        "Pam's turn came before her charge ended",
+    );
+    assert.equal(app.policy.inCharge(pam, THIS_SERVER), false);
+    assert.equal(app.sessionMeta(id)?.createdBy, boss.id, "her session went to the owner");
+    assert.equal(app.policy.maySee(app.config.userById(pam.id)!, String(id)), false);
+    assert.deepEqual(app.config.handOvers(THIS_SERVER), [], "nothing is still owed");
+
+    // Nothing marked meanwhile: one pass, and the marks end.
+    const before = app.config.handOverMarks;
+
+    app.config.setGivenFolders(THIS_SERVER, quin.id, [given]);
+    app.config.setGivenFolders(THIS_SERVER, quin.id, []);
+    assert.equal(app.config.handOverMarks, before + 1);
+    await app.accessChanges.settle();
+    assert.deepEqual(app.config.handOvers(THIS_SERVER), []);
 });
 
 test("9: a runner manager is not in charge when the runner is blocked", async () => {
@@ -409,7 +571,7 @@ test("12: the people list calls a manager a user and names their computer", asyn
     const tab = fakeTab(undefined, boss);
 
     assert.equal(row()?.inCharge, undefined);
-    await app.choosePerson(laptop.id, user.id, true);
+    await app.accessChanges.choosePerson(laptop.id, user.id, true);
     await app.attach(tab.client);
 
     try {
@@ -450,7 +612,7 @@ test("21: a manager cannot un-choose another manager or themselves in either for
     const plain = person("Whole list stays");
     const path = users(THIS_SERVER);
 
-    await app.choosePerson(THIS_SERVER, plain.id, true);
+    await app.accessChanges.choosePerson(THIS_SERVER, plain.id, true);
     const chosen = app.config.server.users!;
     const saved = readFileSync(app.config.file, "utf8");
 

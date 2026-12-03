@@ -48,7 +48,7 @@ import {
     TurnsDoc,
     WatchDoc,
 } from "./docs.ts";
-import { COMMAND_ENTRY, SHELL_ENTRY } from "./entry-format.ts";
+import { COMMAND_ENTRY, SHELL_ENTRY, UPLOAD_INPUT } from "./entry-format.ts";
 import {
     type ProjectOptions,
     presentationOptions,
@@ -123,6 +123,8 @@ const PEEK_REASON = 300;
  * can be megabytes, which every open tab would download each time the queue changes.
  */
 const QUEUED_TEXT = 500;
+/** How many of the newest messages keep which submission placed them (`Room.submissionPlaced`). */
+const LINKS = 256;
 
 /** What a peek tile shows of a session: its last steps, the subagents at work there, and the calls waiting. */
 export type PeekSummary = {
@@ -384,11 +386,15 @@ function hidden(record: SubagentRecord): boolean {
  */
 export type SubagentModel = { name: string; thinking?: string; other?: true };
 
+/** The computer a subagent runs on, for the web app: its name, and `other` when it is not its session's computer. */
+export type SubagentComputer = { name: string; other?: true };
+
 /**
  * One subagent as the web app shows it, in its parent's subagents bar and on the subagents board: what it was asked and
  * when, whether it works, and how it ended (`stopped` is a `failed` that was stopped; `dealt`, a failure a person
- * dealt with, which needs nobody now), whether a person hid it from the bar (`hidden`), and the model it runs on
- * (`runsOn`).
+ * dealt with, which needs nobody now), whether a person hid it from the bar (`hidden`), the model it runs on
+ * (`runsOn`), and the computer it runs on, once this server has a linked computer (`computer`,
+ * `PocketApp.subagentComputer`).
  */
 export function subagentView(
     name: string,
@@ -397,12 +403,14 @@ export function subagentView(
     reporting: boolean,
     limited?: number,
     runsOn?: SubagentModel,
+    computer?: SubagentComputer,
 ) {
     return {
         name,
         conversationId: record.conversationId,
         busy,
         ...(runsOn === undefined ? {} : { runsOn }),
+        ...(computer === undefined ? {} : { computer }),
         // Its request waits for its provider's limit to clear: when the next request goes out.
         ...(limited === undefined ? {} : { limited }),
         ...(record.asked === undefined ? {} : { asked: record.asked }),
@@ -496,6 +504,11 @@ export class Room {
             draft?: ReturnType<PocketApp["commands"]["queuedDraft"]>;
         }
     >();
+    /**
+     * The submission each of the newest messages was placed from, by its entry (`LINKS` of them): from the commits
+     * heard while this view is open, and, for the run under way as it opened, from Pi Durable's records.
+     */
+    readonly #submissions = new Map<number, number>();
     authors: Record<string, string> = {};
     artifacts: Record<string, ArtifactMeta> = {};
     /** The last version number of each deleted artifact: cards that name one say it was deleted. */
@@ -582,10 +595,20 @@ export class Room {
         const root = owner === undefined ? this.id : this.#app.rootOf(owner.conversationId);
         const harness = this.#app.harness;
         const run = limitParallel(8);
+        // The messages of the run under way were placed before this view opened (PiP's, asked as its panel opens): their
+        // records say which entries they are, for the tab that sent one (`submissionPlaced`). Only the newest can be
+        // kept (`LINKS`), and only a view that tabs follow has a tab waiting: a first read alone does without.
+        const inputs =
+            watch === undefined
+                ? []
+                : ((initial.docs["pi.live"] as LiveState | undefined)?.run?.inputs ?? []).slice(
+                      -LINKS,
+                  );
         const [
             transcript,
             authors,
             artifacts,
+            surfaces,
             subagents,
             chat,
             reactions,
@@ -601,10 +624,12 @@ export class Room {
             peers,
             siblings,
             parentTitle,
+            links,
         ] = await Promise.all([
             run(() => conversation.context(context)),
             run(() => harness.snapshot(AuthorsDoc, this.id, context)),
             run(() => harness.snapshot(ArtifactsDoc, this.id, context)),
+            run(() => harness.snapshot(SurfacesDoc, this.id, context)),
             run(() => harness.snapshot(SubagentsDoc, this.id, context)),
             run(() => harness.snapshot(ChatDoc, this.id, context)),
             run(() => harness.snapshot(ReactionsDoc, this.id, context)),
@@ -624,6 +649,15 @@ export class Room {
             owner === undefined
                 ? undefined
                 : run(() => this.#app.conversationTitle(owner.conversationId)),
+            // Side by side with the rest, under the same limit: a long run's would hold the view back one by one.
+            Promise.all(
+                inputs.map((input) =>
+                    run(async () => ({
+                        input,
+                        record: await (await harness.submission(input, context))?.status(context),
+                    })),
+                ),
+            ),
         ]);
 
         this.#view = {
@@ -634,9 +668,7 @@ export class Room {
         this.authors = { ...(authors?.entries ?? {}) };
         this.artifacts = { ...(artifacts?.items ?? {}) } as Record<string, ArtifactMeta>;
         this.artifactsEnded = { ...(artifacts?.ended ?? {}) };
-        this.surfaces = {
-            ...((await harness.snapshot(SurfacesDoc, this.id, context))?.items ?? {}),
-        };
+        this.surfaces = { ...(surfaces?.items ?? {}) };
         this.subagents = { ...(subagents?.agents ?? {}) } as Record<string, SubagentRecord>;
         this.#reporting = reportingOf(subagents);
         this.#held = subagents?.held;
@@ -652,6 +684,12 @@ export class Room {
         this.goal = goal?.goal;
         this.watch = prWatch?.watch;
         this.peers = { ...(peers?.peers ?? {}) };
+
+        for (const { input, record } of links) {
+            if (record?.entry !== undefined) {
+                this.submissionPlaced(Number(record.entry), Number(input));
+            }
+        }
 
         if (owner !== undefined && parentTitle !== undefined) {
             this.subagentName = Object.entries(siblings?.agents ?? {}).find(
@@ -898,7 +936,7 @@ export class Room {
                 // A skipped entry can already be in the tab (from a scroll or `have`). Compare both versions just
                 // as for a cached body, but only a registered kind or a prefix match could have changed it.
                 const canChange =
-                    record.kind === "pi.user"
+                    record.kind === "pi.user" || record.kind === UPLOAD_INPUT
                         ? (!before.authored && before.presentations.prefixes.length > 0) ||
                           (this.authors[id] === undefined && presentations.prefixes.length > 0)
                         : before.presentations.byKind.has(record.kind) ||
@@ -940,10 +978,54 @@ export class Room {
                 projected ?? presentationOptions(this.#app.webs.presentations(), this.authors, id);
 
             projected = projectEntry(entry, false, options) ?? null;
+
+            const submission = this.#submissions.get(id);
+
+            if (projected?.kind === "user" && submission !== undefined) {
+                projected = { ...projected, submission };
+            }
+
             this.#projected.set(id, projected);
         }
 
         return projected;
+    }
+
+    /**
+     * A message was placed as `entry` from `submission`: its row carries the submission's id, so the tab that sent it
+     * knows the row is its message (`web/outbox.js`). The commit and the view's watch come in either order: a row sent
+     * already goes again, with the id. Only that row is touched, and only the newest links are kept: a tab waits for a
+     * message it just sent, and a compaction's old rows need none.
+     */
+    submissionPlaced(entry: number, submission: number): void {
+        if (this.#submissions.get(entry) === submission) {
+            return;
+        }
+
+        this.#submissions.set(entry, submission);
+
+        for (const oldest of this.#submissions.keys()) {
+            if (this.#submissions.size <= LINKS) {
+                break;
+            }
+
+            this.#submissions.delete(oldest);
+        }
+
+        const shown = this.#projected.get(entry);
+
+        // A row not projected yet (or only noted, `deferred`) gets the link as it is projected (`#entry`).
+        if (shown === undefined || shown === null || deferred(shown) || shown.kind !== "user") {
+            return;
+        }
+
+        this.#projected.set(entry, { ...shown, submission });
+
+        for (const client of this.clients) {
+            client.sentEntries.delete(entry);
+        }
+
+        this.schedule();
     }
 
     /**
@@ -1102,6 +1184,7 @@ export class Room {
                         this.#reporting.has(name),
                         this.#app.limits.waitFor(Number(record.conversationId))?.until,
                         this.#app.subagentModel(record.conversationId),
+                        this.#app.subagentComputer(record.conversationId),
                     ),
                     ...(ask === undefined
                         ? {}
@@ -1856,5 +1939,6 @@ export class Room {
         this.#index = undefined;
         this.#projected.clear();
         this.#queued.clear();
+        this.#submissions.clear();
     }
 }

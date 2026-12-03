@@ -57,6 +57,11 @@ export type ClientEntry =
           from?: string;
           files?: string[];
           at?: number;
+          /**
+           * The submission this message was placed from (`Room.submissionPlaced`), for the newest messages the view
+           * knows it of: the tab that sent one knows its row by the id its submit got back.
+           */
+          submission?: number;
           /** Set while a module presents this input. Nothing here is stored. */
           presentation?: EntryPresentationView;
       }
@@ -98,6 +103,7 @@ type EntryKind = ClientEntry["kind"];
 
 const BUILTIN_KINDS = new Map<string, EntryKind>([
     ["pi.user", "user"],
+    [UPLOAD_INPUT, "user"],
     ["pi.assistant", "assistant"],
     ["pi.tool-result", "toolResult"],
     ["pi.compaction", "compaction"],
@@ -313,6 +319,8 @@ export type ClientLimit = {
     tries: number;
     /** The request that finds out is out now. */
     probing: boolean;
+    /** After a person's try: the soonest Retry now may go again. It can be past. */
+    retryNowAt?: number;
 };
 
 export type ClientLive = {
@@ -590,10 +598,10 @@ export function projectEntry(
     const id = entry.id as unknown as number;
     const presentations = options?.presentations;
 
-    switch (entry.kind === UPLOAD_INPUT ? "user" : projectedKind(entry, presentations)) {
+    switch (projectedKind(entry, presentations)) {
         case "user": {
             const pieces = userPieces(message);
-            const user = entry.kind === "pi.user";
+            const user = entry.kind === "pi.user" || entry.kind === UPLOAD_INPUT;
             const spec = user
                 ? options?.authored === true
                     ? undefined
@@ -746,6 +754,7 @@ export function projectLimit(wait: WaitView): ClientLimit {
         reason: wait.reason,
         tries: wait.tries,
         probing: wait.probing,
+        ...(wait.retryNowAt === undefined ? {} : { retryNowAt: wait.retryNowAt }),
     };
 }
 

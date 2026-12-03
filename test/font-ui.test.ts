@@ -403,12 +403,18 @@ test("message jumps use the app's motion choice instead of the OS query", real, 
 /** Wait until the sheet stops moving: it rises as it opens, and a click mid-rise misses. */
 const settled = () =>
     see(
-        `const at = () => document.querySelector(".text-size-field input").getBoundingClientRect().top;
-        const before = at();
+        `const field = document.querySelector(".text-size-field input");
+        if (!field || document.getAnimations().length !== 0) return "false";
+        const top = field.getBoundingClientRect().top;
 
-        await new Promise((resolve) => setTimeout(resolve, 150));
+        for (let sample = 0; sample < 5; sample++) {
+            await new Promise((resolve) => requestAnimationFrame(resolve));
+            if (!field.isConnected || field.getBoundingClientRect().top !== top || document.getAnimations().length !== 0) {
+                return "false";
+            }
+        }
 
-        return JSON.stringify(document.getAnimations().length === 0 && at() === before);`,
+        return "true";`,
         "the sheet at rest",
     );
 
