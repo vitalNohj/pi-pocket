@@ -1,0 +1,204 @@
+// The Artifact viewer's picker: the session's artifacts, newest first, variations together, one tap from one to the
+// next. It looks and works like the Design canvas's picker (`src/server/extensions/design/picker.js`), whose module the
+// app cannot import (an extension can be off), so it is drawn here with the app's own tokens.
+import { useEffect, useRef, useState } from "preact/hooks";
+import { BOTTOM_SHEETS, html, Icon, timeAgo } from "../ui.js";
+
+/** The artifact types the viewer shows. */
+const VIEWABLE = new Set(["html", "markdown", "svg"]);
+/** Above this many, a search field heads the list (as Design's). */
+const SEARCH_FROM = 8;
+/** Design's mark for a group of variations. */
+const LAYERS = "M12 3l9 5-9 5-9-5 9-5z M3 13l9 5 9-5 M3 17l9 5 9-5";
+
+const newest = (artifact) => artifact.versions.at(-1)?.createdAt ?? 0;
+
+/** The session's artifacts that the viewer can show, newest first. */
+export function viewableArtifacts(artifacts) {
+    return artifacts
+        .filter((each) => VIEWABLE.has(each.type) && each.versions.length > 0)
+        .sort((a, b) => newest(b) - newest(a));
+}
+
+/**
+ * The list's rows for what is typed (`words`, lowercase): an artifact on its own where it comes, and each group under
+ * its name where its newest member comes, as `{ header }` and then its members.
+ */
+export function pickerRows(artifacts, words) {
+    const shown = artifacts.filter(
+        (each) =>
+            words === "" ||
+            each.title.toLowerCase().includes(words) ||
+            each.id.includes(words) ||
+            (each.group ?? "").includes(words),
+    );
+    const rows = [];
+    const grouped = new Set();
+
+    for (const each of shown) {
+        if (each.group && !grouped.has(each.group)) {
+            grouped.add(each.group);
+            rows.push({ header: each.group });
+            rows.push(...shown.filter((other) => other.group === each.group));
+        } else if (!each.group) {
+            rows.push(each);
+        }
+    }
+
+    return rows;
+}
+
+/** The button that opens the picker: what it is and how many there are; the title shows in the middle of the head. */
+export function ArtifactPickerButton({ count, open, onOpen }) {
+    return html`<button
+        type="button"
+        class="viewer-picker"
+        aria-haspopup="dialog"
+        aria-expanded=${open}
+        aria-label=${`Artifacts in this session: ${count}. Choose one to show`}
+        title="Choose an artifact"
+        onClick=${onOpen}
+    >
+        <${Icon} name="artifact" size=${16} />
+        <span class="viewer-picker-label">Artifacts</span>
+        <span class="viewer-picker-count mono">${count}</span>
+        <${Icon} name="down" size=${14} />
+    </button>`;
+}
+
+/**
+ * The picker's card over the viewer, with a scrim that closes it. Esc closes it too, and focus comes back to the button.
+ * On a phone it is a bottom sheet; otherwise it hangs under the button. Choosing an artifact opens its newest version.
+ */
+export function ArtifactPicker({ artifacts, current, onChoose, onClose }) {
+    const card = useRef(null);
+    const [query, setQuery] = useState("");
+    const words = query.trim().toLowerCase();
+    const rows = pickerRows(artifacts, words);
+    const sheet = BOTTOM_SHEETS.matches;
+    const anchor = sheet ? null : document.querySelector(".viewer-picker")?.getBoundingClientRect();
+
+    useEffect(() => {
+        const element = card.current;
+        const opener = document.activeElement;
+
+        const onKey = (event) => {
+            if (event.key === "Escape" && !event.isComposing) {
+                event.preventDefault();
+                event.stopPropagation();
+                onClose();
+            }
+        };
+
+        document.addEventListener("keydown", onKey, true);
+
+        // Focus goes in: to the search, except on a touch screen, where it would pop up the keyboard; else to the artifact
+        // shown, which scrolls into view.
+        const search = element?.querySelector(".viewer-pick-search");
+        const shown = element?.querySelector('.viewer-pick-item[aria-current="true"]');
+        const touch = matchMedia("(pointer: coarse)").matches;
+        const target = search && !touch ? search : (shown ?? element);
+
+        target?.focus({ preventScroll: true });
+        shown?.scrollIntoView({ block: "nearest" });
+
+        return () => {
+            document.removeEventListener("keydown", onKey, true);
+
+            if (opener instanceof HTMLElement && opener.isConnected) {
+                opener.focus({ preventScroll: true });
+            }
+        };
+    }, []);
+
+    // Up and Down move between the search and the rows; Home and End go to the first and the last row.
+    const onKeyDown = (event) => {
+        if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
+            return;
+        }
+
+        const stops = [...card.current.querySelectorAll(".viewer-pick-search, .viewer-pick-item")];
+        const at = stops.indexOf(document.activeElement);
+        const inSearch = document.activeElement?.classList.contains("viewer-pick-search");
+
+        if (stops.length === 0 || (inSearch && (event.key === "Home" || event.key === "End"))) {
+            return;
+        }
+
+        const next =
+            event.key === "Home"
+                ? 0
+                : event.key === "End"
+                  ? stops.length - 1
+                  : Math.max(
+                        0,
+                        Math.min(stops.length - 1, at + (event.key === "ArrowDown" ? 1 : -1)),
+                    );
+
+        event.preventDefault();
+        stops[next].focus();
+    };
+
+    const style = anchor
+        ? `top:${Math.round(anchor.bottom + 6)}px;left:${Math.round(Math.max(8, anchor.left))}px`
+        : undefined;
+
+    return html`<div class="viewer-pick-layer" data-sheet=${sheet}>
+        <div class="viewer-pick-scrim" onClick=${onClose}></div>
+        <div
+            class="viewer-pick"
+            data-sheet=${sheet}
+            style=${style}
+            role="dialog"
+            aria-label="Artifacts"
+            tabindex="-1"
+            ref=${card}
+            onKeyDown=${onKeyDown}
+        >
+            ${
+                artifacts.length >= SEARCH_FROM &&
+                html`<input
+                    class="viewer-pick-search"
+                    type="search"
+                    placeholder="Find an artifact"
+                    aria-label="Find an artifact"
+                    value=${query}
+                    onInput=${(event) => setQuery(event.currentTarget.value)}
+                />`
+            }
+            <ul class="viewer-pick-list" aria-label="Artifacts">
+                ${rows.map((row) =>
+                    row.header
+                        ? html`<li class="viewer-pick-head" key=${`g:${row.header}`}>
+                              <${Icon} path=${LAYERS} size=${13} /> ${row.header}
+                          </li>`
+                        : html`<li key=${row.id}>
+                              <button
+                                  type="button"
+                                  aria-current=${row.id === current}
+                                  class=${`viewer-pick-item ${row.id === current ? "on" : ""} ${row.group ? "in-group" : ""}`}
+                                  onClick=${() => (row.id === current ? onClose() : onChoose(row.id))}
+                              >
+                                  <span class="viewer-pick-main">
+                                      <strong>${row.title}</strong>
+                                      <span class="muted small mono"
+                                          >${row.id} · v${row.versions.at(-1).version} ·
+                                          ${timeAgo(newest(row))}</span
+                                      >
+                                  </span>
+                                  ${row.type !== "html" && html`<span class="viewer-pick-chip">${row.type}</span>`}
+                                  ${row.kind === "deck" && html`<span class="viewer-pick-chip">deck</span>`}
+                                  ${row.id === current && html`<${Icon} name="check" size=${15} />`}
+                              </button>
+                          </li>`,
+                )}
+                ${
+                    rows.length === 0 &&
+                    html`<li class="muted small viewer-pick-empty">
+                        ${words === "" ? "No artifacts in this session." : "Nothing by that name."}
+                    </li>`
+                }
+            </ul>
+        </div>
+    </div>`;
+}
