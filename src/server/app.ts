@@ -151,6 +151,7 @@ import { Themes } from "./themes.ts";
 import { LimitGate, type LimitTuning } from "./limit-gate.ts";
 import {
     canRefreshUsage,
+    parseCodexRateLimitEvent,
     UsageRefresher,
     UsageStore,
     type UsageProvider,
@@ -1262,6 +1263,11 @@ export class PocketApp {
                               this.routeQuota.record(model.provider, model.id, binding, facts);
                           }
                       };
+            },
+            seenCodexLimits: (account, event) => {
+                const at = Date.now();
+
+                this.usage.recordWindows(account, parseCodexRateLimitEvent(event, at), at);
             },
             hours: () => this.config.limitWaitHours,
             epoch: (provider) => this.providers.signInEpoch(provider),

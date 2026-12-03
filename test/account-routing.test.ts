@@ -61,8 +61,16 @@ test("a Codex quota failure switches the account, not the model, and the next tu
                 );
             }
 
+            const usage = {
+                type: "codex.rate_limits",
+                rate_limits: {
+                    primary: { used_percent: account === "A" ? 10 : 80, window_minutes: 300 },
+                },
+            };
+
             return new Response(
-                'data: {"type":"response.completed","response":{"status":"completed","output":[]}}\n\n',
+                `data: ${JSON.stringify(usage)}\n\n` +
+                    'data: {"type":"response.completed","response":{"status":"completed","output":[]}}\n\n',
             );
         };
 
@@ -102,6 +110,12 @@ test("a Codex quota failure switches the account, not the model, and the next tu
         assert.equal(same.stopReason, "stop", same.errorMessage ?? "existing session");
         assert.equal(newSession.stopReason, "stop", newSession.errorMessage ?? "new session");
         assert.deepEqual(sent.slice(2).sort(), ["A", "B"]);
+        const left = (id: string) =>
+            app.usage.view({ id, name: id, kind: "subscription" }).windows[0]?.left;
+
+        assert.equal(left(A), 90);
+        assert.equal(left(B), 20);
+        assert.equal(left(CODEX_PROVIDER), undefined);
         assert.equal(app.models.getProvider(A), undefined);
         assert.equal(app.models.getProvider(B), undefined);
         assert.equal(await app.models.getAuth(CODEX_PROVIDER), undefined);
