@@ -10,6 +10,7 @@ import type { ConversationId } from "@earendil-works/pi-durable";
 import { HttpError } from "../errors.ts";
 import { send } from "./io.ts";
 import { artifactResponse } from "./artifacts.ts";
+import type { ViewerDocument } from "./artifact-navigation.ts";
 
 /** Artifacts must keep an opaque origin, including assets opened in their own tabs. */
 export const ARTIFACT_CSP =
@@ -185,6 +186,7 @@ export async function artifactAssetResponse(
     name: string,
     base: string,
     bridge = true,
+    viewer?: ViewerDocument,
 ): Promise<void> {
     if (!assetName(name)) {
         throw new HttpError(404, "No such asset");
@@ -203,6 +205,7 @@ export async function artifactAssetResponse(
             new URLSearchParams(),
             bridge,
             base,
+            viewer,
         );
     }
 
