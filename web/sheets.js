@@ -318,9 +318,7 @@ function sheetBody(sheet) {
             body = html`<${ArtifactsSheet} />`;
             break;
         case "viewer":
-            body = view.conversation
-                ? html`<${ArtifactViewer} id=${sheet.id} version=${sheet.version} />`
-                : null;
+            body = view.conversation ? html`<${ArtifactViewer} sheet=${sheet} />` : null;
             break;
         case "artifact-share":
             body = view.conversation

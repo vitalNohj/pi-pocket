@@ -13441,6 +13441,19 @@ button.choice-row:active {
     background: #fff;
 }
 
+.viewer-history {
+    display: flex;
+    flex: none;
+    gap: 8px;
+    padding: 4px 10px;
+    border-bottom: 1px solid var(--hair);
+}
+
+.viewer-history > button {
+    min-width: 64px;
+    min-height: 40px;
+}
+
 /* ─── Images ───────────────────────────────────────────────── */
 
 .thumbs {
