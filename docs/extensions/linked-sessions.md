@@ -8,15 +8,16 @@ A tool can start a session from the session that it runs in, send messages betwe
 
 A linked session is an ordinary session. The session list shows it under the session that started it (the source).
 
-- It works in `cwd` when supplied, otherwise the source's folder. It does not get a worktree of its own.
+- It works on the source's computer unless the extension names another. It works in `cwd` when supplied and does not get a worktree of its own.
 - It starts with a copy of the source's agent settings. It does not get the source's history, plan mode, or budget. The source's budget covers it (see [Limits of a team](#limits-of-a-team)).
 - The link (`linkedFrom` in its session entry) gives no access, and owns nothing.
 
 ## Start a session
 
-`start(source, { title?, message, model?, thinking?, cwd?, extraFolders?, extraFiles?, report? }, key)` makes the session, and sends `message` to it as its first message. It returns `{ session, address }`: the id of the new session, and the source's address for it.
+`start(source, { title?, message, model?, thinking?, cwd?, computer?, extraFolders?, extraFiles?, report? }, key, signal?)` makes the session, and sends `message` to it as its first message. It returns `{ session, address }`: the id of the new session, and the source's address for it.
 
 - `cwd` selects an existing working folder using the same path rules as the folder picker (including `~`). Prefer an absolute path. A blank `cwd` counts as no `cwd`. A relative `cwd` resolves against the folder of the server process, not the folder of the source. The child loads that folder's project context and tools; the source stays in its own folder. A missing path or a file is rejected before a session is created. Since 0.19.0: an older Pi Pocket ignores `cwd` and uses the source's folder, so a gallery entry that needs it sets `minPocket` to `0.19.0`.
+- `computer` selects a computer by name or id. Without it, the start stays on the source's computer, even when the source is on a runner. A named computer requires **Work on other computers** to be on in the source and the person to have access to the computer and folder. An offline destination on another computer is refused; there is no fallback. Without `cwd`, the child uses the source's folder on the same computer or the new-session default on another. An optional `signal` ends the wait for folder approval. See [Work on other computers](../runners.md#work-on-other-computers).
 - Without `title`, the title is the first line of the message.
 - `model` is `provider/modelId`. While the owner's list (Menu → Providers → Subagent models) is empty, it must be the source's model. Once the list has models, it must be one of them, and the source's own model counts only when it is listed. Without `model`, the session uses the source's model if the list is empty or has it. If the list does not have it, the call is refused with an error that names the allowed models: the caller must choose one (the error is a 400 for a human route).
 - `send` refuses a session that runs on a model off the list (a person changed it, or the owner changed the list), when the list is not empty. A message from a linked session to the session that started it is a reply, not work: it goes whatever model that session runs on.

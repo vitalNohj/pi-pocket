@@ -608,6 +608,38 @@ describe("what a start is refused", () => {
     });
 });
 
+describe("the extension host's linked sessions", () => {
+    it("uses the same computer rules and keeps a start with no target on its source's computer", async () => {
+        const person = owner(app);
+        const api = app.linkedSessions.forExtension(() => false);
+        const source = await sourceOf(person);
+        const remote = await api.start(
+            source,
+            { message: "Ready?", computer: "Laptop", cwd: there, report: "none" },
+            "extension-remote",
+        );
+
+        assert.equal(app.runnerOf(remote.session), laptop);
+        assert.equal(app.cwdOf(remote.session), there);
+        assert.equal(remote.answers, false);
+        assert.ok((await api.list(source)).some((row) => row.address === remote.address));
+
+        const off = await sourceOf(person, { computer: laptop, on: false });
+
+        await assert.rejects(
+            api.start(off, { message: "Ready?", computer: "This server" }, "extension-refused"),
+            { message: 'No computer named "This server".' },
+        );
+        assert.equal(startedBy(off, person).length, 0);
+
+        const same = await api.start(off, { message: "Ready?", cwd: there }, "extension-same");
+
+        assert.equal(app.runnerOf(same.session), laptop);
+        assert.equal(app.cwdOf(same.session), there);
+        await idle();
+    });
+});
+
 describe("a guest's approval", () => {
     it("is asked of who is in charge of the computer, and the session starts once it is allowed", async () => {
         const source = await sourceOf(gale);
