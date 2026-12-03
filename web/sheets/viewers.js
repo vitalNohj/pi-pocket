@@ -194,6 +194,7 @@ export function ArtifactViewer({ id, version }) {
     const title = artifact?.title ?? id;
     const frame = useRef(null);
     const bar = useRef(null);
+    const pickerButton = useRef(null);
     const [shown, setShown] = useState(version ?? artifact?.versions.at(-1)?.version);
     const [nonce, setNonce] = useState(0);
     const [picking, setPicking] = useState(false);
@@ -205,7 +206,7 @@ export function ArtifactViewer({ id, version }) {
     useEffect(() => {
         if (fromPicker) {
             pickedAt = -Infinity;
-            bar.current?.querySelector(".viewer-picker")?.focus({ preventScroll: true });
+            pickerButton.current?.focus({ preventScroll: true });
         }
     }, []);
 
@@ -265,6 +266,7 @@ export function ArtifactViewer({ id, version }) {
                         count=${choices.length}
                         open=${picking}
                         onOpen=${() => setPicking(true)}
+                        buttonRef=${pickerButton}
                     />
                 </div>
                 <div class="viewer-title" title=${title}>
@@ -363,6 +365,7 @@ export function ArtifactViewer({ id, version }) {
                 current=${id}
                 onChoose=${choose}
                 onClose=${() => setPicking(false)}
+                opener=${pickerButton}
             />`
         }
         ${

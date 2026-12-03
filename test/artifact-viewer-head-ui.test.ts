@@ -1,5 +1,6 @@
 // The Artifact viewer's head in a real Chromium: the session's artifacts in a picker like Design's (variations together, a
 // search, the one shown marked, Esc and the scrim, focus back on the button), another one opened at its newest version,
+// Tab kept inside it, focus back on Artifacts when it closes, its search in view in a long list,
 // the title in the middle of the viewer on a solid card (also on a see-through window, light or dark), a long title cut
 // short with its whole name kept, the phone's two rows, and the picker with Design turned off. With VIEWER_SHOTS set to
 // a folder, it saves pictures of the head there.
@@ -562,6 +563,123 @@ test(
             `return JSON.stringify(document.querySelector(".viewer-title strong")?.textContent === "Badge")`,
         );
         assert.match(await frameSrc(), /\/badge\/1$/);
+        await page.setViewport({ width: 1440, height: 900, scale: 1, mobile: false });
+    },
+);
+
+test("Tab and Shift+Tab stay inside the open picker, also with no rows", real, async () => {
+    await openViewer("landing");
+    await openPicker();
+
+    const inside = () =>
+        evaluate<{ inside: boolean; what: string }>(`
+            const active = document.activeElement;
+            return JSON.stringify({
+                inside: Boolean(active?.closest(".viewer-pick")),
+                what: active?.querySelector?.("strong")?.textContent ?? active?.className ?? "",
+            });
+        `);
+    const stops = await evaluate<number>(
+        `return JSON.stringify(document.querySelectorAll(".viewer-pick .viewer-pick-search, .viewer-pick .viewer-pick-item").length)`,
+    );
+
+    // Round the whole card and past its end: from the last row, Tab comes back to the search.
+    for (let step = 0; step < stops + 2; step += 1) {
+        await page.press("Tab");
+
+        const now = await inside();
+
+        assert.ok(now.inside, `Tab ${step + 1} left the picker for ${now.what}`);
+    }
+
+    // Shift+Tab from the search goes to the last row, not to the head's buttons.
+    await evaluate(`document.querySelector(".viewer-pick-search").focus(); return "null";`);
+    await page.press("Shift+Tab");
+    assert.deepEqual(await inside(), { inside: true, what: "Pricing table" });
+
+    // A search with no match leaves only the search field: Tab stays in the card.
+    await evaluate(`document.querySelector(".viewer-pick-search").focus(); return "null";`);
+    await page.type(undefined, "zzz");
+    await waitFor(
+        "no rows",
+        `return JSON.stringify(document.querySelectorAll(".viewer-pick-item").length === 0 || false)`,
+    );
+    await page.press("Tab");
+    assert.equal((await inside()).inside, true);
+    await page.press("Shift+Tab");
+    assert.equal((await inside()).inside, true);
+    await page.press("Escape");
+    await waitFor(
+        "the picker closed",
+        `return JSON.stringify(!document.querySelector(".viewer-pick"))`,
+    );
+});
+
+test(
+    "dismissing the picker gives focus to Artifacts, even when the click did not focus it",
+    real,
+    async () => {
+        await openViewer("landing");
+        // As in Safari: a click that leaves focus where it was (a DOM click moves no focus), here on Reload.
+        await evaluate(`
+        document.querySelector('.viewer-tools [aria-label="Reload"]').focus();
+        document.querySelector(".viewer-picker").click();
+        return "null";
+    `);
+        await waitFor(
+            "the picker",
+            `return JSON.stringify(Boolean(document.querySelector(".viewer-pick .viewer-pick-list")))`,
+        );
+        await page.press("Escape");
+        await waitFor(
+            "the picker closed",
+            `return JSON.stringify(!document.querySelector(".viewer-pick"))`,
+        );
+        assert.equal(
+            await evaluate<boolean>(
+                `return JSON.stringify(document.activeElement?.classList.contains("viewer-picker"))`,
+            ),
+            true,
+        );
+    },
+);
+
+test(
+    "a long list opens with its focused search field in view, the artifact shown far down it",
+    real,
+    async () => {
+        await page.setViewport({ width: 1024, height: 480, scale: 1, mobile: false });
+        // The oldest artifact: the last row of a list taller than the card.
+        await openViewer("pricing");
+        await openPicker();
+
+        const view = await evaluate<{
+            focused: boolean;
+            scrolls: boolean;
+            top: number;
+            searchTop: number;
+            cardTop: number;
+        }>(`
+        const card = document.querySelector(".viewer-pick");
+        const search = document.querySelector(".viewer-pick-search");
+        return JSON.stringify({
+            focused: document.activeElement === search,
+            scrolls: card.scrollHeight > card.clientHeight,
+            top: card.scrollTop,
+            searchTop: search.getBoundingClientRect().top,
+            cardTop: card.getBoundingClientRect().top,
+        });
+    `);
+
+        assert.equal(view.scrolls, true, "the list is taller than the card");
+        assert.equal(view.focused, true);
+        assert.equal(view.top, 0);
+        assert.ok(view.searchTop >= view.cardTop, "the search field is in view");
+        await page.press("Escape");
+        await waitFor(
+            "the picker closed",
+            `return JSON.stringify(!document.querySelector(".viewer-pick"))`,
+        );
         await page.setViewport({ width: 1440, height: 900, scale: 1, mobile: false });
     },
 );

@@ -1,7 +1,7 @@
 // The Artifact viewer's picker: the session's artifacts, newest first, variations together, one tap from one to the
 // next. It looks and works like the Design canvas's picker (`src/server/extensions/design/picker.js`), whose module the
 // app cannot import (an extension can be off), so it is drawn here with the app's own tokens.
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { BOTTOM_SHEETS, html, Icon, timeAgo } from "../ui.js";
 
 /** The artifact types the viewer shows. */
@@ -49,8 +49,9 @@ export function pickerRows(artifacts, words) {
 }
 
 /** The button that opens the picker: what it is and how many there are; the title shows in the middle of the head. */
-export function ArtifactPickerButton({ count, open, onOpen }) {
+export function ArtifactPickerButton({ count, open, onOpen, buttonRef }) {
     return html`<button
+        ref=${buttonRef}
         type="button"
         class="viewer-picker"
         aria-haspopup="dialog"
@@ -67,20 +68,22 @@ export function ArtifactPickerButton({ count, open, onOpen }) {
 }
 
 /**
- * The picker's card over the viewer, with a scrim that closes it. Esc closes it too, and focus comes back to the button.
+ * The picker's card over the viewer, with a scrim that closes it. Esc closes it too, Tab stays inside it, and focus comes
+ * back to the button that opened it (`opener`, a ref: a click does not focus a button in every browser, Safari's for one).
  * On a phone it is a bottom sheet; otherwise it hangs under the button. Choosing an artifact opens its newest version.
  */
-export function ArtifactPicker({ artifacts, current, onChoose, onClose }) {
+export function ArtifactPicker({ artifacts, current, onChoose, onClose, opener }) {
     const card = useRef(null);
     const [query, setQuery] = useState("");
     const words = query.trim().toLowerCase();
     const rows = pickerRows(artifacts, words);
     const sheet = BOTTOM_SHEETS.matches;
-    const anchor = sheet ? null : document.querySelector(".viewer-picker")?.getBoundingClientRect();
+    const anchor = sheet ? null : opener?.current?.getBoundingClientRect();
 
-    useEffect(() => {
+    // Before the first paint, so that an Esc right after the tap that opened it already closes it.
+    useLayoutEffect(() => {
         const element = card.current;
-        const opener = document.activeElement;
+        const button = opener?.current;
 
         const onKey = (event) => {
             if (event.key === "Escape" && !event.isComposing) {
@@ -93,32 +96,53 @@ export function ArtifactPicker({ artifacts, current, onChoose, onClose }) {
         document.addEventListener("keydown", onKey, true);
 
         // Focus goes in: to the search, except on a touch screen, where it would pop up the keyboard; else to the artifact
-        // shown, which scrolls into view.
+        // shown, which then scrolls into view. The search sits above the list in the same scroller: with focus there, the
+        // list stays at its top, so the field the keys go to stays in view.
         const search = element?.querySelector(".viewer-pick-search");
         const shown = element?.querySelector('.viewer-pick-item[aria-current="true"]');
         const touch = matchMedia("(pointer: coarse)").matches;
         const target = search && !touch ? search : (shown ?? element);
 
         target?.focus({ preventScroll: true });
-        shown?.scrollIntoView({ block: "nearest" });
+
+        if (target === shown) {
+            shown.scrollIntoView({ block: "nearest" });
+        }
 
         return () => {
             document.removeEventListener("keydown", onKey, true);
 
-            if (opener instanceof HTMLElement && opener.isConnected) {
-                opener.focus({ preventScroll: true });
+            if (button instanceof HTMLElement && button.isConnected) {
+                button.focus({ preventScroll: true });
             }
         };
     }, []);
 
-    // Up and Down move between the search and the rows; Home and End go to the first and the last row.
+    // Up and Down move between the search and the rows; Home and End go to the first and the last row. Tab and Shift+Tab
+    // go round them and never out of the card: what is under the scrim (the head's buttons, the artifact's frame, where Esc
+    // would not reach the picker) stays out of reach while it is open.
     const onKeyDown = (event) => {
+        const stops = [...card.current.querySelectorAll(".viewer-pick-search, .viewer-pick-item")];
+        const at = stops.indexOf(document.activeElement);
+
+        if (event.key === "Tab" && !event.altKey && !event.ctrlKey && !event.metaKey) {
+            event.preventDefault();
+
+            if (stops.length === 0) {
+                card.current.focus({ preventScroll: true });
+            } else if (at === -1) {
+                stops[event.shiftKey ? stops.length - 1 : 0].focus();
+            } else {
+                stops[(at + (event.shiftKey ? -1 : 1) + stops.length) % stops.length].focus();
+            }
+
+            return;
+        }
+
         if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
             return;
         }
 
-        const stops = [...card.current.querySelectorAll(".viewer-pick-search, .viewer-pick-item")];
-        const at = stops.indexOf(document.activeElement);
         const inSearch = document.activeElement?.classList.contains("viewer-pick-search");
 
         if (stops.length === 0 || (inSearch && (event.key === "Home" || event.key === "End"))) {
