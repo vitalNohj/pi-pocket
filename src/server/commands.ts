@@ -607,6 +607,7 @@ export type SharingOn = {
  * subagent's queue with no run to take it. Pi Durable leaves a failed run's queue alone, so a message sent while a run
  * went on, which then failed, waits for the next one someone sends, if anyone does: its follow ends then, and the
  * message stays where it is. Its known request id gives back the message sent, as it is now: nothing is sent again.
+ * A Continue (`continueTurn`) is followed the same way: it is never queued, so it is sent or gone.
  */
 async function followed(
     runtime: TaskRuntime<Followed, { phase: "wait" }, null, object>,
@@ -614,6 +615,9 @@ async function followed(
     requestId: string,
     context: Context,
 ): Promise<SettledSubmissionRecord | undefined> {
+    // What it is, a message or a Continue: its request id gives it back only as the same type.
+    let continued = false;
+
     // Where it is: gone, left (queued with no run), or sent. One commit reads both, and writes nothing.
     const where = async () => {
         let found = "gone" as "gone" | "left" | "sent";
@@ -622,6 +626,7 @@ async function followed(
             const record = await tx.submissionByRequest(id, requestId);
 
             if (record !== undefined) {
+                continued = record.type === "continue";
                 found =
                     record.status === "queued" && (await tx.doc(LiveDoc, id)).run === undefined
                         ? "left"
@@ -638,7 +643,10 @@ async function followed(
 
     const submission = await (
         await runtime.conversation(id, context)
-    )?.submit({ type: "input", content: "", requestId }, context);
+    )?.submit(
+        continued ? { type: "continue", requestId } : { type: "input", content: "", requestId },
+        context,
+    );
     const watch = await runtime.watchDoc(LiveDoc, id, context);
     let leave!: () => void;
     const left = new Promise<undefined>((resolve) => {
@@ -3278,6 +3286,8 @@ export class Commands {
             app.spend.check(requester, id);
         };
 
+        // A failed subagent's failure as the person continues it: what the Continue comes to settles it, as a message would.
+        const failure = await this.#failureOf(id);
         const saving = app.admission(id, user, { also: check });
         const submissionId = await app.harness.commit(async (tx) => {
             const known = await tx.submissionByRequest(id, requestId);
@@ -3313,6 +3323,16 @@ export class Commands {
 
             return conversation.admit(tx, { type: "continue", requestId });
         }, saving);
+        const submission = (await app.harness.submission(submissionId, context))!;
+
+        // As a message does: the person used the session now, a run that gives no answer says so, and a failed
+        // subagent is followed to the end of this run. No text, so no title.
+        await this.#touched(id, "", undefined, user.id);
+        this.#reportUnanswered(id, submission.wait(context));
+
+        if (failure !== undefined) {
+            await this.#followFailure(id, user, failure, requestId);
+        }
 
         return { submissionId };
     }

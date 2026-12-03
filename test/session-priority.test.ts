@@ -24,6 +24,20 @@ const route: FauxResponseStep = (request) => {
     const all = JSON.stringify((request as { messages: unknown[] }).messages);
     const { role, text } = lastText(request as never);
 
+    // Fails once, then answers: the Continue a person sends it.
+    if (/You are the subagent \\"shaky\\"/.test(all)) {
+        return ++shaky === 1
+            ? fauxAssistantMessage([], { stopReason: "error", errorMessage: "Bad request" })
+            : fauxAssistantMessage([fauxText("shaky answered")]);
+    }
+
+    if (role === "user" && text.endsWith("start a shaky helper")) {
+        return fauxAssistantMessage(
+            [fauxToolCall("subagent", { action: "spawn", name: "shaky", message: "look around" })],
+            { stopReason: "toolUse" },
+        );
+    }
+
     if (/You are the subagent \\"flaky\\"/.test(all)) {
         return fauxAssistantMessage([], { stopReason: "error", errorMessage: "Bad request" });
     }
@@ -47,6 +61,7 @@ const route: FauxResponseStep = (request) => {
 
 let app: App;
 let calls = 0;
+let shaky = 0;
 
 before(async () => {
     app = await openApp(scriptedModel(route), join(root, "priority-data"));
@@ -151,6 +166,29 @@ test("failed subagents nobody dealt with are named, and leave when dealt with", 
     assert.equal(answer.dismissed, true);
     await until(() => row(id).failedAgents === undefined, "the failure dealt with");
     assert.equal(row(id).subagents?.dealt, 1);
+});
+
+test("a Continue that answers in a failed subagent deals with its failure", async () => {
+    const id = await newSession(app);
+
+    await app.commands.submit(id, owner(app), {
+        text: "start a shaky helper",
+        requestId: "shaky-1",
+    });
+    await until(() => (row(id).failedAgents?.length ?? 0) === 1, "the failed subagent", 20_000);
+    const record = async () =>
+        (await app.harness.snapshot(SubagentsDoc, id, context))!.agents.shaky!;
+    const child = (await record()).conversationId;
+
+    await until(() => !app.isBusy(id) && !app.isBusy(child), "the runs to end");
+    assert.equal((await record()).failed, true);
+    const { submissionId } = await app.commands.continueTurn(child, owner(app), "shaky-continue");
+    const settled = await (await app.harness.submission(submissionId, context))!.wait(context);
+
+    assert.equal(settled.status, "done");
+    await until(async () => (await record()).failed === false, "the failure dealt with");
+    assert.equal((await record()).error, undefined);
+    await until(() => row(id).failedAgents === undefined, "the failure off the list");
 });
 
 test("a finished subagent hidden from its bar stays hidden until it does something new, or is shown again", async () => {

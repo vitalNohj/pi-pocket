@@ -6410,11 +6410,13 @@ export class PocketApp {
             );
 
             // A queued input, or one withdrawn from the queue, never joined a run. One a run gave up on may have no entry.
+            // A continue is never queued: it started a run of its own, which is the last one when it is the newest.
             record = page.items.find(
                 (each) =>
-                    each.type === "input" &&
-                    (each.entry !== undefined ||
-                        (each.status === "unanswered" && FAILED_RUN.has(each.reason))),
+                    each.type === "continue" ||
+                    (each.type === "input" &&
+                        (each.entry !== undefined ||
+                            (each.status === "unanswered" && FAILED_RUN.has(each.reason)))),
             );
             cursor = record === undefined ? page.next : undefined;
         } while (cursor !== undefined);
