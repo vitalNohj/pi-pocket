@@ -23,7 +23,7 @@ import { createHandler } from "../src/server/http.ts";
 const real = {
     skip: findBrowser() === undefined ? "no Chromium-based browser on this machine" : false,
 } as const;
-const state = { limited: true, answered: false };
+const state = { limited: true, answered: false, holdRetry: undefined as Promise<void> | undefined };
 let app: App;
 let server: Server;
 let browsers: Browsers;
@@ -35,11 +35,12 @@ before(async () => {
         return;
     }
 
-    const model = scriptedModel(() => {
+    const model = scriptedModel(async () => {
         if (state.limited) {
             throw new Error("529 overloaded_error");
         }
 
+        await state.holdRetry;
         state.answered = true;
 
         return fauxAssistantMessage([fauxText("answered")]);
@@ -114,9 +115,29 @@ test(
             "Stop is available on a phone",
         );
 
+        const retry = '[data-part="live-retry"]';
+        const retryState = () =>
+            page.evaluate(`return document.querySelector(${JSON.stringify(retry)})?.disabled`);
+
+        assert.equal(await retryState(), "false", "Retry now is enabled during the countdown");
+
+        const held = Promise.withResolvers<void>();
+
         state.limited = false;
-        await page.click({ selector: ".live-retry" });
+        state.holdRetry = held.promise;
+
+        try {
+            await page.click({ selector: retry });
+            await until(async () => (await line()).includes("trying now"), "the retry in flight");
+            assert.match(await line(), /Retry now/, "Retry now stays visible during an attempt");
+            assert.equal(await retryState(), "true", "Retry now cannot start a duplicate attempt");
+        } finally {
+            held.resolve();
+            state.holdRetry = undefined;
+        }
+
         await until(() => state.answered, "the answer");
+        await until(async () => !(await line()).includes("Retry now"), "the wait ends");
     },
 );
 

@@ -3811,8 +3811,13 @@ pre.diff .del {
     cursor: pointer;
 }
 
-.live-retry:hover {
+.live-retry:not(:disabled):hover {
     background: var(--accent-soft);
+}
+
+.live-retry:disabled {
+    cursor: default;
+    opacity: 0.55;
 }
 
 /* Narrow: the line wraps, so the wait's facts and Retry now stay inside the column. */

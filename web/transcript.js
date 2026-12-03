@@ -3589,11 +3589,12 @@ function LiveLine({ live, approvals, start, entries, conversationId, sending }) 
             limit &&
             !waiting &&
             canSteer() &&
-            !limit.probing &&
             html`<button
+                type="button"
                 class="live-retry"
                 data-part="live-retry"
-                title="Send the request now. Stop ends the wait."
+                disabled=${limit.probing}
+                title=${limit.probing ? "A retry is already in progress." : "Send the request now. Stop ends the wait."}
                 onClick=${() =>
                     attempt(async () => {
                         // The gate takes one try each 30 seconds: a press it ignores says so.
