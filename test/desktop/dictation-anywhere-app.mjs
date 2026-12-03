@@ -233,9 +233,12 @@ async function learnWindowsKey(vk, key, name) {
 }
 
 async function useLearnedWindowsKeys() {
-    const { stdout } = await settings("dictation-layout", "00000409");
+    const us = "00000409";
+    const recorded = await settings("dictation-layout", us);
+    const targetLayout = await input(editor.pid, "dictation-layout", editorTitle, us);
 
-    console.log(stdout.trim());
+    console.log(`Settings: ${recorded.stdout.trim()}`);
+    console.log(`Separate editor: ${targetLayout.stdout.trim()}`);
 
     for (const [vk, key, name] of [
         [163, "ControlRight", "Right Ctrl"],

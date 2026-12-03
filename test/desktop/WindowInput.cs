@@ -333,19 +333,38 @@ static class WindowInput
 
     static void DictationLayout(IntPtr window, string name)
     {
+        // Avoid taking focus from a target that already has the standard US layout.
+        // The full HKL distinguishes it from US-International, which also has language 0409.
+        var us = new IntPtr(0x04090409);
+        if (name == "00000409" && Layout(window) == us && Layout(FocusWindow(window)) == us)
+        {
+            Console.WriteLine("Active keyboard layout: {0} (HKL {1:X8})", name, us.ToInt64());
+            return;
+        }
+
         // Run only on the disposable installer runner. Windows 8+ only loads a layout
         // for the process with focus. Do not change the signed-in user's language list.
         IntPtr layout;
-        using (var picker = new Form { Width = 220, Height = 100, Text = "Keyboard layout test" })
+        using (var picker = new Form { Width = 220, Height = 100, Text = "Keyboard layout test", TopMost = true })
         {
             picker.Show();
             SetForegroundWindow(picker.Handle);
             Application.DoEvents();
+            if (GetForegroundWindow() != picker.Handle)
+            {
+                // Windows can deny SetForegroundWindow when the target got the last input.
+                Click(picker.Handle, 30, 20);
+                Application.DoEvents();
+            }
             if (GetForegroundWindow() != picker.Handle) { throw new InvalidOperationException("Cannot focus the layout test window."); }
             layout = LoadKeyboardLayout(name, 1);
+            SetForegroundWindow(window);
         }
         int language = int.Parse(name.Substring(4), NumberStyles.HexNumber, CultureInfo.InvariantCulture);
-        if ((layout.ToInt64() & 0xFFFF) != language) { throw new InvalidOperationException("Cannot load test keyboard layout " + name + "."); }
+        if ((layout.ToInt64() & 0xFFFF) != language || (name == "00000409" && layout != us))
+        {
+            throw new InvalidOperationException("Cannot load test keyboard layout " + name + ".");
+        }
         SetForegroundWindow(window);
         IntPtr focus = FocusWindow(window);
         foreach (IntPtr target in focus == window ? new[] { window } : new[] { window, focus })
