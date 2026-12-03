@@ -28,7 +28,18 @@ const env = {
     ),
 };
 const keys = windows
-    ? { left: 162, right: 163, shift: 161, f9: 120, alt: 164, otherAlt: 165, v: 86, c: 67, esc: 27 }
+    ? {
+          left: 162,
+          right: 163,
+          shift: 161,
+          f9: 120,
+          alt: 164,
+          otherAlt: 165,
+          menu: 93,
+          v: 86,
+          c: 67,
+          esc: 27,
+      }
     : { left: 59, right: 62, shift: 60, f9: 101, alt: 58, otherAlt: 61, v: 9, c: 8, esc: 53 };
 const combination = "ControlRight+ShiftRight+F9";
 const label = windows ? "Right Ctrl + Right Shift + F9" : "Right Control + Right Shift + F9";
@@ -264,6 +275,36 @@ try {
 
     await edit();
     await shown(settings, `Dictation key: Default (${windows ? "Right Ctrl" : "Right Option"})`);
+
+    if (windows) {
+        const problems = [];
+
+        for (const [vk, key, name] of [
+            [keys.f9, "F9", "F9"],
+            [keys.right, "ControlRight", "Right Ctrl"],
+            [keys.otherAlt, "AltRight", "Right Alt"],
+            [keys.menu, "ContextMenu", "Menu (Apps)"],
+        ]) {
+            await learn();
+            await chord(settings, 35, vk);
+
+            try {
+                assert.equal((await prefs()).key, key, `the recorder saved ${name}`);
+                await shown(settings, `Dictation key: ${name}`);
+                console.log(`Installed Windows Settings learned ${name}.`);
+            } catch (error) {
+                problems.push(error);
+                await screenshot(settings, `${key}-not-learned`);
+                await chord(settings, 35, keys.esc);
+                await edit();
+            }
+        }
+
+        if (problems.length) {
+            throw new AggregateError(problems, "Windows single-key recording failed");
+        }
+    }
+
     await learn();
     await chord(settings, 35, keys.right, keys.shift, keys.f9);
     await until(
