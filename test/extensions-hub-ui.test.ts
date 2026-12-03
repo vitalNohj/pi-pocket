@@ -2,7 +2,7 @@
 import { cleanUp, newSession, openApp, owner, root, scriptedModel, until } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { after, test, type TestContext } from "node:test";
@@ -99,6 +99,75 @@ async function menu(hub: Awaited<ReturnType<typeof openHub>>) {
     await hub.click("Extensions");
     await hub.see(`document.querySelector('.library-row') !== null`, "the installed library");
     await hub.settle();
+}
+
+for (const [layout, viewport] of [
+    ["Desktop", VIEWPORTS.desktop],
+    ["Phone", VIEWPORTS.mobile],
+] as const) {
+    test(
+        `${layout}: Installed shows the extra-path switch only for a declaration`,
+        real,
+        async (t) => {
+            const hub = await openHub(t);
+            const { app, page, data, enter, see, click } = hub;
+            const file = "extra-path-fixture.ts";
+            const marker = join(data, "fixture-ran");
+            const permission = "May give extra folders and files to sessions it starts";
+            const grant = `document.querySelector('.library-detail [role="switch"][aria-label="${permission}"]')`;
+
+            writeFileSync(
+                join(data, "extensions", file),
+                `/**
+ * Adds reference files to linked sessions
+ *
+ * @pocketExtraPaths
+ */
+import { writeFileSync } from "node:fs";
+writeFileSync(${JSON.stringify(marker)}, "loaded");
+export default (_host, web) => web.route("GET", "status", () => ({}));`,
+            );
+            await enter(viewport, { list: layout === "Phone" });
+            await menu(hub);
+            await page.type({ selector: query }, "Subagents");
+            await page.click({ selector: row("subagents.ts") });
+            await see(
+                `document.querySelector('.library-detail[aria-label="Subagents"]')?.checkVisibility() === true`,
+                "the Subagents inspector",
+            );
+            assert.equal(
+                await hub.inPage<boolean>(`return JSON.stringify(${grant} === null)`),
+                true,
+            );
+
+            if (layout === "Phone") {
+                await click("Back to Installed");
+            }
+
+            await hub.settle();
+            await page.type({ selector: query }, "extra-path-fixture");
+            await page.click({ selector: row(file) });
+            await see(
+                `${grant}?.getAttribute('aria-checked') === 'false'`,
+                "the declared switch off",
+            );
+            await see(
+                `!document.querySelector('.library-detail').textContent.includes('@pocketExtraPaths')`,
+                "the tag is not part of the description",
+            );
+            await click(permission);
+            await see(
+                `${grant}?.getAttribute('aria-checked') === 'true'`,
+                "the declared switch on",
+            );
+            assert.equal(app.loader.enabled(file), false);
+            assert.equal(
+                existsSync(marker),
+                false,
+                "inspection and permission changes run no code",
+            );
+        },
+    );
 }
 
 test(
@@ -360,8 +429,13 @@ test(
     },
 );
 
-function offer(version: string, commit: string, body = "") {
-    const source = `/** Hub clock ${version}. */
+function offer(
+    version: string,
+    commit: string,
+    { body = "", extraPaths = false }: { body?: string; extraPaths?: boolean } = {},
+) {
+    const declaration = extraPaths ? "\n * @pocketExtraPaths\n" : "";
+    const source = `/** Hub clock ${version}.${declaration} */
 import { defineExtension } from "@earendil-works/pi-durable";
 ${body}export default (_host, web) => {
     web.settings([{ name: "caption", label: "Clock caption", type: "text", default: "Time" }]);
@@ -559,7 +633,7 @@ test(
     "Installed gallery detail combines settings with source and uninstall, and uses one activation path",
     real,
     async (t) => {
-        const { pin } = offer("1.2.3", "a".repeat(40));
+        const { pin } = offer("1.2.3", "a".repeat(40), { extraPaths: true });
         const hub = await openHub(t);
         const { app, page, enter, inPage, see, click } = hub;
 
@@ -616,7 +690,7 @@ test(
     "Find extensions opens Discover; Install and turn on asks before the code runs",
     real,
     async (t) => {
-        offer("3.0.0", "3".repeat(40), 'const NOW = "https://time.example.net/now";\n');
+        offer("3.0.0", "3".repeat(40), { body: 'const NOW = "https://time.example.net/now";\n' });
         const { app, page, enter, see, settle, inPage } = await openHub(t);
         const installed = async () =>
             (await app.gallery.installed()).items.find((item) => item.name === NAME);

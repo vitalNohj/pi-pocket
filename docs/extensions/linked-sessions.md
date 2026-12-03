@@ -26,7 +26,11 @@ A linked session is an ordinary session. The session list shows it under the ses
 
 ### Extra folders and files
 
-Check `host.linkedSessions.extraFoldersVersion === 1` before supplying `extraFolders` and `host.linkedSessions.extraFilesVersion === 1` before supplying `extraFiles`. An older server can ignore an option it does not know. The owner must turn on **May give extra folders and files to sessions it starts** in the extension's settings. It is off by default for every extension, including built-ins. A start with either option and no permission fails. Turning the switch off blocks new grants, not grants from earlier starts.
+Check `host.linkedSessions.extraFoldersVersion === 1` before supplying `extraFolders` and `host.linkedSessions.extraFilesVersion === 1` before supplying `extraFiles`. An older server can ignore an option it does not know.
+
+The module must [declare `@pocketExtraPaths`](modules.md#declare-extra-paths). Only the owner sees **May give extra folders and files to sessions it starts** under that module in **Extensions → Installed**. The switch is off by default. A new start with either option requires an enabled, loaded version that declares the tag and has the switch on. Turning the switch off or loading a version without the tag blocks new grants. Grants already saved on sessions stay as they are.
+
+When updating, install the declaring drop-in first, under the same file name. A server that already supports these options but does not check the tag keeps using its saved switch as before. Then update Pi Pocket and restart it. The new server uses the same saved switch for the declaring module; there is no need to turn it on again. If the server restarts before the drop-in is updated, the saved switch stays in place but cannot authorize new grants until the declaring version loads.
 
 Each list accepts up to 16 entries of the form `{ path: string, access: "read" | "read-write" }`. Each path must be absolute and exist on the child's computer when the extension calls `start`. Pi Pocket saves the real path, after following links, and refuses paths in its data folder.
 
