@@ -764,6 +764,7 @@ interface LinkedSession {
     address: string;
     title?: string;
     cwd?: string;
+    computer?: string;
     busy?: boolean;
     archived?: boolean;
     failed?: string;
@@ -776,6 +777,7 @@ A linked session, as `list` gives it.
 
 - `address`: the address that the asking session uses for it. It is never the session's id.
 - `title`, `cwd` (its folder), `busy` (Pi works in it now), `archived`, and `failed`: these are there only when all the people who see the asking session see this session too.
+- `computer` (since next): the name of a computer other than the source's. It follows the same visibility rule as `title`, and everyone who sees the source must also be allowed to know that computer's name.
 - `failed` (since 0.28.0): why its last run gave up, the same short line the session list shows. It is there only while that failure stands. A later run clears it, and a run that was stopped leaves none.
 
 ## Types for events

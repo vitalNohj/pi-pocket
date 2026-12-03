@@ -730,19 +730,27 @@ export class LinkedSessions implements LinkedSessionsApi {
     /** Only visible sessions connect a family. Names show only when the source's whole audience sees them. */
     async list(source: ConversationId): Promise<LinkedSession[]> {
         const app = this.#app;
-        const peers = this.#family(source, this.#person(source)).filter(
-            (each) => each.id !== Number(source),
-        );
-        const audience = app.config.users.filter((user) => app.canSee(user, source));
+        const person = this.#person(source);
+        const peers = this.#family(source, person).filter((each) => each.id !== Number(source));
         const addresses = await this.#addresses(
             source,
             peers.map((each) => each.id),
         );
 
+        // Read the audience and computer access after address allocation, which can wait on a commit.
+        app.requireSee(person, source);
+
+        const audience = app.config.users.filter((user) => app.canSee(user, source));
+        const here = app.runnerOf(source) ?? THIS_SERVER;
+
         return peers.map((each) => {
-            const shared = audience.every((user) =>
-                app.canSee(user, each.id as unknown as ConversationId),
-            );
+            const id = each.id as unknown as ConversationId;
+            const shared = audience.every((user) => app.canSee(user, id));
+            const computer = app.runnerOf(id) ?? THIS_SERVER;
+            const named =
+                shared &&
+                computer !== here &&
+                audience.every((user) => app.policy.lists(user, computer));
 
             return {
                 address: addresses.get(each.id)!,
@@ -750,6 +758,7 @@ export class LinkedSessions implements LinkedSessionsApi {
                     ? {
                           title: each.title,
                           cwd: each.cwd,
+                          ...(named ? { computer: app.computerTitle(computer) } : {}),
                           busy: each.busy,
                           archived: each.archived,
                           ...(each.failed === undefined ? {} : { failed: each.failed }),

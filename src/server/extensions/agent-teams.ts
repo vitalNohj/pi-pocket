@@ -800,10 +800,19 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
 
             if (args.action === "list") {
                 const found = await linked.list(api.conversationId);
-                const line = (each: (typeof found)[number]) =>
-                    each.title === undefined
-                        ? `${each.address} · not everyone here may see its details`
-                        : `${each.address} · ${text.quoted(each.title)} · ${each.busy ? "working" : "idle"}${each.archived ? " · archived" : ""} · ${text.quoted(each.cwd ?? "")}`;
+
+                const line = (each: (typeof found)[number]) => {
+                    if (each.title === undefined) {
+                        return `${each.address} · not everyone here may see its details`;
+                    }
+
+                    const computer =
+                        each.computer === undefined
+                            ? ""
+                            : ` · on ${JSON.stringify(text.quoted(each.computer).slice(1, -1))}`;
+
+                    return `${each.address} · ${text.quoted(each.title)} · ${each.busy ? "working" : "idle"}${each.archived ? " · archived" : ""} · ${text.quoted(each.cwd ?? "")}${computer}`;
+                };
 
                 return reply(
                     found.length === 0 ? "No linked sessions yet." : found.map(line).join("\n"),
