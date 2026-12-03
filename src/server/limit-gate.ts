@@ -259,6 +259,8 @@ export type GateDeps = {
      * limit headers, for the usage the owner sees (`usage.ts`). Never its body.
      */
     seen?: (provider: string, facts: ResponseFacts) => void;
+    /** Codex emits subscription windows as a stream event, including on WebSocket. */
+    seenCodexLimits?: (account: string, event: unknown) => void;
     /** A wait of `longWaitMs` or more began for this conversation. */
     started?: (conversationId: number, view: WaitView) => void;
     log: (line: string) => void;
@@ -457,6 +459,7 @@ export class LimitGate {
         model: Model<Api>,
         options: SimpleStreamOptions | undefined,
     ): SimpleStreamOptions | undefined {
+        options = this.#observeCodexLimits(model, options);
         const seen = this.#deps.seen;
 
         if (seen === undefined || !RECORDS_FETCH.has(model.api)) {
@@ -474,6 +477,44 @@ export class LimitGate {
         };
 
         return { ...options, fetch: watching };
+    }
+
+    #observeCodexLimits(
+        model: Model<Api>,
+        options: SimpleStreamOptions | undefined,
+        accountId?: string,
+    ): SimpleStreamOptions | undefined {
+        const seen = this.#deps.seenCodexLimits;
+
+        if (
+            seen === undefined ||
+            model.api !== "openai-codex-responses" ||
+            (accountId === undefined && options?.apiKey !== undefined)
+        ) {
+            return options;
+        }
+
+        const account = accountId ?? model.provider;
+        const epoch = this.#deps.epoch(account);
+        const caller = options?.onProviderStreamEvent;
+
+        return {
+            ...options,
+            onProviderStreamEvent: (event, actual) => {
+                if (
+                    (event as { type?: unknown } | null)?.type === "codex.rate_limits" &&
+                    this.#deps.epoch(account) === epoch
+                ) {
+                    try {
+                        seen(account, event);
+                    } catch {
+                        this.#deps.log("Codex usage event could not be recorded");
+                    }
+                }
+
+                return caller?.(event, actual);
+            },
+        };
     }
 
     /** Hand a response's status and limit headers to `seen`. A failure there never reaches the request. */
@@ -894,7 +935,8 @@ export class LimitGate {
         };
 
         // Only the adapters that take a fetch get ours: the Google ones refuse any other than the global one.
-        const routed = apiKey === undefined ? options : { ...options, apiKey };
+        const observed = this.#observeCodexLimits(model, options, accountId);
+        const routed = apiKey === undefined ? observed : { ...observed, apiKey };
         const request = () =>
             underlying(
                 model,

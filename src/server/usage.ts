@@ -526,8 +526,27 @@ export function parseCodexUsage(body: unknown, at: number): UsageWindow[] {
         return [];
     }
 
-    const rateLimit = (body as Record<string, unknown>).rate_limit;
+    return parseCodexRateLimits((body as Record<string, unknown>).rate_limit, at, "usage");
+}
 
+/** Read only the basic subscription windows from a Codex stream event, over WebSocket or HTTP. */
+export function parseCodexRateLimitEvent(event: unknown, at: number): UsageWindow[] {
+    if (typeof event !== "object" || event === null || Array.isArray(event)) {
+        return [];
+    }
+
+    const data = event as Record<string, unknown>;
+
+    return data.type === "codex.rate_limits"
+        ? parseCodexRateLimits(data.rate_limits, at, "stream")
+        : [];
+}
+
+function parseCodexRateLimits(
+    rateLimit: unknown,
+    at: number,
+    source: "usage" | "stream",
+): UsageWindow[] {
     if (typeof rateLimit !== "object" || rateLimit === null || Array.isArray(rateLimit)) {
         return [];
     }
@@ -541,7 +560,7 @@ export function parseCodexUsage(body: unknown, at: number): UsageWindow[] {
     }[] = [];
 
     for (const which of ["primary", "secondary"] as const) {
-        const entry = limitObj[`${which}_window`];
+        const entry = limitObj[source === "stream" ? which : `${which}_window`];
 
         if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
             continue;
@@ -554,10 +573,10 @@ export function parseCodexUsage(body: unknown, at: number): UsageWindow[] {
             continue;
         }
 
-        const windowSec = obj.limit_window_seconds;
+        const duration = source === "stream" ? obj.window_minutes : obj.limit_window_seconds;
         const minutes =
-            typeof windowSec === "number" && Number.isFinite(windowSec) && windowSec > 0
-                ? Math.round(windowSec / 60)
+            typeof duration === "number" && Number.isFinite(duration) && duration > 0
+                ? Math.max(1, Math.round(source === "stream" ? duration : duration / 60))
                 : undefined;
         const resetSec = obj.reset_at;
         const afterSec = obj.reset_after_seconds;

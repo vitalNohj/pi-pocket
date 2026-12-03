@@ -198,6 +198,7 @@ import { THEME_ID } from "./themes/format.ts";
 import { LimitGate, type LimitTuning } from "./limit-gate.ts";
 import {
     canRefreshUsage,
+    parseCodexRateLimitEvent,
     UsageRefresher,
     UsageStore,
     type UsageProvider,
@@ -1049,6 +1050,11 @@ export class PocketApp {
             withAccountToken: (model, key, run) =>
                 this.providers.requestAuth.withToken(model, key, run),
             seen: (provider, facts) => this.usage.record(provider, facts),
+            seenCodexLimits: (account, event) => {
+                const at = Date.now();
+
+                this.usage.recordWindows(account, parseCodexRateLimitEvent(event, at), at);
+            },
             hours: () => this.config.limitWaitHours,
             epoch: (provider) => this.providers.signInEpoch(provider),
             conversationOf: (sessionId) => this.#conversationOfSession(sessionId),
