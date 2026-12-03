@@ -7,6 +7,7 @@ import { api, attempt, closeSheet, notify, openSheet, store } from "../store.js"
 import { modeOf, paletteOf, themeVars } from "../theme.js";
 import { copyText, formatBytes, formatWhen, html, Icon, Loader, Sheet, timeAgo } from "../ui.js";
 import { prompts } from "../roles.js";
+import { useArtifactHistory } from "./artifact-history.js";
 
 /**
  * The app's theme for a Markdown artifact's page, in its address: in its sandbox, the page cannot see the app's look,
@@ -106,20 +107,31 @@ export function ArtifactsSheet() {
     <//>`;
 }
 
-export function ArtifactViewer({ id, version }) {
+export function ArtifactViewer({ sheet }) {
+    const { id, version } = sheet;
     const { view, me } = store.state;
     const artifact = view.artifacts.find((each) => each.id === id);
     const title = artifact?.title ?? id;
     const frame = useRef(null);
-    const [shown, setShown] = useState(version ?? artifact?.versions.at(-1)?.version);
-    const [nonce, setNonce] = useState(0);
+    const latest = artifact?.versions.at(-1)?.version;
+    const tracking = artifact?.type === "html" || artifact?.type === "markdown";
+    const history = useArtifactHistory(sheet, frame, {
+        conversationId: view.conversation.id,
+        version: version ?? latest,
+        theme: artifact?.type === "markdown" ? themeQuery() : "",
+        tracking,
+    });
+    const { version: shown, asset } = history.location;
 
-    // HTML and Markdown report selections. Only HTML can ask for a follow-up or its saved state.
-    useArtifactBridge(frame, {
+    // Main pages keep their selection and HTML bridge. Bundle pages have only the viewer's navigation bridge.
+    const bridge = useArtifactBridge(frame, {
         artifact: id,
         source: `the artifact “${title}”`,
-        enabled: artifact?.type === "html" || artifact?.type === "markdown",
+        enabled: tracking,
         selectionOnly: artifact?.type === "markdown",
+        navigationOnly: asset !== null,
+        onReady: (element) => history.ready(element, bridge.send),
+        onNavigation: (message, element) => history.report(message, element, bridge.send),
         onMessage(message, from) {
             if (message.type === "pocket-selection" && store.state.sheet?.type === "viewer") {
                 // Use the viewer's title and version, not the page's. Escape @ in a title: it names no file.
@@ -132,9 +144,14 @@ export function ArtifactViewer({ id, version }) {
             }
         },
     });
-    const latest = artifact?.versions.at(-1)?.version;
-    const theme = artifact?.type === "markdown" ? themeQuery() : "";
-    const src = `/a/${view.conversation.id}/${encodeURIComponent(id)}/${shown ?? "latest"}${theme}`;
+
+    const choose = (version) => {
+        if (artifact?.versions.some((each) => each.version === version)) {
+            history.choose(version, bridge.send);
+        }
+    };
+
+    const navigable = !history.blocked && artifact && (tracking || artifact.versions.length > 1);
     // A published page is out of the reach of an invite to one session, so only those who see every session publish.
     const shareable = prompts(me) && me.sessions === undefined;
     // The Design canvas (a built-in module) shows an HTML page with its versions, comments, and tweaks.
@@ -161,7 +178,7 @@ export function ArtifactViewer({ id, version }) {
                 <strong>${title}</strong>
                 <span class="muted small">
                     ${artifact?.type ?? ""} · version ${shown}
-                    ${latest && shown !== latest ? html` · <button class="link" onClick=${() => setShown(latest)}>latest is v${latest}</button>` : ""}
+                    ${latest && shown !== latest ? html` · <button class="link" onClick=${() => choose(latest)}>latest is v${latest}</button>` : ""}
                 </span>
             </div>
             ${
@@ -170,7 +187,7 @@ export function ArtifactViewer({ id, version }) {
                 html`<select
                     aria-label="Version"
                     value=${shown}
-                    onChange=${(event) => setShown(Number(event.currentTarget.value))}
+                    onChange=${(event) => choose(Number(event.currentTarget.value))}
                 >
                     ${[...artifact.versions]
                         .reverse()
@@ -179,7 +196,7 @@ export function ArtifactViewer({ id, version }) {
                         )}
                 </select>`
             }
-            <button class="icon-button" title="Reload" onClick=${() => setNonce(nonce + 1)}>
+            <button class="icon-button" title="Reload" onClick=${history.reload}>
                 ↻
             </button>
             ${
@@ -203,7 +220,7 @@ export function ArtifactViewer({ id, version }) {
                     Share
                 </button>`
             }
-            <a class="button small" href=${src} target="_blank" rel="noopener">Open tab</a>
+            <a class="button small" href=${history.tab} target="_blank" rel="noopener">Open tab</a>
             ${
                 mayDelete(me) &&
                 artifact &&
@@ -221,14 +238,38 @@ export function ArtifactViewer({ id, version }) {
             </button>
         </header>
         ${
+            navigable &&
+            html`<div class="viewer-history" role="group" aria-label="Artifact navigation">
+                <button
+                    type="button"
+                    class="button"
+                    disabled=${!history.back}
+                    onClick=${() => history.step(-1, bridge.send)}
+                >
+                    Back
+                </button>
+                <button
+                    type="button"
+                    class="button"
+                    disabled=${!history.forward}
+                    onClick=${() => history.step(1, bridge.send)}
+                >
+                    Forward
+                </button>
+            </div>`
+        }
+        ${
             deleted
                 ? html`<p class="muted viewer-gone">This artifact was deleted.</p>`
                 : html`<iframe
                       ref=${frame}
-                      key=${`${src}#${nonce}`}
-                      src=${src}
-                      onLoad=${(event) =>
-                          reportFrameSelection(event.currentTarget, { text: "", rect: null })}
+                      key=${history.key}
+                      data-viewer-mount=${history.key}
+                      src=${history.src}
+                      onLoad=${(event) => {
+                          history.loaded(event.currentTarget);
+                          reportFrameSelection(event.currentTarget, { text: "", rect: null });
+                      }}
                       sandbox="allow-scripts allow-forms allow-modals allow-popups allow-pointer-lock allow-downloads"
                       allow="fullscreen; clipboard-write; accelerometer; gyroscope"
                       title=${title}
