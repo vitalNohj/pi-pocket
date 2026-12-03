@@ -1,12 +1,61 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
+import { join } from "node:path";
 import { createProvider } from "@earendil-works/pi-ai";
-import type { AuthInteraction, LoginOptions } from "@earendil-works/pi-ai";
+import type { AnyModel, Api, AuthInteraction, LoginOptions, Model } from "@earendil-works/pi-ai";
 import { openAICodexResponsesApi } from "@earendil-works/pi-ai/api/openai-codex-responses.lazy";
 import { openaiCodexProvider } from "@earendil-works/pi-ai/providers/openai-codex";
-import { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { ModelRuntime, type ModelRuntimeAuthOverrides } from "@earendil-works/pi-coding-agent";
 
 export const CODEX_PROVIDER = "openai-codex";
+
+export const providerAccountsAuthPath = (dataDir: string): string =>
+    join(dataDir, "provider-accounts", "auth.json");
+
 const CODEX_ACCOUNT_ID = /^openai-codex~[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/;
+
+export function isExtraCodexAccount(id: string): boolean {
+    return CODEX_ACCOUNT_ID.test(id);
+}
+
+export function canRouteCodexAccount(model: Model<Api>): boolean {
+    return (
+        model.provider === CODEX_PROVIDER &&
+        model.api === "openai-codex-responses" &&
+        model.baseUrl.replace(/\/$/, "") === "https://chatgpt.com/backend-api"
+    );
+}
+
+/**
+ * Pi's OAuth-only provider still resolves the primary OAuth sign-in for an explicit `apiKey`.
+ * Supply the resolved extra credential only for that one prepared request. Do not change global auth,
+ * the model object, or any other request's credential, including requests running concurrently.
+ */
+export class AccountRequestAuth {
+    readonly #request = new AsyncLocalStorage<{ model: Model<Api>; apiKey: string }>();
+
+    install(runtime: ModelRuntime): void {
+        const getAuth = runtime.getAuth.bind(runtime);
+
+        runtime.getAuth = (model: AnyModel | string, options?: ModelRuntimeAuthOverrides) => {
+            const request = this.#request.getStore();
+
+            if (
+                request !== undefined &&
+                model === request.model &&
+                options?.apiKey === request.apiKey
+            ) {
+                return Promise.resolve({ auth: { apiKey: request.apiKey } });
+            }
+
+            return typeof model === "string" ? getAuth(model, options) : getAuth(model, options);
+        };
+    }
+
+    withToken<T>(model: Model<Api>, apiKey: string, run: () => T): T {
+        return this.#request.run({ model, apiKey }, run);
+    }
+}
 
 /** The existing sign-in keeps the provider ID. Additional sign-ins have their own durable IDs. */
 export type ProviderAccount = { id: string; provider: typeof CODEX_PROVIDER; primary: boolean };
