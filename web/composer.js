@@ -820,6 +820,11 @@ function queuedText(item) {
     return wayText(names, receiverName(sessions, view.conversation?.id));
 }
 
+/** Whether a waiting message's row shows its own words, which Show more can show all of: not a label or a way. */
+function queuedReadsWhole(item) {
+    return !(typeof item.label === "string" && item.label !== "") && !queuedSenders(item);
+}
+
 /** Take turns: who drives, who asked, and the buttons to hand over, ask, or take the wheel. */
 function DriverBar() {
     const { view, me, users, presence } = store.state;
@@ -1115,8 +1120,10 @@ export function Composer() {
     const [, setQueueEditVersion] = useState(0);
     // How a message goes while Pi works: "steer", "followUp" (Queue), or "interrupt" (stop the run, then send).
     const [sendMode, setSendMode] = useState("steer");
-    // The queued message tapped open, wrapped: one line each until then. The queue holds only a message's start.
+    // The queued message tapped open, wrapped: one line each until then. The queue holds only a message's start
+    // (`cut`): open, the rest is asked for (`full`, by the row's id).
     const [reading, setReading] = useState(null);
+    const [full, setFull] = useState(null);
     // The queued message whose Interrupt was tapped once (`CONFIRM_INTERRUPT`).
     const [interrupting, setInterrupting] = useState(null);
     // Slash command suggestions: the highlighted one, and whether Escape hid the list.
@@ -2468,7 +2475,7 @@ export function Composer() {
 
         const frame = requestAnimationFrame(() => {
             const queue = dock.current?.querySelector(":scope > .inbox");
-            const row = queue?.querySelector(".queued:has(> .queued-text.open)");
+            const row = queue?.querySelector(".queued:has(> .queued-body > .queued-text.open)");
 
             if (row && queue) {
                 queue.scrollTop +=
@@ -2480,6 +2487,28 @@ export function Composer() {
 
         return () => cancelAnimationFrame(frame);
     }, [reading]);
+    // Opened, a message the queue holds only the start of: ask for all of it. One that went to Pi meanwhile keeps its
+    // start, and goes from the queue with the next update.
+    const readingCut = inbox.some(
+        (item) => item.id === reading && item.cut === true && queuedReadsWhole(item),
+    );
+
+    useEffect(() => {
+        if (!readingCut || full?.id === reading) {
+            return;
+        }
+
+        let current = true;
+
+        actions.queuedFull(reading).then(
+            ({ text }) => current && setFull({ id: reading, text }),
+            () => {},
+        );
+
+        return () => {
+            current = false;
+        };
+    }, [reading, readingCut]);
     const unavailable = view.workspaceUnavailable ?? null;
     // View only now, unavailable workspace, or someone else took the wheel: the box goes, and dictation with it.
     const writes =
@@ -2588,25 +2617,44 @@ export function Composer() {
                         const waiting = pending || change?.sending;
                         const label = change?.sending ? "Sending..." : change?.label;
 
-                        return html`<div class="queued" key=${item.id}>
+                        const open = reading === item.id;
+                        const toggle = () => setReading(open ? null : item.id);
+                        const whole = queuedReadsWhole(item);
+
+                        // Its words, and Show more when they are cut: by the queue, which holds only their start
+                        // (`data-cut`), or by their one line (`data-long`, which `dock.js` measures).
+                        return html`<div
+                            class="queued"
+                            key=${item.id}
+                            data-cut=${whole && item.cut === true ? "on" : undefined}
+                        >
                             <span class="queued-mode" aria-live="polite">
                                 ${waiting && html`<${Spinner} hidden=${label !== undefined} />`}
                                 <span class="queued-kind">${label ?? queuedMode(item, mode)}</span>
                                 <span class="muted">${queuedBy(item)}</span>
                             </span>
-                            <button
-                                class=${`queued-text ${reading === item.id ? "open" : ""}`}
-                                aria-expanded=${reading === item.id}
-                                disabled=${waiting}
-                                onClick=${() => setReading(reading === item.id ? null : item.id)}
-                            >
-                                ${queuedText(item)}
-                                <${Icon}
-                                    name="chevron"
-                                    size=${12}
-                                    class=${`queued-chev ${reading === item.id ? "open" : ""}`}
-                                />
-                            </button>
+                            <div class="queued-body">
+                                <button
+                                    class=${`queued-text ${open ? "open" : ""}`}
+                                    aria-expanded=${open}
+                                    disabled=${waiting}
+                                    onClick=${toggle}
+                                >
+                                    ${queuedText(
+                                        whole && open && full?.id === item.id
+                                            ? { ...item, text: full.text }
+                                            : item,
+                                    )}
+                                </button>
+                                <button
+                                    class="queued-more"
+                                    aria-expanded=${open}
+                                    disabled=${waiting}
+                                    onClick=${toggle}
+                                >
+                                    ${open ? "Show less" : "Show more"}
+                                </button>
+                            </div>
                             ${
                                 !change?.sending &&
                                 canSteer() &&
@@ -3288,7 +3336,7 @@ const planShown = (view) => planAvailable() && view.conversation?.kind !== "suba
 const SIZES_ITSELF = globalThis.CSS?.supports?.("field-sizing", "content") ?? false;
 
 /**
- * The message box grows with what is written, to 40% of the screen; its least height (two lines, or one on a short
+ * The message box grows with what is written, to 30% of the screen; its least height (two lines, or one on a short
  * screen) is the stylesheet's, and changes with the screen. Browsers without `field-sizing` measure it here.
  */
 function fitBox(element) {
@@ -3297,7 +3345,7 @@ function fitBox(element) {
     }
 
     element.style.height = "auto";
-    element.style.height = `${Math.min(element.scrollHeight, innerHeight * 0.4)}px`;
+    element.style.height = `${Math.min(element.scrollHeight, innerHeight * 0.3)}px`;
 }
 
 /** A model's short name for the message box: "opus 4.5" for "Claude Opus 4.5". */

@@ -50,6 +50,7 @@ import {
 } from "./docs.ts";
 import { COMMAND_ENTRY, SHELL_ENTRY } from "./entry-format.ts";
 import {
+    type EntryPresentations,
     type ProjectOptions,
     presentationOptions,
     queuePresentation,
@@ -123,6 +124,11 @@ const PEEK_REASON = 300;
  * can be megabytes, which every open tab would download each time the queue changes.
  */
 const QUEUED_TEXT = 500;
+/**
+ * How much of one waiting message a tab gets when its person asks to read it all (Show more): the whole of any message
+ * a person writes, but not a paste of megabytes.
+ */
+const QUEUED_FULL = 100_000;
 
 /** What a peek tile shows of a session: its last steps, the subagents at work there, and the calls waiting. */
 export type PeekSummary = {
@@ -311,14 +317,49 @@ function queuedText(content: unknown): string {
 }
 
 /** The start of `text`, at most `QUEUED_TEXT` characters, ending with "…" when it is cut, and never inside a character. */
-function cutQueued(text: string): string {
-    if (text.length <= QUEUED_TEXT) {
+function cutQueued(text: string, most = QUEUED_TEXT): string {
+    if (text.length <= most) {
         return text;
     }
 
-    const end = /[\uD800-\uDBFF]/.test(text[QUEUED_TEXT - 1] ?? "") ? QUEUED_TEXT - 1 : QUEUED_TEXT;
+    const end = /[\uD800-\uDBFF]/.test(text[most - 1] ?? "") ? most - 1 : most;
 
     return `${text.slice(0, end)}…`;
+}
+
+/**
+ * What a waiting message says, for its row's Show more: up to `QUEUED_FULL` characters of the text its row shows the
+ * start of. Undefined for an input whose row shows a module's label instead of its body (`queuePresentation`). Anyone
+ * who sees the session may read it: they read its start in the queue, and all of it once Pi takes it.
+ */
+function queuedFullText(
+    item: InboxItem,
+    presentations: EntryPresentations,
+    wrote: boolean,
+): string | undefined {
+    if (item.mode === "write") {
+        const written = writtenText(item);
+
+        return written === undefined ? undefined : cutQueued(written, QUEUED_FULL);
+    }
+
+    const text = queuedText(item.content);
+
+    return queuePresentation(item.entry?.kind, text, item.entry?.data, presentations, wrote) ===
+        undefined
+        ? cutQueued(text, QUEUED_FULL)
+        : undefined;
+}
+
+/** A waiting `!` command's or extension command's text, or undefined for any other input. */
+function writtenText(item: InboxItem): string | undefined {
+    const command = String((item.entry?.data as { command?: unknown } | undefined)?.command ?? "");
+
+    return item.entry?.kind === SHELL_ENTRY
+        ? `$ ${command}`
+        : item.entry?.kind === COMMAND_ENTRY
+          ? `/${command}`
+          : undefined;
 }
 
 /**
@@ -491,6 +532,8 @@ export class Room {
         number,
         {
             text: string;
+            /** Whether `text` is only the start of the message. */
+            cut: boolean;
             reports: string[] | undefined;
             linked: { address: string; report: boolean } | undefined;
             draft?: ReturnType<PocketApp["commands"]["queuedDraft"]>;
@@ -1509,6 +1552,20 @@ export class Room {
         };
     }
 
+    /** What one waiting message says, for its row's Show more (`queuedFullText`). Undefined once it waits no more. */
+    queuedFull(submissionId: number): string | undefined {
+        const inbox = this.#view?.docs["pi.inbox"] as unknown as InboxState | undefined;
+        const item = inbox?.items.find((each) => Number(each.id) === submissionId);
+
+        return item === undefined
+            ? undefined
+            : queuedFullText(
+                  item,
+                  this.#app.webs.presentations(),
+                  this.#app.attribution.submitterOf(submissionId, this).by !== undefined,
+              );
+    }
+
     /** The queue as its rows show it: preview, sender, reports, and the draft for a sender's Edit. */
     #inbox(items: InboxItem[], draftsFor: User | undefined) {
         const waiting = new Set<number>();
@@ -1518,19 +1575,18 @@ export class Room {
             waiting.add(id);
 
             if (item.mode === "write") {
-                const command = String(
-                    (item.entry.data as { command?: unknown } | undefined)?.command ?? "",
-                );
+                const written = writtenText(item);
 
                 // A `!` command, or an extension command's card written while Pi works.
                 return {
                     id,
                     mode: item.mode,
-                    ...(item.entry.kind === SHELL_ENTRY
-                        ? { text: cutQueued(`$ ${command}`) }
-                        : item.entry.kind === COMMAND_ENTRY
-                          ? { text: cutQueued(`/${command}`) }
-                          : {}),
+                    ...(written === undefined
+                        ? {}
+                        : {
+                              text: cutQueued(written),
+                              ...(written.length > QUEUED_TEXT ? { cut: true } : {}),
+                          }),
                 };
             }
 
@@ -1541,6 +1597,7 @@ export class Room {
 
                 queued = {
                     text: cutQueued(text),
+                    cut: text.length > QUEUED_TEXT,
                     reports: reportNames(text),
                     linked: linkedSender(text),
                 };
@@ -1577,6 +1634,8 @@ export class Room {
                 ...(presented === undefined
                     ? {
                           text: queued.text,
+                          // Only its start: Show more asks for the rest (`queuedFull`).
+                          ...(queued.cut ? { cut: true } : {}),
                           // A person's message is not one of reports, whatever it starts with.
                           ...(submitter.by === undefined && queued.reports !== undefined
                               ? { reports: queued.reports }
