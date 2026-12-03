@@ -66,7 +66,8 @@ import {
 } from "./docs.ts";
 import {
     ATTACHMENTS_HEADING,
-    UPLOAD_INPUT,
+    CONTINUE_INPUT,
+    isUserInputKind,
     CONTEXT_BLOCK,
     attachmentsHeading,
     FILE_BLOCK,
@@ -265,6 +266,8 @@ export interface SubmitRequest {
     requestId: string;
     /** Send the files the message mentions with `@` along with it, so Pi need not read them first. */
     inlineFiles?: boolean;
+    /** Mark the literal, unadorned input from the inline Continue button. */
+    recovery?: "continue";
     /**
      * PiP only: the session a passage quoted in the message came from (Ask PiP by a selection). PiP gets which session
      * it is, unseen by people (`CONTEXT_BLOCK`).
@@ -2217,6 +2220,21 @@ export class Commands {
 
         const conversation = await app.conversation(id);
         const typed = request.text.trim();
+        const continuing = request.recovery === "continue";
+
+        if (
+            request.recovery !== undefined &&
+            (!continuing ||
+                typed !== "Continue" ||
+                (request.attachments?.length ?? 0) !== 0 ||
+                request.inlineFiles === true ||
+                request.about !== undefined ||
+                request.mode !== "followUp" ||
+                via !== undefined)
+        ) {
+            throw new HttpError(400, "Continue must be sent alone.");
+        }
+
         // `/skill:name request` sends the skill with the request; `/name arguments`, Pi's prompt template of that name.
         let expanded = typed;
 
@@ -2357,7 +2375,7 @@ export class Commands {
         const draft = {
             type: "input" as const,
             content,
-            ...uploadInput(refs),
+            ...(continuing ? { entry: { kind: CONTINUE_INPUT } } : uploadInput(refs)),
             whenBusy: request.mode === "steer" ? ("steer" as const) : ("followUp" as const),
             requestId,
         };
@@ -4718,7 +4736,7 @@ export class Commands {
 
         const entry = await app.transcripts.visibleEntry(id, entryId);
 
-        if (entry?.kind !== "pi.user" && entry?.kind !== UPLOAD_INPUT) {
+        if (entry === undefined || !isUserInputKind(entry.kind)) {
             throw new HttpError(404, "No such message to Pi");
         }
 
@@ -5046,9 +5064,7 @@ export class Commands {
 
         do {
             const page = await tx.scanEntries({ conversationId, minEntryId }, 64, cursor);
-            const entry = page.items.find(
-                (each) => each.kind === "pi.user" || each.kind === UPLOAD_INPUT,
-            );
+            const entry = page.items.find((each) => isUserInputKind(each.kind));
 
             if (entry !== undefined) {
                 return entry;

@@ -4855,6 +4855,13 @@ export const actions = {
             requestId,
             ...(inlineFiles ? { inlineFiles } : {}),
         }).then(answered("submissionId")),
+    continueTurn: () =>
+        api(`c/${current()}/submit`, {
+            text: "Continue",
+            mode: "followUp",
+            requestId: uid(),
+            recovery: "continue",
+        }).then(answered("submissionId")),
     /** Run a command in the session's folder (`!`); `context: false` keeps it from Pi (`!!`). */
     shell: (command, context, requestId = uid()) =>
         api(`c/${current()}/shell`, { command, context, requestId }).then(answered("taskId")),

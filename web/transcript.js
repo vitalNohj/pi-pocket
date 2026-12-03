@@ -12,7 +12,6 @@ import {
     presentationDraw,
     presentationLine,
     presentationMode,
-    resendable,
     wasRevealed,
 } from "./entry-presentation.js";
 import { avatarSrc, initials, personColor } from "./avatar.js";
@@ -82,7 +81,6 @@ import {
     Spinner,
     splitAttachments,
     Thumb,
-    writtenText,
 } from "./ui.js";
 import { FoldedLessons, LessonCall, memoryAvailable } from "./sheets/memory.js";
 
@@ -557,6 +555,18 @@ function UserMessage({ entry, view, users }) {
         authorName(entry.id, view, users) ??
         entry.from ??
         (view.conversation?.kind === "subagent" ? "Main agent" : undefined);
+
+    if (entry.recovery === "continue") {
+        return html`<div class="note-line" data-part="continue-sent" id=${`entry-${entry.id}`}>
+            <button
+                type="button"
+                class="link small muted"
+                title=${author === undefined ? "View message" : `Sent by ${author}`}
+                onClick=${(event) => openMessage(event, entry.id)}
+            >Continue sent</button>
+        </div>`;
+    }
+
     const [written, attachments] = splitAttachments(entry.text);
     // What an agent or the app sent is a card; nothing a person typed is, whatever it starts with.
     const cards = parseAgentMessage({
@@ -2437,27 +2447,8 @@ const CONTEXT_ERROR =
 const AUTH_ERROR =
     /auth|api[_ ]?key|unauthoriz|forbidden|\b401\b|\b403\b|sign[- ]?in|credential|invalid.*key/i;
 
-/** The last resendable user message text in the active context, for Retry on a failed turn. */
-function lastPromptText() {
-    const { view } = store.state;
-
-    for (let index = view.order.length - 1; index >= 0; index--) {
-        const entry = view.entries.get(view.order[index]);
-
-        if (entry?.kind === "user" && resendable(entry)) {
-            const text = writtenText(entry).trim();
-
-            if (text !== "") {
-                return text;
-            }
-        }
-    }
-
-    return null;
-}
-
-/** Compact inline recovery buttons on the latest stopped or failed turn. */
-function TurnRecovery({ kind, errorText = "" }) {
+/** Recover from the latest failed or stopped turn. A settled request has no exact replay API. */
+function TurnRecovery({ errorText = "" }) {
     const { view, me } = store.state;
     const [working, setWorking] = useState(false);
     const blocked = collab() && view.turns?.on && view.turns.driver !== me?.id;
@@ -2476,38 +2467,19 @@ function TurnRecovery({ kind, errorText = "" }) {
         setWorking(false);
     };
 
-    if (kind === "stopped") {
-        return html`<div class="turn-recovery" data-part="turn-recovery">
-            <button
-                type="button"
-                class="button small"
-                disabled=${working}
-                onClick=${() => void run(() => actions.submit("Continue", [], "followUp"))}
-            >
-                Continue
-            </button>
-        </div>`;
-    }
-
-    const retryText = lastPromptText();
     const wantsCompact = CONTEXT_ERROR.test(errorText);
     const wantsProviders = AUTH_ERROR.test(errorText);
 
     return html`<div class="turn-recovery" data-part="turn-recovery">
-        ${
-            retryText !== null &&
-            html`<button
-                type="button"
-                class="button small"
-                disabled=${working}
-                onClick=${() => void run(() => actions.submit(retryText, [], "followUp"))}
-            >
-                Retry
-            </button>`
-        }
         <button
             type="button"
-            class="button small"
+            class="live-retry"
+            disabled=${working}
+            onClick=${() => void run(actions.continueTurn)}
+        >Continue</button>
+        <button
+            type="button"
+            class="live-retry"
             disabled=${working}
             onClick=${() => openSheet({ type: "model" })}
         >
@@ -2517,7 +2489,7 @@ function TurnRecovery({ kind, errorText = "" }) {
             wantsCompact &&
             html`<button
                 type="button"
-                class="button small"
+                class="live-retry"
                 disabled=${working}
                 onClick=${() => void run(() => actions.compact())}
             >
@@ -2528,7 +2500,7 @@ function TurnRecovery({ kind, errorText = "" }) {
             wantsProviders &&
             html`<button
                 type="button"
-                class="button small"
+                class="live-retry"
                 disabled=${working}
                 onClick=${() => openSheet({ type: "providers" })}
             >
@@ -2557,14 +2529,14 @@ function AnswerEnd({ entry, latest = false, busy = false }) {
         entry.stopReason === "error" &&
         html`<div class="error-box">
             <div>${errorText}</div>
-            ${latest && !busy && html`<${TurnRecovery} kind="error" errorText=${errorText} />`}
+            ${latest && !busy && html`<${TurnRecovery} errorText=${errorText} />`}
         </div>`
     }
     ${
         entry.stopReason === "aborted" &&
         html`<div class="stopped-end">
             <span class="muted small">Stopped.</span>
-            ${latest && !busy && html`<${TurnRecovery} kind="stopped" />`}
+            ${latest && !busy && html`<${TurnRecovery} />`}
         </div>`
     }
     ${answer && html`<${AnswerActions} entry=${entry} />`}
@@ -3217,7 +3189,7 @@ function Items({ items, skip = 0, results, slots, approvals, busy, past = false,
             html`<div key=${`${item.key}:stopped`} class="reply" data-part="reply">
                 <div class="stopped-end">
                     <span class="muted small">Stopped.</span>
-                    <${TurnRecovery} kind="stopped" />
+                    <${TurnRecovery} />
                 </div>
             </div>`,
         ];
@@ -4799,7 +4771,7 @@ export function Transcript() {
                 failure &&
                 html`<div class="error-box run-failure" data-part="run-failure" role="alert">
                     <div>Run failed: ${failure}</div>
-                    <${TurnRecovery} kind="error" errorText=${failure} />
+                    <${TurnRecovery} errorText=${failure} />
                 </div>`
             }
             ${
