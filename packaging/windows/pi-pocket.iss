@@ -53,7 +53,7 @@ OutputBaseFilename=Pi-Pocket-Setup-{#AppVersion}
 ; Startup may have changed in the app or Windows since Setup last ran.
 UsePreviousTasks=no
 #endif
-SetupIconFile=pi-pocket.ico
+SetupIconFile=..\desktop\icons\pi-pocket.ico
 UninstallDisplayIcon={app}\Pi Pocket.exe
 UninstallDisplayName=Pi Pocket
 LicenseFile=..\..\LICENSE
@@ -97,9 +97,10 @@ Source: "{#DesktopDir}\Microsoft.Web.WebView2.WinForms.dll"; DestDir: "{app}"; F
 Source: "{#DesktopDir}\WebView2Loader.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#DesktopDir}\WebView2-License.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#DesktopDir}\desktop-assets\*"; DestDir: "{app}\desktop-assets"; Flags: ignoreversion recursesubdirs createallsubdirs
+; The windows and the console shortcut use the same artwork as the executable.
+Source: "..\desktop\icons\pi-pocket.ico"; DestDir: "{app}"; Flags: ignoreversion
 #ifndef DesktopUpdate
 Source: "pi-pocket.cmd"; DestDir: "{app}"; Flags: ignoreversion
-Source: "pi-pocket.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "stop-pi-pocket.ps1"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]

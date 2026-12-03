@@ -336,6 +336,7 @@ namespace PiPocket
         PocketWindow window, lastPageWindow;
         readonly List<PocketWindow> popups = new List<PocketWindow>();
         internal readonly BridgeWindows Bridge;
+        readonly Icon appIcon;
         readonly Icon baseIcon;
         Icon dottedIcon;
         int badge;
@@ -357,9 +358,14 @@ namespace PiPocket
             GC.KeepAlive(ui.Handle);
 
             string icon = Path.Combine(appDir, "pi-pocket.ico");
-            baseIcon = File.Exists(icon)
-                ? new Icon(icon, SystemInformation.SmallIconSize)
+            appIcon = File.Exists(icon)
+                ? new Icon(icon, SystemInformation.IconSize)
                 : Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+            // The notification area keeps its own status icon, independent of the window artwork.
+            using (Stream trayArtwork = typeof(TrayApp).Assembly.GetManifestResourceStream("PiPocket.Tray.ico"))
+            {
+                baseIcon = new Icon(trayArtwork, SystemInformation.SmallIconSize);
+            }
             tray.Icon = baseIcon;
             tray.Text = "Pi Pocket (starting)";
             Bridge = new BridgeWindows(this);
@@ -671,6 +677,7 @@ namespace PiPocket
             if (dottedIcon != null) { dottedIcon.Dispose(); }
             if (themedTrayIcon != null) { themedTrayIcon.Dispose(); }
             baseIcon.Dispose();
+            appIcon.Dispose();
             ExitThread();
         }
 
@@ -745,7 +752,7 @@ namespace PiPocket
 
         PocketWindow MakePageWindow(string address, string boundsFile, ShellWebProfile profile, int attempt = 0)
         {
-            PocketWindow made = new PocketWindow(this, address, baseIcon, boundsFile, profile, attempt);
+            PocketWindow made = new PocketWindow(this, address, appIcon, boundsFile, profile, attempt);
             if (made.IsMain) { window = made; }
             else
             {
