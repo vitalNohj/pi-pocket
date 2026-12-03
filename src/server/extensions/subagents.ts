@@ -2346,13 +2346,14 @@ export default function createSubagents(host: PocketHost, web?: ExtensionWeb) {
         sections: [section("subagents", ({ agent }) => guide(host, agent.model))],
     });
     // A session's switch for other computers: selected by its top conversation only, once a person switched it on
-    // (`PocketApp.otherComputers`). It adds the two parameters and nothing else; the call itself reads them either way
+    // (`PocketApp.otherComputers`). It adds the two parameters and a status hint; the call itself reads the parameters either way
     // and refuses a computer while the switch is off (`agent-computers.ts` `placeFor`).
     const OtherComputers: Extension = defineExtension({
         name: OTHER_COMPUTERS_EXTENSION,
         wraps: [
             wrapTool({ name: "subagent" } as ToolRegistration, (tool) => ({
                 ...tool,
+                description: `${tool.description} Without a name, status also lists the computers and their load.`,
                 parameters: placedParameters as never,
             })),
         ],

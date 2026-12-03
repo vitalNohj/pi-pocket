@@ -250,7 +250,7 @@ test("Runs on is pinned under the places, and the links are in the bottom row", 
         // 3. The bottom row: the check boxes, then the links.
         assert.deepEqual(await page.evaluate<string[]>(partsOf(".fp-options")), [
             "Own git worktree",
-            "Other computers",
+            "Work on other computers",
             "Show hidden",
             "Manage computers…",
             "Continue a Pi session…",
@@ -530,7 +530,7 @@ test("the session menu switches other computers on and off without closing", rea
         await until(() => app.otherComputers(id) === on, `the saved switch to be ${on}`);
         await waitFor(`${row}[aria-pressed="${on}"]`);
         assert.deepEqual(await page.evaluate<string[]>(partsOf(row)), [
-            "Other computers",
+            "Work on other computers",
             on ? "On" : "Off",
         ]);
     };

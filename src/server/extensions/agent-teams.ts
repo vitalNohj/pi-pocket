@@ -763,7 +763,10 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
             ]),
             ...fields,
             folder: opt(
-                str({ description: "start: a folder on its computer; left out: this folder" }),
+                str({
+                    description:
+                        "start: a folder on its computer; left out: this folder, or its home on another computer",
+                }),
             ),
             computer: opt(str({ description: "start: a computer's name; left out: this one" })),
         },

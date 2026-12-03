@@ -188,23 +188,24 @@ async function sourceOf(
     return id;
 }
 
-/** The team tool, as Pi in `id` is offered it. */
-async function offered(id: ConversationId) {
+/** The tool, as Pi in `id` is offered it. */
+async function offered(id: ConversationId, name = "team") {
     const agent = await (await app.conversation(id)).agent(context);
     const found = [...agent.tools, ...agent.deferred, ...agent.callable].find(
-        (each) => each.name === "team",
+        (each) => each.name === name,
     );
 
-    assert.ok(found, "the team tool is offered");
+    assert.ok(found, `the ${name} tool is offered`);
 
     const { properties } = found.parameters as {
-        properties: Record<string, { anyOf?: { const?: string }[] }>;
+        properties: Record<string, { description?: string }>;
     };
 
     return {
         description: found.description,
         parameters: Object.keys(properties),
         actions: JSON.stringify(properties.action),
+        folder: properties.folder?.description,
     };
 }
 
@@ -465,6 +466,10 @@ describe("the session's switch", () => {
 
         assert.ok(on.parameters.includes("computer"));
         assert.ok(on.parameters.includes("folder"));
+        assert.equal(
+            on.folder,
+            "start: a folder on its computer; left out: this folder, or its home on another computer",
+        );
         assert.ok(on.actions.includes("computers"));
         assert.match(
             on.description,
@@ -478,6 +483,18 @@ describe("the session's switch", () => {
                 .replace(" computers: the computers and their load.", ""),
             off.description.replace(" and thinking (left out: yours).", ""),
         );
+    });
+
+    it("adds only the approved status hint to the subagent description while on", async () => {
+        const person = owner(app);
+        const off = await offered(await sourceOf(person, { on: false }), "subagent");
+        const on = await offered(await sourceOf(person), "subagent");
+
+        assert.equal(
+            on.description,
+            `${off.description} Without a name, status also lists the computers and their load.`,
+        );
+        assert.ok(!off.description.includes("computers"));
     });
 
     it("refuses a computer while it is off, in the words for no computer, and does not read a folder", async () => {

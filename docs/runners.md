@@ -207,8 +207,8 @@ A project's own `.pi/settings.json` and prompt templates on that computer are no
 
 A session can let Pi start subagents and linked sessions on another computer than its own, or in another folder. It is off in every session until a person turns it on:
 
-- **New session:** tick **Other computers**, after **Own git worktree**.
-- **A session that exists:** Menu → **Workspace** → **Other computers**, **On** or **Off**.
+- **New session:** tick **Work on other computers**, after **Own git worktree**.
+- **A session that exists:** Menu → **Workspace** → **Work on other computers**, **On** or **Off**.
 
 Both show only to a person who may start sessions on two computers or more, and only while the Subagents extension or Agent Teams is on. The person who changes it must be able to start sessions on the session's computer, and must hold the turn when turns are on. A person invited to one session cannot change it. PiP has no such switch: see [PiP](#pip-on-other-computers) below.
 

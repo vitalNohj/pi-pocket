@@ -990,7 +990,7 @@ export function CwdSheet({
                             checked=${elsewhere}
                             onChange=${(event) => setElsewhere(event.currentTarget.checked)}
                         />
-                        Other computers
+                        Work on other computers
                     </label>`
                 }
                 <label class="check">
