@@ -1,6 +1,7 @@
 // The Artifact viewer's head in a real Chromium: the session's artifacts in a picker like Design's (variations together, a
 // search, the one shown marked, Esc and the scrim, focus back on the button), another one opened at its newest version,
-// Tab kept inside it, focus back on Artifacts when it closes, its search in view in a long list,
+// Tab kept inside it (also when a live update takes the focused control away), focus back on Artifacts when it
+// closes, its search in view in a long list,
 // the title in the middle of the viewer on a solid card (also on a see-through window, light or dark), a long title cut
 // short with its whole name kept, the phone's two rows, and the picker with Design turned off. With VIEWER_SHOTS set to
 // a folder, it saves pictures of the head there.
@@ -707,3 +708,98 @@ test("with Design turned off, the picker still opens ordinary artifacts", real, 
     );
     assert.match(await frameSrc(), /\/hero-b\/1$/);
 });
+
+test(
+    "a live update that removes the focused control puts focus back in the picker, and leaves a surviving one alone",
+    real,
+    async () => {
+        await page.setViewport({ width: 1440, height: 900, scale: 1, mobile: false });
+        await publish("extra", "Extra page", "html", htmlPage("Extra"));
+
+        const count = (n: number) =>
+            waitFor(
+                `${n} artifacts`,
+                `const { store } = await import("/store.js"); return JSON.stringify(store.state.view.artifacts.length === ${n})`,
+            );
+        const remove = (id: string) =>
+            evaluate(`
+                const { api } = await import("/store.js");
+                await api("c/${session}/artifacts/${id}", undefined, { method: "DELETE" });
+                return "null";
+            `);
+        const active = () =>
+            evaluate<{ inside: boolean; what: string }>(`
+                const element = document.activeElement;
+                return JSON.stringify({
+                    inside: Boolean(element?.closest(".viewer-pick")),
+                    what: element?.closest(".viewer-pick")
+                        ? (element.querySelector("strong")?.textContent ?? element.className)
+                        : (element?.className || element?.tagName || "nothing"),
+                });
+            `);
+
+        await count(9);
+        await openViewer("notes");
+        await openPicker();
+
+        // A row that survives the update keeps the focus.
+        await evaluate(`
+            [...document.querySelectorAll(".viewer-pick-item")].find((each) => each.textContent.includes("Release notes")).focus();
+            return "null";
+        `);
+        await remove("extra");
+        await count(8);
+        await waitFor(
+            "the list without it",
+            `return JSON.stringify(![...document.querySelectorAll(".viewer-pick-item")].some((each) => each.textContent.includes("Extra page")))`,
+        );
+        assert.deepEqual(await active(), { inside: true, what: "Release notes" });
+
+        // The search, focused, goes as the count drops below eight: focus comes back into the card, not to the page.
+        await evaluate(`document.querySelector(".viewer-pick-search").focus(); return "null";`);
+        await remove("dashboard");
+        await count(7);
+        await waitFor(
+            "the search gone",
+            `return JSON.stringify(!document.querySelector(".viewer-pick-search"))`,
+        );
+        const after = await active();
+
+        assert.equal(after.inside, true, `focus on ${after.what}`);
+
+        const rows = await evaluate<number>(
+            `return JSON.stringify(document.querySelectorAll(".viewer-pick-item").length)`,
+        );
+
+        assert.equal(rows, 7);
+
+        for (let step = 0; step < rows + 1; step += 1) {
+            await page.press("Tab");
+
+            const now = await active();
+
+            assert.ok(now.inside, `Tab ${step + 1} left the picker for ${now.what}`);
+        }
+
+        for (let step = 0; step < rows + 1; step += 1) {
+            await page.press("Shift+Tab");
+
+            const now = await active();
+
+            assert.ok(now.inside, `Shift+Tab ${step + 1} left the picker for ${now.what}`);
+        }
+
+        // Esc still closes it, and focus goes back to Artifacts.
+        await page.press("Escape");
+        await waitFor(
+            "the picker closed",
+            `return JSON.stringify(!document.querySelector(".viewer-pick"))`,
+        );
+        assert.equal(
+            await evaluate<boolean>(
+                `return JSON.stringify(document.activeElement?.classList.contains("viewer-picker"))`,
+            ),
+            true,
+        );
+    },
+);

@@ -74,8 +74,12 @@ export function ArtifactPickerButton({ count, open, onOpen, buttonRef }) {
  */
 export function ArtifactPicker({ artifacts, current, onChoose, onClose, opener }) {
     const card = useRef(null);
+    /** What last had focus in the card, and where it was among the stops: a live update can take it away. */
+    const focused = useRef({ element: null, at: 0 });
     const [query, setQuery] = useState("");
-    const words = query.trim().toLowerCase();
+    const searchable = artifacts.length >= SEARCH_FROM;
+    // What was typed counts only while the search shows: one gone (fewer artifacts now) filters nothing out of sight.
+    const words = searchable ? query.trim().toLowerCase() : "";
     const rows = pickerRows(artifacts, words);
     const sheet = BOTTOM_SHEETS.matches;
     const anchor = sheet ? null : opener?.current?.getBoundingClientRect();
@@ -90,6 +94,10 @@ export function ArtifactPicker({ artifacts, current, onChoose, onClose, opener }
                 event.preventDefault();
                 event.stopPropagation();
                 onClose();
+            } else if (event.key === "Tab" && !element.contains(document.activeElement)) {
+                // Focus is out of the card (nothing should put it there): Tab brings it back, never past the scrim.
+                event.preventDefault();
+                refocus();
             }
         };
 
@@ -118,11 +126,40 @@ export function ArtifactPicker({ artifacts, current, onChoose, onClose, opener }
         };
     }, []);
 
+    const stopsOf = () => [
+        ...card.current.querySelectorAll(".viewer-pick-search, .viewer-pick-item"),
+    ];
+
+    // Focus back into the card, where it was: the stop now at the same place, else the card itself.
+    const refocus = () => {
+        const stops = stopsOf();
+        const target = stops[Math.min(focused.current.at, stops.length - 1)] ?? card.current;
+
+        target?.focus({ preventScroll: true });
+    };
+
+    const onFocusIn = (event) => {
+        focused.current = {
+            element: event.target,
+            at: Math.max(0, stopsOf().indexOf(event.target)),
+        };
+    };
+
+    // After each draw: when the list changed under it (an artifact deleted, the search gone below eight) and took the
+    // focused control away, focus goes back into the card. A control that is still there keeps it.
+    useLayoutEffect(() => {
+        const { element } = focused.current;
+
+        if (element && !element.isConnected && !card.current?.contains(document.activeElement)) {
+            refocus();
+        }
+    });
+
     // Up and Down move between the search and the rows; Home and End go to the first and the last row. Tab and Shift+Tab
     // go round them and never out of the card: what is under the scrim (the head's buttons, the artifact's frame, where Esc
     // would not reach the picker) stays out of reach while it is open.
     const onKeyDown = (event) => {
-        const stops = [...card.current.querySelectorAll(".viewer-pick-search, .viewer-pick-item")];
+        const stops = stopsOf();
         const at = stops.indexOf(document.activeElement);
 
         if (event.key === "Tab" && !event.altKey && !event.ctrlKey && !event.metaKey) {
@@ -177,10 +214,11 @@ export function ArtifactPicker({ artifacts, current, onChoose, onClose, opener }
             aria-label="Artifacts"
             tabindex="-1"
             ref=${card}
+            onFocusIn=${onFocusIn}
             onKeyDown=${onKeyDown}
         >
             ${
-                artifacts.length >= SEARCH_FROM &&
+                searchable &&
                 html`<input
                     class="viewer-pick-search"
                     type="search"
