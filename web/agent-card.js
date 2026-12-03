@@ -117,7 +117,11 @@ export function AgentCard({ card, id, time, who, unknown, go, extras, onRaw, ren
             ${
                 go &&
                 (subagent
-                    ? html`<span class="acard-open" data-part="acard-open linked-open" aria-hidden="true">
+                    ? html`<span
+                          class="acard-open"
+                          data-part="acard-open linked-open"
+                          aria-hidden="true"
+                      >
                           ${openCue}
                       </span>`
                     : html`<button
