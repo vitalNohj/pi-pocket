@@ -861,7 +861,7 @@ export function AppearanceSheet() {
                 p.quoteReply &&
                 html`<${SettingRow}
                     title="Quotes in the message box"
-                    detail="Inline style or a separate strip above the box"
+                    detail="Inline style or separate strips for Reply quotes in the box and on waiting cards"
                 >
                     <div class="segmented">
                         ${QUOTE_STYLES.map(
