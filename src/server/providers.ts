@@ -22,6 +22,7 @@ import { PI_ONLY_PROVIDERS } from "./pi-only-providers.ts";
 import {
     AccountRequestAuth,
     canRouteCodexAccount,
+    CODEX_PROVIDER,
     ProviderAccounts,
     providerAccountsAuthPath,
 } from "./provider-accounts.ts";
@@ -371,7 +372,34 @@ export class Providers {
         return [...listed, ...piOnly];
     }
 
-    startLogin(user: User, providerId: string, type: "api_key" | "oauth"): string {
+    async accountRows() {
+        const pool = await this.accountPool;
+        const rows = await pool.list();
+
+        return rows.map((account) => ({
+            ...account,
+            windows: this.#app.usage.view({ id: account.id, name: "", kind: "subscription" })
+                .windows,
+        }));
+    }
+
+    async removeAccount(id: string): Promise<void> {
+        const pool = await this.accountPool;
+
+        if (!(await pool.remove(id))) {
+            throw new HttpError(404, "No such extra account");
+        }
+
+        this.#signedInOrOut(id);
+        this.#changed();
+    }
+
+    startLogin(
+        user: User,
+        providerId: string,
+        type: "api_key" | "oauth",
+        addAccount = false,
+    ): string {
         const app = this.#app;
         const piOnly = PI_ONLY_PROVIDERS[providerId];
 
@@ -381,6 +409,10 @@ export class Providers {
             (type === "oauth" || app.models.getProvider(providerId) === undefined)
         ) {
             throw new HttpError(400, piOnly.reason);
+        }
+
+        if (addAccount && (providerId !== CODEX_PROVIDER || type !== "oauth")) {
+            throw new HttpError(400, "This provider does not support extra accounts.");
         }
 
         // An endpoint's key goes in its form, which keeps it to its address. A sign-in open here would
@@ -435,19 +467,28 @@ export class Providers {
             notify: (event: unknown) => send({ step: "event", event }),
         };
 
-        void this.#signIn(providerId, type, interaction)
+        const login = addAccount
+            ? this.accountPool.then(async (pool) => {
+                  await pool.add(interaction, {
+                      getDeviceId: () => app.settings.getOrCreateDeviceId(),
+                  });
+                  this.#changed();
+              })
+            : this.#signIn(providerId, type, interaction);
+
+        void login
             .then(
                 () => send({ step: "done", ok: true }),
                 (error: unknown) =>
                     send({
                         step: "done",
                         ok: false,
-                        loginType: type,
+                        loginType: addAccount ? "add_account" : type,
                         error:
                             type === "oauth" && lastPromptType === "manual_code"
                                 ? "That code was not accepted."
                                 : "Sign-in did not finish. Try again.",
-                        details: describe(error),
+                        ...(addAccount ? {} : { details: describe(error) }),
                     }),
             )
             .finally(() => this.#flows.delete(flow.id));
