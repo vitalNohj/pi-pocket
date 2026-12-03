@@ -158,6 +158,7 @@ export type WaitView = {
     modelId: string;
     /** Present for an extra sign-in. The primary still uses the original provider key. */
     accountId?: string;
+    nextAccount?: true;
     scope: "model" | "request";
     /** `reset`: a reset time is known. `backoff`: no reset time is known. */
     kind: "reset" | "backoff";
@@ -193,6 +194,8 @@ type Waiter = {
     tries: number;
     /** Its private backoff, separate from the time and try count for shared gates. */
     retry?: Gate;
+    another?: () => string | undefined;
+    switchTo?: string;
     /** The gate this request is in the set of. */
     at?: Gate | undefined;
 };
@@ -537,7 +540,12 @@ export class LimitGate {
 
             for (const waiter of gate.waiters) {
                 if (waiter.conversationId === conversationId) {
-                    return this.#view(gate);
+                    return {
+                        ...this.#view(gate),
+                        ...(gate.canary !== waiter && waiter.another?.() !== undefined
+                            ? { nextAccount: true as const }
+                            : {}),
+                    };
                 }
             }
         }
@@ -562,6 +570,34 @@ export class LimitGate {
         }
 
         return out;
+    }
+
+    useNextAccount(conversationId: number): boolean {
+        for (const gate of this.#gates.values()) {
+            for (const waiter of gate.waiters) {
+                if (
+                    gate.scope !== "model" ||
+                    gate.state === "refusing" ||
+                    gate.canary === waiter ||
+                    waiter.conversationId !== conversationId ||
+                    waiter.switchTo !== undefined ||
+                    isAborted(waiter.signal)
+                ) {
+                    continue;
+                }
+
+                const next = waiter.another?.();
+
+                if (next !== undefined) {
+                    waiter.switchTo = next;
+                    waiter.poke?.();
+
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     /** Send the canary of the gate this conversation waits at now, rather than at its time. False: it is in no wait. */
@@ -755,7 +791,24 @@ export class LimitGate {
                 let canary: Gate | undefined;
 
                 if (gate !== undefined) {
+                    waiter.another = () =>
+                        accounts?.find(
+                            (candidate) =>
+                                candidate.id !== route?.id &&
+                                this.#closed(
+                                    model,
+                                    candidate.token === undefined ? undefined : candidate.id,
+                                ) === undefined,
+                        )?.id;
                     const turn = await this.#wait(gate, waiter);
+
+                    delete waiter.another;
+
+                    if (waiter.switchTo !== undefined) {
+                        preferred = waiter.switchTo;
+                        delete waiter.switchTo;
+                        delete waiter.releaseAt;
+                    }
 
                     if (turn === "aborted") {
                         return end(failure(model, started, "aborted", "Request was aborted"));
@@ -1427,6 +1480,10 @@ export class LimitGate {
             for (;;) {
                 if (isAborted(waiter.signal)) {
                     return (turn = "aborted");
+                }
+
+                if (waiter.switchTo !== undefined) {
+                    return (turn = "go");
                 }
 
                 if (this.#gates.get(gate.key) !== gate) {

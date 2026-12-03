@@ -264,6 +264,12 @@ export async function conversationRoutes(
         return json(response, 200, { ok: await app.commands.retryLimit(id, user) });
     }
 
+    if (third === "limit" && fourth === "next-account" && method === "POST") {
+        app.requireSteer(user, id);
+
+        return json(response, 200, { ok: app.limits.useNextAccount(Number(id)) });
+    }
+
     // A failed subagent dealt with: `at` says which failure the person saw.
     if (third === "dismiss" && method === "POST") {
         const body = await readJson<{ at?: unknown }>(request);

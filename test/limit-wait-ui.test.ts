@@ -138,3 +138,40 @@ test("Stop cancels a retry wait on a phone", real, async () => {
     await page.click({ selector: '[data-part="live-stop"]' });
     await until(() => app.limits.waitFor(Number(id)) === undefined, "the wait ends");
 });
+
+test("Use next account ends a wait without changing the model", real, async (t) => {
+    state.limited = true;
+    state.answered = false;
+    let switches = 0;
+
+    t.mock.method(app.providers, "accountRoutes", async () => [
+        { id: "faux" },
+        {
+            id: "another-account",
+            token: async () => {
+                switches++;
+
+                return "another-key";
+            },
+        },
+    ]);
+    const id = await newSession(app);
+
+    await app.commands.submit(id, owner(app), { text: "switch account", requestId: "w-3" });
+    await until(() => app.limits.waitFor(Number(id))?.nextAccount === true, "the other account");
+    await page.setViewport(VIEWPORTS.mobile);
+    await page.navigate(`${base}/s/${id}`);
+    const button = '[data-part="live-next-account"]';
+
+    await until(
+        async () =>
+            (await page.evaluate(`return !!document.querySelector('${button}')`)) === "true",
+        "Use next account on a phone",
+        20_000,
+    );
+    state.limited = false;
+    await page.click({ selector: button });
+    await until(() => state.answered, "the answer from the other account");
+    assert.equal(switches, 1);
+    assert.ok(app.limits.gates().some((gate) => gate.provider === "faux" && !gate.accountId));
+});
