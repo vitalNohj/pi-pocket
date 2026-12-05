@@ -5089,6 +5089,8 @@ export const actions = {
     updateSession: (id, patch) => api(`sessions/${id}`, patch),
     upload: (file) => api(`c/${current()}/upload?name=${encodeURIComponent(file.name)}`, file),
     fullEntry: (entryId) => api(`c/${current()}/entry/${entryId}`),
+    /** All a waiting message says, for its queue row's Show more: the view carries only its start (`cut`). */
+    queuedFull: (submissionId) => api(`c/${current()}/queued/${submissionId}`),
     /** Show a path in the server machine's file manager: the owner's only. */
     reveal: (path) => api(`c/${current()}/reveal`, { path }),
     history: (before) => api(`c/${current()}/history?before=${before}`),

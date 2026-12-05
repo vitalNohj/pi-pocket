@@ -4124,7 +4124,8 @@ pre.diff .del {
     gap: 0.5rem;
 }
 
-/* Messages waiting for Pi: a few rows' height at most, so the conversation stays in view; more scroll inside. */
+/* Messages waiting for Pi: a few rows' height at most, so the conversation stays in view; more scroll inside. One
+   opened to read can take more (`dock.js` sets the height it has). */
 .inbox {
     display: flex;
     flex-direction: column;
@@ -4212,6 +4213,16 @@ pre.diff .del {
     color: var(--err);
 }
 
+/* What it says, and its Show more when that is cut. */
+.queued-body {
+    flex: 1;
+    min-width: 0;
+    align-self: stretch;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
 .queued-text {
     flex: 1;
     min-width: 0;
@@ -4225,23 +4236,59 @@ pre.diff .del {
     text-overflow: ellipsis;
 }
 
-/* Tapped: what the queue holds of the message (its start), wrapped (the queue scrolls past a few lines), with who sent it
-   and its × at its top. */
+/* Tapped: all the message says, wrapped (the queue scrolls past a few lines), with who sent it and its × at its top,
+   and Show less at its end. */
 .queued-text.open {
     padding: 8px 0;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
 }
 
-.queued:has(> .queued-text.open) {
+.queued-body:has(> .queued-text.open) {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0;
+}
+
+.queued-body:has(> .queued-text.open) > .queued-text {
+    align-self: stretch;
+}
+
+/* Show more, where the queue holds only the message's start or its line cuts it; Show less, opened. */
+.queued-more {
+    display: none;
+    flex: none;
+    padding: 0 2px;
+    color: var(--accent);
+    font: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.queued:is([data-cut], [data-long]) .queued-more {
+    display: block;
+}
+
+.queued-body:has(> .queued-text.open) > .queued-more {
+    margin: -2px 0 8px;
+}
+
+@media (hover: hover) {
+    .queued-more:hover:not(:disabled) {
+        text-decoration: underline;
+    }
+}
+
+.queued:has(> .queued-body > .queued-text.open) {
     align-items: flex-start;
 }
 
-.queued:has(> .queued-text.open) > .queued-mode {
+.queued:has(> .queued-body > .queued-text.open) > .queued-mode {
     padding-top: 8px;
 }
 
-.queued:has(> .queued-text.open) > .queued-remove {
+.queued:has(> .queued-body > .queued-text.open) > .queued-remove {
     margin-top: 4px;
 }
 
@@ -4301,6 +4348,16 @@ pre.diff .del {
 /* A thumb's room around the small mark, and around the words under an open message. */
 @media (pointer: coarse) {
     .queued .queued-remove::after {
+        content: "";
+        position: absolute;
+        inset: -8px -4px;
+    }
+
+    .queued-more {
+        position: relative;
+    }
+
+    .queued-more::after {
         content: "";
         position: absolute;
         inset: -8px -4px;
@@ -4454,7 +4511,8 @@ pre.diff .del {
     color: var(--text);
     resize: none;
     padding: calc(14px * var(--space-y)) calc(16px * var(--space-x)) 2px;
-    max-height: 40vh;
+    /* Leaves the waiting messages above it room to open (`dock.js`). */
+    max-height: 30vh;
     font-size: 15px;
     line-height: 1.5;
     /* As tall as what is written, to the most above; browsers without this measure it in script (`fitBox`). */
@@ -27473,18 +27531,6 @@ textarea.surf-input {
 .queued .queued-edit {
     flex: none;
     padding-inline: 0.25rem;
-}
-
-.queued-chev {
-    display: inline-block;
-    margin-left: 0.35rem;
-    color: var(--faint);
-    vertical-align: -1px;
-    transition: transform var(--t-in) var(--ease-out);
-}
-
-.queued-chev.open {
-    transform: rotate(90deg);
 }
 
 /* Status line: clickable reconnect button & Context popover */

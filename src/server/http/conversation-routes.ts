@@ -1027,6 +1027,29 @@ export async function conversationRoutes(
         }
     }
 
+    // The whole of one waiting message, for its queue row's Show more: the view carries only its start.
+    if (third === "queued" && fourth !== undefined && parts.length === 4 && method === "GET") {
+        const submission = Number(fourth);
+
+        if (!(Number.isSafeInteger(submission) && submission > 0)) {
+            throw new HttpError(400, "A waiting message's id is a positive whole number");
+        }
+
+        const room = await app.room(id);
+
+        try {
+            const text = room.queuedFull(submission);
+
+            if (text === undefined) {
+                throw new HttpError(404, "That message no longer waits");
+            }
+
+            return json(response, 200, { text });
+        } finally {
+            app.releaseRoom(room);
+        }
+    }
+
     if (third === "upload" && method === "POST") {
         app.requireSteer(user, id);
 
