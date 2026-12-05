@@ -479,6 +479,15 @@ const SCAN_WAIT_MS = 3000;
 /** With "Tasks expire with the session" on: how long a session's tasks run on after its approval ends. */
 const TASK_GRACE_MS = 7 * 86_400_000;
 
+/**
+ * What a linked computer is called for someone who sees a session there but is not told of it (`computerFor`): inside a
+ * sentence, and where it stands alone or starts one.
+ */
+export const ANOTHER_COMPUTER = {
+    inSentence: "another computer",
+    name: "Another computer",
+} as const;
+
 /** A session's subagents as the board gets them: all but its oldest finished ones past `BOARD_FINISHED`. */
 function forBoard(entries: readonly SubagentEntry[]): SubagentEntry[] {
     const finished = (entry: SubagentEntry) =>
@@ -973,13 +982,14 @@ export class PocketApp {
             person: (id) => this.config.userById(id),
             hasCode: (id) => this.authenticators.linked(id),
             inCharge: (person, computer) => this.policy.inCharge(person, computer),
+            called: (person, computer) => this.computerFor(person, computer),
             changed: () => this.#folderRequestsChanged(),
             asked: (request) =>
                 this.alerts.folderRequest(
                     request,
                     request.session === undefined
-                        ? (this.config.runnerById(request.computer)?.createdBy ?? this.ownerId())
-                        : this.policy.inChargeOf(request.session),
+                        ? this.policy.inChargePeople(request.computer)
+                        : this.policy.inChargePeopleOf(request.session),
                     request.computer === THIS_SERVER ? undefined : request.computerName,
                 ),
             now: () => this.now(),
@@ -991,7 +1001,7 @@ export class PocketApp {
             asked: (request) =>
                 this.alerts.trustRequest(
                     request,
-                    this.policy.inChargeOf(request.session),
+                    this.policy.inChargePeopleOf(request.session),
                     request.computer === THIS_SERVER ? undefined : request.computerName,
                 ),
         });
@@ -2739,10 +2749,13 @@ export class PocketApp {
     /**
      * The computer subagent `id` runs on, for the subagents bar and board: its name, and `other` when it is not its
      * session's. Undefined while no computer is linked: every subagent then runs on this server, and a name on each
-     * row would say nothing. Everyone who sees the session reads it, as they read the session's own computer and the
-     * call that named another.
+     * row would say nothing. `reader` reads it as they read the session's own computer (`computerFor`): a runner they
+     * are not told of is "another computer". Undefined `reader`: the server itself, which knows every name.
      */
-    subagentComputer(id: ConversationId): SubagentComputer | undefined {
+    subagentComputer(
+        id: ConversationId,
+        reader: Pick<User, "id"> | undefined,
+    ): SubagentComputer | undefined {
         if (this.config.runners.length === 0) {
             return undefined;
         }
@@ -2751,7 +2764,11 @@ export class PocketApp {
         const computer = this.placeOf(id)?.place.computer ?? session;
 
         return {
-            name: this.computerTitle(computer),
+            // "This server" as a row names it; a runner as the session's own `runnerName` says it.
+            name:
+                computer === THIS_SERVER
+                    ? this.computerTitle(computer)
+                    : this.computerFor(reader, computer),
             ...(computer === session ? {} : { other: true as const }),
         };
     }
@@ -3088,10 +3105,14 @@ export class PocketApp {
 
     notice(
         level: "info" | "warning" | "error",
-        message: string,
+        message: string | ((reader?: User) => string),
         conversationId?: ConversationId,
     ): void {
-        this.#log(`[${level}] ${message}`);
+        // Words for each reader (`computerFor`); the log has the server's own, with every name.
+        const text = (reader?: User): string =>
+            typeof message === "string" ? message : message(reader);
+
+        this.#log(`[${level}] ${text()}`);
 
         for (const client of this.#clients) {
             // Server-wide notices can name this server's folders and sessions: only whoever may use this server gets
@@ -3104,7 +3125,7 @@ export class PocketApp {
                       this.canSee(client.user, conversationId);
 
             if (reaches) {
-                client.send("notice", { level, message });
+                client.send("notice", { level, message: text(client.user) });
             }
         }
     }
@@ -4745,6 +4766,25 @@ export class PocketApp {
     }
 
     /**
+     * A computer's name as `reader` is told it, with a session they see: a runner's name only when they are told of it
+     * (`access.ts` `lists`), and "another computer" otherwise ("Another computer" with `title`, where it stands alone
+     * or starts a sentence), so a person invited to one session there does not learn it. This server keeps its name
+     * (`computerTitle` with `title`, else `computerName`): everyone signed in knows it. No `reader`: the server itself
+     * (its log), which knows every name.
+     */
+    computerFor(reader: Pick<User, "id"> | undefined, computer: string, title = false): string {
+        if (computer === THIS_SERVER) {
+            return title ? this.computerTitle(computer) : this.computerName(computer);
+        }
+
+        return reader === undefined || this.policy.lists(reader, computer)
+            ? this.runners.name(computer)
+            : title
+              ? ANOTHER_COMPUTER.name
+              : ANOTHER_COMPUTER.inSentence;
+    }
+
+    /**
      * Name this server, or with null or an empty name, take its name away (`POST /api/runners/this-server/settings`).
      * For who is in charge of it, as its other settings are. Every tab learns the name at once (`server-name`), and
      * the lists that name computers are sent again.
@@ -4883,7 +4923,7 @@ export class PocketApp {
         if (code === undefined || !this.policy.mayRenewWithCode(user, root)) {
             throw new HttpError(
                 403,
-                `Only its starter, with their own code, or whoever is in charge of ${this.computerName(facts.computer)} can renew it.`,
+                `Only its starter, with their own code, or whoever is in charge of ${this.computerFor(user, facts.computer)} can renew it.`,
             );
         }
 
@@ -4992,7 +5032,7 @@ export class PocketApp {
         ) {
             this.folderApprovals.reminded(root, this.now());
             this.alerts.tasksEnding(
-                [starter, this.policy.inChargeOf(root)],
+                [starter, ...this.policy.inChargePeopleOf(root)],
                 root,
                 this.sessionMeta(this.rootOf(id))?.title ?? "New session",
                 Math.max(0, left),
@@ -5197,8 +5237,9 @@ export class PocketApp {
     /**
      * A session on another computer acts there as the person who started it: only while they may still use it
      * (`access.ts` `mayStart`). Who leaves a computer hands their sessions there to who is in charge (`handOver`).
+     * `reader`: the person the refusal goes to, who reads the computer's name only when told of it (`computerFor`).
      */
-    requireRunnerAccess(meta: SessionMeta): void {
+    requireRunnerAccess(meta: SessionMeta, reader?: Pick<User, "id">): void {
         const runner = meta.runner;
 
         if (runner === undefined) {
@@ -5214,7 +5255,10 @@ export class PocketApp {
 
         // Its linker was made a viewer: nothing runs there, whoever started it (`access.ts` `blocked`).
         if (this.policy.blocked(runner)) {
-            throw new HttpError(403, this.runners.blockedReason(runner));
+            throw new HttpError(
+                403,
+                this.runners.blockedReason(runner, this.computerFor(reader, runner, true)),
+            );
         }
 
         const starter = meta.createdBy ?? this.ownerId();
@@ -5225,7 +5269,7 @@ export class PocketApp {
 
         throw new HttpError(
             403,
-            `${this.config.userById(starter)?.name ?? "The person who started this session"} can no longer use ${this.runners.name(runner)}, so this session cannot run there.`,
+            `${this.config.userById(starter)?.name ?? "The person who started this session"} can no longer use ${this.computerFor(reader, runner)}, so this session cannot run there.`,
         );
     }
 
@@ -5281,7 +5325,7 @@ export class PocketApp {
     async requireDriver(id: ConversationId, user: User, task?: boolean, tx?: Tx): Promise<void> {
         // First, so who may not see the session learns nothing of its computer.
         await this.requireTurn(id, user, tx);
-        this.#requireUnblocked(id);
+        this.#requireUnblocked(id, user);
 
         this.requireReach(user, id);
 
@@ -5339,13 +5383,14 @@ export class PocketApp {
 
     /**
      * Why nothing is sent to Pi in session `id` now, when its computer is blocked (`access.ts` `blocked`: its linker was
-     * made a viewer); undefined when it is not.
+     * made a viewer); undefined when it is not. `reader`: who reads it, told the computer's name only when they are
+     * told of it (`computerFor`).
      */
-    blockedOf(id: ConversationId): string | undefined {
+    blockedOf(id: ConversationId, reader?: Pick<User, "id">): string | undefined {
         const computer = this.policy.session(String(this.rootOf(id)))?.computer;
 
         return computer !== undefined && this.policy.blocked(computer)
-            ? this.runners.blockedReason(computer)
+            ? this.runners.blockedReason(computer, this.computerFor(reader, computer, true))
             : undefined;
     }
 
@@ -5354,8 +5399,8 @@ export class PocketApp {
      * tasks. Pi's answer needs no computer, only its tools do, so the refusal is here, before Pi is asked, and nobody
      * is asked to renew anything. Stopping work is not refused (`requireTurn`).
      */
-    #requireUnblocked(id: ConversationId): void {
-        const reason = this.blockedOf(id);
+    #requireUnblocked(id: ConversationId, user: User): void {
+        const reason = this.blockedOf(id, user);
 
         if (reason !== undefined) {
             throw new HttpError(403, reason);
@@ -5424,7 +5469,7 @@ export class PocketApp {
             return;
         }
 
-        this.#requireUnblocked(id);
+        this.#requireUnblocked(id, user);
 
         if (task !== true) {
             this.#requireLive(id, user);
@@ -5523,7 +5568,7 @@ export class PocketApp {
      * Every subagent, by the session it works in (its parent's, or the session its parent's chain started from), as the
      * subagents board shows it: the subagents bar's view, with the session and the call it waits on, if any.
      */
-    #subagentsBySession(): Map<string, SubagentEntry[]> {
+    #subagentsBySession(reader?: Pick<User, "id">): Map<string, SubagentEntry[]> {
         const asks = new Map<ConversationId, ApprovalRequest>();
 
         for (const approval of this.approvals.all()) {
@@ -5558,7 +5603,7 @@ export class PocketApp {
                         reporting.has(name),
                         limited.get(Number(record.conversationId)),
                         this.subagentModel(record.conversationId),
-                        this.subagentComputer(record.conversationId),
+                        this.subagentComputer(record.conversationId, reader),
                     ),
                     ...(ask === undefined
                         ? {}
@@ -5582,7 +5627,7 @@ export class PocketApp {
     subagents(user?: User): SubagentEntry[] {
         const all: SubagentEntry[] = [];
 
-        for (const [id, list] of this.#subagentsBySession()) {
+        for (const [id, list] of this.#subagentsBySession(user)) {
             // The access policy decides, as for the session list (`access.ts` `maySee`).
             if (user !== undefined && !this.canSee(user, Number(id) as unknown as ConversationId)) {
                 continue;
@@ -6541,7 +6586,8 @@ export class PocketApp {
                     : { inRepository: this.workspace.inRepository(agent.cwd ?? meta.cwd) }
                 : {
                       runner: this.runnerOf(room.id)!,
-                      runnerName: this.runners.name(this.runnerOf(room.id)!),
+                      // Its name only to who is told of it (`computerFor`): "another computer" to anyone else.
+                      runnerName: this.computerFor(viewer, this.runnerOf(room.id)!),
                       // Read, not checked: a view that throws would end the room's push (`room.ts`).
                       runnerPermission: this.runnerPermission(room.id),
                       // Offline is offline: the view says so, and what is sent waits for it.
@@ -6615,7 +6661,7 @@ export class PocketApp {
 
             return computer === THIS_SERVER
                 ? `Only the owner, or someone who manages ${this.computerName(THIS_SERVER)}, can allow a command ${whose} typed.`
-                : `Only ${this.#inChargeName(request.conversationId)}, who is in charge of ${this.computerName(computer)}, can allow a command ${whose} typed.`;
+                : `Only ${this.#inChargeName(request.conversationId)}, who is in charge of ${this.computerFor(user, computer)}, can allow a command ${whose} typed.`;
         }
 
         if (this.config.approvalRule !== "others" || this.policy.inCharge(user, computer)) {
@@ -7195,11 +7241,11 @@ export class PocketApp {
         if (!this.policy.inCharge(user, computer)) {
             throw new HttpError(
                 403,
-                `Only ${this.#inChargeName(id)}, who is in charge of ${this.computerName(computer)}, decides which projects Pi trusts there.`,
+                `Only ${this.#inChargeName(id)}, who is in charge of ${this.computerFor(user, computer)}, decides which projects Pi trusts there.`,
             );
         }
 
-        return this.#trustOf(id).trust;
+        return this.#trustOf(id, user).trust;
     }
 
     /** The name of who is in charge of a conversation's computer, for people. */
@@ -7214,13 +7260,13 @@ export class PocketApp {
      * A conversation's computer and its project's trust there, as they are now. A project that no longer waits for a
      * decision ends its request (`trust-requests.ts`): it was decided here, in Pi's CLI, or by Pi's settings.
      */
-    #trustOf(id: ConversationId): { computer: string; trust: ProjectTrust } {
+    #trustOf(id: ConversationId, reader: User): { computer: string; trust: ProjectTrust } {
         const runner = this.runnerOf(id);
         const computer = runner ?? THIS_SERVER;
         let trust: ProjectTrust;
 
         if (runner !== undefined) {
-            trust = projectThere(this.#knownFolder(id), runner, this.#remoteDirs()).trust;
+            trust = projectThere(this.#knownFolder(id, reader), runner, this.#remoteDirs()).trust;
         } else {
             const cwd = this.cwdOf(id);
 
@@ -7244,7 +7290,7 @@ export class PocketApp {
      * skill, which may be above the folder they were given.
      */
     trustFor(id: ConversationId, user: User): ProjectTrust | TrustWait {
-        const { computer, trust } = this.#trustOf(id);
+        const { computer, trust } = this.#trustOf(id, user);
 
         return this.policy.inCharge(user, computer)
             ? trust
@@ -7262,7 +7308,7 @@ export class PocketApp {
     askProjectTrust(id: ConversationId, user: User): ProjectTrust | TrustWait {
         this.requireSteer(user, id);
 
-        const { computer, trust } = this.#trustOf(id);
+        const { computer, trust } = this.#trustOf(id, user);
 
         if (trust.ask) {
             const root = this.rootOf(id);
@@ -7300,13 +7346,13 @@ export class PocketApp {
      * What is known of a session's folder on another computer, at once, for what answers without waiting (the trust
      * routes): read again in the background when old. 409 before its first reading ends.
      */
-    #knownFolder(id: ConversationId): FolderScan {
+    #knownFolder(id: ConversationId, reader: User): FolderScan {
         const scan = knownScan(this.#remoteEnv(id), this.cwdOf(id));
 
         if (scan === undefined) {
             throw new HttpError(
                 409,
-                `Pi Pocket is still reading this folder on ${this.runners.name(this.runnerOf(id)!)}. Try again in a moment.`,
+                `Pi Pocket is still reading this folder on ${this.computerFor(reader, this.runnerOf(id)!)}. Try again in a moment.`,
             );
         }
 
@@ -7323,7 +7369,7 @@ export class PocketApp {
         const now = this.projectTrust(id, user);
         const runner = this.runnerOf(id);
         // On a runner, the folder as its scan names it; here, as the trust store does.
-        const folder = runner === undefined ? now.folder : this.#knownFolder(id).folder;
+        const folder = runner === undefined ? now.folder : this.#knownFolder(id, user).folder;
 
         this.setFolderTrust(user, runner ?? THIS_SERVER, [folder], choice);
 

@@ -989,12 +989,13 @@ export class AccessPolicy {
 
     /**
      * May `person` take `folder` on computer `id` back from `target`: who is in charge, and whoever gave it to them,
-     * while they still use the computer. It takes no right: what someone gave stays theirs to take back.
+     * while they still use the computer. It takes no right: what someone gave stays theirs to take back. Nobody, on a
+     * blocked computer (`blocked`): its folders do not change.
      */
     mayTakeFolder(person: Pick<Person, "id">, id: string, target: string, folder: string): boolean {
         const current = this.#current(person);
 
-        if (current === undefined) {
+        if (current === undefined || this.blocked(id)) {
             return false;
         }
 
@@ -1008,7 +1009,7 @@ export class AccessPolicy {
     /**
      * May `person` set whether `target` sees every session in `folder` on computer `id`: who is in charge; and whoever
      * gave them the folder, to turn it off, or to turn it on while they pass on what they were given and see every
-     * session in it themselves.
+     * session in it themselves. Nobody, on a blocked computer (`blocked`): its folders do not change.
      */
     maySetSees(
         person: Pick<Person, "id">,
@@ -1019,7 +1020,7 @@ export class AccessPolicy {
     ): boolean {
         const current = this.#current(person);
 
-        if (current === undefined) {
+        if (current === undefined || this.blocked(id)) {
             return false;
         }
 
@@ -1171,6 +1172,35 @@ export class AccessPolicy {
         return facts === undefined || facts.computer === THIS_SERVER || computer === undefined
             ? this.#facts.ownerId
             : computer.linker;
+    }
+
+    /**
+     * Everyone in charge of computer `computer` now (`inCharge`): its linker (the owner on This server) and each person
+     * given Manage this computer there, once each. The ones who hear of what waits for who is in charge: a folder or
+     * trust request, a command to allow, a hard limit, a session's tasks ending. None while it is blocked.
+     */
+    inChargePeople(computer: string): string[] {
+        const facts = this.#facts.computer(computer);
+
+        if (facts === undefined) {
+            return [];
+        }
+
+        const first = computer === THIS_SERVER ? this.#facts.ownerId : facts.linker;
+
+        return [...new Set([first, ...facts.holders("manages")])].filter((person) =>
+            this.inCharge({ id: person }, computer),
+        );
+    }
+
+    /**
+     * Everyone in charge of session `session`'s computer now (`inChargePeople`). None for a session that is gone, or
+     * whose computer was unlinked: nobody is in charge there.
+     */
+    inChargePeopleOf(session: string): string[] {
+        const facts = this.#facts.session(session);
+
+        return facts === undefined ? [] : this.inChargePeople(facts.computer);
     }
 
     // Sessions.

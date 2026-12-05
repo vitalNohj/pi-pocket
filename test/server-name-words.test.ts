@@ -557,23 +557,31 @@ test("a refused Allow for a folder request names its computer", async () => {
     }
 });
 
-test("a session-only requester already knows the runner's name when Allow is refused", async () => {
+test("a session-only requester is never told the runner's name: not in the session, nor when Allow is refused", async () => {
     const guest = app.config.addUser("Invited to Laptop session", "guest", [String(onLaptop)]).user;
 
     assert.equal(app.policy.mayUse(guest, laptop), false);
     assert.equal(app.canSee(guest, onLaptop), true);
     assert.equal(app.policy.called(guest, laptop), "this computer");
-    const tab = fakeTab(onLaptop, guest);
 
-    await app.attach(tab.client);
+    // Its name goes to who is told of the computer (chosen for it), and "another computer" to the invitee.
+    for (const [reader, name] of [
+        [chosen, "Laptop"],
+        [guest, "another computer"],
+    ] as const) {
+        const tab = fakeTab(onLaptop, reader);
 
-    try {
-        assert.equal(
-            (tab.field("conversation") as { runnerName?: string } | undefined)?.runnerName,
-            "Laptop",
-        );
-    } finally {
-        app.detach(tab.client);
+        await app.attach(tab.client);
+
+        try {
+            assert.equal(
+                (tab.field("conversation") as { runnerName?: string } | undefined)?.runnerName,
+                name,
+                reader.name,
+            );
+        } finally {
+            app.detach(tab.client);
+        }
     }
 
     // The approval is revoked to make requireDriver ask for a renewal without waiting for the clock.
@@ -588,9 +596,10 @@ test("a session-only requester already knows the runner's name when Allow is ref
         const [request] = app.folderRequests.list(guest);
 
         assert.equal(request?.kind, "renew");
+        assert.equal(request?.computerName, "another computer");
         await assert.rejects(app.folderRequests.approve(guest, request!.id, { method: "owner" }), {
             status: 403,
-            message: "Only whoever is in charge of Laptop can allow this.",
+            message: "Only whoever is in charge of another computer can allow this.",
         });
     } finally {
         // Renew from the session row as the linker. That settles the wait even if the assertion failed.
@@ -650,7 +659,7 @@ test("every push path gives the same title to Web Push and to embedders", async 
         });
         app.alerts.folderRequest(
             { id: "request", person: chosen.id, name: chosen.name, folder: work },
-            boss.id,
+            [boss.id],
         );
         const tested = await fetch(`${address}/api/push/test`, {
             method: "POST",

@@ -249,52 +249,58 @@ export class Alerts {
     }
 
     /**
-     * Someone asks for a session's approval (`folder-requests.ts`): to start one, or to renew a locked one. Who is in
-     * charge of its computer (`inCharge`: the owner here, a runner's linker there) hears at once, in their open tabs
-     * (where they allow or deny it) and as a push. Not for their own requests. `where` names a runner.
+     * Someone asks for a session's approval (`folder-requests.ts`): to start one, or to renew a locked one. Everyone in
+     * charge of its computer (`inCharge`, from `access.ts` `inChargePeople`: the owner here, a runner's linker there,
+     * and whoever manages it) hears at once, in their open tabs (where they allow or deny it) and as a push. Not for
+     * their own requests. `where` names a runner.
      */
     folderRequest(
         request: Pick<FolderRequestView, "id" | "person" | "name" | "folder"> &
             Partial<Pick<FolderRequestView, "kind" | "title">>,
-        inCharge: string,
+        inCharge: readonly string[],
         where?: string,
     ): void {
-        if (inCharge === request.person) {
-            return;
-        }
-
         const place = `${request.folder}${where === undefined ? "" : ` on ${where}`}`;
 
-        this.#pushFolders(inCharge, {
-            title: request.kind === "renew" ? "Renew a session" : "New session",
-            body:
-                request.kind === "renew"
-                    ? `${request.name} asks to go on in “${request.title ?? "a session"}” (${place}).`
-                    : `${request.name} asks to start a session in ${place}.`,
-            url: "/",
-            tag: `folder-${request.id}`,
-        });
+        for (const person of new Set(inCharge)) {
+            if (person === request.person) {
+                continue;
+            }
+
+            this.#pushFolders(person, {
+                title: request.kind === "renew" ? "Renew a session" : "New session",
+                body:
+                    request.kind === "renew"
+                        ? `${request.name} asks to go on in “${request.title ?? "a session"}” (${place}).`
+                        : `${request.name} asks to start a session in ${place}.`,
+                url: "/",
+                tag: `folder-${request.id}`,
+            });
+        }
     }
 
     /**
-     * A project waits for a trust decision in someone's session (`trust-requests.ts`): who is in charge of its computer
-     * hears once, in their open tabs (a card that opens the session) and as a push. `where` names a runner.
+     * A project waits for a trust decision in someone's session (`trust-requests.ts`): everyone in charge of its
+     * computer (`inCharge`, from `access.ts` `inChargePeople`) hears once, in their open tabs (a card that opens the
+     * session) and as a push. Not who asked. `where` names a runner.
      */
     trustRequest(
         request: Pick<TrustRequestView, "id" | "person" | "name" | "folder" | "session" | "title">,
-        inCharge: string,
+        inCharge: readonly string[],
         where?: string,
     ): void {
-        if (inCharge === request.person) {
-            return;
-        }
+        for (const person of new Set(inCharge)) {
+            if (person === request.person) {
+                continue;
+            }
 
-        this.#pushFolders(inCharge, {
-            title: "Trust a project",
-            body: `${request.name}'s session “${request.title}” waits for you to trust ${request.folder}${where === undefined ? "" : ` on ${where}`}.`,
-            url: `/s/${request.session}`,
-            tag: `trust-${request.id}`,
-        });
+            this.#pushFolders(person, {
+                title: "Trust a project",
+                body: `${request.name}'s session “${request.title}” waits for you to trust ${request.folder}${where === undefined ? "" : ` on ${where}`}.`,
+                url: `/s/${request.session}`,
+                tag: `trust-${request.id}`,
+            });
+        }
     }
 
     /**
@@ -498,18 +504,21 @@ export class Alerts {
     }
 
     /**
-     * Work passed a hard limit: a notice in the tabs of who is in charge of the session's computer, and one push to
-     * them; they decide what follows. That is the owner on this server and a runner's linker on a runner (`access.ts`
-     * `inChargeOf`): the owner does not see a session on a runner someone else linked, so they are not told of it.
+     * Work passed a hard limit: a notice in the tabs of everyone in charge of the session's computer, and one push to
+     * each; they decide what follows. That is the owner on this server and a runner's linker on a runner, and whoever
+     * manages it (`access.ts` `inChargePeopleOf`): the owner does not see a session on a runner someone else linked, so
+     * they are not told of it.
      */
     ownerAlert(conversationId: ConversationId, title: string, body: string): void {
         const app = this.#app;
         const root = app.rootOf(conversationId);
-        const ownerId = app.policy.inChargeOf(String(root));
+        const people = app.policy.inChargePeopleOf(String(root));
 
-        app.noticeTo(ownerId, "warning", `${title}: ${body}`);
+        for (const person of people) {
+            app.noticeTo(person, "warning", `${title}: ${body}`);
+        }
 
-        if (this.#quiet() || app.sessionMeta(root) === undefined) {
+        if (this.#quiet() || app.sessionMeta(root) === undefined || people.length === 0) {
             return;
         }
 
@@ -521,7 +530,7 @@ export class Alerts {
                 tag: `stalled-${String(root)}`,
             };
 
-            await this.push(ownerId, root, "stalled", message);
+            await Promise.all(people.map((person) => this.push(person, root, "stalled", message)));
         })().catch((error: unknown) => app.log(`push failed: ${describe(error)}`));
     }
 
@@ -550,14 +559,15 @@ export class Alerts {
                     people = new Set(app.config.users.map((each) => each.id));
                 }
 
-                // A command someone typed: who is in charge of the computer allows it, here or not; its person knows.
+                // A command someone typed: everyone in charge of the computer allows it, here or not (`access.ts`
+                // `inChargePeopleOf`); its person knows.
                 const typist =
                     approval.typedBy === undefined
                         ? undefined
                         : (app.config.userById(approval.typedBy)?.name ?? "Someone");
 
                 if (approval.typedBy !== undefined) {
-                    people = new Set(people).add(app.policy.inChargeOf(String(root)));
+                    people = new Set([...people, ...app.policy.inChargePeopleOf(String(root))]);
                     people.delete(approval.typedBy);
                 }
 

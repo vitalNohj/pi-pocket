@@ -2368,13 +2368,18 @@ defineItem("reply", {
     id: "core:pin",
     label: "Pin",
     order: 300,
+    // Who steers pins and unpins (`collab.ts` `pin`); a viewer only sees that it is pinned.
     render: ({ entry, pinned }) =>
-        html`<button
-            class="answer-tool"
-            onClick=${() => attempt(() => actions.pin({ entryId: entry.id }))}
-        >
-            ${pinned ? html`<${Icon} name="pin" size=${12} /> Pinned` : "Pin"}
-        </button>`,
+        canSteer()
+            ? html`<button
+                  class="answer-tool"
+                  onClick=${() => attempt(() => actions.pin({ entryId: entry.id }))}
+              >
+                  ${pinned ? html`<${Icon} name="pin" size=${12} /> Pinned` : "Pin"}
+              </button>`
+            : pinned
+              ? html`<span class="answer-tool muted"><${Icon} name="pin" size=${12} /> Pinned</span>`
+              : null,
 });
 defineItem("reply", {
     id: "core:copy",

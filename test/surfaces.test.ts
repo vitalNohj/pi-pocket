@@ -343,7 +343,7 @@ test("a person's action is checked: an unbound path and a value that does not fi
     assert.equal((await act(me(), id, "s99", { pv: 1, set: { "/note": "x" } })).status, 404);
 });
 
-test("who may act: a viewer and a guest are refused on an owner card; steer opens it to guests and invited guests; a stranger's session is hidden", async () => {
+test("who may act: a viewer and a guest are refused on an owner card; steer opens it to guests and invited guests; anyone too, never to a viewer; a stranger's session is hidden", async () => {
     const { id, card } = await show(cleanup);
     const steer = await show({ ...cleanup, title: "Steer", who: "steer" });
     const anyone = await show({ ...cleanup, title: "Anyone", who: "anyone" });
@@ -373,7 +373,10 @@ test("who may act: a viewer and a guest are refused on an owner card; steer open
     assert.equal((await set(invited.token, steer)).status, 200, "a guest invited to that session");
     assert.equal((await set(elsewhere.token, steer)).status, 404, "a session not shared with them");
     assert.equal((await set(me(), { id, card })).status, 200);
-    assert.equal((await set(viewer.token, anyone)).status, 200, "a viewer on an anyone card");
+    // `anyone` is anyone who can steer: never a viewer, since an action makes Pi do something.
+    await app.commands.shareSession(anyone.id, owner(app), [guest.user.id, viewer.user.id]);
+    assert.equal((await set(viewer.token, anyone)).status, 403, "a viewer on an anyone card");
+    assert.equal((await set(guest.token, anyone)).status, 200, "a guest on an anyone card");
 });
 
 test("a stale pv is refused, and a second resolving action is too", async () => {

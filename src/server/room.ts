@@ -1184,7 +1184,7 @@ export class Room {
                         this.#reporting.has(name),
                         this.#app.limits.waitFor(Number(record.conversationId))?.until,
                         this.#app.subagentModel(record.conversationId),
-                        this.#app.subagentComputer(record.conversationId),
+                        this.#app.subagentComputer(record.conversationId, client.user),
                     ),
                     ...(ask === undefined
                         ? {}

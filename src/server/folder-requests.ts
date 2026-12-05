@@ -60,6 +60,11 @@ export type FolderRequestOptions = {
     hasCode: (person: string) => boolean;
     /** Whether `person` is in charge of computer `computer` (`access.ts` `inCharge`): they see and allow its requests. */
     inCharge: (person: Pick<Person, "id">, computer: string) => boolean;
+    /**
+     * What `person` is told computer `computer` is called (`app.ts` `computerFor`): a runner's name only when they are
+     * told of it. A request's `computerName` is the server's own, for who is in charge; each reader gets theirs.
+     */
+    called: (person: Pick<Person, "id">, computer: string) => string;
     /** The requests changed: tell each person's tabs what they see. */
     changed: () => void;
     /** A new request: who is in charge of its computer hears of it (a notice, a push). */
@@ -87,7 +92,10 @@ export class FolderRequests {
 
         return [...this.#pending.values()]
             .filter((each) => this.#sees(current, each.view))
-            .map((each) => ({ ...each.view }));
+            .map((each) => ({
+                ...each.view,
+                computerName: this.#options.called(current, each.view.computer),
+            }));
     }
 
     #sees(person: Pick<Person, "id">, request: FolderRequestView): boolean {
@@ -172,7 +180,7 @@ export class FolderRequests {
                             409,
                             view.code
                                 ? "Nobody approved it in time. Try again, and enter a code from your authenticator."
-                                : `Nobody approved it in time. Ask whoever is in charge of ${question.computerName} to allow it.`,
+                                : `Nobody approved it in time. Ask whoever is in charge of ${this.#options.called(person, question.computer)} to allow it.`,
                         ),
                     ),
                 FOLDER_REQUEST_MS,
@@ -239,7 +247,7 @@ export class FolderRequests {
         if (proof.method === "totp" && !view.code) {
             throw new HttpError(
                 403,
-                `Only whoever is in charge of ${view.computerName} can renew this session.`,
+                `Only whoever is in charge of ${this.#options.called(current, view.computer)} can renew this session.`,
             );
         }
 
@@ -248,7 +256,7 @@ export class FolderRequests {
             requester,
             proof,
             this.#options.inCharge(current, view.computer),
-            view.computerName,
+            this.#options.called(current, view.computer),
         );
 
         // Answered by someone else while the code was checked: nothing more to do (`#settle`).

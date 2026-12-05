@@ -3,7 +3,7 @@
  * the card's revision, what each number does. In: `fromRelay` reads a message of the grammar `3`, `1 2 3`, `s3 2`, or
  * `5: text` as an action, only when a card is open for that connector, channel and thread, and only for the numbers
  * the card has. Who: an author in the connector's `ownerIds` acts as the connector's person; anyone else is a viewer,
- * so only controls that say `anyone` take their numbers. The route's checks (`act.ts`) apply the same.
+ * who acts on no control (`bindings.ts` `mayAct`). The route's checks (`act.ts`) apply the same.
  */
 import { randomUUID } from "node:crypto";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -69,7 +69,7 @@ export type RelayEcho = RelayView & {
     isCurrent: () => boolean;
 };
 
-/** The connector needs a current steering person even for a viewer operating an anyone control. */
+/** The connector needs a current steering person; an author who is not the owner's account is a viewer (`mayAct`). */
 export function relayActor(message: RelayMessage, person: Actor | undefined): Actor | undefined {
     if (person === undefined || person.id !== message.by) {
         return undefined;

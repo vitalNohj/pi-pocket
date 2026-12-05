@@ -318,12 +318,16 @@ class ChatLine extends Component {
                             Send to Pi
                         </button>`
                     }
-                    <button
-                        class="link small"
-                        onClick=${() => attempt(() => actions.pin({ chatId: message.id }))}
-                    >
-                        ${pinned ? "Unpin" : "Pin"}
-                    </button>
+                    ${
+                        // Who steers pins (`collab.ts` `pin`); a viewer reads the pins.
+                        steer &&
+                        html`<button
+                            class="link small"
+                            onClick=${() => attempt(() => actions.pin({ chatId: message.id }))}
+                        >
+                            ${pinned ? "Unpin" : "Pin"}
+                        </button>`
+                    }
                     <button
                         class="link small"
                         onClick=${() =>
@@ -768,14 +772,17 @@ function PinsTab({ onShowChat }) {
                     </div>
                     <div class="pin-text">${pin.text}</div>
                 </button>
-                <button
-                    class="icon-button small"
-                    title="Unpin"
-                    aria-label="Unpin"
-                    onClick=${() => attempt(() => actions.pin(pin.entryId !== undefined ? { entryId: pin.entryId } : { chatId: pin.chatId }))}
-                >
-                    <${Icon} name="close" size=${12} />
-                </button>
+                ${
+                    canSteer() &&
+                    html`<button
+                        class="icon-button small"
+                        title="Unpin"
+                        aria-label="Unpin"
+                        onClick=${() => attempt(() => actions.pin(pin.entryId !== undefined ? { entryId: pin.entryId } : { chatId: pin.chatId }))}
+                    >
+                        <${Icon} name="close" size=${12} />
+                    </button>`
+                }
             </div>`,
         )}
     </div>`;
@@ -796,8 +803,10 @@ function NotesTab() {
         return html`<${Loader} label="Loading notes" />`;
     }
 
+    // Who steers writes the notes (`collab.ts` `saveNotes`); a viewer reads them.
+    const writes = canSteer();
     const { draft, saving, error } = notesDrafts.get(me.id, conversationId);
-    const editing = draft !== null;
+    const editing = writes && draft !== null;
     const changedMeanwhile = editing && notes.rev !== draft.base;
     const by = notes.by ? (users.find((user) => user.id === notes.by)?.name ?? "someone") : null;
     const discard = () => notesDrafts.discard(me.id, conversationId);
@@ -840,11 +849,11 @@ function NotesTab() {
     <textarea
         class="notes"
         rows="10"
-        readOnly=${Boolean(saving)}
+        readOnly=${!writes || Boolean(saving)}
         value=${editing ? draft.text : notes.text}
-        placeholder="Write the plan here…"
+        placeholder=${writes ? "Write the plan here…" : "No notes yet."}
         onInput=${(event) =>
-            notesDrafts.edit(me.id, conversationId, event.currentTarget.value, notes.rev)}
+            writes && notesDrafts.edit(me.id, conversationId, event.currentTarget.value, notes.rev)}
     ></textarea>
     <div class="row">
         <span class="muted small grow">
@@ -868,13 +877,16 @@ function NotesTab() {
                 Cancel
             </button>`
         }
-        <button
-            class="button small primary"
-            disabled=${!editing || saving || changedMeanwhile}
-            onClick=${() => save()}
-        >
-            ${saving ? "Saving…" : "Save"}
-        </button>
+        ${
+            writes &&
+            html`<button
+                class="button small primary"
+                disabled=${!editing || saving || changedMeanwhile}
+                onClick=${() => save()}
+            >
+                ${saving ? "Saving…" : "Save"}
+            </button>`
+        }
     </div>`;
 }
 
