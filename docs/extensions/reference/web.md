@@ -214,7 +214,7 @@ Calls `listener` after the owner changes the module's settings. The module's tab
 ### `send`
 
 ```ts
-send(event: string, data?: unknown, options?: { to?: string }): void;
+send(event: string, data?: unknown, options?: { to?: string; session?: number }): void;
 ```
 
 Since 0.14.0 · Stable
@@ -223,6 +223,7 @@ Sends an event to the browser module. There, `pocket.on(event, run)` gets it.
 
 - `data` is a value that JSON can hold.
 - Without `to`, the event goes to the tabs of all the people that the browser module's `access` lets in. With `to`, it goes only to the tabs of the person with that id.
+- Set `session` to the numeric session id when the event names or carries data about one session. Only people who can see that session receive it. The module's `access` and `to` still apply. The server checks access again at each long-poll answer. Older servers do not apply the `session` check.
 - Send events only after the module has loaded, and only from a module that has a browser module. Other events go nowhere.
 - `send` never throws, because modules call it mostly from timers. When it cannot send an event, it writes the reason to the server's log, one time for each kind of mistake in a version.
 

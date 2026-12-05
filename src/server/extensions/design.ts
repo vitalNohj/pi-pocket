@@ -253,7 +253,7 @@ export default async function createDesign(host: PocketHost, web?: ExtensionWeb)
     });
 
     const changed = (conversation: number, artifact: string) =>
-        web.send("comments", { conversation, artifact });
+        web.send("comments", { conversation, artifact }, { session: conversation });
 
     const options = { conversation: "conversation", access: "view" } as const;
     const steer = { conversation: "conversation", access: "steer" } as const;
@@ -686,7 +686,7 @@ export default async function createDesign(host: PocketHost, web?: ExtensionWeb)
             web.send(
                 "open",
                 { conversation: context.conversationId, artifact: args.trim().slice(0, 100) },
-                { to: context.user.id },
+                { to: context.user.id, session: context.conversationId },
             );
 
             return { type: "toast", level: "info", message: "Opening Design" };

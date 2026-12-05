@@ -114,7 +114,7 @@ export class Alerts {
             };
         }
 
-        app.notifyEmbedders(userId, embedded);
+        app.notifyEmbedders(userId, embedded, id);
 
         if (store === undefined || store.subscriptions(userId).length === 0) {
             return;
@@ -199,7 +199,7 @@ export class Alerts {
         const store = app.pushStore;
 
         if (
-            app.config.userById(to.id) === undefined ||
+            !app.policy.mayMessage(to, from) ||
             !(store?.prefs(to.id) ?? DEFAULT_PREFS).chat ||
             app.looking(to.id)
         ) {
@@ -255,7 +255,7 @@ export class Alerts {
      */
     folderRequest(
         request: Pick<FolderRequestView, "id" | "person" | "name" | "folder"> &
-            Partial<Pick<FolderRequestView, "kind" | "title">>,
+            Partial<Pick<FolderRequestView, "kind" | "title" | "session">>,
         inCharge: string,
         where?: string,
     ): void {
@@ -265,15 +265,19 @@ export class Alerts {
 
         const place = `${request.folder}${where === undefined ? "" : ` on ${where}`}`;
 
-        this.#pushFolders(inCharge, {
-            title: request.kind === "renew" ? "Renew a session" : "New session",
-            body:
-                request.kind === "renew"
-                    ? `${request.name} asks to go on in “${request.title ?? "a session"}” (${place}).`
-                    : `${request.name} asks to start a session in ${place}.`,
-            url: "/",
-            tag: `folder-${request.id}`,
-        });
+        this.#pushFolders(
+            inCharge,
+            {
+                title: request.kind === "renew" ? "Renew a session" : "New session",
+                body:
+                    request.kind === "renew"
+                        ? `${request.name} asks to go on in “${request.title ?? "a session"}” (${place}).`
+                        : `${request.name} asks to start a session in ${place}.`,
+                url: "/",
+                tag: `folder-${request.id}`,
+            },
+            request.session === undefined ? undefined : (Number(request.session) as ConversationId),
+        );
     }
 
     /**
@@ -289,12 +293,16 @@ export class Alerts {
             return;
         }
 
-        this.#pushFolders(inCharge, {
-            title: "Trust a project",
-            body: `${request.name}'s session “${request.title}” waits for you to trust ${request.folder}${where === undefined ? "" : ` on ${where}`}.`,
-            url: `/s/${request.session}`,
-            tag: `trust-${request.id}`,
-        });
+        this.#pushFolders(
+            inCharge,
+            {
+                title: "Trust a project",
+                body: `${request.name}'s session “${request.title}” waits for you to trust ${request.folder}${where === undefined ? "" : ` on ${where}`}.`,
+                url: `/s/${request.session}`,
+                tag: `trust-${request.id}`,
+            },
+            Number(request.session) as ConversationId,
+        );
     }
 
     /**
@@ -303,20 +311,28 @@ export class Alerts {
      */
     tasksEnding(people: readonly string[], session: string, title: string, days: number): void {
         for (const person of new Set(people)) {
-            this.#pushFolders(person, {
-                title: "Renew a session",
-                body:
-                    days > 0
-                        ? `“${title}” needs renewing: its tasks pause in ${days} day${days === 1 ? "" : "s"}.`
-                        : `“${title}” was not renewed: its tasks paused until it is.`,
-                url: `/s/${session}`,
-                tag: `tasks-${session}`,
-            });
+            this.#pushFolders(
+                person,
+                {
+                    title: "Renew a session",
+                    body:
+                        days > 0
+                            ? `“${title}” needs renewing: its tasks pause in ${days} day${days === 1 ? "" : "s"}.`
+                            : `“${title}” was not renewed: its tasks paused until it is.`,
+                    url: `/s/${session}`,
+                    tag: `tasks-${session}`,
+                },
+                Number(session) as ConversationId,
+            );
         }
     }
 
     /** A push to `person` for approvals, while they allow them (`folders` pref), and to their embedding apps. */
-    #pushFolders(person: string, message: Omit<PushMessage, "approval">): void {
+    #pushFolders(
+        person: string,
+        message: Omit<PushMessage, "approval">,
+        conversationId?: ConversationId,
+    ): void {
         const app = this.#app;
         const store = app.pushStore;
 
@@ -326,7 +342,7 @@ export class Alerts {
 
         const named = this.named(message);
 
-        app.notifyEmbedders(person, { ...named, urgency: "high" });
+        app.notifyEmbedders(person, { ...named, urgency: "high" }, conversationId);
 
         // Push services want a real contact; Apple rejects placeholders. A tunnel's https address will do.
         const subject = app.access?.url?.startsWith("https://") ? app.access.url : undefined;
@@ -507,7 +523,7 @@ export class Alerts {
         const root = app.rootOf(conversationId);
         const ownerId = app.policy.inChargeOf(String(root));
 
-        app.noticeTo(ownerId, "warning", `${title}: ${body}`);
+        app.noticeTo(ownerId, "warning", `${title}: ${body}`, root);
 
         if (this.#quiet() || app.sessionMeta(root) === undefined) {
             return;

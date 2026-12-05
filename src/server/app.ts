@@ -839,6 +839,7 @@ export class PocketApp {
     /** Whether everyone's tabs must hear `hello` again, for a change to the modules' commands. */
     #websAll = false;
     readonly #clients = new Set<Client>();
+    #accessEpoch = 0;
     readonly #rooms = new Map<ConversationId, Promise<Room>>();
     readonly #envs = new Map<string, ExecutionEnv>();
     readonly #workspaceProviders = new Map<
@@ -1168,13 +1169,14 @@ export class PocketApp {
             mayUse: (user, access, builtInModule) =>
                 this.policy.mayUseExtension(user, access, builtInModule),
             changed: (access, builtInOwnerModule) => this.#websChanged(access, builtInOwnerModule),
-            deliver: (part, access, event, data, to) => {
+            deliver: (part, access, event, data, to, session) => {
                 for (const client of this.#clients) {
                     if (
                         (to === undefined || client.user.id === to) &&
-                        this.policy.mayUseExtension(client.user, access, part.builtInModule)
+                        this.policy.mayUseExtension(client.user, access, part.builtInModule) &&
+                        this.mayDeliver(client.user, "ext", data, session)
                     ) {
-                        client.send("ext", { module: part.module, event, data });
+                        client.send("ext", { module: part.module, event, data }, session);
                     }
                 }
             },
@@ -3086,6 +3088,28 @@ export class PocketApp {
 
     // ─── Clients ────────────────────────────────────────────────────────────
 
+    /** Access version used to tell whether a long-poll tab can still start from its queued hello. */
+    get accessEpoch(): number {
+        return this.#accessEpoch;
+    }
+
+    /** Check the current right to deliver an event, including one that was queued while it was allowed. */
+    mayDeliver(user: User, event: string, data: unknown, conversation?: ConversationId): boolean {
+        // `missing`, `switched`, and the `cached-view` stub are not tagged: they answer the tab's own
+        // navigation or tell it to clear a lost session, so they must reach it even after access ends.
+        if (conversation !== undefined && !this.canSee(user, conversation)) {
+            return false;
+        }
+
+        if (event === "direct") {
+            const person = (data as { person?: unknown } | null | undefined)?.person;
+
+            return typeof person === "string" && this.policy.mayMessage(user, { id: person });
+        }
+
+        return true;
+    }
+
     notice(
         level: "info" | "warning" | "error",
         message: string,
@@ -3104,7 +3128,7 @@ export class PocketApp {
                       this.canSee(client.user, conversationId);
 
             if (reaches) {
-                client.send("notice", { level, message });
+                client.send("notice", { level, message }, conversationId);
             }
         }
     }
@@ -3136,13 +3160,18 @@ export class PocketApp {
         }
     }
 
-    /** A notice for one person's tabs alone: about a session only they are in charge of. */
-    noticeTo(userId: string, level: "info" | "warning" | "error", message: string): void {
+    /** A notice for one person's tabs, such as about a session they are in charge of. */
+    noticeTo(
+        userId: string,
+        level: "info" | "warning" | "error",
+        message: string,
+        conversationId?: ConversationId,
+    ): void {
         this.#log(`[${level}] ${message}`);
 
         for (const client of this.#clients) {
             if (client.user.id === userId) {
-                client.send("notice", { level, message });
+                client.send("notice", { level, message }, conversationId);
             }
         }
     }
@@ -3236,13 +3265,13 @@ export class PocketApp {
         const arriving = !this.#online(client.user.id);
 
         this.#clients.add(client);
-        const hello = await this.hello(client.user);
+        const { data, accessEpoch } = await this.#hello(client.user);
 
         if (!this.#clients.has(client)) {
             return;
         }
 
-        client.send("hello", this.#helloFor(client, hello));
+        this.#sendHello(client, data, accessEpoch);
         this.#sendSessions(client, this.sessions(client.user));
         this.#sendPip(client);
         this.direct.tell(client);
@@ -3298,6 +3327,10 @@ export class PocketApp {
 
             if (previous !== undefined) {
                 this.#leaveRoom(client, previous);
+
+                if (previous !== id) {
+                    client.forget?.(previous);
+                }
             }
 
             client.conversationId = id;
@@ -3634,7 +3667,7 @@ export class PocketApp {
             // Only the view: the panel has no chat, notes, or browser of its own.
             send: (event, data) => {
                 if (event === "view") {
-                    tab.send("pipview", data);
+                    tab.send("pipview", data, id);
                 }
             },
         };
@@ -3807,11 +3840,12 @@ export class PocketApp {
 
     /** Send a tab its person's PiP state, unless it is what the tab last got. */
     #sendPip(client: Client): void {
-        const json = JSON.stringify(this.pip.state(client.user));
+        const state = this.pip.state(client.user);
+        const json = JSON.stringify(state);
 
         if (json !== client.pipSent) {
             client.pipSent = json;
-            client.send("pip", JSON.parse(json) as unknown);
+            client.send("pip", state, state === null ? undefined : (state.id as ConversationId));
         }
     }
 
@@ -3849,7 +3883,11 @@ export class PocketApp {
      * themselves), over their live connections: Web Push cannot reach them. Each connected one gets
      * it; the embedder shows one per tag. Returns how many got it.
      */
-    notifyEmbedders(userId: string, message: EmbedderMessage): number {
+    notifyEmbedders(
+        userId: string,
+        message: EmbedderMessage,
+        conversationId?: ConversationId,
+    ): number {
         // Web Push clips; an embedder takes the same, and the whole call for an approval.
         message = {
             ...message,
@@ -3860,7 +3898,7 @@ export class PocketApp {
 
         for (const client of this.#clients) {
             if (client.user.id === userId && client.embedder !== undefined) {
-                client.send(client.embedder, message);
+                client.send(client.embedder, message, conversationId);
                 sent += 1;
             }
         }
@@ -5721,6 +5759,12 @@ export class PocketApp {
     }
 
     async hello(user: User) {
+        return (await this.#hello(user)).data;
+    }
+
+    async #hello(user: User) {
+        // Parts of this hello can be read before an access change and other parts after it.
+        const accessEpoch = this.#accessEpoch;
         const [models, guard, realDefault] = await Promise.all([
             this.modelList(),
             this.guardStatus(),
@@ -5739,7 +5783,7 @@ export class PocketApp {
         const managesServer = this.policy.managesServer(user);
         const runsGlobalCommands = this.policy.runsGlobalCommands(user);
 
-        return {
+        const data = {
             ...(thisServer === undefined ? {} : { thisServer }),
             folderRequests: this.folderRequests.list(user),
             trustRequests: this.trustRequests.list(user),
@@ -5865,6 +5909,8 @@ export class PocketApp {
             // Every theme folder, for Appearance and for the look this tab uses (`theme.js`).
             themes: this.themes.list(managesServer),
         };
+
+        return { data, accessEpoch };
     }
 
     #browserModules(user: User) {
@@ -5882,12 +5928,21 @@ export class PocketApp {
             .map((each) => ({ ...each, tools: tools.get(each.module) ?? [] }));
     }
 
-    /** A tab's hello: what everyone gets, and the id of its own connection, which its peek lists name. */
-    #helloFor(client: Client, hello: Awaited<ReturnType<PocketApp["hello"]>>) {
-        return withReveal(
-            { ...hello, connection: client.connection },
-            this.policy.reachesMachine(client.user),
-            client.local === true,
+    /** A tab's hello includes its connection id. Its access version is only for the poll queue. */
+    #sendHello(
+        client: Client,
+        hello: Awaited<ReturnType<PocketApp["hello"]>>,
+        accessEpoch: number,
+    ): void {
+        client.send(
+            "hello",
+            withReveal(
+                { ...hello, connection: client.connection },
+                this.policy.reachesMachine(client.user),
+                client.local === true,
+            ),
+            undefined,
+            { accessEpoch },
         );
     }
 
@@ -6750,13 +6805,15 @@ export class PocketApp {
      * again, made for its person (`#scheduleSessions`). The policy reads the live records, so nothing else is kept.
      */
     accessChanged(): void {
-        // First, before anything new is sent: a list still waiting for a long-poll tab was made before this change, and
-        // can name a session its person may no longer see. It goes, and each list is sent again below as it is now
-        // (`http/events.ts` `PERSON_LISTS`), the session list and the board whether or not they differ from the last.
+        this.#accessEpoch++;
+
+        // Before sending anything new, drop lists waiting for a long-poll tab (`http/events.ts` `PERSON_LISTS`).
+        // Send their replacements even if the last list made for that tab was already the same.
         for (const client of this.#clients) {
             if (client.forgetLists?.() === true) {
                 client.sessionsSent = undefined;
                 client.boardSent = undefined;
+                this.#peopleTold.delete(client);
             }
         }
 
@@ -6774,7 +6831,16 @@ export class PocketApp {
                   ),
         );
         this.pruneTrustRequests();
+        this.#folderRequestsChanged();
+        this.#trustRequestsChanged();
         this.#approvalsChanged();
+
+        if (this.#clients.size > 0) {
+            void Promise.all([this.folderFavorites.refresh(), this.pinnedSessions.refresh()]).catch(
+                (error: unknown) => this.#log(`Cannot refresh saved lists: ${describe(error)}`),
+            );
+        }
+
         this.#retunePip();
 
         // Someone chosen, or no longer, for this server, or given a right on a computer, or no longer: their tabs learn
@@ -6817,6 +6883,7 @@ export class PocketApp {
 
         // A computer whose linker was just made a viewer: what runs there for the server stops now.
         this.runners.enforce();
+        // #runnersChanged also calls #tellPeople for every tab, even if no computer came or went.
         this.runners.changed();
         this.#scheduleSessions();
 
@@ -7020,7 +7087,9 @@ export class PocketApp {
                 continue;
             }
 
-            client.send("hello", this.#helloFor(client, await this.hello(user)));
+            const { data, accessEpoch } = await this.#hello(user);
+
+            this.#sendHello(client, data, accessEpoch);
             this.#sendSessions(client, this.sessions(user));
 
             // An open board too: it must not keep subagents of sessions no longer shared.
@@ -8439,7 +8508,9 @@ export class PocketApp {
     async #refreshClients(to: (user: User) => boolean = () => true): Promise<void> {
         for (const client of this.#clients) {
             if (to(client.user)) {
-                client.send("hello", this.#helloFor(client, await this.hello(client.user)));
+                const { data, accessEpoch } = await this.#hello(client.user);
+
+                this.#sendHello(client, data, accessEpoch);
             }
         }
     }

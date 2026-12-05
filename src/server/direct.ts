@@ -187,6 +187,11 @@ export class Direct {
         this.#app.policy.requireMessage(user, { id: otherId });
         const thread = directKey(user.id, otherId);
         const doc = await this.#app.harness.snapshot(DirectDoc, thread, context);
+
+        if (!this.#app.policy.mayMessage(user, { id: otherId })) {
+            throw new HttpError(403, NO_CHAT);
+        }
+
         const key = chatKeyForReading(this.#app);
 
         return {
@@ -262,10 +267,15 @@ export class Direct {
         const message: DirectMessage = { id: kept.id, userId: kept.userId, at: kept.at, text };
 
         for (const client of app.clients) {
-            if (client.user.id === user.id) {
-                client.send("direct", { person: otherId, messages: [message] });
-            } else if (client.user.id === otherId) {
-                client.send("direct", { person: user.id, messages: [message] });
+            const person =
+                client.user.id === user.id
+                    ? otherId
+                    : client.user.id === otherId
+                      ? user.id
+                      : undefined;
+
+            if (person !== undefined && app.policy.mayMessage(client.user, { id: person })) {
+                client.send("direct", { person, messages: [message] });
             }
         }
 

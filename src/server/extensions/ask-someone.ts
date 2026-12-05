@@ -234,7 +234,8 @@ export default function createAskSomeone(host: PocketHost, web?: ExtensionWeb) {
             .sort(([, a], [, b]) => b.createdAt - a.createdAt)
             .map(([id, question]) => ({ id, ...question }));
 
-    const changed = (conversation: number) => web.send("changed", { conversation });
+    const changed = (conversation: number) =>
+        web.send("changed", { conversation }, { session: conversation });
 
     web.conversationRoute(
         "GET",
@@ -487,7 +488,7 @@ export default function createAskSomeone(host: PocketHost, web?: ExtensionWeb) {
                     title: saved.title,
                     name: name === "" ? null : name,
                 },
-                { to: saved.to },
+                { to: saved.to, session: saved.conversation },
             );
         }
 
@@ -557,7 +558,7 @@ export default function createAskSomeone(host: PocketHost, web?: ExtensionWeb) {
             }, context);
 
             changed(conversation);
-            web.send("drafted", { conversation, title }, by === undefined ? {} : { to: by });
+            web.send("drafted", { conversation, title }, { to: by, session: conversation });
 
             return {
                 output: [

@@ -160,12 +160,17 @@ export interface Client {
     readonly user: User;
     /** The conversation this tab watches; cleared when the person may not (or no longer may) see it. */
     conversationId: ConversationId | undefined;
-    send(event: string, data: unknown, conversation?: ConversationId): void;
+    send(
+        event: string,
+        data: unknown,
+        conversation?: ConversationId,
+        options?: { accessEpoch: number },
+    ): void;
     /** Drop events waiting for this tab about a conversation it may no longer see. */
     forget?(conversation: ConversationId): void;
     /**
      * Drop the lists waiting for this tab that were made for what its person could see or use before (the session
-     * list, the subagents board, their approvals and computers): a long-poll tab keeps an answer until it says it has
+     * list, the subagents board, People, approvals, computers, and saved lists): a long-poll tab keeps an answer until it says it has
      * it, and would get them again. True when one was dropped: each list as it is now must be sent then, whether or not
      * it differs from the last.
      */

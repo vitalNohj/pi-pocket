@@ -194,11 +194,15 @@ export class Collab {
                 continue;
             }
 
-            client.send("notice", {
-                level: "info",
-                message: `${user.name} mentioned you in “${title}”: ${snippet(message.text, 120)}`,
-                link: { conversationId: id, sheet: "chat" },
-            });
+            client.send(
+                "notice",
+                {
+                    level: "info",
+                    message: `${user.name} mentioned you in “${title}”: ${snippet(message.text, 120)}`,
+                    link: { conversationId: id, sheet: "chat" },
+                },
+                id,
+            );
         }
 
         const url = `/s/${String(id)}?chat=1`;
@@ -255,7 +259,7 @@ export class Collab {
                 client.user.id !== except &&
                 app.canSee(client.user, id)
             ) {
-                client.send("notice", { level: "info", message });
+                client.send("notice", { level: "info", message }, id);
             }
         }
     }
