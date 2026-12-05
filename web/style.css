@@ -10694,6 +10694,11 @@ div.group-head {
     color: var(--accent);
 }
 
+/* The footer's checked Default reads at the size of the Make default it replaces. */
+.model-menu .pop-menu-default-mark {
+    font-size: 12.5px;
+}
+
 .model-menu .pop-menu-list {
     padding: 0 6px 6px;
 }
