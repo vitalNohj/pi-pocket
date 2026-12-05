@@ -12587,13 +12587,276 @@ div.group-head {
     flex-direction: column;
 }
 
+/*
+ * The head: the artifact picker at the start, the title in the middle of the viewer, and the viewer's buttons at the
+ * end. `ArtifactViewer` measures the parts (`useHeadLayout`): the side columns are as wide as it takes for the title to be
+ * centered (`--viewer-start`, `--viewer-end`), and where the buttons leave the title too little room (`data-layout`
+ * "stack"), they move to a second row and Close stays beside the title.
+ */
 .viewer-head {
+    container: viewer-head / inline-size;
+    flex: none;
+    padding: calc(var(--inset-t) + 8px) 10px 8px;
+    border-bottom: 1px solid var(--hair);
+}
+
+.viewer-bar {
+    display: grid;
+    grid-template-columns: var(--viewer-start, auto) minmax(0, 1fr) var(--viewer-end, auto);
+    grid-template-areas: "start title end";
+    align-items: center;
+    gap: 8px;
+    min-height: 42px;
+}
+
+.viewer-start {
+    grid-area: start;
+    display: flex;
+    min-width: 0;
+}
+
+.viewer-end {
+    grid-area: end;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+    min-width: 0;
+}
+
+.viewer-tools {
     display: flex;
     align-items: center;
     gap: 8px;
-    min-height: 58px;
-    padding: calc(var(--inset-t) + 8px) 10px 8px 20px;
-    border-bottom: 1px solid var(--hair);
+}
+
+.viewer-bar[data-layout="stack"] {
+    grid-template-areas:
+        "start title close"
+        "tools tools tools";
+    row-gap: 6px;
+}
+
+.viewer-bar[data-layout="stack"] .viewer-end {
+    display: contents;
+}
+
+.viewer-bar[data-layout="stack"] .viewer-close {
+    grid-area: close;
+    justify-self: end;
+}
+
+.viewer-bar[data-layout="stack"] .viewer-tools {
+    grid-area: tools;
+    justify-content: flex-end;
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+}
+
+/* Under a see-through window the viewer's ground lets the desktop through; the title sits on a solid card. */
+.viewer-title {
+    grid-area: title;
+    justify-self: center;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    min-width: 0;
+    max-width: 100%;
+    padding: 3px 14px 4px;
+    border-radius: var(--r-window);
+    background: var(--card-2);
+    box-shadow: 0 0 0 1px var(--hair);
+    text-align: center;
+}
+
+.viewer-title > * {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.viewer-picker {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+    height: 36px;
+    padding: 0 10px;
+    border-radius: var(--r-card);
+    background: var(--card-2);
+    box-shadow: 0 0 0 1px var(--hair);
+    color: var(--text);
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+@media (hover: hover) {
+    .viewer-picker:hover {
+        background: var(--raised);
+    }
+}
+
+.viewer-picker[aria-expanded="true"] {
+    background: var(--raised);
+}
+
+.viewer-picker-count {
+    padding: 1px 6px;
+    border-radius: var(--r-tag);
+    background: var(--raised);
+    color: var(--muted);
+    font-size: 11px;
+    font-weight: 500;
+}
+
+.viewer-tool {
+    gap: 6px;
+}
+
+/* A narrow viewer: the picker and the buttons keep their icons (each still has its name for a screen reader). */
+@container viewer-head (max-width: 560px) {
+    .viewer-picker-label,
+    .viewer-tool-label {
+        display: none;
+    }
+
+    .viewer-tool {
+        min-width: 38px;
+        min-height: 38px;
+        padding-inline: 9px;
+    }
+
+    .viewer-picker {
+        gap: 5px;
+        padding: 0 8px;
+    }
+}
+
+/* The picker: as Design's (`.dsn-pop`), a card under its button, or a bottom sheet on a phone. */
+.viewer-pick-layer {
+    position: fixed;
+    inset: 0;
+    z-index: 2;
+}
+
+.viewer-pick-scrim {
+    position: absolute;
+    inset: 0;
+    background: color-mix(in srgb, #000 38%, transparent);
+}
+
+.viewer-pick {
+    position: absolute;
+    top: 64px;
+    left: 10px;
+    width: min(440px, calc(100% - 20px));
+    max-height: min(560px, calc(100% - 80px));
+    padding: 6px;
+    overflow: auto;
+    overscroll-behavior: contain;
+    border-radius: var(--r-float);
+    background: var(--sheet, var(--raised));
+    box-shadow: var(--pop);
+    outline: none;
+    animation: pop 0.2s var(--ease-out);
+}
+
+.viewer-pick[data-sheet="true"] {
+    top: auto;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    width: auto;
+    max-height: 82%;
+    padding-bottom: calc(10px + env(safe-area-inset-bottom));
+    border-radius: var(--r-sheet) var(--r-sheet) 0 0;
+    animation: sheet-up var(--t-in) var(--ease-out);
+}
+
+.viewer-pick-search {
+    width: 100%;
+    height: 36px;
+    margin-bottom: 6px;
+    padding: 0 10px;
+    border: 1px solid var(--hair);
+    border-radius: var(--r-card);
+    background: var(--field, var(--card));
+    color: var(--text);
+    font: inherit;
+    font-size: 16px;
+}
+
+.viewer-pick-list {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.viewer-pick-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 10px 10px 4px;
+    color: var(--muted);
+    font-size: 11.5px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    text-transform: uppercase;
+}
+
+.viewer-pick-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    min-height: 46px;
+    padding: 6px 10px;
+    border-radius: var(--r-card);
+    color: var(--text);
+    text-align: left;
+}
+
+.viewer-pick-item.in-group {
+    width: calc(100% - 10px);
+    margin-left: 10px;
+}
+
+.viewer-pick-item.on {
+    background: var(--accent-soft);
+}
+
+@media (hover: hover) {
+    .viewer-pick-item:not(.on):hover {
+        background: var(--hover);
+    }
+}
+
+.viewer-pick-main {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-width: 0;
+}
+
+.viewer-pick-main > * {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.viewer-pick-chip {
+    flex: none;
+    padding: 1px 7px;
+    border-radius: var(--r-pill);
+    background: var(--raised);
+    color: var(--muted);
+    font-size: 11px;
+}
+
+.viewer-pick-empty {
+    padding: 12px 10px;
 }
 
 .artifact-grid {
@@ -12961,36 +13224,9 @@ button.choice-row:active {
 }
 
 @media (max-width: 480px) {
-    .viewer-head {
-        flex-wrap: wrap;
-    }
-    /* The title and Close share the first row; the other buttons wrap below it. */
-    .viewer-head > * {
-        order: 2;
-    }
-    .viewer-head > .viewer-title {
-        flex-basis: calc(100% - 50px);
-        order: 0;
-    }
-    .viewer-head > .viewer-close {
-        order: 1;
-    }
     .artifact-grid {
         grid-template-columns: 1fr;
     }
-}
-
-.viewer-title {
-    flex: 1;
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-}
-
-.viewer-title strong {
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
 }
 
 .viewer select {
@@ -17081,6 +17317,11 @@ textarea.notes {
 
 .viewer {
     animation: pop 0.28s var(--ease-out);
+}
+
+/* Another artifact chosen in the viewer's picker replaces the one shown, with no new entrance. */
+.viewer.picked {
+    animation: none;
 }
 
 .search-keys {
