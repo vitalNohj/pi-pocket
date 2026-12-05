@@ -32,6 +32,8 @@ const real = {
 const DESKTOP = { width: 1280, height: 800, scale: 1, mobile: false };
 const PHONE = { width: 390, height: 844, scale: 2, mobile: true };
 const END = "The end of the message: READ-MORE-END.";
+const more = ".inbox .queued:first-child .queued-more";
+const edit = ".inbox .queued:first-child .queued-actions .button";
 // Far past the 500 characters a view carries of a waiting message.
 const LONG = [
     "Pi calls team start with a computer's name.",
@@ -109,14 +111,14 @@ after(async () => {
 });
 
 /** A session where Pi works, with the long message and a short one waiting. */
-async function waiting(): Promise<{ id: ConversationId; release: () => void }> {
+async function waiting(text = LONG): Promise<{ id: ConversationId; release: () => void }> {
     const cwd = mkdtempSync(join(work, "read-more-"));
     const id = await newSession(app, cwd);
     const release = () => writeFileSync(join(cwd, "release-bash"), "");
 
     await app.commands.submit(id, owner(app), { text: "Start Bash", requestId: "start" });
     await until(() => existsSync(join(cwd, "bash-started")), "Bash to start");
-    await app.commands.submit(id, owner(app), { text: LONG, requestId: "long", mode: "steer" });
+    await app.commands.submit(id, owner(app), { text, requestId: "long", mode: "steer" });
     await app.commands.submit(id, owner(app), {
         text: "A short note.",
         requestId: "short",
@@ -195,7 +197,7 @@ for (const [name, viewport] of [
         assert.ok(!closed.text.includes(END), "closed, the row holds only its start");
         assert.equal(closed.boxMost, `${viewport.height * 0.3}px`, "the box stops at 30vh");
 
-        await click(".inbox .queued:first-child .queued-more");
+        await click(more);
         await until(
             async () => (await measure()).text.includes(END),
             "the whole message, asked for",
@@ -244,7 +246,27 @@ for (const [name, viewport] of [
             const queue = document.querySelector(".inbox");
             queue.scrollTop = queue.scrollHeight;
         `);
-        await click(".inbox .queued:first-child .queued-more");
+        await frames();
+
+        if (viewport.mobile) {
+            // Bring the end of the long row into view, even if a later row takes all the room at the bottom.
+            await page.locate({ selector: more });
+            const tappable = await inPage<boolean[]>(`
+                return JSON.stringify(${JSON.stringify([more, edit])}.map((selector) => {
+                    const button = document.querySelector(selector);
+                    const { x, y, width, height } = button.getBoundingClientRect();
+                    return button.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+                }));
+            `);
+
+            assert.deepEqual(
+                tappable,
+                [true, true],
+                "Show less and Edit each have their own tap target",
+            );
+        }
+
+        await click(more);
         const again = await measure();
 
         assert.equal(again.more, "Show more");
@@ -256,10 +278,36 @@ for (const [name, viewport] of [
             set.call(box, "");
             box.dispatchEvent(new Event("input", { bubbles: true }));
         `);
+
         release();
         await until(() => !app.isBusy(id), "Pi to finish");
     });
 }
+
+test("Show more styles Reply quotes beyond the preview, but not fenced text", real, async (t) => {
+    const first = "> The first passage.";
+    const code = "> A line inside a code fence.";
+    const last = "> The passage after the code.";
+    const text = `${first}\n\n\`\`\`text\n${code}\n${LONG}\n\`\`\`\n\n${last}\n\nPlease check both passages.`;
+    const { release } = await waiting(text);
+    const quotes = () =>
+        inPage<string[]>(`return JSON.stringify([...document.querySelectorAll(
+            '.inbox .queued:first-child .queued-text [data-part="quote-block"]',
+        )].map((quote) => quote.textContent));`);
+
+    t.after(release);
+    assert.deepEqual(await quotes(), [first], "the cut preview highlights only the first reply");
+    assert.equal((await measure()).more, "Show more");
+    await click(more);
+    await until(async () => (await quotes()).includes(last), "the quote beyond the preview");
+    assert.deepEqual(await quotes(), [first, last]);
+    const open = await measure();
+
+    assert.ok(open.text.includes(code), "the fenced line is readable, without quote styling");
+    assert.equal(open.more, "Show less");
+    await click(more);
+    assert.deepEqual(await quotes(), [first], "Show less restores the highlighted preview");
+});
 
 test("the whole of a waiting message: only while it waits", real, async (t) => {
     const { id, release } = await waiting();
