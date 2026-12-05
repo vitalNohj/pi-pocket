@@ -646,6 +646,29 @@ describe("what a level of a folder shows", () => {
     const soFar = () => ({ "/given": 200 });
     const fromNow = () => ({ "/given": 200 });
 
+    it("returns only given visibility roots to a person who uses the computer, including its owner's on another runner", () => {
+        const laptop = computer("runner", {
+            chosen: [owner.id, guest.id, viewer.id],
+            given: () => ["/a", "/a/b"],
+            sees: () => ["/a", "/not-given"],
+            seesUntil: () => ({ "/a": 200 }),
+        });
+        const { policy } = world([laptop]);
+
+        for (const person of [owner, guest, viewer]) {
+            assert.deepEqual(policy.seenRoots(person, "runner"), ["/a"], person.id);
+            assert.equal(policy.seesFolder(person, "runner", "/a/b", 200), true, person.id);
+            assert.equal(policy.seesFolder(person, "runner", "/a/b", 201), false, person.id);
+            assert.equal(policy.seesFolder(person, "runner", "/not-given", 100), false, person.id);
+        }
+
+        assert.deepEqual(policy.seenRoots(linker, "runner"), [], "the person in charge");
+        assert.deepEqual(policy.seenRoots(stranger, "runner"), [], "not chosen");
+        assert.deepEqual(policy.seenRoots(invited, "runner"), [], "held to a session");
+        assert.deepEqual(policy.seenRoots({ id: "removed" }, "runner"), [], "unknown person");
+        assert.deepEqual(policy.seenRoots(owner, "missing"), [], "unknown computer");
+    });
+
     it("at Current sessions, shows a session made before the change, and not one another person made after it", () => {
         const { policy } = levels(everyone, soFar);
 

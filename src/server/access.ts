@@ -894,6 +894,28 @@ export class AccessPolicy {
     }
 
     /**
+     * The given folder roots whose sessions `person` may see on computer `id`. Time bounds belong to those roots, not
+     * to the folders inside them. Who is in charge sees every session by that, not by a folder.
+     */
+    seenRoots(person: Pick<Person, "id">, id: string): string[] {
+        const current = this.#current(person);
+        const computer = this.#facts.computer(id);
+
+        if (
+            current === undefined ||
+            computer === undefined ||
+            this.inCharge(current, id) ||
+            !this.mayUse(current, id)
+        ) {
+            return [];
+        }
+
+        const given = computer.given(current.id);
+
+        return computer.sees(current.id).filter((each) => given.includes(each));
+    }
+
+    /**
      * Does `person` see the session made at `createdAt` in `folder` on computer `id` (a real path there), whoever
      * started it: the one in charge saved, for a folder given to them that holds it, that they see its sessions. With
      * a time up to which for that folder ("Current sessions", `Computer.seesUntil`), only a session made at or before
@@ -906,31 +928,22 @@ export class AccessPolicy {
      * one shared with them.
      */
     seesFolder(person: Pick<Person, "id">, id: string, folder: string, createdAt: number): boolean {
-        const current = this.#current(person);
+        const roots = this.seenRoots(person, id);
         const computer = this.#facts.computer(id);
 
-        if (
-            current === undefined ||
-            computer === undefined ||
-            this.inCharge(current, id) ||
-            !this.mayUse(current, id)
-        ) {
+        if (roots.length === 0 || computer === undefined) {
             return false;
         }
 
-        const given = computer.given(current.id);
-        const until = computer.seesUntil(current.id);
-        const from = computer.seesFrom(current.id);
+        const until = computer.seesUntil(person.id);
+        const from = computer.seesFrom(person.id);
 
-        return computer
-            .sees(current.id)
-            .some(
-                (each) =>
-                    given.includes(each) &&
-                    inFolder(folder, each) &&
-                    (until[each] === undefined || createdAt <= until[each]) &&
-                    (from[each] === undefined || createdAt >= from[each]),
-            );
+        return roots.some(
+            (each) =>
+                inFolder(folder, each) &&
+                (until[each] === undefined || createdAt <= until[each]) &&
+                (from[each] === undefined || createdAt >= from[each]),
+        );
     }
 
     /**
@@ -940,31 +953,20 @@ export class AccessPolicy {
      * false for them. The question a giver must answer yes to before they let someone else see the sessions in it.
      */
     seesEvery(person: Pick<Person, "id">, id: string, folder: string): boolean {
-        const current = this.#current(person);
+        const roots = this.seenRoots(person, id);
         const computer = this.#facts.computer(id);
 
-        if (
-            current === undefined ||
-            computer === undefined ||
-            this.inCharge(current, id) ||
-            !this.mayUse(current, id)
-        ) {
+        if (roots.length === 0 || computer === undefined) {
             return false;
         }
 
-        const given = computer.given(current.id);
-        const until = computer.seesUntil(current.id);
-        const from = computer.seesFrom(current.id);
+        const until = computer.seesUntil(person.id);
+        const from = computer.seesFrom(person.id);
 
-        return computer
-            .sees(current.id)
-            .some(
-                (each) =>
-                    given.includes(each) &&
-                    inFolder(folder, each) &&
-                    until[each] === undefined &&
-                    from[each] === undefined,
-            );
+        return roots.some(
+            (each) =>
+                inFolder(folder, each) && until[each] === undefined && from[each] === undefined,
+        );
     }
 
     /**

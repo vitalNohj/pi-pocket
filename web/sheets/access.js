@@ -30,12 +30,7 @@ export const filled = (text, person, computer) =>
 
 /** Whether I am in charge of a computer, as its record says. */
 export function inCharge(computer) {
-    return (
-        computer.inCharge ??
-        (computer.id === THIS_SERVER
-            ? isOwner(store.state.me)
-            : computer.createdBy === store.state.me?.id && !computer.blocked)
-    );
+    return computer.inCharge === true;
 }
 
 // Someone chosen for This server can use it without being told its record or who else uses it.
@@ -390,18 +385,9 @@ export function RightSwitch({ computer, person, each }) {
     </div>`;
 }
 
-/**
- * The folders on `computer` in which `person` sees every session (`access.ts` `seesFolder`): among the ones given to
- * them there, while they use it and are not held to one session. A viewer's too, who reads them.
- */
+/** The folder grant roots the server's `access.ts` `seenRoots` accepted for `person` on `computer`. */
 export function seenFolders(computer, person) {
-    if (!chosenFor(computer, person) || isOwner(person) || person.sessions) {
-        return [];
-    }
-
-    const given = computer.given?.[person.id] ?? [];
-
-    return (computer.sees?.[person.id] ?? []).filter((each) => given.includes(each));
+    return computer.seen?.[person.id] ?? [];
 }
 
 /** Of those, the ones `person` sees only the sessions made up to a time in ("Current sessions"): that time, by folder. */

@@ -943,6 +943,8 @@ describe("review drill fixes for people on a computer", () => {
 
         assert.equal(answer.status, 200);
         assert.deepEqual(answer.body.sees?.[fellow.id], ["/srv/app"]);
+        assert.deepEqual(answer.body.seen?.[fellow.id], app.policy.seenRoots(fellow, theirs));
+        assert.deepEqual(answer.body.seen?.[fellow.id], ["/srv/app"]);
         assert.equal(app.canSee(fellow, inside), true);
         assert.equal(app.policy.maySteer(fellow, String(inside)), true);
         assert.equal(app.canSee(fellow, beside), false, "a folder whose name only starts the same");
@@ -982,7 +984,9 @@ describe("review drill fixes for people on a computer", () => {
 
         // An entry for each person chosen, as for the folders given: empty for who has no such folder.
         assert.deepEqual((await lists(host))?.sees, { [fellow.id]: ["/srv/app"], [other.id]: [] });
+        assert.deepEqual((await lists(host))?.seen, { [fellow.id]: ["/srv/app"], [other.id]: [] });
         assert.equal((await lists(fellow))?.sees, undefined);
+        assert.equal((await lists(fellow))?.seen, undefined);
 
         // No longer chosen: it ends, and a person removed leaves no record behind.
         app.config.setUsers(theirs, [other.id]);

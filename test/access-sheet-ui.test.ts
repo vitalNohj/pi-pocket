@@ -8,6 +8,7 @@ import {
     answerRequests,
     type App,
     cleanUp,
+    context,
     home,
     newSession,
     openApp,
@@ -29,6 +30,7 @@ import { findBrowser } from "../src/server/browser/discovery.ts";
 import type { BrowserPage } from "../src/server/browser/page.ts";
 import { type Viewport, VIEWPORTS } from "../src/server/browser/viewport.ts";
 import type { User } from "../src/server/config.ts";
+import { SessionsDoc } from "../src/server/docs.ts";
 import { createHandler } from "../src/server/http.ts";
 import { savedTrust, TRUST_FILE } from "../src/server/remote-context.ts";
 
@@ -51,6 +53,23 @@ async function keepPicture(name: string): Promise<void> {
     if (shots !== undefined) {
         mkdirSync(shots, { recursive: true });
         writeFileSync(join(shots, name), Buffer.from((await page.screenshot()).data, "base64"));
+    }
+}
+
+/** The d6-page pictures are PNG files, taken after the sheet's opening animation ends. */
+async function keepD6Picture(name: string): Promise<void> {
+    if (shots !== undefined) {
+        await page.evaluate(`
+            const finite = document.getAnimations().filter((each) => Number.isFinite(each.effect?.getComputedTiming().endTime));
+
+            await Promise.all(finite.map((each) => each.finished.catch(() => undefined)));
+            return null;
+        `);
+        mkdirSync(shots, { recursive: true });
+        const shot = await page.screenshot({ format: "png" });
+
+        assert.ok(shot.file);
+        writeFileSync(join(shots, name), shot.file.bytes);
     }
 }
 
@@ -1176,6 +1195,116 @@ test(
             ),
             4,
         );
+    },
+);
+
+test(
+    "a computer's approvals group is only for people who manage users, and in charge comes only from the server",
+    real,
+    async () => {
+        const { user: linker, token } = app.config.addUser("Approval linker", "guest");
+        const desk = app.config.addRunner("Approval desk", linker.id, newIdentity().publicKey).id;
+        const theirs = new Browsers({
+            dataDir: mkdtempSync(join(root, "access-sheet-approval-linker-")),
+            load: async () => undefined,
+            save: () => {},
+        });
+        const owners = page;
+
+        const openDesk = async () => {
+            await load(DESKTOP);
+            await until(
+                () =>
+                    inPage<boolean>(`
+                    const { store } = await import("/store.js");
+
+                    return JSON.stringify(store.state.runners.some((each) => each.id === ${JSON.stringify(desk)}));
+                `),
+                "the linker's computer",
+            );
+            await openAt("settings", desk);
+            await until(
+                () =>
+                    inPage<boolean>(
+                        `return JSON.stringify(document.querySelector(".pages-detail .sheet-page-title")?.textContent.trim() === "Approval desk")`,
+                    ),
+                "the linker's computer settings",
+            );
+        };
+
+        const details = () =>
+            inPage<{ group: boolean; text: string; people: string[] }>(`
+            const detail = document.querySelector(".pages-detail");
+
+            return JSON.stringify({
+                group: [...detail.querySelectorAll(".group-title")].some((each) => each.textContent.trim() === "Approvals last"),
+                text: detail.textContent,
+                people: [...detail.querySelectorAll(".setting strong")].map((each) => each.textContent.trim()),
+            });
+        `);
+
+        try {
+            app.config.setUsers(desk, [people[0]!.id]);
+            app.accessChanged();
+            page = await theirs.open(1);
+            await page.navigate(`${base}/login?token=${encodeURIComponent(token)}`);
+            await openDesk();
+
+            const charge = await inPage<boolean[]>(`
+                const { inCharge } = await import("/sheets/access.js");
+                const { store } = await import("/store.js");
+                const linked = { id: ${JSON.stringify(desk)}, createdBy: store.state.me.id };
+
+                return JSON.stringify([
+                    inCharge({ ...linked, inCharge: true }),
+                    inCharge({ ...linked, inCharge: false }),
+                    inCharge(linked),
+                ]);
+            `);
+
+            assert.deepEqual(charge, [true, false, false], "no fallback to the linker's identity");
+            let shown = await details();
+
+            assert.equal(shown.group, false, "the linker cannot manage people");
+            assert.ok(!shown.people.includes(people[0]!.name), "no approval row");
+            assert.ok(!shown.text.includes("No one else may use Approval desk."));
+            await keepD6Picture("d6-page-l9.png");
+
+            app.config.setUsers(desk, []);
+            app.accessChanged();
+            await openDesk();
+            shown = await details();
+            assert.equal(shown.group, false);
+            assert.ok(
+                !shown.text.includes("No one else may use Approval desk."),
+                "no false empty message",
+            );
+
+            app.config.setPersonRight(linker.id, "managesUsers", true);
+            app.accessChanged();
+            await openDesk();
+            shown = await details();
+            assert.equal(shown.group, true, "a user manager sees the group");
+            assert.ok(
+                shown.text.includes("No one else may use Approval desk."),
+                "the empty state is theirs",
+            );
+
+            app.config.setUsers(desk, [people[0]!.id]);
+            app.accessChanged();
+            await openDesk();
+            shown = await details();
+            assert.equal(shown.group, true);
+            assert.ok(
+                shown.people.includes(people[0]!.name),
+                "the user manager sees the approval row",
+            );
+        } finally {
+            page = owners;
+            await theirs.closeAll({ final: true });
+            app.config.removeRunner(desk);
+            app.accessChanged();
+        }
     },
 );
 
@@ -2312,6 +2441,136 @@ const sessionCells = (name: string) =>
             ),
         );
     `);
+
+test(
+    "an owner's runner grant roots, levels, and session cells match the server's access policy",
+    real,
+    async () => {
+        const { user: linker, token } = app.config.addUser("Level linker", "guest");
+        const desk = app.config.addRunner("Level desk", linker.id, newIdentity().publicKey).id;
+        const folder = "/srv/app";
+        const child = `${folder}/src`;
+        const old = await app.commands.createSession(owner(app), {
+            cwd: root,
+            title: "Before limit",
+        });
+        const later = await app.commands.createSession(owner(app), {
+            cwd: root,
+            title: "After limit",
+        });
+
+        await app.harness.commit(async (tx) => {
+            const items = (await tx.doc(SessionsDoc)).items;
+
+            for (const [id, made] of [
+                [old.id, 199],
+                [later.id, 201],
+            ] as const) {
+                const meta = items[String(id)]!;
+
+                meta.runner = desk;
+                meta.createdBy = linker.id;
+                meta.createdAt = made;
+                meta.cwd = child;
+                meta.sharedWith = [];
+            }
+        }, context);
+        app.config.setUsers(desk, [owner(app).id]);
+        app.config.setFolderLevel(desk, owner(app).id, folder, "past", 200);
+        app.config.setFolderLevel(desk, owner(app).id, child, "start", 200);
+        app.accessChanged();
+
+        const theirs = new Browsers({
+            dataDir: mkdtempSync(join(root, "access-sheet-owner-roots-")),
+            load: async () => undefined,
+            save: () => {},
+        });
+        const owners = page;
+
+        try {
+            const roots = app.policy.seenRoots(owner(app), desk);
+            const view = app.runners.list(linker).find((each) => each.id === desk)!;
+            const serverView = app.thisServer(owner(app))!;
+
+            assert.deepEqual(roots, [folder]);
+            assert.deepEqual(view.seen?.[owner(app).id], roots);
+            assert.equal(
+                app.runners.list(owner(app)).find((each) => each.id === desk)?.seen,
+                undefined,
+            );
+            assert.deepEqual(
+                serverView.seen[people[0]!.id],
+                app.policy.seenRoots(people[0]!, THIS_SERVER),
+            );
+            assert.equal(
+                app.thisServer(people[0]!),
+                undefined,
+                "the server record is for its managers",
+            );
+            assert.equal(app.policy.seesFolder(owner(app), desk, child, 199), true);
+            assert.equal(app.policy.seesFolder(owner(app), desk, child, 201), false);
+            assert.equal(app.canSee(owner(app), old.id), true);
+            assert.equal(app.canSee(owner(app), later.id), false);
+
+            page = await theirs.open(1);
+            await page.navigate(`${base}/login?token=${encodeURIComponent(token)}`);
+            await load(DESKTOP);
+            await openAt("computer", desk);
+            await until(
+                () =>
+                    inPage<boolean>(
+                        `return JSON.stringify([...document.querySelectorAll(".ag-head .ag-who-name")].some((each) => each.textContent.trim() === ${JSON.stringify(owner(app).name)}))`,
+                    ),
+                "the owner's column on the linker's runner",
+            );
+            await until(
+                () =>
+                    inPage<boolean>(
+                        `return JSON.stringify([...document.querySelectorAll(".ag-group .ag-toggle")].some((each) => each.title === ${JSON.stringify(folder)}))`,
+                    ),
+                "the given folder on the runner",
+            );
+            await openGridTo(child);
+            await until(
+                async () => (await sessionCells(owner(app).name))["After limit"] !== undefined,
+                "both sessions in the owner's column",
+            );
+
+            const result = await inPage<{
+                roots: string[];
+                parent: string;
+                child: string;
+                sessions: string[];
+            }>(`
+                const access = await import("/sheets/access.js");
+                const { store } = await import("/store.js");
+                const computer = access.computers().find((each) => each.id === ${JSON.stringify(desk)});
+                const person = store.state.users.find((each) => each.id === ${JSON.stringify(owner(app).id)});
+
+                return JSON.stringify({
+                    roots: access.seenFolders(computer, person),
+                    parent: access.levelFor(computer, person, ${JSON.stringify(folder)}).level,
+                    child: access.levelFor(computer, person, ${JSON.stringify(child)}).level,
+                    sessions: access.sessionsOf(computer, person).map((each) => each.title),
+                });
+            `);
+
+            assert.deepEqual(result.roots, roots, "the page uses the server's grant roots");
+            assert.equal(result.parent, "past");
+            assert.equal(result.child, "start");
+            assert.ok(result.sessions.includes("Before limit"));
+            assert.ok(!result.sessions.includes("After limit"));
+            assert.equal((await sessionCells(owner(app).name))["Before limit"], "Through folder");
+            assert.equal((await sessionCells(owner(app).name))["After limit"], "Invite");
+            await keepD6Picture("d6-page-m9.png");
+        } finally {
+            page = owners;
+            await theirs.closeAll({ final: true });
+            app.config.removeRunner(desk);
+            app.accessChanged();
+        }
+    },
+);
 
 test(
     "the Access menu offers Current, New, and All sessions; New shows only what starts later, and each says its time",

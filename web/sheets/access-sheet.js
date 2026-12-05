@@ -857,6 +857,7 @@ function ComputerSettings({ computer, limits = null }) {
         };
     }, [server]);
     const { me } = store.state;
+    const mayManagePeople = managesPeople();
     // Who sets a person's approval time (`app.ts` `setApprovalDays`): who manages them.
     const people = store.state.users.filter(
         (person) =>
@@ -904,21 +905,23 @@ function ComputerSettings({ computer, limits = null }) {
                 }
             </div>`
         }
-        <div class="group-title">Approvals last</div>
+        ${mayManagePeople && html`<div class="group-title">Approvals last</div>`}
         ${
+            mayManagePeople &&
             people.some((person) => !isViewer(person)) &&
             html`<p class="muted small approvals-note">
                 A session of theirs locks this long after they last used it. The same on every computer.
             </p>`
         }
         ${
-            people.length === 0
+            mayManagePeople &&
+            (people.length === 0
                 ? html`<p class="muted small">No one else may use ${computer.name}.</p>`
                 : html`<div class="sheet-rows">
                       ${people.map((person) => {
                           const viewer = isViewer(person);
                           const mayChange =
-                              managesPeople() &&
+                              mayManagePeople &&
                               (isOwner(me) || person.rights?.includes("managesUsers") !== true);
 
                           return html`<div class="setting wrap" key=${person.id}>
@@ -939,7 +942,7 @@ function ComputerSettings({ computer, limits = null }) {
                               }
                           </div>`;
                       })}
-                  </div>`
+                  </div>`)
         }
         ${
             server

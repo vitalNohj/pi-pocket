@@ -432,6 +432,8 @@ export type ServerView = {
     given: Record<string, string[]>;
     /** Of those, the folders in which that person sees every session, by person id. */
     sees: Record<string, string[]>;
+    /** The given session-visibility grant roots the policy accepts for each person. */
+    seen: Record<string, string[]>;
     /** Of those, the ones they see only the sessions made up to a time in: that time, by person id, then by folder. */
     seesUntil: Record<string, Record<string, number>>;
     /** Of those, the ones they see only the sessions made from a time on in: that time, by person id, then by folder. */
@@ -1007,6 +1009,7 @@ export class PocketApp {
             mayUnlink: (id, user) => this.policy.mayUnlink(user, id),
             mayStart: (id, user) => this.policy.mayStart(user, id),
             mayUse: (id, user) => this.policy.mayUse(user, id),
+            seenRoots: (id, person) => this.policy.seenRoots({ id: person }, id),
             blocked: (id) => this.policy.blocked(id),
             managers: (id) => this.#managersOf(id),
             mayLink: (by, runner) =>
@@ -4274,6 +4277,9 @@ export class PocketApp {
                     id,
                     [...this.config.seenFolders(THIS_SERVER, id)],
                 ]),
+            ),
+            seen: Object.fromEntries(
+                (server.users ?? []).map((id) => [id, this.policy.seenRoots({ id }, THIS_SERVER)]),
             ),
             seesUntil: Object.fromEntries(
                 (server.users ?? []).map((id) => [

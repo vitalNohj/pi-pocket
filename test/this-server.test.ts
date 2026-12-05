@@ -106,6 +106,7 @@ test("the owner sees this server as a computer they linked, with nobody chosen a
         users: [],
         given: {},
         sees: {},
+        seen: {},
         seesUntil: {},
         seesFrom: {},
         rights: { manages: [], wheel: [], allows: [], reshares: [] },
@@ -284,8 +285,19 @@ test("the owner gives a chosen person folders; only those and the folders in the
 
     assert.equal(given.status, 200);
     assert.deepEqual(given.body.given[alex.id], [real]);
+    assert.deepEqual(given.body.seen[alex.id], [], "given without a session-visibility grant");
     assert.equal(app.policy.folder(alex, THIS_SERVER, join(real, "inner")).kind, "ask");
     assert.equal(app.policy.folder(alex, THIS_SERVER, root).kind, "refuse");
+
+    const seen = await call<ServerView>(owner(app), `runners/${THIS_SERVER}/sees`, {
+        person: alex.id,
+        folder: real,
+        on: true,
+    });
+
+    assert.equal(seen.status, 200);
+    assert.deepEqual(seen.body.seen[alex.id], [real]);
+    assert.deepEqual(seen.body.seen[alex.id], app.policy.seenRoots(alex, THIS_SERVER));
 
     const taken = await call<ServerView>(owner(app), `runners/${THIS_SERVER}/given`, {
         person: alex.id,
@@ -293,6 +305,7 @@ test("the owner gives a chosen person folders; only those and the folders in the
     });
 
     assert.deepEqual(taken.body.given[alex.id], []);
+    assert.deepEqual(taken.body.seen[alex.id], [], "a revoked grant is not sent");
     assert.equal(app.policy.folder(alex, THIS_SERVER, real).kind, "refuse");
 });
 

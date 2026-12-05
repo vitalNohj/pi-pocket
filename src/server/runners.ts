@@ -185,6 +185,8 @@ export type RunnerView = {
     given?: Record<string, string[]>;
     /** Of those, the folders in which that person sees every session, by person id; only in the owner's list. */
     sees?: Record<string, string[]>;
+    /** The given session-visibility grant roots the policy accepts for each person; only for a manager. */
+    seen?: Record<string, string[]>;
     /** Of those, the ones that person sees only the sessions made up to a time in: that time, by folder. */
     seesUntil?: Record<string, Record<string, number>>;
     /** Of those, the ones that person sees only the sessions made from a time on in: that time, by folder. */
@@ -1348,6 +1350,7 @@ export class Runners {
     readonly #mayUnlink: (id: string, user: User) => boolean;
     readonly #mayStart: (id: string, user: User) => boolean;
     readonly #mayUse: (id: string, user: User) => boolean;
+    readonly #seenRoots: (id: string, person: string) => string[];
     /** May the person with this id still link a computer, or link `runner` again (`access.ts` `mayLink`, `mayRelink`). */
     readonly #mayLink: (by: string, runner?: string) => boolean;
     readonly #mayRelink: (id: string, user: User) => boolean;
@@ -1379,6 +1382,8 @@ export class Runners {
         mayStart?: (id: string, user: User) => boolean;
         /** The access policy's "may use it" (in charge of it, or chosen for it); absent: as `mayList`. */
         mayUse?: (id: string, user: User) => boolean;
+        /** The access policy's visibility grant roots; absent in link-only tests: none. */
+        seenRoots?: (id: string, person: string) => string[];
         /**
          * May the person with id `by` link a computer now, or link `runner` again: asked when their code is used, so a
          * code does not outlive its maker's right. Absent (tests of the link alone): yes.
@@ -1406,6 +1411,7 @@ export class Runners {
         this.#mayUnlink = options.mayUnlink ?? ownerOnly;
         this.#mayStart = options.mayStart ?? this.#mayList;
         this.#mayUse = options.mayUse ?? this.#mayList;
+        this.#seenRoots = options.seenRoots ?? (() => []);
         this.#mayLink = options.mayLink ?? (() => true);
         // Without a policy (a test of this class alone): its linker.
         this.#mayRelink =
@@ -1759,6 +1765,12 @@ export class Runners {
                                   (runner.users ?? []).map((id) => [
                                       id,
                                       [...this.#config.seenFolders(runner.id, id)],
+                                  ]),
+                              ),
+                              seen: Object.fromEntries(
+                                  (runner.users ?? []).map((id) => [
+                                      id,
+                                      this.#seenRoots(runner.id, id),
                                   ]),
                               ),
                               seesUntil: Object.fromEntries(
