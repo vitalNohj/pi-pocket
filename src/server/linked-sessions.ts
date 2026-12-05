@@ -1131,8 +1131,8 @@ export class LinkedSessions implements LinkedSessionsApi {
 
         // A linked session inherits its source's approval: Pi's work from a live run asks no one. Another folder must be
         // one given to its starter: an agent gets no more than they have. On another computer it starts as a new session
-        // of theirs there would (`approveFrom`): who is in charge is not asked; anyone else gives their code, or gets the
-        // Allow of who is in charge, and `signal` (Stop) ends that wait.
+        // of theirs there would (`approveFrom`): who is in charge and those covered by Stop asking are not asked.
+        // Otherwise, it takes their code or Allow from who is in charge. `signal` (Stop) ends that wait.
         const folderApproval =
             app.workspaceScheme(cwd) === undefined
                 ? await app.approveFrom(user, source, cwd, runner, signal)
@@ -1141,17 +1141,15 @@ export class LinkedSessions implements LinkedSessionsApi {
             user,
             runner,
             request.extraFolders,
-            actor?.context.abortSignal,
+            signal,
         );
         const { files, check: checkFiles } = await app.approveExtraFiles(
             user,
             runner,
             request.extraFiles,
-            actor?.context.abortSignal,
+            signal,
         );
         const base = actor?.context ?? context;
-
-        const now = Date.now();
 
         return app
             .commit(
@@ -1186,7 +1184,7 @@ export class LinkedSessions implements LinkedSessionsApi {
                     const receipt = recordOf(
                         await tx.doc(LinkedSessionCallsDoc, source),
                         token,
-                        now,
+                        Date.now(),
                     );
 
                     if (
@@ -1229,6 +1227,9 @@ export class LinkedSessions implements LinkedSessionsApi {
                             childAgent.extensions = kept;
                         }
                     }
+
+                    // Folder visibility by time uses when this record is written, not when the start was prepared.
+                    const now = Date.now();
 
                     sessions.items[String(child.id)] = {
                         cwd,

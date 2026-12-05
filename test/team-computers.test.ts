@@ -39,6 +39,7 @@ import {
     context,
     home,
     lastText,
+    linkAuthenticator,
     newSession,
     offerSubagents,
     openApp,
@@ -727,6 +728,42 @@ describe("a guest's approval", () => {
         await idle();
     });
 
+    it("refuses a wrong code for a team start on another computer", async () => {
+        const source = await sourceOf(gale);
+
+        linkAuthenticator(app, gale);
+        asked.length = 0;
+        answer = () => undefined;
+        const starting = start(source, gale, { computer: "Laptop", folder: there });
+
+        try {
+            await until(() => asked.length === 1, "the team's request for a code");
+            const request = asked[0]!;
+
+            assert.equal(request.computer, laptop);
+            assert.equal(request.code, true);
+            await assert.rejects(
+                app.folderRequests.approve(gale, request.id, { method: "totp", code: "00000" }),
+                { status: 400, message: "That code is wrong or used. Try the next one." },
+            );
+            assert.ok(app.folderRequests.list(gale).some((each) => each.id === request.id));
+            assert.equal(startedBy(source, gale).length, 0, "no session was started");
+            await app.folderRequests.approve(owner(app), request.id, { method: "owner" });
+            assert.match(await starting, /^Started linked session/);
+            assert.equal(app.runnerOf(newest(source, gale)), laptop);
+            await idle();
+        } finally {
+            answer = () => true;
+            const waiting = app.folderRequests.list(gale).find((each) => each.computer === laptop);
+
+            if (waiting !== undefined) {
+                app.folderRequests.deny(gale, waiting.id);
+            }
+
+            await starting;
+        }
+    });
+
     it("refuses the start when it is not allowed", async () => {
         const source = await sourceOf(gale);
 
@@ -1131,6 +1168,126 @@ describe("PiP and its person's computers", () => {
         assert.equal(app.runnerOf(here), undefined);
         assert.equal(app.cwdOf(here), app.defaultCwd);
     });
+});
+
+describe("the owner's PiP on a computer linked by a guest", () => {
+    let tablet: Runner;
+    let target: string;
+
+    before(async () => {
+        app.accessChanges.setRight(owner(app), {
+            person: gale.id,
+            right: "linksRunners",
+            on: true,
+        });
+        const linked = linkInProcess(
+            (request) => app.runners.redeem(request),
+            app.runners.makeCode("Guest Tablet", gale.id).code,
+        );
+
+        target = linked.id;
+        tablet = new Runner({
+            ...runnerOptions,
+            link: { server: runnerOptions.link.server, ...linked },
+            cwd: thereToo,
+        });
+        app.config.setUsers(target, [owner(app).id]);
+        app.config.setGivenFolders(target, owner(app).id, [thereToo]);
+        tablet.start();
+        tablet.finished.catch(() => {});
+        await until(() => app.runners.link(target).online, "the guest's tablet to connect");
+    });
+
+    after(async () => {
+        await tablet?.stop();
+
+        if (target !== undefined) {
+            await app.unlinkRunner(target);
+        }
+
+        app.accessChanges.setRight(owner(app), {
+            person: gale.id,
+            right: "linksRunners",
+            on: false,
+        });
+    });
+
+    for (const outcome of ["Allow", "Stop", "denial"] as const) {
+        it(`PiP waits for the guest linker's Allow: ${outcome}`, async () => {
+            const person = owner(app);
+            const id = await pip();
+            const sessions = () => app.sessions().filter((each) => each.runner === target);
+            const count = sessions().length;
+            const pending = () =>
+                app.folderRequests.list(gale).find((each) => each.computer === target);
+            const args = { computer: "Guest Tablet", folder: thereToo, title: `PiP: ${outcome}` };
+
+            assert.equal(app.policy.inCharge(gale, target), true);
+            assert.equal(app.policy.inCharge(person, target), false);
+            const { submissionId } = await app.commands.submit(id, person, {
+                text: `CALL session_start ${JSON.stringify(args)}`,
+                requestId: crypto.randomUUID(),
+            });
+            const submission = (await app.harness.submission(submissionId, context))!;
+
+            try {
+                await until(
+                    () => pending() !== undefined,
+                    "PiP's request to reach the guest linker",
+                );
+                const request = pending()!;
+
+                assert.equal(request.person, person.id);
+                assert.equal(request.kind, "new");
+                assert.equal(request.folder, thereToo);
+                assert.equal(sessions().length, count, "PiP has not started a session yet");
+                await assert.rejects(
+                    app.folderRequests.approve(person, request.id, { method: "owner" }),
+                    {
+                        status: 403,
+                        message: "Only whoever is in charge of Guest Tablet can allow this.",
+                    },
+                );
+
+                if (outcome === "Allow") {
+                    await app.folderRequests.approve(gale, request.id, { method: "owner" });
+                } else if (outcome === "Stop") {
+                    await app.commands.abort(id, person);
+                } else {
+                    app.folderRequests.deny(gale, request.id);
+                }
+
+                await until(() => pending() === undefined, "PiP's approval request to end");
+                await submission.wait(context);
+
+                if (outcome === "Allow") {
+                    assert.match(await lastToolText(id), /^Started session \/s\//);
+                    assert.equal(sessions().length, count + 1);
+                    const child = sessions().find((each) => each.title === args.title)!;
+
+                    assert.equal(
+                        app.sessionMeta(child.id as unknown as ConversationId)?.createdBy,
+                        person.id,
+                    );
+                    assert.equal(app.folderApprovals.get(String(child.id))?.by, gale.id);
+                } else {
+                    if (outcome === "denial") {
+                        assert.match(await lastToolText(id), /This folder was not allowed\./);
+                    }
+
+                    assert.equal(sessions().length, count, "PiP did not start a session");
+                }
+            } finally {
+                const waiting = pending();
+
+                if (waiting !== undefined) {
+                    app.folderRequests.deny(gale, waiting.id);
+                }
+
+                await submission.wait(context);
+            }
+        });
+    }
 });
 
 describe("a PiP whose person gets a second computer, and loses it", () => {

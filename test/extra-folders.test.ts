@@ -67,6 +67,8 @@ before(async () => {
     }
 
     await open();
+    await app.setExtensionEnabled(owner(app), "granted.ts", true);
+    await app.setExtensionEnabled(owner(app), "ungranted.ts", true);
 });
 
 after(async () => {
@@ -163,8 +165,6 @@ test("a session saves canonical extra folders, shows them in its info, and can r
 });
 
 test("linked starts need a separate owner permission for the calling extension", async () => {
-    await app.setExtensionEnabled(owner(app), "granted.ts", true);
-    await app.setExtensionEnabled(owner(app), "ungranted.ts", true);
     const allowed = hosts.granted!.linkedSessions;
     const other = hosts.ungranted!.linkedSessions;
     const source = await newSession(app, cwd);
@@ -222,8 +222,93 @@ test("linked starts need a separate owner permission for the calling extension",
     await assert.rejects(allowed.start(source, request, "revoked"), /May give extra folders/);
 });
 
-test("exact-file starts approve the canonical parent and keep only the canonical file on replay", async () => {
-    const guest = await addPerson(app, "Limited guest", "guest");
+async function guestSource(name: string, given: string[]) {
+    const { user } = await addPerson(app, name, "guest");
+
+    app.config.setGivenFolders(
+        THIS_SERVER,
+        user.id,
+        given.map((folder) => realpathSync(folder)),
+    );
+    const { id } = await app.commands.createSession(
+        user,
+        { cwd },
+        { model: { provider: "faux", modelId: "faux-1" } },
+    );
+    const sent = await app.commands.submit(id, user, {
+        text: "hello",
+        requestId: crypto.randomUUID(),
+    });
+
+    await (await app.harness.submission(sent.submissionId, context))!.wait(context);
+
+    return id;
+}
+
+test("a linked session with given extra paths does not wait for another approval", async (t) => {
+    const source = await guestSource("Guest with extras", [cwd, extra]);
+    const file = join(extra, "linked-reference.txt");
+    const fileGrant = { path: file, access: "read" } as const;
+    const signal = new AbortController().signal;
+
+    writeFileSync(file, "reference");
+    app.setExtensionExtraFolders(owner(app), "granted.ts", true);
+    t.mock.method(app.folderRequests, "ask", () => assert.fail("the extra paths must not ask"));
+    const folders = t.mock.method(app, "approveExtraFolders");
+    const files = t.mock.method(app, "approveExtraFiles");
+    const { session } = await hosts.granted!.linkedSessions.start(
+        source,
+        { message: "use the reference", extraFolders: [grant], extraFiles: [fileGrant] },
+        "extras-without-asking",
+        signal,
+    );
+
+    assert.equal(folders.mock.calls[0]?.arguments[3], signal);
+    assert.equal(files.mock.calls[0]?.arguments[3], signal);
+    assert.deepEqual(app.sessionMeta(session)?.extraFolders, [
+        { ...grant, path: realpathSync(extra) },
+    ]);
+    assert.deepEqual(app.sessionMeta(session)?.extraFiles, [
+        { ...fileGrant, path: realpathSync(file) },
+    ]);
+    assert.equal(app.folderApprovals.get(String(session))?.folder, realpathSync(cwd));
+});
+
+test("Stop during a linked start's extra-folder check leaves no session", async (t) => {
+    const source = await guestSource("Guest who stops", [cwd, extra]);
+    const count = app.sessions().length;
+    const stop = new AbortController();
+    const stopped = new Error("Stopped during the extra-folder check");
+    const realExtra = realpathSync(extra);
+    const checkDirectory = app.workspace.checkDirectory.bind(app.workspace);
+
+    app.setExtensionExtraFolders(owner(app), "granted.ts", true);
+    t.mock.method(app.folderRequests, "ask", () => assert.fail("the extra folder must not ask"));
+    t.mock.method(app.workspace, "checkDirectory", async (asked: string) => {
+        const real = await checkDirectory(asked);
+
+        if (real === realExtra) {
+            stop.abort(stopped);
+        }
+
+        return real;
+    });
+
+    await assert.rejects(
+        hosts.granted!.linkedSessions.start(
+            source,
+            { message: "use the reference", extraFolders: [grant] },
+            "stop-in-extra-folder",
+            stop.signal,
+        ),
+        stopped,
+    );
+    assert.equal(stop.signal.reason, stopped);
+    assert.equal(app.sessions().length, count);
+    assert.deepEqual(app.folderRequests.list(owner(app)), []);
+});
+
+test("exact-file starts check the canonical parent and keep only the canonical file on replay", async () => {
     const file = join(extra, "reference.txt");
     const privateFile = join(data, "private-test-file");
     const guestAlias = join(cwd, "reference-link");
@@ -232,14 +317,7 @@ test("exact-file starts approve the canonical parent and keep only the canonical
     writeFileSync(file, "reference");
     writeFileSync(privateFile, "private");
     app.setExtensionExtraFolders(owner(app), "granted.ts", true);
-    app.config.setGivenFolders(THIS_SERVER, guest.user.id, [cwd]);
-    const { id: guestSource } = await app.commands.createSession(guest.user, { cwd });
-    const sent = await app.commands.submit(guestSource, guest.user, {
-        text: "hello",
-        requestId: crypto.randomUUID(),
-    });
-
-    await (await app.harness.submission(sent.submissionId, context))!.wait(context);
+    const limited = await guestSource("Limited guest", [cwd]);
     const source = await newSession(app, cwd);
 
     await say(app, source, "hello");
@@ -248,7 +326,7 @@ test("exact-file starts approve the canonical parent and keep only the canonical
     const request = { message: "use the reference file", extraFiles: [granted] };
     const count = app.sessions().length;
 
-    await assert.rejects(start(guestSource, request, "file"), /not given this folder/);
+    await assert.rejects(start(limited, request, "file"), /not given this folder/);
     await assert.rejects(
         start(source, { ...request, extraFiles: [{ ...granted, path: privateFile }] }, "private"),
         /data folder/,

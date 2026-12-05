@@ -79,11 +79,13 @@ before(async () => {
     await page.navigate(`${base}/login?token=${encodeURIComponent(app.config.ownerToken)}`);
 });
 
-// Each test starts with the shapes every server had.
+// Each test starts with the default settings.
 afterEach(() => {
     if (app !== undefined) {
         app.config.setComputerShape(THIS_SERVER, null);
         app.config.setComputerShape(laptop, null);
+        app.config.setStopAsking(THIS_SERVER, false);
+        app.config.setStopAsking(laptop, false);
         app.accessChanged();
     }
 });
@@ -110,16 +112,29 @@ async function load(viewport = VIEWPORTS.desktop): Promise<void> {
     );
 }
 
-/** Open `computer`'s page in the Access sheet's Settings, and wait for its Shape row. */
-async function settings(computer: string): Promise<void> {
-    await inPage(`
+const openSettings = (computer: string) =>
+    inPage(`
         const { openSheet } = await import("/store.js");
 
         openSheet({ type: "access", view: "settings", computer: ${JSON.stringify(computer)} });
 
         return JSON.stringify(true);
     `);
-    await until(async () => (await row()).name !== null, "the Shape card");
+
+/** Open `computer`'s page in the Access sheet's Settings, and wait for its Shape row. */
+async function settings(computer: string): Promise<void> {
+    const name = computer === THIS_SERVER ? "This server" : "Laptop";
+
+    await openSettings(computer);
+    await until(
+        () =>
+            inPage<boolean>(`
+            const detail = document.querySelector(".pages-detail");
+
+            return JSON.stringify(detail?.querySelector(".sheet-page-title")?.textContent === ${JSON.stringify(name)} && detail.querySelector('[data-part="computer-shape"]') !== null);
+        `),
+        `${name}'s Shape card`,
+    );
 }
 
 /** The Shape card as it shows: the shape on its preview side, and every shape there is to choose. */
@@ -442,6 +457,92 @@ test(
         assert.equal(app.config.computerShape(laptop), "circle");
     },
 );
+
+const stopAsking = '[role="switch"][aria-label="Stop asking on new sessions"]';
+const stopState = () =>
+    inPage<string | null>(`
+        const toggle = document.querySelector(${JSON.stringify(`.pages-detail ${stopAsking}`)});
+
+        return JSON.stringify(toggle?.getAttribute("aria-checked") ?? null);
+    `);
+
+test(
+    "the Stop asking switch saves on and off for each computer in its Settings",
+    real,
+    async () => {
+        await load();
+
+        for (const [computer, other] of [
+            [THIS_SERVER, laptop],
+            [laptop, THIS_SERVER],
+        ] as const) {
+            await settings(computer);
+            assert.equal(await stopState(), "false");
+            const note = await inPage<string>(`
+            const toggle = document.querySelector(${JSON.stringify(`.pages-detail ${stopAsking}`)});
+
+            return JSON.stringify(toggle.closest(".setting").querySelector(".muted").textContent.trim());
+        `);
+
+            assert.equal(
+                note,
+                "New sessions in folders given to someone start without their code. Their sessions still lock after their approval time.",
+            );
+            await press(stopAsking);
+            await until(
+                async () => (await stopState()) === "true",
+                `the switch on ${computer} to turn on`,
+            );
+            assert.equal(app.config.computer(computer)?.stopAsking, true);
+            assert.equal(app.config.computer(other)?.stopAsking, undefined);
+            await load();
+            await settings(computer);
+            assert.equal(await stopState(), "true", "still on after a reload");
+            await press(stopAsking);
+            await until(async () => (await stopState()) === "false", "the switch to turn off");
+            assert.equal(app.config.computer(computer)?.stopAsking, undefined);
+        }
+    },
+);
+
+test("a guest can use the Stop asking switch only when in charge", real, async () => {
+    const owners = page;
+    const theirs = new Browsers({
+        dataDir: mkdtempSync(join(root, "stop-asking-guest-")),
+        load: async () => undefined,
+        save: () => {},
+    });
+
+    try {
+        page = await theirs.open(1);
+        await page.navigate(`${base}/login?token=${encodeURIComponent(guest.token)}`);
+        await load();
+        await openSettings(THIS_SERVER);
+        await until(
+            () =>
+                inPage<boolean>(`
+                const title = document.querySelector(".pages-detail .sheet-page-title");
+
+                return JSON.stringify(title?.textContent === "Notifications");
+            `),
+            "the guest's Settings page",
+        );
+        assert.equal(await stopState(), null);
+
+        app.config.setComputerRight(THIS_SERVER, guest.user.id, "manages", true);
+        app.accessChanged();
+        await load();
+        await settings(THIS_SERVER);
+        assert.equal(await stopState(), "false");
+        await press(stopAsking);
+        await until(async () => (await stopState()) === "true", "the manager's switch to turn on");
+        assert.equal(app.config.server.stopAsking, true);
+    } finally {
+        app.config.setComputerRight(THIS_SERVER, guest.user.id, "manages", false);
+        page = owners;
+        await theirs.closeAll({ final: true });
+    }
+});
 
 test("a second person's open tab draws the new shape with no reload", real, async () => {
     const owners = page;

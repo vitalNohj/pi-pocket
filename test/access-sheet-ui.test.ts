@@ -1348,7 +1348,7 @@ test(
             );
             assert.equal(before.tools, "git ✓ · GitHub: sign in with gh auth login");
             assert.match(before.text, /Browsers of its sessions use this server's own network\./);
-            assert.deepEqual(before.switches, [], "no network switch");
+            assert.deepEqual(before.switches, ["Stop asking on new sessions"], "no network switch");
             assert.doesNotMatch(before.text, /Plain HTTP|Key:|Unlink|Link again/);
             await picture("server-settings-1280.png");
 

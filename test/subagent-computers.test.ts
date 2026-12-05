@@ -34,6 +34,7 @@ import {
     context,
     home,
     lastText,
+    linkAuthenticator,
     newSession,
     offerSubagents,
     openApp,
@@ -607,6 +608,44 @@ describe("a guest's approval", () => {
 
         assert.equal(app.runnerOf(record.conversationId), laptop);
         await idle();
+    });
+
+    it("refuses a wrong code for a subagent start on another computer", async () => {
+        const source = await sourceOf(gale);
+
+        linkAuthenticator(app, gale);
+        asked.length = 0;
+        answer = () => undefined;
+        const starting = spawn(source, gale, "with-code", { computer: "Laptop", folder: there });
+
+        try {
+            await until(() => asked.length === 1, "the subagent's request for a code");
+            const request = asked[0]!;
+
+            assert.equal(request.computer, laptop);
+            assert.equal(request.code, true);
+            await assert.rejects(
+                app.folderRequests.approve(gale, request.id, { method: "totp", code: "00000" }),
+                { status: 400, message: "That code is wrong or used. Try the next one." },
+            );
+            assert.ok(app.folderRequests.list(gale).some((each) => each.id === request.id));
+            assert.deepEqual(await agents(source), {}, "no subagent was started");
+            await app.folderRequests.approve(owner(app), request.id, { method: "owner" });
+            assert.match(await starting, /^Started with-code/);
+            const record = await ran(source, "with-code", there);
+
+            assert.equal(app.runnerOf(record.conversationId), laptop);
+            await idle();
+        } finally {
+            answer = () => true;
+            const waiting = app.folderRequests.list(gale).find((each) => each.computer === laptop);
+
+            if (waiting !== undefined) {
+                app.folderRequests.deny(gale, waiting.id);
+            }
+
+            await starting;
+        }
     });
 
     it("refuses the spawn when it is not allowed", async () => {

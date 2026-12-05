@@ -972,6 +972,11 @@ export class Commands {
                             }
 
                             await init?.(tx, id);
+
+                            // A change after this last check counts as made after the session: the policy is read live
+                            // at every later action, and Stop asking reaches new sessions only.
+                            approved?.check();
+                            extras.check();
                         },
                     },
                     // Unchosen, or the folder taken back, while the approval or the worktree waited: nothing is saved.

@@ -1432,9 +1432,9 @@ export function createApi(options: HttpOptions, auth: Auth) {
         }
 
         /**
-         * A computer's browser settings: whether it uses the runner's network, and where downloads go there. Set by
-         * who is in charge. The runner gets its settings at once (`runner-settings`). This server's network is its
-         * own: only its downloads folder is kept, a folder on this machine.
+         * A computer's settings, set by who is in charge: its shape, Stop asking on new sessions, and browser
+         * settings. The runner gets its browser settings at once (`runner-settings`). This server's network is its
+         * own, and its downloads go to a folder on this machine.
          */
         if (
             first === "runners" &&
@@ -1453,12 +1453,17 @@ export function createApi(options: HttpOptions, auth: Auth) {
                 downloads?: unknown;
                 name?: unknown;
                 shape?: unknown;
+                stopAsking?: unknown;
             } | null>(request);
             const change: ComputerSettings = {};
 
             // The shape its sessions are marked with: one of the shapes, or null for the default of its kind.
             if (body?.shape !== undefined && body.shape !== null && !isShapeId(body.shape)) {
                 throw new HttpError(400, "shape must be one of the computer shapes, or null.");
+            }
+
+            if (body?.stopAsking !== undefined && typeof body.stopAsking !== "boolean") {
+                throw new HttpError(400, "stopAsking must be true or false.");
             }
 
             // This server's name: a string, or null to take it away. A linked computer is named when it is linked.
@@ -1514,6 +1519,10 @@ export function createApi(options: HttpOptions, auth: Auth) {
 
             if (body?.shape !== undefined) {
                 app.config.setComputerShape(second, body.shape as string | null);
+            }
+
+            if (body?.stopAsking !== undefined) {
+                app.config.setStopAsking(second, body.stopAsking);
             }
 
             if (second !== THIS_SERVER) {

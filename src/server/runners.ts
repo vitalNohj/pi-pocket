@@ -209,6 +209,8 @@ export type RunnerView = {
     mayUse?: false;
     /** Its sessions' browsers use its network (on unless turned off); only in the managers' list. */
     network?: boolean;
+    /** Stop asking for approval of new sessions in given folders; only in the managers' list. */
+    stopAsking?: true;
     /** Where its sessions' browser downloads go, when not its temporary folder; only in the managers' list. */
     downloads?: string;
     /** Its runner allows plain HTTP to this server (set when it was linked, there). */
@@ -1786,6 +1788,7 @@ export class Runners {
                     ...(manages
                         ? {
                               network: runner.settings?.network !== false,
+                              ...(runner.stopAsking === true ? { stopAsking: true as const } : {}),
                               ...(runner.settings?.downloads === undefined
                                   ? {}
                                   : { downloads: runner.settings.downloads }),

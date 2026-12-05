@@ -95,8 +95,8 @@ const item = (user: User, id: ConversationId) =>
 /** `config.json` as it is now. */
 const saved = () =>
     JSON.parse(readFileSync(app.config.file, "utf8")) as {
-        server?: { shape?: string };
-        runners?: { id: string; shape?: string }[];
+        server?: { shape?: string; stopAsking?: true };
+        runners?: { id: string; shape?: string; stopAsking?: true }[];
     };
 
 before(async () => {
@@ -314,6 +314,58 @@ describe("choosing a computer's shape", () => {
             assert.equal(app.config.computerShape(THIS_SERVER), "pill");
         } finally {
             app.config.setServerName(null);
+        }
+    });
+});
+
+describe("Stop asking shares the shape setting's access check", () => {
+    it("saves it per computer for managers, refuses guests, and omits it when off", async () => {
+        const here = "runners/this-server/settings";
+        const there = `runners/${laptop}/settings`;
+        const set = (by: User, path: string, stopAsking: unknown) =>
+            call<{ stopAsking?: true; error?: string }>(by, path, { stopAsking });
+
+        try {
+            assert.equal((await set(guest, here, true)).status, 403);
+            assert.equal((await set(guest, there, true)).status, 403);
+            assert.equal((await set(manager, there, true)).status, 403);
+            assert.equal(saved().server?.stopAsking, undefined);
+            assert.equal(app.config.computer(laptop)?.stopAsking, undefined);
+            assert.deepEqual(await set(manager, here, "true"), {
+                status: 400,
+                body: { error: "stopAsking must be true or false." },
+            });
+            assert.equal(saved().server?.stopAsking, undefined);
+
+            const enabled = await set(manager, here, true);
+
+            assert.equal(enabled.status, 200);
+            assert.equal(enabled.body.stopAsking, true);
+            assert.equal(saved().server?.stopAsking, true);
+            assert.equal(app.config.computer(laptop)?.stopAsking, undefined);
+
+            const remote = await set(owner(app), there, true);
+
+            assert.equal(remote.status, 200);
+            assert.equal(remote.body.stopAsking, true);
+            assert.equal(saved().runners!.find((each) => each.id === laptop)?.stopAsking, true);
+            assert.equal(app.runners.list(guest)[0]?.stopAsking, undefined);
+
+            for (const path of [here, there]) {
+                const disabled = await set(owner(app), path, false);
+
+                assert.equal(disabled.status, 200);
+                assert.equal("stopAsking" in disabled.body, false);
+            }
+
+            assert.equal(saved().server?.stopAsking, undefined);
+            assert.equal(
+                saved().runners!.find((each) => each.id === laptop)?.stopAsking,
+                undefined,
+            );
+        } finally {
+            app.config.setStopAsking(THIS_SERVER, false);
+            app.config.setStopAsking(laptop, false);
         }
     });
 });

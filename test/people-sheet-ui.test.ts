@@ -1341,7 +1341,7 @@ test(
         }
 
         // A computer's page in Settings: how long each person's approvals last, and the computer's own settings: here
-        // its downloads folder, and its tools once the server answers.
+        // its downloads folder, Stop asking, and its tools once the server answers.
         await open("settings");
         await show("This server");
 
@@ -1367,14 +1367,19 @@ test(
                     "Temporary folder, which can be cleared when the computer restarts",
                     "Change",
                 ],
+                [
+                    "Stop asking on new sessions",
+                    "New sessions in folders given to someone start without their code. Their sessions still lock after their approval time.",
+                    "",
+                ],
             ],
         );
-        // Between the two rows: the computer's shape, with every shape to choose (`computer-shapes-ui.test.ts`).
+        // Between Name and Downloads: the computer's shape, with every shape to choose (`computer-shapes-ui.test.ts`).
         assert.deepEqual(
             await inPage<string[]>(
                 `return JSON.stringify([...document.querySelectorAll(".pages-detail .sheet-pane > *")].map((each) => each.dataset.part ?? (each.classList.contains("setting") ? "setting" : "text")))`,
             ),
-            ["server-name", "computer-shape", "setting", "text"],
+            ["server-name", "computer-shape", "setting", "text", "setting"],
         );
     },
 );

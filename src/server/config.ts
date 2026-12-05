@@ -241,6 +241,8 @@ export type InviteFor =
  * this server, and for a runner who linked it.
  */
 export interface ComputerAccess {
+    /** Start new sessions in folders given to their starter without asking for approval. Off when absent. */
+    stopAsking?: true;
     /** The people who is in charge chose: they may use this computer. Viewers among them only see. */
     users?: string[];
     /**
@@ -2359,6 +2361,23 @@ export class ConfigStore {
         this.save();
 
         return true;
+    }
+
+    /** Turn Stop asking on or off for one computer. Off leaves no entry. */
+    setStopAsking(id: string, on: boolean): boolean {
+        return this.#change(id, (computer) => {
+            if ((computer.stopAsking === true) === on) {
+                return false;
+            }
+
+            if (on) {
+                computer.stopAsking = true;
+            } else {
+                delete computer.stopAsking;
+            }
+
+            return true;
+        });
     }
 
     /** This server's folder for its sessions' browser downloads, when who is in charge named one. */
