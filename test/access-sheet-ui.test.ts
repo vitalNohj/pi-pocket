@@ -2581,6 +2581,119 @@ test(
     },
 );
 
+test(
+    "a session row under the pointer is shaded to the grid's right edge, with one person and with eight",
+    real,
+    async () => {
+        const all = people.map((each) => each.id);
+        const folder = join(root, "hover-row");
+
+        mkdirSync(folder, { recursive: true });
+        await app.commands.createSession(owner(app), {
+            cwd: realpathSync(folder),
+            title: "Hover row",
+        });
+
+        /** The shade at the row's right end (past the last person's column), and the shade of its first cell. */
+        const shadeOf = () =>
+            inPage<{ end: string; first: string; plain: string }>(`
+                const row = [...document.querySelectorAll(".ag-session")].find(
+                    (each) => each.querySelector(".ag-title")?.textContent.trim() === "Hover row",
+                );
+                const color = (element) => getComputedStyle(element).backgroundColor;
+
+                return JSON.stringify({
+                    end: color(row),
+                    first: color(row.querySelector(".ag-first")),
+                    plain: color(document.querySelector(".ag-scroll")),
+                });
+            `);
+
+        /** Open the row's folder, and mark the row, to find it again. */
+        const showRow = async () => {
+            await openGridTo(realpathSync(folder));
+            await inPage(`
+                const row = [...document.querySelectorAll(".ag-session")].find(
+                    (each) => each.querySelector(".ag-title")?.textContent.trim() === "Hover row",
+                );
+
+                row.setAttribute("data-hover-row", "");
+                row.scrollIntoView({ block: "center" });
+
+                return JSON.stringify(true);
+            `);
+        };
+
+        // Headless Chromium without a mouse says (hover: none), and the shade is for a mouse only: this page has one, as
+        // in `session-row-ui.test.ts`.
+        const mouse = new Browsers({
+            dataDir: mkdtempSync(join(root, "access-sheet-mouse-")),
+            load: async () => undefined,
+            save: () => {},
+            args: [
+                "--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4",
+            ],
+        });
+        const owners = page;
+
+        try {
+            page = await mouse.open(1);
+            await page.navigate(`${base}/login?token=${encodeURIComponent(app.config.ownerToken)}`);
+
+            for (const count of [1, 8]) {
+                app.config.setUsers(THIS_SERVER, all.slice(0, count));
+                app.accessChanged();
+                await load(DESKTOP);
+                await openAt("computer", THIS_SERVER);
+                await until(
+                    async () =>
+                        await inPage<boolean>(
+                            `return JSON.stringify(document.querySelectorAll(".ag-head .ag-who").length === ${count})`,
+                        ),
+                    `${count} people`,
+                );
+                assert.equal(
+                    await inPage<boolean>(
+                        `return JSON.stringify(matchMedia("(hover: hover)").matches)`,
+                    ),
+                    true,
+                    "a mouse",
+                );
+                await showRow();
+                // The pointer on the head first: the row is not shaded then.
+                await page.hover({ selector: ".ag-head .ag-first" });
+                const before = await shadeOf();
+
+                assert.equal(
+                    before.end,
+                    "rgba(0, 0, 0, 0)",
+                    `${count} people: no shade off the pointer`,
+                );
+                await page.hover({ selector: "[data-hover-row] .ag-title" });
+                await until(async () => {
+                    const now = await shadeOf();
+
+                    return now.first !== now.plain;
+                }, `the row shaded under the pointer, with ${count} people`);
+                const shaded = await shadeOf();
+
+                await keepPicture(`row-hover-${count}.png`);
+
+                assert.equal(
+                    shaded.end,
+                    shaded.first,
+                    `${count} people: the row past the last column has the same shade as its first cell`,
+                );
+            }
+        } finally {
+            page = owners;
+            await mouse.closeAll({ final: true });
+            app.config.setUsers(THIS_SERVER, all);
+            app.accessChanged();
+        }
+    },
+);
+
 /** The grid's Project trust column, as it is drawn: its head, and what each trust button says by its row's folder. */
 const trustColumn = () =>
     inPage<{ head: boolean; wide: boolean; says: [string, string][]; notes: string[] }>(`

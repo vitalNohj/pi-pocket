@@ -9510,7 +9510,10 @@ div.group-head {
     white-space: nowrap;
 }
 
+/* A session row under the pointer: the row itself takes the shade, so it reaches the grid's right edge past the last
+ * person's column; its cells, which have their own background to cover what scrolls under them, take it too. */
 @media (hover: hover) {
+    .ag-session:hover,
     .ag-session:hover > .ag-first,
     .ag-session:hover > .ag-trust-cell,
     .ag-session:hover > .ag-cell {
