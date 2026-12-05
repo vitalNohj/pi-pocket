@@ -7,7 +7,10 @@ import type { JsonValue } from "@earendil-works/chord/json";
 
 export type JsonObject = { [key: string]: JsonValue };
 
-/** Who may act on a control: the owner always; `requester` also the person Pi worked for; `steer` also guests; `anyone` also viewers. */
+/**
+ * Who may act on a control: the owner always; `requester` also the person Pi worked for; `steer` also guests; `anyone`
+ * anyone who can steer (never a viewer: `bindings.ts` `mayAct`).
+ */
 export type Who = "owner" | "requester" | "steer" | "anyone";
 
 export const WHO: readonly Who[] = ["owner", "requester", "steer", "anyone"];

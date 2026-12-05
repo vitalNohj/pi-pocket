@@ -14,6 +14,7 @@ import { removeAvatar } from "./avatars.ts";
 import { approvalDays, FOLDER_LEVELS, type FolderLevel, type User } from "./config.ts";
 import {
     BackgroundDoc,
+    GoalDoc,
     HooksDoc,
     ProjectChatIndexDoc,
     RepoWatchesDoc,
@@ -750,7 +751,7 @@ export class AccessChanges {
     /**
      * In an open commit: each task `person` set up on a session they no longer have goes to who is in charge of that
      * session's computer (the owner for this server, a runner's linker): its webhooks, its repository and pull request
-     * watches, its schedules, and the background commands Pi runs for them there. One rule for every way of losing a
+     * watches, its schedules, its goals, and the background commands Pi runs for them there. One rule for every way of losing a
      * session: it is no longer shared with them, it was taken from them, they left its computer or its folder, or they
      * were removed. Whether they still have a session is the policy's to say, by its one rule (`access.ts` `seesWith`),
      * over the session as this commit leaves it (`sessions`): a share counts for someone not chosen there, and a person
@@ -857,6 +858,13 @@ export class AccessChanges {
                     (await tx.doc(ScheduleDoc, conversation)).items,
                 )) {
                     swap(Number(conversation), schedule);
+                }
+
+                // A goal they set: its checks run as its person's (`extensions/goals.ts` asks `canSteer` of `by`).
+                const goal = (await tx.doc(GoalDoc, conversation)).goal;
+
+                if (goal !== undefined) {
+                    swap(Number(conversation), goal);
                 }
 
                 // A command Pi runs for them in the background: Pi is told of its end as the work of who has its
@@ -1018,6 +1026,8 @@ export class AccessChanges {
                     check(schedule.by);
                     check(schedule.requestedBy);
                 }
+
+                check((await this.#app.harness.snapshot(GoalDoc, conversation, context))?.goal?.by);
             }
         }
 

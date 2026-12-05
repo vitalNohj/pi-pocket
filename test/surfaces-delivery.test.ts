@@ -72,14 +72,17 @@ function fixture() {
         receipt: RelayReceipt,
         isCurrent = current,
     ) => recordSent(app, id, sid, prepared, receipt, isCurrent);
+    // The owner's own account, proven by the connector: a viewer (anyone else in the chat) acts on no control
+    // (`bindings.ts` `mayAct`), so what these tests check of the route needs a person who may act.
     const act = (overrides: Partial<RelayMessage> = {}) =>
         fromRelay(app, id, {
             ...route,
             isCurrent: current,
             text: "s1 1",
             by: "owner",
-            ownerIds: [],
-            author: { id: "viewer" },
+            ownerIds: ["account"],
+            author: { id: "account" },
+            trusted: true,
             ...overrides,
         });
 
@@ -121,6 +124,29 @@ test("only a matching receipt can replace the last confirmed card", async () => 
     assert.equal(card.relay?.msgId, "m2");
     assert.deepEqual(await act(), { handled: false }, "the old route is gone");
     assert.equal((await act({ channel: "two" })).handled, true);
+    assert.equal(card.data.agree, true);
+});
+
+test("anyone else in the chat is a viewer and acts on no control, anyone included", async () => {
+    const { card, prepare, confirm, act } = fixture();
+
+    assert.equal(card.who, "anyone");
+    await confirm(await prepare(), { id: "m1", channel: "room" });
+
+    // Refused: a stranger, and an owner account the connector did not prove. Neither may use any control, so neither
+    // learns anything of the card: the message is not handled, and goes to Pi as ordinary data.
+    for (const author of [
+        { ownerIds: [], author: { id: "stranger" }, trusted: true },
+        { ownerIds: ["account"], author: { id: "account" }, trusted: false },
+    ]) {
+        const result = await act({ text: "1", replyTo: "m1", ...author });
+
+        assert.deepEqual(result, { handled: false }, JSON.stringify(author));
+        assert.equal(card.data.agree, false, JSON.stringify(author));
+    }
+
+    // Allowed: the owner's proven account.
+    assert.equal((await act({ text: "1", replyTo: "m1" })).handled, true);
     assert.equal(card.data.agree, true);
 });
 
@@ -312,6 +338,7 @@ test("a confirmed owner action rechecks the route and each requester after the s
             by: "owner",
             ownerIds: ["account"],
             author: { id: "account" },
+            trusted: false,
             isCurrent: () => live,
             eventId: "confirmation",
         };

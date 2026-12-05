@@ -1440,8 +1440,11 @@ export class Runners {
         return this.#blocked(id);
     }
 
-    /** What a person is told about blocked computer `id`: its name, and whose role it waits for. */
-    blockedReason(id: string): string {
+    /**
+     * What a person is told about blocked computer `id`: its name (`name`, as the reader is told it where it starts a
+     * sentence: `app.ts` `computerFor`), and whose role it waits for.
+     */
+    blockedReason(id: string, name?: string): string {
         const runner = this.#config.runnerById(id);
         const linker =
             runner === undefined ? undefined : this.#config.userById(runner.createdBy)?.name;
@@ -1450,7 +1453,7 @@ export class Runners {
                 ? "the person who linked it is a viewer now"
                 : `${linker}, who linked it, is a viewer now`;
 
-        return `${runner?.name ?? "This computer"} is blocked: ${who}. It works again when they are made a user.`;
+        return `${name ?? runner?.name ?? "This computer"} is blocked: ${who}. It works again when they are made a user.`;
     }
 
     /** Stop what runs for the server on each blocked computer (`RunnerLink.block`): called when access changed. */

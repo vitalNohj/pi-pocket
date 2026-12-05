@@ -488,7 +488,18 @@ export class Hooks {
 
             // Where it is saved: they still drive that session, its approval live.
             this.#app.recheck(item.target as unknown as ConversationId, user);
+
+            // What Pi is told now is theirs: its posts go as their work, with their checks and spend limit, as a
+            // schedule's edit makes it its editor's (`schedules.ts`). So it counts toward their webhooks.
+            if (
+                item.by !== user.id &&
+                Object.values(items).filter((each) => each.by === user.id).length >= MAX_HOOKS
+            ) {
+                throw new HttpError(409, `A person can have ${MAX_HOOKS} webhooks at most.`);
+            }
+
             item.instructions = text;
+            item.by = user.id;
 
             return { ...item };
         }, context);

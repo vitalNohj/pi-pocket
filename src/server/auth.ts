@@ -368,7 +368,11 @@ export class Auth {
         }
     }
 
-    /** What a live code is for, or undefined when it expired, was used, or is a device link for someone removed. */
+    /**
+     * What a live code is for, or undefined when it expired, was used, or is a device link for someone removed. An
+     * invite whose maker is gone, or may no longer invite to what it grants, is undefined too, as `redeem` refuses it:
+     * its page then names no session.
+     */
     invite(code: string): Invite | undefined {
         const invite = this.#config.invite(code);
 
@@ -384,6 +388,13 @@ export class Auth {
             }
 
             return this.#codes?.linked(device.id) === true ? { device, code: true } : { device };
+        }
+
+        // The same check as `redeem`: the person who made it is still here, and may still invite to what it grants.
+        const creator = this.#config.userById(invite.createdBy);
+
+        if (creator === undefined || !this.#mayInvite(creator, invite.session)) {
+            return undefined;
         }
 
         // A temporary account, whatever else the invite is to (`config.ts` `User.temporary`).

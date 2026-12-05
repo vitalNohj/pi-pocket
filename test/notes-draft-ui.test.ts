@@ -1,6 +1,7 @@
 // The Notes tab keeps an unsaved edit and its first revision through a closed panel and a reload.
 import {
     type App,
+    addPerson,
     cleanUp,
     loopback,
     newSession,
@@ -100,6 +101,105 @@ after(async () => {
     await app?.close();
     cleanUp();
 });
+
+test(
+    "who steers pins and writes the notes; a viewer reads them, with no Pin and no Save",
+    real,
+    async () => {
+        const id = await newSession(app);
+        const viewer = await addPerson(app, "Notes viewer", "viewer");
+        const message = await app.collab.postChat(id, owner(app), {
+            text: "A line to pin",
+            requestId: "notes-ui-pin",
+        });
+
+        await app.commands.shareSession(id, owner(app), [viewer.user.id]);
+        await app.collab.saveNotes(id, owner(app), "The plan", 0);
+
+        const looks = (on: BrowserPage) =>
+            on.evaluate(`return JSON.stringify({
+            readOnly: document.querySelector("textarea.notes").readOnly,
+            save: [...document.querySelectorAll(".people-content button")].some((b) => b.textContent.trim() === "Save"),
+        })`);
+
+        const pins = async (on: BrowserPage) => {
+            await on.evaluate(`(await import("/store.js")).openSheet({ type: "chat" })`);
+            await until(
+                async () =>
+                    JSON.parse(
+                        await on.evaluate(
+                            `return JSON.stringify(document.body.textContent.includes(${JSON.stringify(message.text)}))`,
+                        ),
+                    ) as boolean,
+                "the chat line",
+                20_000,
+            );
+            // A line's actions show once it is tapped.
+            await on.evaluate(
+                `document.querySelector('[data-chat="${message.id}"] .chat-text').click()`,
+            );
+            await until(
+                async () =>
+                    JSON.parse(
+                        await on.evaluate(
+                            `return JSON.stringify(document.querySelector('[data-chat="${message.id}"] .chat-actions') !== null)`,
+                        ),
+                    ) as boolean,
+                "the line's actions",
+                20_000,
+            );
+
+            return JSON.parse(
+                await on.evaluate(
+                    `return JSON.stringify([...document.querySelectorAll(".chat-actions button")].some((b) => b.textContent.trim() === "Pin"))`,
+                ),
+            ) as boolean;
+        };
+
+        // Allowed: the owner can write the notes and pin the line.
+        await openNotes(id);
+        assert.deepEqual(JSON.parse(await looks(page)), { readOnly: false, save: true });
+        assert.equal(await pins(page), true);
+        await page.evaluate(`${store}.closeSheet()`);
+
+        // Refused: the viewer reads the notes, and has neither Save nor Pin.
+        const theirs = new Browsers({
+            dataDir: mkdtempSync(join(root, "notes-viewer-browser-")),
+            load: async () => undefined,
+            save: () => {},
+        });
+
+        try {
+            const seen = await theirs.open(1);
+
+            await seen.navigate(`${base}/login?token=${encodeURIComponent(viewer.token)}`);
+            await seen.navigate(`${base}/s/${id}`);
+            await until(
+                async () =>
+                    JSON.parse(
+                        await seen.evaluate(
+                            `const { store } = await import("/store.js"); return JSON.stringify(store.state.view.conversation?.id === ${Number(id)} && store.state.notes !== null)`,
+                        ),
+                    ) as boolean,
+                "the viewer's session",
+                20_000,
+            );
+            await seen.evaluate(`${store}.openSheet({ type: "chat", tab: "notes" })`);
+            await until(
+                async () =>
+                    JSON.parse(
+                        await seen.evaluate(`return JSON.stringify(${box}?.value === "The plan")`),
+                    ) as boolean,
+                "the viewer's notes",
+                20_000,
+            );
+            assert.deepEqual(JSON.parse(await looks(seen)), { readOnly: true, save: false });
+            assert.equal(await pins(seen), false);
+        } finally {
+            await theirs.closeAll({ final: true });
+        }
+    },
+);
 
 test("an unsaved notes edit outlives the panel and a reload, then asks first", real, async () => {
     const id = await newSession(app);

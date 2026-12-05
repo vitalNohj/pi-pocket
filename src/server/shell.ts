@@ -388,7 +388,7 @@ export class Shell {
         const meta = app.sessionMeta(app.rootOf(id));
 
         if (meta !== undefined) {
-            app.requireRunnerAccess(meta);
+            app.requireRunnerAccess(meta, user);
         }
 
         await app.conversation(id);

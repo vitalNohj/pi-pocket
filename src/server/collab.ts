@@ -327,7 +327,10 @@ export class Collab {
         }, context);
     }
 
-    /** Pin a transcript entry or a chat message, or unpin it when it is pinned already. */
+    /**
+     * Pin a transcript entry or a chat message, or unpin it when it is pinned already. Who steers the session: a viewer
+     * reads the pins (`requireSteer`).
+     */
     async pin(
         id: ConversationId,
         user: User,
@@ -335,7 +338,7 @@ export class Collab {
     ): Promise<{ pinned: boolean }> {
         const app = this.#app;
 
-        app.requireSee(user, id);
+        app.requireSteer(user, id);
         let pin: Pin;
 
         if (target.entryId !== undefined) {
@@ -411,11 +414,14 @@ export class Collab {
         return { pinned };
     }
 
-    /** Save the shared notes. `rev` is the version the editor started from: a newer one means someone saved meanwhile. */
+    /**
+     * Save the shared notes. `rev` is the version the editor started from: a newer one means someone saved meanwhile.
+     * Who steers the session: a viewer reads the notes (`requireSteer`).
+     */
     async saveNotes(id: ConversationId, user: User, text: string, rev: number): Promise<Notes> {
         const app = this.#app;
 
-        app.requireSee(user, id);
+        app.requireSteer(user, id);
 
         if (text.length > MAX_NOTES) {
             throw new HttpError(413, `Notes are limited to ${MAX_NOTES} characters`);

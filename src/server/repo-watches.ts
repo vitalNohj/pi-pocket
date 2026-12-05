@@ -429,7 +429,8 @@ export class RepoWatches {
 
     /**
      * Let a watch's issues and PRs come from anyone, or only from the repository's people again. Only a person may: its
-     * person, or the owner. Returns it.
+     * person, or who is in charge of its session. A change of what reaches Pi makes the watch theirs: what it finds
+     * goes as their work from now on, as an edited webhook or schedule does (`hooks.ts` `update`). Returns it.
      */
     async setAnyone(user: User, id: string, anyone: boolean): Promise<RepoWatchView> {
         const watch = await this.#app.harness.commit(async (tx) => {
@@ -439,6 +440,23 @@ export class RepoWatches {
             if (item === undefined || !this.#mayManage(user, item)) {
                 throw new HttpError(404, `There is no repository watch ${id}.`);
             }
+
+            if ((item.anyone === true) === anyone) {
+                return JSON.parse(JSON.stringify(item)) as RepoWatch;
+            }
+
+            if (
+                item.by !== user.id &&
+                Object.values(doc.items).filter((each) => each.by === user.id).length >= MAX_WATCHES
+            ) {
+                throw new HttpError(
+                    409,
+                    `A person can have ${MAX_WATCHES} repository watches at most: remove one first.`,
+                );
+            }
+
+            // Its instructions stay as written: `byPi` still says whether PiP wrote them.
+            item.by = user.id;
 
             if (anyone) {
                 item.anyone = true;

@@ -2375,7 +2375,8 @@ export class Commands {
             if (runner !== undefined && !app.runners.link(runner).online) {
                 app.notice(
                     "info",
-                    `${app.runners.name(runner)} is offline, so the skill goes as typed. Pi reads it there when the computer is back.`,
+                    (reader) =>
+                        `${app.computerFor(reader, runner, true)} is offline, so the skill goes as typed. Pi reads it there when the computer is back.`,
                     id,
                 );
             } else {
@@ -3110,7 +3111,8 @@ export class Commands {
         if (system === undefined) {
             app.notice(
                 "warning",
-                `${app.runners.name(runner)} has not said where its temporary folder is yet, so Pi cannot open the attached files there. Send them again once it is online.`,
+                (reader) =>
+                    `${app.computerFor(reader, runner, true)} has not said where its temporary folder is yet, so Pi cannot open the attached files there. Send them again once it is online.`,
                 id,
             );
 
@@ -3129,7 +3131,8 @@ export class Commands {
                 if (failed.length > 0) {
                     app.notice(
                         "warning",
-                        `Could not copy ${failed.join(", ")} to ${app.runners.name(runner)}: Pi cannot open ${failed.length === 1 ? "it" : "them"} there.`,
+                        (reader) =>
+                            `Could not copy ${failed.join(", ")} to ${app.computerFor(reader, runner)}: Pi cannot open ${failed.length === 1 ? "it" : "them"} there.`,
                         id,
                     );
                 }

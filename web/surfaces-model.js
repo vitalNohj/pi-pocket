@@ -25,7 +25,7 @@ function whoWord(who, by) {
         case "steer":
             return "guests who can steer and the owner";
         case "anyone":
-            return "someone else";
+            return "people who can steer";
         default:
             return "the owner";
     }

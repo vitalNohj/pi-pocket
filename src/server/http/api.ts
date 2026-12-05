@@ -5,7 +5,7 @@
 import { readdirSync, realpathSync, statSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { homedir, networkInterfaces } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import QRCode from "qrcode";
 import { MAX_PEEKS } from "../app.ts";
 import {
@@ -28,7 +28,7 @@ import { MAX_AVATAR, readAvatar } from "../avatars.ts";
 import { HttpError, optionalText } from "../errors.ts";
 import { isOwner, STARTS_AS } from "../roles.ts";
 import { isLocalRequest, withReveal } from "../local-browser.ts";
-import { machineRoots, parentFolder } from "../paths.ts";
+import { expandFolder, machineRoots, parentFolder } from "../paths.ts";
 import { desktopTheme, wallpaperFile } from "../omarchy.ts";
 import { runningBoard, runningNow } from "../running.ts";
 import { serveImage } from "./assets.ts";
@@ -1905,17 +1905,36 @@ export function createApi(options: HttpOptions, auth: Auth) {
                 given?.some((each) => inFolder(realpathOrSelf(homedir()), each)) === true;
             const requested =
                 given !== undefined && asked === "~" && !homeIsTheirs ? (given[0] ?? asked) : asked;
-            // Its real path, links followed: what the folders given are compared with, and what a session is saved by.
-            const path = app.workspace.checkDirectory(requested);
-
             // Someone given folders browses inside them only: anywhere else, the picker lists the folders given.
-            if (given !== undefined && !given.some((each) => inFolder(path, each))) {
-                return json(response, 200, {
-                    ...givenListing(given),
+            const outside = (real: string) =>
+                given !== undefined && !given.some((each) => inFolder(real, each));
+            const theirs = () =>
+                json(response, 200, {
+                    ...givenListing(given!),
                     recent: app
                         .recentFolders(user, undefined)
                         .filter((each) => app.policy.mayUseFolder(user, THIS_SERVER, each)),
                 });
+
+            // Asked before the folder is checked, of its real path as far as it can be read (`~` expanded, as
+            // `checkDirectory` does), so a path outside them that is not there, a file, and a folder all get the same
+            // answer: nothing is learned of what is outside.
+            if (
+                outside(
+                    realpathOrSelf(
+                        resolve(expandFolder(requested.trim() === "" ? "~" : requested.trim())),
+                    ),
+                )
+            ) {
+                return theirs();
+            }
+
+            // Its real path, links followed: what the folders given are compared with, and what a session is saved by.
+            const path = app.workspace.checkDirectory(requested);
+
+            // Inside a given folder by its path, but not once read (a link in it changed meanwhile): the same answer.
+            if (outside(path)) {
+                return theirs();
             }
 
             const showHidden = url.searchParams.get("hidden") === "1";
