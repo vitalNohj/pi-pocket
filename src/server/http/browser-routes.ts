@@ -242,6 +242,7 @@ export async function browserRoutes(
             wait: false,
             restore: action !== "navigate",
             ...(viewport === undefined ? {} : { viewport }),
+            ...(action === "open" && body.fit === true ? { fit: true } : {}),
         });
 
         if (action === "open") {
@@ -269,7 +270,9 @@ export async function browserRoutes(
         } else if (action === "reload") {
             await page.reload({ wait: false });
         } else if (action === "viewport") {
-            await page.setViewport(viewport!);
+            const fit = body.fit === "follow" ? "follow" : body.fit === true ? "select" : undefined;
+
+            await page.setViewport(viewport!, fit);
         }
 
         return json(response, 200, browsers.state(key));
