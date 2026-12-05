@@ -19,7 +19,7 @@ import {
 } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { type ConversationId, InboxDoc } from "@earendil-works/pi-durable";
@@ -30,6 +30,7 @@ import {
     SubagentsDoc,
     TurnsDoc,
 } from "../src/server/docs.ts";
+import { THIS_SERVER } from "../src/server/access.ts";
 import { LinkedSessions } from "../src/server/linked-sessions.ts";
 
 let app: App;
@@ -83,6 +84,52 @@ test("linked sessions can work in another folder without moving the source", asy
     const inherited = await start(id);
 
     assert.equal(app.cwdOf(inherited.session), original);
+});
+
+test("Current and New sessions use the time a linked session's record is written", async (t) => {
+    const folder = join(root, "linked-time-cutoff");
+
+    mkdirSync(folder);
+    const cwd = realpathSync(folder);
+    const { id } = await app.commands.createSession(
+        owner(app),
+        { cwd, title: "Lead" },
+        { model: { provider: "faux", modelId: "faux-1" } },
+    );
+
+    await say(app, id, "hello");
+    const { user: current } = app.config.addUser("Current viewer", "viewer");
+    const { user: future } = app.config.addUser("New viewer", "viewer");
+
+    app.config.setUsers(THIS_SERVER, [...(app.config.server.users ?? []), current.id, future.id]);
+    const prepared = Date.now();
+    const cutoff = prepared + 1;
+    const sessionsIn = app.sessionsIn.bind(app);
+    let now = prepared;
+
+    t.mock.method(Date, "now", () => now);
+    t.mock.method(app, "sessionsIn", (...args: Parameters<typeof sessionsIn>) => {
+        if (now === prepared) {
+            // The commit is open, but it has not written the linked record. Set both levels now.
+            now = cutoff;
+            app.config.setFolderLevel(THIS_SERVER, current.id, cwd, "past", now);
+            app.config.setFolderLevel(THIS_SERVER, future.id, cwd, "new", now);
+            now += 1;
+        }
+
+        return sessionsIn(...args);
+    });
+    const { session } = await app.linkedSessions.start(
+        id,
+        { cwd, message: "a task", report: "none" },
+        "across-cutoff",
+    );
+
+    assert.equal(app.canSee(current, id), true);
+    assert.equal(app.canSee(future, id), false);
+    assert.equal(app.canSee(current, session), false, "Current does not include the new record");
+    assert.equal(app.canSee(future, session), true, "New includes the new record");
+    assert.equal(app.sessionMeta(session)?.createdAt, cutoff + 1);
 });
 
 test("the first linked request loads the destination's project instructions and runs tools there", async () => {

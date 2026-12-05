@@ -18,7 +18,7 @@ In **New session**, the folder picker shows extra folders after you turn on Appe
 
 In Menu → **Session commands** → **Manage session** → **Extra folders**, choose **Read only** or **Read and write**, then **Add folder…**. The list shows what the session has. Remove a folder with the × next to it.
 
-You can add up to 16 folders that already exist on the session's computer and where you could start a session.
+You can add up to 16 folders that already exist on the session's computer and where you could start a session. Extra folders do not need separate approvals. The usual approval for the session still applies.
 
 A [linked computer](runners.md#what-a-session-can-reach-on-the-computer) checks this list for its file requests. **This server** saves and shows the same list but does not change what its sessions can read or write. Extra folders do not change the working folder, load project settings, or copy files between computers.
 

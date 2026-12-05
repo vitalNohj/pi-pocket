@@ -269,8 +269,16 @@ describe("may this person use this folder", () => {
     it("lets who is in charge use any folder at once", () => {
         const { policy } = world();
 
-        assert.deepEqual(policy.folder(owner, THIS_SERVER, "/anywhere"), { kind: "allow" });
-        assert.deepEqual(policy.folder(linker, "runner", "/anywhere"), { kind: "allow" });
+        assert.deepEqual(policy.folder(owner, THIS_SERVER, "/anywhere"), {
+            kind: "allow",
+            by: owner.id,
+            via: "inCharge",
+        });
+        assert.deepEqual(policy.folder(linker, "runner", "/anywhere"), {
+            kind: "allow",
+            by: linker.id,
+            via: "inCharge",
+        });
         assert.equal(policy.givenFolders(owner, THIS_SERVER), undefined);
     });
 
@@ -280,6 +288,21 @@ describe("may this person use this folder", () => {
         for (const folder of ["/given", "/given/app", "/given/a\\b"]) {
             assert.deepEqual(policy.folder(guest, THIS_SERVER, folder), { kind: "ask" }, folder);
         }
+    });
+
+    it("Stop asking applies to one computer's given folders and only to people who can start there", () => {
+        const { policy } = world([computer(THIS_SERVER), computer("runner", { stopAsking: true })]);
+
+        assert.deepEqual(policy.folder(guest, "runner", "/given/app"), {
+            kind: "allow",
+            by: linker.id,
+            via: "stopAsking",
+        });
+        assert.equal(policy.folder(guest, THIS_SERVER, "/given/app").kind, "ask");
+        assert.equal(policy.folder(guest, "runner", "/other").kind, "refuse");
+        assert.equal(policy.folder(viewer, "runner", "/given").kind, "refuse");
+        assert.equal(policy.folder(stranger, "runner", "/given").kind, "refuse");
+        assert.equal(policy.steer(guest, "20"), "locked");
     });
 
     it("judges a folder by its computer's path rules: a backslash parts folders on Windows alone", () => {

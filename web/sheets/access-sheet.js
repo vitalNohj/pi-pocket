@@ -43,6 +43,7 @@ import {
     computers as allComputers,
     inCharge,
     inSentence,
+    keep,
     loadComputers,
     loadProjects,
     loadSharings,
@@ -871,6 +872,14 @@ function ComputerSettings({ computer, limits = null }) {
             }),
         );
     const remove = () => unlink(computer);
+    const stopAsking = () =>
+        attempt(async () =>
+            keep(
+                await api(`runners/${encodeURIComponent(computer.id)}/settings`, {
+                    stopAsking: computer.stopAsking !== true,
+                }),
+            ),
+        );
 
     if (again) {
         return html`<${LinkSteps} made=${again} onDone=${() => setAgain(null)} />`;
@@ -955,6 +964,24 @@ function ComputerSettings({ computer, limits = null }) {
                       </div>
                   </div>`
                 : html`<${RunnerSettings} runner=${computer} />`
+        }
+        ${
+            inCharge(computer) &&
+            html`<div class="sheet-pane">
+                <div class="setting wrap">
+                    <div class="grow">
+                        <div class="small">Stop asking on new sessions</div>
+                        <div class="muted small">
+                            New sessions in folders given to someone start without their code. Their sessions still lock after their approval time.
+                        </div>
+                    </div>
+                    <${Switch}
+                        on=${computer.stopAsking === true}
+                        label="Stop asking on new sessions"
+                        onChange=${stopAsking}
+                    />
+                </div>
+            </div>`
         }
         ${(server ? tools?.tools : computer.tools) && html`<div class="group-title">Tools on ${inSentence(computer)}</div>`}
         <${Tools} runner=${server ? (tools ?? {}) : computer} />

@@ -63,6 +63,8 @@ export type Computer = {
      * them folders, see every session on it, and are never asked for an approval there.
      */
     linker: string;
+    /** Do not ask for an approval of a new session in a folder given to its starter. */
+    stopAsking?: true;
     /** The people the one in charge chose: they may use it. Viewers among them only see. */
     chosen: readonly string[];
     /**
@@ -145,7 +147,9 @@ export interface AccessFacts {
 
 /** May this person work in this folder: at once, after an approval, or not at all. */
 export type FolderDecision =
-    { kind: "allow" } | { kind: "ask" } | { kind: "refuse"; reason: string };
+    | { kind: "allow"; by: string; via: "inCharge" | "stopAsking" }
+    | { kind: "ask" }
+    | { kind: "refuse"; reason: string };
 
 /**
  * Whether `folder` is `given` or inside it, by the path rules of the computer the two are on. Both are real paths
@@ -1105,8 +1109,9 @@ export class AccessPolicy {
 
     /**
      * May `person` start a new session in `folder` on computer `id` (a real path there). Refused unless they may start
-     * sessions there and were given the folder. Who is in charge needs no approval; anyone else proves it is them, with
-     * their own code or the Allow of the one in charge, and that approval belongs to the new session.
+     * sessions there and were given the folder. Who is in charge is not asked. With Stop asking on, the computer's
+     * linker allows the start. Otherwise, it takes the starter's code or the Allow of who is in charge. The approval
+     * belongs to the new session.
      */
     folder(person: Pick<Person, "id">, id: string, folder: string): FolderDecision {
         const current = this.#current(person);
@@ -1122,7 +1127,15 @@ export class AccessPolicy {
             return { kind: "refuse", reason: this.#folderRefusal(person, id) };
         }
 
-        return this.inCharge(current, id) ? { kind: "allow" } : { kind: "ask" };
+        if (this.inCharge(current, id)) {
+            return { kind: "allow", by: current.id, via: "inCharge" };
+        }
+
+        const computer = this.#facts.computer(id);
+
+        return computer?.stopAsking === true
+            ? { kind: "allow", by: computer.linker, via: "stopAsking" }
+            : { kind: "ask" };
     }
 
     /**

@@ -424,6 +424,8 @@ export type ServerView = {
     named?: string;
     /** The shape its sessions are marked with, left out when it is this server's default, the square. */
     shape?: string;
+    /** Stop asking for an approval of a new session in a folder given to its starter. */
+    stopAsking?: true;
     /** Its linker: the owner. */
     createdBy: string;
     /** Its chosen people, each with their role as a page is told it (`access.ts` `said`). */
@@ -4233,6 +4235,7 @@ export class PocketApp {
                 return {
                     id,
                     linker: config.linkerOf(id) ?? "",
+                    ...(record.stopAsking === true ? { stopAsking: true as const } : {}),
                     chosen: record.users ?? [],
                     leaving: record.leaving ?? [],
                     given: (person) => config.givenFolders(id, person),
@@ -4296,6 +4299,7 @@ export class PocketApp {
             ...(this.config.computerShape(THIS_SERVER) === SERVER_SHAPE
                 ? {}
                 : { shape: this.config.computerShape(THIS_SERVER) }),
+            ...(server.stopAsking === true ? { stopAsking: true as const } : {}),
             createdBy: this.ownerId(),
             users: (server.users ?? []).flatMap((id) => {
                 const person = this.config.userById(id);
@@ -4352,8 +4356,8 @@ export class PocketApp {
 
     /**
      * Before `user` starts a new session in `folder` on computer `computer` (undefined: this server): go on at once when
-     * they are in charge of it, refuse a folder they were not given, or wait for an approval (`folder-requests.ts`):
-     * their own authenticator code, or Allow by who is in charge. Returns what keeps the approval for the new session
+     * they are in charge of it or Stop asking is on, refuse a folder they were not given, or wait for an approval
+     * (`folder-requests.ts`): their own code or Allow by who is in charge. Returns what keeps the approval for the new session
      * once it has an id, and what checks them again where the session is saved (`Approved`). `folder` is judged by its
      * real path: on this server it is resolved here, and the session is saved by that path too (`workspace.ts`
      * `checkDirectory`), so a link changed later gives nobody anything. A runner resolves its path there (`runners.ts`
@@ -4367,20 +4371,31 @@ export class PocketApp {
     ): Promise<Approved> {
         const real = computer === THIS_SERVER ? await realFolder(folder) : folder;
         const decision = this.policy.folder(user, computer, real);
-        // Unchosen, or the folder taken back, while the approval or the preparation waited: nothing is saved.
-        const check = () => this.policy.requireFolder(user, computer, real);
 
-        // Who is in charge is not asked, but their session still gets an approval, on their clock: people it is shared
-        // with use it while it is live.
         if (decision.kind === "allow") {
             return {
-                check,
+                // Recheck the basis of the free approval, not just the right to work in the folder.
+                check: () => {
+                    const current = this.policy.folder(user, computer, real);
+
+                    if (
+                        current.kind !== "allow" ||
+                        (decision.via === "inCharge"
+                            ? current.via !== "inCharge"
+                            : this.config.computer(computer)?.stopAsking !== true)
+                    ) {
+                        throw new HttpError(
+                            403,
+                            "This approval changed while the session was made. Start it again.",
+                        );
+                    }
+                },
                 keep: (session, cwd) =>
                     void this.folderApprovals.approve(
                         String(session),
                         { computer, folder: cwd },
                         "owner",
-                        user.id,
+                        decision.by,
                         user,
                     ),
             };
@@ -4402,7 +4417,8 @@ export class PocketApp {
         );
 
         return {
-            check,
+            // Unchosen, or the folder taken back, while the approval or the preparation waited: nothing is saved.
+            check: () => this.policy.requireFolder(user, computer, real),
             keep: (session, cwd) =>
                 void this.folderApprovals.approve(
                     String(session),
@@ -4414,7 +4430,7 @@ export class PocketApp {
         };
     }
 
-    /** Extra folders must pass exactly the checks for starting a session in each directory. */
+    /** Extra folders require folder access, not separate approvals. The session itself has one approval. */
     async approveExtraFolders(
         user: User,
         runner: string | undefined,
@@ -4464,8 +4480,9 @@ export class PocketApp {
             );
         }
 
+        signal?.throwIfAborted();
         const paths: ExtraPath[] = [];
-        const approvals: Approved[] = [];
+        const folders = new Set<string>();
         const computer = runner ?? THIS_SERVER;
 
         if (given !== undefined && given.length > 0) {
@@ -4501,6 +4518,8 @@ export class PocketApp {
             for (const entry of given) {
                 const real = await this.#checkExtraPath(runner, entry.path, kind);
 
+                signal?.throwIfAborted();
+
                 if (data !== undefined && inFolder(real, data)) {
                     throw new HttpError(
                         400,
@@ -4512,19 +4531,24 @@ export class PocketApp {
                     throw new HttpError(400, `An extra ${kind} can be added only once.`);
                 }
 
+                const folder = kind === "folder" ? real : path.dirname(real);
+
+                this.policy.requireFolder(user, computer, folder);
+                folders.add(folder);
                 paths.push({ path: real, access: entry.access });
-            }
-
-            const folders = new Set(
-                paths.map((entry) => (kind === "folder" ? entry.path : path.dirname(entry.path))),
-            );
-
-            for (const folder of folders) {
-                approvals.push(await this.approveStart(user, folder, signal, computer));
             }
         }
 
-        return { paths, check: () => approvals.forEach((approval) => approval.check()) };
+        return {
+            paths,
+            check: () => {
+                signal?.throwIfAborted();
+
+                for (const folder of folders) {
+                    this.policy.requireFolder(user, computer, folder);
+                }
+            },
+        };
     }
 
     async #checkExtraPath(
