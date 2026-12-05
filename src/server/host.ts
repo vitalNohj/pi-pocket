@@ -1079,10 +1079,10 @@ export interface ExtensionWeb {
      */
     client(entry: string, options?: { access?: WebAccess }): void;
     /**
-     * Send the browser module an event (`pocket.on(event, …)` there): to everyone it loads for, or to one person. Never
-     * throws: an event it cannot send (not JSON, too large) goes to the server's log instead.
+     * Send the browser module an event (`pocket.on(event, …)` there): to everyone it loads for, or to one person.
+     * With `session`, only people who can see that session receive it. It never throws: a refused send is logged.
      */
-    send(event: string, data?: unknown, options?: { to?: string }): void;
+    send(event: string, data?: unknown, options?: { to?: string; session?: number }): void;
     /** An error for a route to throw: whoever asked gets `status` (400 to 599) and `message` as they are. */
     error(status: number, message: string): Error;
     /**

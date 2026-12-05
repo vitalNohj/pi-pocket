@@ -309,17 +309,26 @@ test("queued project events go when a polling tab loses the folder but keeps the
     const user = person("Perry");
 
     await share(user, second, work);
-    type Poll = { session: string; events: { event: string }[] };
+    type Poll = { session: string; events: { seq: number; event: string }[] };
     const { session, events } = await ok<Poll>(user, `poll?c=${second}`);
 
     try {
         assert.ok(events.some(({ event }) => event === "view"));
+        const hello = events.find(({ event }) => event === "hello");
+
+        assert.ok(hello);
+        const read = () => ok<Poll>(user, `poll?session=${session}&ack=${hello.seq}`);
+
         await post(keeper, first, "Do not deliver this after revocation");
+        const before = await read();
+
+        assert.ok(before.events.some(({ event }) => event === "project-chat"));
         await app.accessChanges.giveFolders(keeper, THIS_SERVER, user.id, []);
         assert.ok(app.canSee(user, second));
 
-        const next = await ok<Poll>(user, `poll?session=${session}&ack=0`);
+        const next = await read();
 
+        assert.equal(next.session, session);
         assert.ok(next.events.some(({ event }) => event === "project-chat-access"));
         assert.ok(!next.events.some(({ event }) => event === "project-chat"));
     } finally {

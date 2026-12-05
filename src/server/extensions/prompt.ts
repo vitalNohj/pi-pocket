@@ -8,7 +8,12 @@
 import { statSync } from "node:fs";
 import { basename, dirname, join, type posix, resolve, sep } from "node:path";
 import { getDocsPath, loadProjectContextFiles, type Skill } from "@earendil-works/pi-coding-agent";
-import { defineExtension, type PromptInput, section } from "@earendil-works/pi-durable";
+import {
+    type ConversationId,
+    defineExtension,
+    type PromptInput,
+    section,
+} from "@earendil-works/pi-durable";
 import { APP_ROOT } from "../config.ts";
 import type { PocketHost } from "../host.ts";
 import { workspaceScheme } from "../paths.ts";
@@ -107,7 +112,7 @@ export default function createPrompt(host: PocketHost) {
         }
     };
 
-    const load = (cwd: string): Resources => {
+    const load = (cwd: string, id: ConversationId): Resources => {
         const cached = resources.get(cwd);
         const trust = trustChanged();
 
@@ -127,7 +132,11 @@ export default function createPrompt(host: PocketHost) {
                     .join("\n\n");
             }
         } catch (error) {
-            host.notice("warning", `Could not load AGENTS.md files for ${cwd}: ${String(error)}`);
+            host.notice(
+                "warning",
+                `Could not load AGENTS.md files for ${cwd}: ${String(error)}`,
+                id,
+            );
         }
 
         try {
@@ -135,7 +144,7 @@ export default function createPrompt(host: PocketHost) {
 
             skills = text === "" ? undefined : text;
         } catch (error) {
-            host.notice("warning", `Could not load skills for ${cwd}: ${String(error)}`);
+            host.notice("warning", `Could not load skills for ${cwd}: ${String(error)}`, id);
         }
 
         const fresh = { at: Date.now(), trust, context, skills };
@@ -203,7 +212,7 @@ export default function createPrompt(host: PocketHost) {
                 remoteOf(input) !== undefined
                     ? (await there(input))?.context
                     : local(input)
-                      ? load(cwdOf(input)).context
+                      ? load(cwdOf(input), input.conversationId).context
                       : undefined,
             ),
             section(
@@ -212,7 +221,7 @@ export default function createPrompt(host: PocketHost) {
                     remoteOf(input) !== undefined
                         ? (await there(input))?.skills
                         : local(input)
-                          ? load(cwdOf(input)).skills
+                          ? load(cwdOf(input), input.conversationId).skills
                           : undefined,
                 { tag: false },
             ),

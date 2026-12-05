@@ -30,6 +30,8 @@ import { THIS_SERVER } from "../src/server/access.ts";
 import type { User } from "../src/server/config.ts";
 import { SessionsDoc, SubagentsDoc } from "../src/server/docs.ts";
 import { ExtensionWebs } from "../src/server/extension-web.ts";
+import createPrompt from "../src/server/extensions/prompt.ts";
+import type { PocketHost } from "../src/server/host.ts";
 import { createHandler } from "../src/server/http.ts";
 
 let app: App;
@@ -83,6 +85,17 @@ async function call<T = Record<string, unknown>>(
     }
 
     return { status: response.status, body: parsed as T };
+}
+
+type PollItem = { seq: number; event: string; data: unknown };
+type Poll = { session: string; events: PollItem[] };
+
+function helloIn(events: PollItem[]): PollItem {
+    const hello = events.find((item) => item.event === "hello");
+
+    assert.ok(hello);
+
+    return hello;
 }
 
 const listed = (user: User) => app.sessions(user).map((each) => String(each.id));
@@ -466,22 +479,45 @@ describe("live updates", () => {
 
         await app.commands.shareSession(fresh, owner(app), [guest.id]);
 
-        type Poll = {
-            session: string;
-            events: { seq: number; event: string; data: unknown }[];
-        };
         const first = await call<Poll>(guest, `poll?c=${fresh}`);
         const { session, events } = first.body;
 
         try {
             assert.equal(first.status, 200);
-            const sessions = events.find((item) => item.event === "sessions");
-
-            assert.ok(sessions);
+            assert.ok(events.some((item) => item.event === "sessions"));
             assert.ok(events.some((item) => item.event === "view"));
+            const hello = helloIn(events);
+            const acknowledged = await call<Poll>(
+                guest,
+                `poll?session=${session}&ack=${hello.seq}`,
+            );
 
-            // No new poll takes this chat, and the first answer is still unacknowledged.
+            assert.equal(acknowledged.status, 200);
+            assert.equal(acknowledged.body.session, session);
+            assert.ok(acknowledged.body.events.some((item) => item.event === "view"));
+            assert.ok(!acknowledged.body.events.some((item) => item.event === "hello"));
+
+            // Queue a list after the hello, even if a list was already sent while the hello was built.
+            const title = "Queued list before the revoke";
+
+            await app.commands.updateSession(fresh, owner(app), { title });
+            let sessions: PollItem | undefined;
+
+            await until(async () => {
+                const waiting = await call<Poll>(guest, `poll?session=${session}&ack=${hello.seq}`);
+
+                sessions = waiting.body.events.find(
+                    (item) =>
+                        item.event === "sessions" && JSON.stringify(item.data).includes(title),
+                );
+
+                return sessions !== undefined;
+            }, "the new session list to wait in the queue");
+
+            // The hello was acknowledged, but the room events and session list still wait.
             const room = await app.room(fresh);
+
+            app.notice("info", "A server-wide test notice");
 
             await app.collab.postChat(fresh, owner(app), {
                 text: "unpolled chat",
@@ -493,7 +529,7 @@ describe("live updates", () => {
             );
             await app.commands.shareSession(fresh, owner(app), []);
 
-            const next = await call<Poll>(guest, `poll?session=${session}&ack=0`);
+            const next = await call<Poll>(guest, `poll?session=${session}&ack=${hello.seq}`);
 
             assert.equal(next.status, 200);
             assert.equal(next.body.session, session);
@@ -505,12 +541,18 @@ describe("live updates", () => {
                 (missing.data as { conversationId: number }).conversationId,
                 Number(fresh),
             );
-            // The list made while the session was shared goes too: it names the session. The hello stays.
+            // The old session list goes too. A notice that is not about the session stays queued.
             assert.equal(
-                next.body.events.find((item) => item.seq === sessions.seq),
+                next.body.events.find((item) => item.seq === sessions!.seq),
                 undefined,
             );
-            assert.ok(next.body.events.some((item) => item.event === "hello"));
+            assert.ok(
+                next.body.events.some(
+                    (item) =>
+                        item.event === "notice" &&
+                        (item.data as { message: string }).message === "A server-wide test notice",
+                ),
+            );
             const scoped = new Set(["view", "chat", "notes", "browser", "peek", "presence"]);
 
             assert.deepEqual(
@@ -523,13 +565,336 @@ describe("live updates", () => {
         }
     });
 
+    it("restarts a poller whose unacknowledged hello predates a revoke", async () => {
+        const fresh = await newSession(app);
+        const scoped = person("Hello session invite", "guest", [String(fresh)]);
+
+        await app.commands.shareSession(fresh, owner(app), [guest.id]);
+        const first = await call<Poll>(guest, `poll?c=${fresh}`);
+        const { session } = first.body;
+        const scopeIn = (item: PollItem) =>
+            (item.data as { users: { id: string; sessions?: number[] }[] }).users.find(
+                (each) => each.id === scoped.id,
+            )?.sessions;
+        let replacement: string | undefined;
+
+        try {
+            assert.equal(first.status, 200);
+            const hello = helloIn(first.body.events);
+
+            assert.deepEqual(scopeIn(hello), [Number(fresh)]);
+            assert.ok(first.body.events.some((item) => item.event === "view"));
+            await app.commands.shareSession(fresh, owner(app), []);
+            assert.equal(app.canSee(guest, fresh), false);
+
+            const ended = await call<Poll>(guest, `poll?c=${fresh}&session=${session}&ack=0`);
+
+            assert.equal(ended.status, 200);
+            assert.deepEqual(
+                ended.body.events,
+                [],
+                "do not replay an old hello or deliver events without it",
+            );
+
+            // The next poll names what the tab shows now, as it does after a poller falls behind.
+            const next = await call<Poll>(guest, `poll?c=${shared}&session=${session}&ack=0`);
+
+            replacement = next.body.session;
+            assert.equal(next.status, 200);
+            assert.notEqual(replacement, session);
+            assert.deepEqual(scopeIn(helloIn(next.body.events)), []);
+            assert.ok(next.body.events.some((item) => item.event === "view"));
+            const listing = next.body.events.find((item) => item.event === "sessions");
+
+            assert.ok(listing);
+            assert.ok(
+                !(listing.data as { id: number }[]).some((each) => each.id === Number(fresh)),
+            );
+            assert.ok(
+                !next.body.events.some(
+                    (item) =>
+                        (item.data as { conversationId?: number } | null)?.conversationId ===
+                        Number(fresh),
+                ),
+            );
+        } finally {
+            await call(guest, `poll?session=${session}&close=1`);
+
+            if (replacement !== undefined) {
+                await call(guest, `poll?session=${replacement}&close=1`);
+            }
+
+            await app.accessChanges.removeUser(owner(app), scoped.id);
+        }
+    });
+
+    it("restarts a poller when access changes while it builds its hello", async (t) => {
+        const fresh = await newSession(app);
+        const read = Promise.withResolvers<void>();
+        const release = Promise.withResolvers<void>();
+        const list = app.folderFavorites.list.bind(app.folderFavorites);
+        const held = t.mock.method(app.folderFavorites, "list", async (user: User) => {
+            if (user.id !== guest.id) {
+                return list(user);
+            }
+
+            read.resolve();
+            await release.promise;
+
+            return [join(root, "old-folder-in-hello")];
+        });
+
+        await app.commands.shareSession(fresh, owner(app), [guest.id]);
+        const opening = call<Poll>(guest, `poll?c=${fresh}`);
+        let replacement: string | undefined;
+
+        try {
+            await read.promise;
+            await app.commands.shareSession(fresh, owner(app), []);
+            release.resolve();
+            const ended = await opening;
+
+            assert.equal(ended.status, 200);
+            assert.deepEqual(
+                ended.body.events,
+                [],
+                "the epoch comes from before the read, not the send",
+            );
+            held.mock.restore();
+            const next = await call<Poll>(guest, `poll?session=${ended.body.session}`);
+
+            replacement = next.body.session;
+            assert.equal(next.status, 200);
+            assert.notEqual(replacement, ended.body.session);
+            assert.doesNotMatch(
+                JSON.stringify(helloIn(next.body.events).data),
+                /old-folder-in-hello/,
+            );
+        } finally {
+            release.resolve();
+            held.mock.restore();
+            const first = await opening;
+
+            await call(guest, `poll?session=${first.body.session}&close=1`);
+
+            if (replacement !== undefined) {
+                await call(guest, `poll?session=${replacement}&close=1`);
+            }
+        }
+    });
+
+    it("replaces queued request and computer lists when a manager loses access", async () => {
+        const boss = owner(app);
+        const fresh = await newSession(app);
+        const manager = person("Poll request manager", "guest");
+        const manages = (on: boolean) =>
+            app.accessChanges.setRight(boss, {
+                person: manager.id,
+                computer: THIS_SERVER,
+                right: "manages",
+                on,
+            });
+
+        await app.commands.shareSession(fresh, boss, [guest.id]);
+        await app.accessChanges.choosePerson(THIS_SERVER, manager.id, true);
+        manages(true);
+        const first = await call<Poll>(manager, "poll");
+        const { session } = first.body;
+        const ack = first.body.events.at(-1)!.seq;
+        const read = () => call<Poll>(manager, `poll?session=${session}&ack=${ack}`);
+        const cancel = new AbortController();
+        const question = {
+            session: String(fresh),
+            title: "Queued request title",
+            computer: THIS_SERVER,
+            computerName: "This server",
+            folder: work,
+        };
+
+        stopAnswering();
+        const waiting = app.folderRequests
+            .ask(guest, { ...question, kind: "renew" }, cancel.signal)
+            .catch(() => {});
+
+        try {
+            assert.equal(first.status, 200);
+            assert.ok((helloIn(first.body.events).data as { thisServer?: unknown }).thisServer);
+            app.trustRequests.ask(guest, question);
+            app.runners.changed();
+            const before = await read();
+
+            assert.equal(before.status, 200);
+
+            for (const event of ["folder-requests", "trust-requests"]) {
+                assert.ok(
+                    before.body.events.some(
+                        (item) =>
+                            item.event === event &&
+                            JSON.stringify(item.data).includes(question.title),
+                    ),
+                );
+            }
+
+            assert.ok(
+                before.body.events.some(
+                    (item) => item.event === "this-server" && item.data !== null,
+                ),
+            );
+            // The manager had no tasks to hand over. Make one access change so this checks the
+            // replacement lists rather than the restart caused by a second change during hello.
+            assert.equal(
+                app.config.setComputerRight(THIS_SERVER, manager.id, "manages", false),
+                true,
+            );
+            app.config.clearHandOvers(THIS_SERVER, [manager.id]);
+            app.accessChanged();
+            // The requests still wait; only the new reader may not see them.
+            assert.ok(
+                app.folderRequests.list(boss).some((item) => item.session === question.session),
+            );
+            assert.ok(
+                app.trustRequests.list(boss).some((item) => item.session === question.session),
+            );
+            const after = await read();
+
+            assert.equal(after.status, 200);
+            assert.equal(after.body.session, session);
+            assert.ok(!JSON.stringify(after.body.events).includes(question.title));
+
+            for (const event of ["folder-requests", "trust-requests"]) {
+                assert.deepEqual(
+                    after.body.events
+                        .filter((item) => item.event === event)
+                        .map((item) => item.data),
+                    [[]],
+                    event,
+                );
+            }
+
+            assert.ok(!after.body.events.some((item) => item.event === "this-server"));
+            assert.ok(!("thisServer" in (await app.hello(manager))));
+        } finally {
+            cancel.abort();
+            await waiting;
+            app.trustRequests.decided(THIS_SERVER, question.folder);
+            await call(manager, `poll?session=${session}&close=1`);
+            await app.accessChanges.removeUser(boss, manager.id);
+            stopAnswering = answerRequests(app, () => true);
+        }
+    });
+
+    it("replaces queued pins and favorite folders when their owner becomes a viewer", async () => {
+        const boss = owner(app);
+        const member = person("Poll saved lists member", "guest");
+
+        await app.accessChanges.choosePerson(THIS_SERVER, member.id, true);
+        const first = await call<Poll>(member, "poll");
+        const { session } = first.body;
+        const ack = first.body.events.at(-1)!.seq;
+        const read = () => call<Poll>(member, `poll?session=${session}&ack=${ack}`);
+        const folder = join(root, "queued-favorite");
+
+        try {
+            assert.equal(first.status, 200);
+            await app.folderFavorites.set(member, { path: folder, starred: true });
+            await app.pinnedSessions.set(member, { pinned: [Number(shared)] });
+            const before = await read();
+
+            assert.equal(before.status, 200);
+            assert.deepEqual(
+                before.body.events.find((item) => item.event === "folder-favorites")?.data,
+                [folder],
+            );
+            assert.deepEqual(
+                before.body.events.find((item) => item.event === "pinned-sessions")?.data,
+                [Number(shared)],
+            );
+            // Save the new role before notifying the app, to test list replacement rather than a poller restart.
+            app.config.giveRole(member.id, "viewer", {});
+            app.accessChanged();
+
+            let events: PollItem[] = [];
+            const refreshed = ["pinned-sessions", "folder-favorites", "runner-favorites"];
+
+            await until(async () => {
+                events = (await read()).body.events;
+
+                return refreshed.every((event) => events.some((item) => item.event === event));
+            }, "replacement pin and favorite lists");
+            const received = (event: string) =>
+                events.filter((item) => item.event === event).map((item) => item.data);
+
+            assert.deepEqual(received("pinned-sessions"), [null]);
+            assert.deepEqual(received("folder-favorites"), [[]]);
+            assert.deepEqual(received("runner-favorites"), [{}]);
+        } finally {
+            await call(member, `poll?session=${session}&close=1`);
+            await app.accessChanges.removeUser(boss, member.id);
+        }
+    });
+
+    it("scopes prompt resource warnings to session readers and drops a queued warning after a revoke", async () => {
+        const fresh = await newSession(app);
+        const reader = fakeTab(fresh, owner(app));
+        const refused = fakeTab(fresh, viewer);
+        const isWarning = (item: { event: string; data: unknown }) =>
+            item.event === "notice" &&
+            /^Could not load (AGENTS\.md files|skills) for /.test(
+                (item.data as { message: string }).message,
+            );
+        const extension = createPrompt({
+            get agentDir() {
+                throw new Error("test context files unavailable");
+            },
+            skills: () => {
+                throw new Error("test skills unavailable");
+            },
+            notice: app.notice.bind(app),
+        } as unknown as PocketHost);
+
+        await app.commands.shareSession(fresh, owner(app), [guest.id]);
+        await app.attach(reader.client);
+        await app.attach(refused.client);
+        const first = await call<Poll>(guest, `poll?c=${fresh}`);
+        const { session } = first.body;
+
+        try {
+            assert.equal(first.status, 200);
+            const ack = first.body.events.at(-1)!.seq;
+            const section = extension.sections!.find((item) => item.key === "project_context");
+
+            assert.ok(section);
+            await section.render({ conversationId: fresh, agent: { cwd: work } } as never, context);
+            assert.equal(reader.events.filter(isWarning).length, 2);
+            assert.deepEqual(refused.events.filter(isWarning), []);
+            const read = () => call<Poll>(guest, `poll?session=${session}&ack=${ack}`);
+            const before = await read();
+
+            assert.equal(before.status, 200);
+            assert.equal(before.body.events.filter(isWarning).length, 2);
+            const connection = (helloIn(first.body.events).data as { connection: string })
+                .connection;
+
+            // Leave before the revoke so eviction cannot clear the warnings for this tab.
+            assert.ok(app.switchTo(guest, connection, undefined, undefined, 1));
+            await app.commands.shareSession(fresh, owner(app), []);
+            const after = await read();
+
+            assert.equal(after.status, 200);
+            assert.equal(after.body.session, session);
+            assert.deepEqual(after.body.events.filter(isWarning), []);
+        } finally {
+            await call(guest, `poll?session=${session}&close=1`);
+            app.detach(reader.client);
+            app.detach(refused.client);
+        }
+    });
+
     it("sends a long-poll tab that has not polled since a folder's level went down no list with that folder's session", async () => {
         const fresh = await newSession(app);
         const top = realpathSync(root);
 
-        type Item = { seq: number; event: string; data: unknown };
-        type Poll = { session: string; events: Item[] };
-        const listsIt = (events: Item[]) =>
+        const listsIt = (events: PollItem[]) =>
             events.some(
                 (item) =>
                     item.event === "sessions" &&
@@ -547,6 +912,13 @@ describe("live updates", () => {
 
         try {
             assert.ok(listsIt(first.body.events), "at All sessions, the tab was sent it");
+            const ack = helloIn(first.body.events).seq;
+
+            const acknowledged = await call<Poll>(viewer, `poll?session=${session}&ack=${ack}`);
+
+            assert.equal(acknowledged.status, 200);
+            assert.equal(acknowledged.body.session, session);
+            assert.ok(!acknowledged.body.events.some((item) => item.event === "hello"));
             const lowered = await call(owner(app), "runners/this-server/level", {
                 person: viewer.id,
                 folder: top,
@@ -557,9 +929,10 @@ describe("live updates", () => {
             assert.ok(!listed(viewer).includes(String(fresh)), "the level is down");
 
             // The tab has not polled since: the next answer must not carry the session in any list.
-            const next = await call<Poll>(viewer, `poll?session=${session}&ack=0`);
+            const next = await call<Poll>(viewer, `poll?session=${session}&ack=${ack}`);
 
             assert.equal(next.status, 200);
+            assert.equal(next.body.session, session);
             assert.equal(
                 listsIt(next.body.events),
                 false,
@@ -578,22 +951,30 @@ describe("live updates", () => {
         await say(app, fresh, "something for a tile to show");
         await app.commands.shareSession(fresh, owner(app), [guest.id]);
 
-        type Item = { seq: number; event: string; data: { conversationId?: number } };
-        type Poll = { session: string; events: Item[] };
         const first = await call<Poll>(guest, "poll");
         const { session } = first.body;
-        // Nothing is acknowledged, so every answer has all that still waits for the tab.
-        const waiting = async () =>
-            (await call<Poll>(guest, `poll?session=${session}&ack=0`)).body.events;
-        const tiles = (events: Item[]) =>
+        const hello = helloIn(first.body.events);
+
+        // Only the hello is acknowledged, so all the peek tiles still wait for the tab.
+        const waiting = async () => {
+            const answer = await call<Poll>(guest, `poll?session=${session}&ack=${hello.seq}`);
+
+            assert.equal(answer.status, 200);
+            assert.equal(answer.body.session, session);
+
+            return answer.body.events;
+        };
+
+        const tiles = (events: PollItem[]) =>
             events.filter(
-                (item) => item.event === "peek" && item.data.conversationId === Number(fresh),
+                (item) =>
+                    item.event === "peek" &&
+                    (item.data as { conversationId: number }).conversationId === Number(fresh),
             );
 
         try {
             assert.equal(first.status, 200);
-            const hello = first.body.events.find((item) => item.event === "hello");
-            const connection = (hello?.data as { connection?: string } | undefined)?.connection;
+            const connection = (hello.data as { connection: string }).connection;
 
             assert.equal(typeof connection, "string");
             assert.equal(
@@ -601,14 +982,12 @@ describe("live updates", () => {
                 200,
             );
 
-            let queued: Item[] = [];
+            await until(
+                async () => tiles(await waiting()).length > 0,
+                "the tile waiting for the tab",
+            );
 
-            await until(async () => {
-                queued = tiles(await waiting());
-
-                return queued.length > 0;
-            }, "the tile waiting for the tab");
-
+            app.notice("info", "The list tab keeps this notice");
             await app.commands.shareSession(fresh, owner(app), []);
             assert.equal(app.canSee(guest, fresh), false);
 
@@ -616,8 +995,12 @@ describe("live updates", () => {
 
             assert.deepEqual(tiles(after), [], "no tile of it still waits");
             assert.ok(
-                after.some((item) => item.event === "hello"),
-                "what is not about that session still waits",
+                after.some(
+                    (item) =>
+                        item.event === "notice" &&
+                        (item.data as { message: string }).message ===
+                            "The list tab keeps this notice",
+                ),
             );
         } finally {
             await call(guest, `poll?session=${session}&close=1`);

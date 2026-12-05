@@ -1957,10 +1957,11 @@ export interface Web {
      */
     surfaceComponent(spec: SurfaceComponentSpec): void;
     /**
-     * Sends an event to the browser module: to everyone it loads for, or to the person `to`. It never throws.
+     * Sends an event to the browser module: to everyone it loads for, or to the person `to`.
+     * With `session`, only people who can see that session receive it. It never throws.
      * @since 0.14.0
      */
-    send(event: string, data?: unknown, options?: { to?: string }): void;
+    send(event: string, data?: unknown, options?: { to?: string; session?: number }): void;
     /**
      * Makes an error for a route or command to throw. The person who asked gets `status` and `message` as they are.
      * @since 0.14.0

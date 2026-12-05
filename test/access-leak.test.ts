@@ -4,6 +4,7 @@
 // step, every event is checked against that answer. Each session has a marker word in its title, in each message said
 // in it, and in the name of its own folder, so a leak by text or by path is found, not only one by id. Push
 // notifications are recorded too: as an embedder tab hears them, and as Web Push would send them.
+// A second pass uses the real poll handler for one of each person's tabs. It checks each answer, including replays.
 //
 // 100 of the steps overlap: an access change that takes a session from a person whose tab is in it starts, and is not
 // awaited, while another person makes traffic there. While the change is saved and before `accessChanged` takes the tab
@@ -21,14 +22,18 @@ import {
 } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { mkdirSync } from "node:fs";
+import { EventEmitter } from "node:events";
+import { mkdirSync, writeFileSync } from "node:fs";
+import type { IncomingMessage, ServerResponse } from "node:http";
 import { basename, join } from "node:path";
-import { after, before, describe, it, mock } from "node:test";
+import { after, it, mock, type TestContext } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import { THIS_SERVER, inFolder } from "../src/server/access.ts";
 import type { FolderLevel, User } from "../src/server/config.ts";
 import { NotesDoc } from "../src/server/docs.ts";
+import type { ExtensionWeb } from "../src/server/host.ts";
+import { createEventStreams } from "../src/server/http/events.ts";
 import type { PushMessage } from "../src/server/push.ts";
 import type { Client, Room } from "../src/server/room.ts";
 
@@ -62,7 +67,7 @@ const MUST_RECEIVE = ["view", "sessions", "chat", "notes", "peek"];
  * documents, and conversations take their ids from one counter (Pi Durable `mintId`), so an entry's id is never a
  * session's.
  */
-const ID_KEY = /^(?:id|ids|session|sessions|root|parent)$|[a-z](?:Id|Ids)$/;
+const ID_KEY = /^(?:id|ids|conversation|session|sessions|root|parent)$|[a-z](?:Id|Ids)$/;
 /** A link that opens a session (`/s/<id>`), and a notification's tag about one (`alerts.ts`, `collab.ts`). */
 const LINK = /\/s\/(\d+)/g;
 const TAG = /^(?:chat|done|limit|stalled|tasks)-(\d+)$/;
@@ -103,6 +108,7 @@ type Recorder = {
     /** How many of `events` were checked already. */
     checked: number;
     client?: Client;
+    poll?: { read: (ack?: number) => Promise<PollAnswer>; replies: number; ack: number };
     /** The session ids this tab asked to switch to: `missing` and `switched` may name these. */
     requested: Set<string>;
 };
@@ -136,12 +142,10 @@ type Watch = {
 
 let app: App;
 
-let stopAnswering: () => void = () => {};
-
-const rng = generator(seed);
-const leak = join(root, "leak");
-const east = join(leak, "east");
-const west = join(leak, "west");
+let rng = generator(seed);
+let leak: string;
+let east: string;
+let west: string;
 const people: Person[] = [];
 const recorders: Recorder[] = [];
 const sessions: Session[] = [];
@@ -1006,6 +1010,29 @@ let peekTurn = 0;
 const switches = new Map<string, number>();
 const peeks = new Map<string, number>();
 
+function resetPass(): void {
+    rng = generator(seed);
+    people.length = recorders.length = sessions.length = steps.length = 0;
+    made = seq = switchTurn = peekTurn = 0;
+    watch = undefined;
+
+    for (const map of [
+        byMarker,
+        byId,
+        starting,
+        stats,
+        naming,
+        refusedSends,
+        pairs,
+        overlapTurns,
+        changeTurns,
+        switches,
+        peeks,
+    ]) {
+        map.clear();
+    }
+}
+
 /** The next step, from the generator and what is so now. */
 function plan(index: number): Step {
     const kinds = Object.entries(WEIGHTS).flatMap(([kind, weight]) =>
@@ -1280,12 +1307,214 @@ function plan(index: number): Step {
     }
 }
 
-before(async () => {
+type PollEvent = { seq: number; event: string; data: unknown };
+type PollAnswer = { session: string; events: PollEvent[] };
+
+/** Emulate only the HTTP envelope. The real poll client handles queuing, dropping, and replaying events. */
+async function openPollTab(
+    recorder: Recorder,
+    poll: ReturnType<typeof createEventStreams>["poll"],
+): Promise<void> {
+    const { person } = recorder;
+    const tab = `${person.key}-poll`;
+    const request = { headers: {}, socket: {} } as IncomingMessage;
+    const state = { read, replies: 0, ack: 0 };
+    let session: string | undefined;
+
+    function start(url: URL) {
+        let answer: PollAnswer | undefined;
+        const response = Object.assign(new EventEmitter(), {
+            req: request,
+            writableEnded: false,
+            writeHead(status: number) {
+                assert.equal(status, 200);
+            },
+            end(body: string) {
+                this.writableEnded = true;
+                answer = JSON.parse(body) as PollAnswer;
+                state.replies++;
+
+                for (const { event, data } of answer.events) {
+                    recorder.events.push(sent(person, event, data));
+                }
+            },
+        });
+        const started = poll(request, response as unknown as ServerResponse, url, fresh(person));
+
+        return { started, response, answer: () => answer };
+    }
+
+    async function read(ack = state.ack, restarting = false): Promise<PollAnswer> {
+        const url = new URL("http://pocket.test/api/poll");
+        const conversation = recorder.client?.conversationId;
+
+        url.searchParams.set("tab", tab);
+        url.searchParams.set("p", "2");
+        url.searchParams.set("ack", String(ack));
+
+        if (conversation !== undefined) {
+            url.searchParams.set("c", String(conversation));
+        }
+
+        if (session !== undefined) {
+            url.searchParams.set("session", session);
+        }
+
+        const first = start(url);
+
+        await first.started;
+
+        if (first.answer() === undefined) {
+            // A new overlapping poll makes the handler answer the older one, even with an empty queue.
+            // Cancel the new request instead of waiting for its answer or acknowledging more events.
+            const second = start(url);
+
+            try {
+                await second.started;
+            } finally {
+                second.response.emit("close");
+            }
+        }
+
+        const answer = first.answer();
+
+        assert.ok(answer, `${recorder.label} got a poll answer`);
+
+        if (session !== answer.session) {
+            session = answer.session;
+            state.ack = 0;
+        }
+
+        state.ack = Math.max(state.ack, answer.events.at(-1)?.seq ?? 0);
+        const client = [...app.clients].find((each) => each.id === tab);
+
+        if (client === undefined) {
+            // An old hello ended the poller. Like the browser, make a new request, not a replay of that answer.
+            assert.equal(
+                restarting,
+                false,
+                `${recorder.label} reattached through the poll handler`,
+            );
+            assert.deepEqual(answer.events, []);
+
+            return read(state.ack, true);
+        }
+
+        if (recorder.client !== client) {
+            assert.ok(answer.events.some((item) => item.event === "hello"));
+            recorder.client = client;
+            const enqueue = client.send;
+
+            // Count overlapping sends as in the first pass, without replacing the queue or its answer.
+            mock.method(
+                client,
+                "send",
+                (...[event, data, conversation, options]: Parameters<Client["send"]>) => {
+                    observe(recorder, conversation);
+                    enqueue(event, data, conversation, options);
+                },
+            );
+        }
+
+        return answer;
+    }
+
+    recorder.poll = state;
+    await read();
+}
+
+const pollAnswers = (except?: Recorder) =>
+    Promise.all(recorders.flatMap((each) => (each === except ? [] : (each.poll?.read() ?? []))));
+
+async function pollBoundaries(web: ExtensionWeb): Promise<void> {
+    const session = sessions[0]!;
+    const id = idOf(session);
+    const shared = tabOf(ulla, "session tab");
+    const keeper = tabOf(boss, "session tab");
+    const refused = tabOf(ugo, "session tab");
+
+    await enter(shared, session);
+    await enter(keeper, session);
+    await pollAnswers();
+    const marker = `before switching from ${session.marker}`;
+    const hasNotice = (answer: PollAnswer) =>
+        answer.events.some(
+            ({ event, data }) =>
+                event === "notice" && (data as { message: string }).message === marker,
+        );
+    const beforeNotice = shared.poll!.ack;
+
+    app.notice("info", marker, id);
+    assert.ok(
+        hasNotice(await shared.poll!.read()),
+        "the reader got the notice while in the session",
+    );
+    assert.ok(hasNotice(await keeper.poll!.read()), "the owner got the notice too");
+    assert.equal(
+        hasNotice(await refused.poll!.read()),
+        false,
+        "no notice to the person who cannot see the session",
+    );
+    assert.ok(app.switchTo(fresh(ulla), shared.client!.connection, undefined, undefined, ++seq));
+    const afterSwitch = await shared.poll!.read(beforeNotice);
+
+    assert.ok(afterSwitch.events.some(({ event }) => event === "switched"));
+    assert.equal(sees(ulla, session), true, "access has not changed yet");
+    assert.equal(
+        hasNotice(afterSwitch),
+        false,
+        "M1(a): no unacknowledged notice from the session the tab left",
+    );
+    check("the tab left the session before its access changed");
+
+    // Extension events can reach a tab that is not showing the session. This event can wait after the switch.
+    const beforeExt = shared.poll!.ack;
+    const hasExt = (answer: PollAnswer) => answer.events.some(({ event }) => event === "ext");
+
+    assert.equal(sees(ugo, session), false);
+    web.send("changed", { conversation: id, marker: session.marker }, { session: id });
+    const allowed = await shared.poll!.read(beforeExt);
+
+    assert.ok(hasExt(allowed), "the reader got the module event after leaving the session");
+    assert.ok(hasExt(await keeper.poll!.read()), "the owner got the module event too");
+    // Do not acknowledge what the reader just got. The other tabs can take their next poll.
+    await pollAnswers(shared);
+    check("L1: the module sent only to readers");
+
+    await app.commands.shareSession(id, fresh(boss), [vera.id]);
+    assert.equal(sees(ulla, session), false);
+    const afterRevoke = await shared.poll!.read(beforeExt);
+
+    assert.equal(afterRevoke.session, allowed.session, "the reader's poller did not restart");
+    check("M1(b): the poll answer after revocation without an ack");
+    assert.equal(hasExt(afterRevoke), false);
+    await app.commands.shareSession(id, fresh(boss), [ulla.id, vera.id]);
+    assert.equal(
+        hasExt(await shared.poll!.read(beforeExt)),
+        false,
+        "the refused event left the queue",
+    );
+}
+
+async function setUp(t: TestContext, polling: boolean): Promise<ExtensionWeb | undefined> {
+    resetPass();
+    leak = join(root, polling ? "poll-work" : "stream-work");
+    east = join(leak, "east");
+    west = join(leak, "west");
+
     for (const folder of [leak, east, west]) {
         mkdirSync(folder, { recursive: true });
     }
 
-    app = await openApp(scriptedModel());
+    app = await openApp(scriptedModel(), join(root, polling ? "poll-data" : "data"));
+    const pollingWeb = polling ? app.webs.stage("leak-probe.ts", root, "Leak probe") : undefined;
+
+    if (pollingWeb !== undefined) {
+        writeFileSync(join(root, "leak-probe.js"), "export default () => {};\n");
+        pollingWeb.web.client("leak-probe.js", { access: "view" });
+        app.webs.commit(pollingWeb.part);
+    }
+
     // New sessions start with this model, which the owner picked before.
     app.config.lastModel = { provider: "faux", modelId: "faux-1", thinkingLevel: "off" };
 
@@ -1311,7 +1540,24 @@ before(async () => {
         app.config.updateUser(each.id, { approvalDays: 0 });
     }
 
-    stopAnswering = answerRequests(app, () => true);
+    const stopAnswering = answerRequests(app, () => true);
+
+    t.after(async () => {
+        mock.restoreAll();
+        stopAnswering();
+
+        for (const { client, poll } of recorders) {
+            if (client !== undefined) {
+                if (poll !== undefined) {
+                    client.close?.();
+                } else {
+                    app.detach(client);
+                }
+            }
+        }
+
+        await app.close();
+    });
     app.accessChanged();
 
     for (const each of [ulla, ugo]) {
@@ -1361,19 +1607,31 @@ before(async () => {
     });
 
     // Two tabs each: one on no session, which also shows notifications as an embedder does, and one that switches.
+    const streams = polling ? createEventStreams(app) : undefined;
+
     for (const person of people) {
         for (const which of ["list tab", "session tab"]) {
-            const tab = fakeTab(undefined, fresh(person));
-            const client: Client =
-                which === "list tab" ? { ...tab.client, embedder: "embedder-notify" } : tab.client;
             const recorder: Recorder = {
                 label: `${person.name}'s ${which}`,
                 person,
                 events: [],
                 checked: 0,
-                client,
                 requested: new Set(),
             };
+
+            recorders.push(recorder);
+
+            if (streams !== undefined && which === "session tab") {
+                await openPollTab(recorder, streams.poll);
+
+                continue;
+            }
+
+            const tab = fakeTab(undefined, fresh(person));
+            const client: Client =
+                which === "list tab" ? { ...tab.client, embedder: "embedder-notify" } : tab.client;
+
+            recorder.client = client;
 
             // What the policy says of its person is kept at the moment of each send.
             client.send = (event, data, conversation) => {
@@ -1381,30 +1639,26 @@ before(async () => {
                 observe(recorder, conversation);
             };
 
-            recorders.push(recorder);
             await app.attach(client);
         }
     }
-});
 
-after(async () => {
-    mock.restoreAll();
-    stopAnswering();
+    return pollingWeb?.web;
+}
 
-    for (const recorder of recorders) {
-        if (recorder.client !== undefined) {
-            app?.detach(recorder.client);
-        }
-    }
+after(cleanUp);
 
-    await app?.close();
-    cleanUp();
-});
+for (const transport of ["stream", "long-poll"] as const) {
+    it(`${transport} access leak pass (seed ${seed})`, async (t) => {
+        const web = await setUp(t, transport === "long-poll");
 
-describe("live updates under many changes of access", () => {
-    it(`send nothing of a session to a person who may not see it (seed ${seed})`, async (t) => {
         await sleep(AFTER_STEP_MS);
+        await pollAnswers();
         check("the tabs' first events");
+
+        if (web !== undefined) {
+            await pollBoundaries(web);
+        }
 
         let overlapsLeft = OVERLAPS;
 
@@ -1425,12 +1679,24 @@ describe("live updates under many changes of access", () => {
                 outcome = `refused: ${(error as Error).message.slice(0, 120)}`;
             }
 
+            if (web !== undefined) {
+                const session = sessions[index % sessions.length]!;
+
+                web.send(
+                    "changed",
+                    { conversation: idOf(session), marker: session.marker },
+                    { session: idOf(session) },
+                );
+            }
+
             await sleep(AFTER_STEP_MS);
             steps.push(`${index}. ${step.text}: ${outcome}`);
+            await pollAnswers();
             check(`step ${index} (${step.text})`);
 
             if (index % PEEK_EVERY === 0 || index === STEPS) {
                 await sleep(PEEK_WAIT_MS);
+                await pollAnswers();
                 check(`the wait after step ${index}`);
             }
         }
@@ -1491,6 +1757,16 @@ describe("live updates under many changes of access", () => {
             }
         }
 
+        if (web !== undefined) {
+            assert.ok((stats.get("ext")?.naming ?? 0) > 0, "module events named sessions");
+            const pollers = recorders.filter((each) => each.poll !== undefined);
+
+            assert.equal(pollers.length, people.length, "one real poll tab per person");
+            t.diagnostic(
+                `${pollers.reduce((sum, each) => sum + each.poll!.replies, 0)} poll answers checked`,
+            );
+        }
+
         assert.ok((stats.get("embedder-notify")?.naming ?? 0) > 0, "an embedder heard a push");
         assert.ok((stats.get("web-push")?.naming ?? 0) > 0, "a Web Push was sent");
 
@@ -1510,4 +1786,4 @@ describe("live updates under many changes of access", () => {
             `seed ${seed}: the person nobody chose got events that name a session`,
         );
     });
-});
+}

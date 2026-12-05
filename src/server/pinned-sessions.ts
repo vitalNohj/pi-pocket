@@ -52,6 +52,13 @@ export class PinnedSessions {
         }, BACKGROUND_CONTEXT);
     }
 
+    /** Send the saved lists again after an access change, with current sync rights. */
+    async refresh(): Promise<void> {
+        this.committed(
+            (await this.#app.harness.snapshot(PinnedSessionsDoc, BACKGROUND_CONTEXT)) ?? null,
+        );
+    }
+
     /** Send only the signed-in person's committed list, or null if they cannot sync pins or have no list yet. */
     committed(value: Stored | null): void {
         for (const client of this.#app.clients) {
