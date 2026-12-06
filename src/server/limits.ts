@@ -100,6 +100,17 @@ const TRANSIENT =
 
 const TRANSIENT_STATUS = new Set([429, 500, 502, 503, 504, 520, 524, 529]);
 
+/**
+ * Multi-backend gateways: a usage limit returned through one model belongs to its upstream backend, not every model
+ * the gateway routes to.
+ */
+const GATEWAY_PROVIDERS = new Set(["openrouter", "vercel-ai-gateway", "cloudflare-ai-gateway"]);
+
+/** Whether a usage limit belongs to one upstream route of a gateway rather than the whole provider sign-in. */
+export function isGatewayLimit(provider: string, modelId?: string): boolean {
+    return GATEWAY_PROVIDERS.has(provider) || modelId?.includes("/") === true;
+}
+
 const STATUS_PREFIX = /^\s*(?:HTTP\s+)?([45]\d\d)(?=[:\s]|$)[:\s]*/i;
 const CONVERSATION_CODE =
     /^(?:(?:invalid|unknown|missing|expired)_(?:previous_response|conversation)(?:_id)?|(?:previous_response|conversation)(?:_(?:id|owner(?:_account)?))?_(?:invalid|missing|expired|not_found|unavailable))$/i;
@@ -247,8 +258,8 @@ function moment(value: string | number | undefined): number | undefined {
     return Number.isNaN(parsed) ? undefined : parsed;
 }
 
-/** `Retry-After`: seconds, or a date. */
-function retryAfter(headers: Record<string, string>, now: number): number | undefined {
+/** When `Retry-After` (seconds, or a date) or `retry-after-ms` says to try again, or undefined. */
+export function retryAfter(headers: Record<string, string>, now: number): number | undefined {
     const ms = headers["retry-after-ms"];
 
     if (ms !== undefined && Number.isFinite(Number(ms))) {

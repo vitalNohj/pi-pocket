@@ -172,17 +172,18 @@ after(async () => {
 test("the bar says what works; Stop stops one", real, async () => {
     const id = await started(0);
 
-    await says(".agents-count", /^1 working · 1 done$/);
-    // The top bar's count unfolds it: a row each.
+    await says(".agents-count", /^1 works$/);
+    // The work bar separates current and finished work, with the model on both rows.
     await settled();
-    await page.click({ selector: '.topbar [title="Subagents working"]' });
+    await page.click({ selector: ".agents-summary" });
+    await says(".team-finished-words", /^Finished: 1 done$/);
+    await page.click({ selector: ".team-finished .team-link" });
     await see(
-        `return JSON.stringify(document.querySelectorAll(".agent-row").length === 2)`,
-        "a row each",
+        `return JSON.stringify(document.querySelectorAll(".agent-row .agent-model, .team-fin-row .agent-model").length === 2)`,
+        "a model in each current and finished row",
     );
-    // Each row says the model it runs on: the session's own, so with no "↗".
     const models = await inPage<string[]>(
-        `return JSON.stringify([...document.querySelectorAll(".agent-row .agent-model")].map((tag) => tag.textContent.trim()))`,
+        `return JSON.stringify([...document.querySelectorAll(".agent-row .agent-model, .team-fin-row .agent-model")].map((tag) => tag.textContent.trim()))`,
     );
 
     assert.equal(models.length, 2, "a model on each row");
@@ -192,7 +193,8 @@ test("the bar says what works; Stop stops one", real, async () => {
     );
     await settled();
     await page.click({ label: "Stop slow" });
-    await says(".agents-count", /^1 stopped · 1 done$/, 15_000);
+    await page.click({ selector: ".team-confirm button.danger" });
+    await says(".team-finished-words", /^Finished: 1 done · 1 stopped$/, 15_000);
     // The subagent itself: its run ended (the parent had not been working since it started them).
     const slow = (await app.harness.snapshot(SubagentsDoc, id, context))!.agents.slow!;
 
@@ -205,13 +207,11 @@ test(
     async () => {
         const id = await started(0);
 
-        await says(".agents-count", /^1 working · 1 done$/);
+        await says(".agents-count", /^1 works$/);
         await settled();
-        await page.click({ selector: '.topbar [title="Subagents working"]' });
-        await see(
-            `return JSON.stringify(document.querySelectorAll(".agent-row").length === 2)`,
-            "a row each",
-        );
+        await page.click({ selector: ".agents-summary" });
+        await says(".team-finished-words", /^Finished: 1 done$/);
+        await page.click({ selector: ".team-finished .team-link" });
         // Only the finished one has × once its report reaches Pi; the working one has Stop.
         await see(
             `return JSON.stringify(document.querySelectorAll(".agent-hide").length > 0)`,
@@ -226,9 +226,9 @@ test(
         await shot("1-before");
         await settled();
         await page.click({ label: "Hide quick" });
-        await says(".agents-count", /^1 subagent working$/);
+        await says(".agents-count", /^1 works$/);
         await see(
-            `return JSON.stringify(document.querySelectorAll(".agent-row").length === 1)`,
+            `return JSON.stringify(document.querySelector(".team-finished") === null && document.querySelectorAll(".agent-row").length === 1)`,
             "the finished row gone",
         );
         await shot("2-hidden");
@@ -246,7 +246,10 @@ test(
             "shown again",
         );
         await page.navigate(`${base}/s/${id}`);
-        await says(".agents-count", /^1 working · 1 done$/);
+        await says(".agents-count", /^1 works$/);
+        await settled();
+        await page.click({ selector: ".agents-summary" });
+        await says(".team-finished-words", /^Finished: 1 done$/);
         await shot("3-back");
         const slow = (await app.harness.snapshot(SubagentsDoc, id, context))!.agents.slow!;
 

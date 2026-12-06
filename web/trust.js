@@ -211,8 +211,8 @@ export function TrustBar() {
         <span class="grow">
             <strong>Trust this project?</strong>${" "}${
                 info.settings
-                    ? `Its .pi/settings.json can set the model and thinking level of later new sessions. This session will not change.${info.skills.length > 0 ? ` Its skills in .agents/skills (${skillNames(info.skills)}) also need trust.` : ""}`
-                    : `Its skills in .agents/skills (${skillNames(info.skills)}) load only in a project Pi trusts.`
+                    ? `.pi/settings.json sets model/thinking for new sessions only.${info.skills.length > 0 ? ` Also unlocks .agents/skills (${skillNames(info.skills)}).` : ""}`
+                    : `Trust to load .agents/skills (${skillNames(info.skills)}).`
             }
         </span>
         <span class="trust-actions">

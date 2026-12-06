@@ -1,4 +1,5 @@
 // The keyboard shortcuts, as a list. The keys themselves are handled in app.js.
+import { shortcutChords } from "../assistant-shortcut.js";
 import { boxKeyRows } from "../box-keys.js";
 import { closeSheet } from "../store.js";
 import { html, Keys, Sheet } from "../ui.js";
@@ -33,10 +34,15 @@ const SHORTCUTS = [
         "Panels",
         [
             ["Alt B", "Open or close the browser"],
-            ["Alt E", "Open or close the Files tile: the folder's files, and what changed"],
-            ["Alt A", "Open or close PiP, your assistant"],
+            ["Alt E", "Toggle Files & Changes panel"],
+            ["Alt A", "Toggle PiP"],
+            [
+                // The person's own keys, or the platform's default, read as the sheet draws.
+                shortcutChords,
+                "Hold for Assistant mode (change in App settings)",
+            ],
             ["Alt P", "Show or hide peek tiles"],
-            ["Alt T", "Show thinking: turn the live disclosure on or off"],
+            ["Alt T", "Toggle thinking display"],
             ["Mod F", "Find in this session"],
         ],
     ],
@@ -47,9 +53,9 @@ const SHORTCUTS = [
             ["@", "Mention a file or folder"],
             ["!", "Run a command (!! keeps it from Pi)"],
             ["↑", "In an empty box: what you sent before"],
-            ["Mod Enter", "Send the other way: queue when Steer is chosen, steer when Queue is"],
+            ["Mod Enter", "Send with the other mode (Steer / Queue)"],
             ["Ctrl R", "Search what you sent before"],
-            ["Alt V", "Dictate into the message box, or stop (where the browser can)"],
+            ["Alt V", "Start or stop dictation"],
             ["Esc Esc", "Stop Pi while it works"],
         ],
     ],
@@ -75,6 +81,9 @@ const SHORTCUTS = [
         ],
     ],
 ];
+
+/** A row's keys: written out, or a function that reads them. */
+const chordsOf = (keys) => (typeof keys === "function" ? keys() : keys);
 
 /** Keys as chips, each key of a chord in its own, with the "or" and "…" between chords left plain. */
 function Chords({ keys }) {
@@ -102,14 +111,14 @@ export function ShortcutsSheet() {
                 <div class="group-title">${title}</div>
                 <dl class="shortcuts">
                     ${rows.map(
-                        ([keys, text]) => html`<dt><${Chords} keys=${keys} /></dt>
+                        ([keys, text]) => html`<dt><${Chords} keys=${chordsOf(keys)} /></dt>
                         <dd>${text}</dd>`,
                     )}
                 </dl>
             </div>`,
         )}
         <p class="muted small">
-            In the launcher, start with <kbd>></kbd> for actions, <kbd>@</kbd> for sessions, or <kbd>#</kbd> for themes. Arrowing onto colors shows them; Enter keeps them.
+            Launcher prefixes: <kbd>></kbd> actions, <kbd>@</kbd> sessions, <kbd>#</kbd> themes.
         </p>
     <//>`;
 }

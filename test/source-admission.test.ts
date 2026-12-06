@@ -98,9 +98,11 @@ function delivery(kind: Delivery) {
         commit: (change: (transaction: typeof tx) => unknown) => change(tx),
         rootOf: (id: ConversationId) => id,
         parentOf: () => undefined,
+        isBusy: () => false,
         isIsolatedWorkspace: () => false,
         isIsolatedConversation: () => false,
-        spend: { check: () => {} },
+        spend: { check: () => {}, onLimitsChanged: () => () => {} },
+        endedBy: () => undefined,
         pip: { ownerOf: () => undefined },
         config: {
             subagentModels: [],
@@ -208,11 +210,11 @@ for (const kind of ["send", "report", "extension first message"] as const) {
         "source plan",
         "target plan",
     ] as const) {
+        // A run-end report is the source's output: only the target's checks hold it (since 0.33.0).
         const rejected =
             change === "source access" ||
             change === "target driver" ||
-            (kind !== "extension first message" &&
-                (change === "source plan" || change === "source driver"));
+            (kind === "send" && (change === "source plan" || change === "source driver"));
 
         test(`${kind}: ${change} during annotation ${rejected ? "blocks" : "permits"} delivery`, async () => {
             const f = delivery(kind);
@@ -255,14 +257,12 @@ for (const kind of ["send", "report", "extension first message"] as const) {
             assert.equal(f.notices.length, rejected && kind === "report" ? 1 : 0);
 
             if (rejected && kind === "report") {
-                assert.match(f.notices[0]!, /report was not taken/);
+                // A report waits while the lead is driven by someone else. Lost access refuses it.
                 assert.match(
                     f.notices[0]!,
-                    change === "source plan"
-                        ? /plan mode/i
-                        : change === "source access"
-                          ? /not shared/
-                          : /drive|wheel/i,
+                    change === "source access"
+                        ? /report was not taken.*This session is not shared with you/
+                        : /its report waits until this session can take it.*(drive|wheel)/i,
                 );
             } else if (kind === "report") {
                 assert.match(f.messages[0]!, /finished its run/);

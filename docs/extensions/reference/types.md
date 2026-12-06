@@ -63,6 +63,7 @@ interface Module {
     default(host: Host, web: Web): Extension | readonly Extension[] | void | Promise<…>;
     pocketApi?: number;
     remoteSessions?: boolean;
+    pip?: boolean;
 }
 ```
 
@@ -99,6 +100,16 @@ remoteSessions?: boolean;
 Since 0.28.0 · Stable
 
 `true`: the module's extensions also load in sessions on another computer. Without it, a drop-in loads only in sessions on the server. Its tools must reach the session's files and commands through `api.env`, which is that computer's. What the module itself does with Node (`node:fs`, `node:child_process`) runs on the server. See [Sessions on another computer](../../runners.md#extensions).
+
+### `pip`
+
+```ts
+pip?: boolean;
+```
+
+Since 0.33.0 · Experimental
+
+`true`: the module's extensions also go to PiP's conversation, after PiP's own, while the module is on. Pi Pocket does not load a module whose `pip` is not a boolean, or that sends PiP an extension with an `afterRun` hook. An older Pi Pocket ignores it. See [Extensions for PiP](../modules.md#extensions-for-pip).
 
 ## Tool options
 

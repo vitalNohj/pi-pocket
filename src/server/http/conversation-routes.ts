@@ -882,11 +882,15 @@ export async function conversationRoutes(
                 command: app.hidden.replace(item.command, id),
                 cwd: item.cwd,
                 status: item.status,
+                // A heavy task that waits for its turn among the heavy tasks of this machine.
+                queued: item.queued === true,
                 outcome: outcome(item),
                 code: item.code ?? null,
                 notify: item.notify,
                 startedAt: item.startedAt,
                 endedAt: item.endedAt ?? null,
+                // The module that started it, from its key (`antigravity:…`): the app opens that module's own view.
+                source: /^([a-z][a-z0-9-]*):/.exec(item.key ?? "")?.[1] ?? null,
             })),
         });
     }

@@ -284,6 +284,8 @@
     --space-y: 1;
     --space-x: 1;
     --leading: 1.65;
+    /* Display type for Assistant mode's live question (35px on phones, 48px on wide screens). */
+    --text-display: 35px;
 
     /* Motion: Omarchy's Hyprland curves, and its speeds in milliseconds. */
     --ease-out: cubic-bezier(0.23, 1, 0.32, 1); /* easeOutQuint */
@@ -343,6 +345,12 @@
     --space-y: 0.45;
     --space-x: 0.7;
     --leading: 1.4;
+}
+
+@media (min-width: 700px) {
+    :root {
+        --text-display: 48px;
+    }
 }
 
 /* Light themes: quieter text and the status colors darken toward the foreground, so they stay readable on light grounds. */
@@ -5267,7 +5275,7 @@ pre.diff .del {
     display: none;
 }
 
-/* A line too narrow for one row takes shorter forms, one after another, until it fits (`fitStatus`, composer.js). */
+/* A line too narrow for one row takes shorter forms, one after another, until it fits (`fitStatus`, status-line.js). */
 .status-line[data-short~="words"] {
     column-gap: 8px;
 }
@@ -5915,6 +5923,7 @@ pre.diff .del {
 .usage-foot-link {
     display: flex;
     align-items: center;
+    justify-content: space-between;
     gap: 8px;
     width: 100%;
     min-height: 32px;
@@ -7030,7 +7039,9 @@ pre.diff .del {
 }
 
 @media (hover: hover) {
-    .session:hover {
+    .session:hover,
+    .session-row:has(span.session-chip:hover) > .session,
+    .session-row:has(.session-act:hover) > .session {
         background: var(--hover);
     }
 }
@@ -7509,31 +7520,139 @@ pre.diff .del {
 }
 
 /*
- * Extensions' chips under a row's title (`pocket.sessionChips`), such as tags. The row's button grows to hold them, so
- * its fill and its click take the whole row; only the chips that do something take clicks of their own.
+ * Extensions' buttons on a row (`pocket.sessionAction` with `row`), on its title's line at the right, left of a family's
+ * count. They show while a mouse is over the row or the keyboard's focus is in it, in the place of the row's right side,
+ * and the title ends before them. Touch screens have them in a long press's sheet: a button not seen would take taps.
  */
-.session-row.with-chips .session {
-    height: calc(24px + 12px * var(--space-y) + 20px);
-    padding-bottom: 20px;
-}
-
-.session-chips {
+.session-actions {
     position: absolute;
-    left: calc(var(--linked-depth, 0) * 14px + 30px);
-    right: 10px;
-    bottom: calc(5px + 2px * var(--space-y));
+    inset-block: 0;
+    right: calc(var(--fold-w, 4px) + 2px);
     display: flex;
+    align-items: center;
     gap: 4px;
-    overflow: hidden;
     pointer-events: none;
 }
 
+/* Under them are the chips' lines: the buttons stay on the title's line, the row's first (below). Both ends are named:
+   an end left out would be the row's edge. */
+.session-row.with-chips .session-actions {
+    grid-area: 1 / 1 / 2 / 2;
+}
+
+.session-act {
+    position: relative;
+    display: grid;
+    place-items: center;
+    width: 26px;
+    height: 26px;
+    color: var(--muted);
+    background: var(--card-2);
+    border: 1px solid var(--hair);
+    border-radius: var(--r-seg);
+    opacity: 0;
+    transition:
+        opacity var(--t-hover) var(--ease-out),
+        color var(--t-hover) var(--ease-out),
+        border-color var(--t-hover) var(--ease-out);
+}
+
+.session-act:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 1px;
+}
+
+@media (hover: none) {
+    .session-actions {
+        display: none;
+    }
+}
+
+@media (hover: hover) {
+    .session-act:hover {
+        color: var(--accent);
+        border-color: var(--accent-line);
+    }
+    /* Not while Ctrl/⌘ drags a selection over the rows. */
+    :root:not(.selecting) .session-row.with-acts:hover .session-actions {
+        pointer-events: auto;
+    }
+    :root:not(.selecting) .session-row.with-acts:hover .session-act {
+        opacity: 1;
+    }
+    :root:not(.selecting) .session-row.with-acts:hover > .session {
+        padding-right: calc(var(--fold-w, 4px) + var(--acts) * 30px + 6px);
+    }
+    :root:not(.selecting) .session-row.with-acts:hover .session-side {
+        display: none;
+    }
+    /* Keyboard focus in the row shows them too, not the focus a click leaves on the open session's row. Kept apart from
+       the rules above: a browser without :has() drops only these. */
+    .session-row.with-acts:has(:focus-visible) .session-actions {
+        pointer-events: auto;
+    }
+    .session-row.with-acts:has(:focus-visible) .session-act {
+        opacity: 1;
+    }
+    .session-row.with-acts:has(:focus-visible) > .session {
+        padding-right: calc(var(--fold-w, 4px) + var(--acts) * 30px + 6px);
+    }
+    .session-row.with-acts:has(:focus-visible) .session-side {
+        display: none;
+    }
+}
+
+/*
+ * Extensions' chips under a row's title (`pocket.sessionChips`), such as tags. They wrap, and the row grows to show them
+ * all: the row is a grid of the title's line over the chips' lines, and its button spans both (a subgrid), so its fill
+ * and its click take the whole row. Only the chips that do something take clicks of their own.
+ */
+.session-row.with-chips {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(calc(var(--row-line) - 1px), auto) auto;
+}
+
+.session-row.with-chips > .session {
+    grid-area: 1 / 1 / 3 / 2;
+    grid-template-rows: subgrid;
+    height: auto;
+}
+
+/* A browser without subgrid (Chromium before 117, Safari before 16): the button takes the title's line alone, as tall
+   as the title, and the chips go under it. Only the chips that do nothing open the session there. */
+@supports not (grid-template-rows: subgrid) {
+    .session-row.with-chips > .session {
+        grid-area: 1 / 1;
+    }
+}
+
+/* Positioned, so the chips are over the family's count (`.session-fold`), which reaches down past the title's line. */
+.session-chips {
+    position: relative;
+    grid-area: 2 / 1;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    min-width: 0;
+    margin: calc(-1px - 2px * var(--space-y)) 10px calc(5px + 2px * var(--space-y)) 30px;
+    pointer-events: none;
+}
+
+/* A title of two lines (a search's context under it, or the family index's wrapped one) fills its line: the chips go
+   under it, not into its room. */
+.session-row.with-chips:has(.session-title.with-context) > .session-chips,
+.family-explorer .session-row.with-chips > .session-chips {
+    margin-top: 0;
+}
+
 .session-chip {
-    flex: none;
+    /* Pointer events stay on so tooltips show. */
+    flex: 0 1 auto;
+    min-width: 22px;
     max-width: 100%;
     height: 17px;
     padding: 0 6px;
-    overflow: hidden;
     border: 1px solid var(--hair);
     border-radius: var(--r-tag);
     background: var(--card-2);
@@ -7541,12 +7660,26 @@ pre.diff .del {
     font-size: 11px;
     line-height: 15px;
     white-space: nowrap;
+    pointer-events: auto;
+    cursor: pointer;
+    user-select: none;
+}
+
+/* A chip wider than its line cuts its text with "…": the text clips, not the chip, so a finger's target (below) reaches
+   past the chip's edges. */
+.session-chip-text {
+    display: block;
+    overflow: hidden;
     text-overflow: ellipsis;
 }
 
+/* The "+N" that counts the chips past the limit never squeezes. */
+.session-chip.more {
+    flex: none;
+    min-width: 0;
+}
+
 button.session-chip {
-    pointer-events: auto;
-    cursor: pointer;
     transition:
         color var(--t-hover) var(--ease-out),
         border-color var(--t-hover) var(--ease-out);
@@ -7559,20 +7692,24 @@ button.session-chip {
     }
 }
 
-/* A taller target for a finger, past the chip's own edges. */
+/* A taller target for a finger, past the chip's own edges: half the gap on each side, so the targets of wrapped lines do
+   not overlap. */
 @media (pointer: coarse) {
+    .session-chips {
+        row-gap: 8px;
+    }
     button.session-chip {
         position: relative;
     }
     button.session-chip::before {
         content: "";
         position: absolute;
-        inset: -6px -2px;
+        inset: -4px -2px;
     }
 }
 
 /* While taps select rows (after Select), a tap on a chip selects its row too. */
-.sessions.tap-selecting button.session-chip {
+.sessions.tap-selecting .session-chip {
     pointer-events: none;
 }
 
@@ -16266,6 +16403,14 @@ textarea.notes {
     color: var(--muted);
 }
 
+/* An Antigravity run's row: the way to its run viewer (the antigravity module's own sheet). */
+.background-agy {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 10px;
+}
+
 .background-head .icon {
     margin-top: 3px;
 }
@@ -16367,8 +16512,57 @@ textarea.notes {
     margin-top: 10px;
 }
 
-.spend-team > .spend-row:not(.spend-team-total) {
+.spend-team-members > .spend-row {
     padding-inline-start: 24px;
+}
+
+.spend-team-members > :not(:first-child) {
+    border-top: 1px solid var(--hair);
+}
+
+.spend-team-toggle {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: calc(100% + 12px);
+    min-height: 28px;
+    margin: -2px -6px;
+    padding: 2px 6px;
+    border-radius: var(--r-control);
+    color: inherit;
+    font-weight: inherit;
+    text-align: start;
+    transition: background-color var(--t-hover) var(--ease-out);
+}
+
+.spend-team-toggle > .chev {
+    flex: none;
+    color: var(--muted);
+}
+
+.spend-team-name {
+    min-width: 0;
+}
+
+.spend-team-toggle > .muted {
+    flex: none;
+    font-weight: 400;
+    white-space: nowrap;
+}
+
+/* Inside the list, which cuts off a ring drawn outside the button. */
+.spend-team-toggle:focus-visible {
+    outline-offset: -2px;
+}
+
+@media (hover: hover) {
+    .spend-team-toggle:hover {
+        background: var(--hover);
+    }
+}
+
+.spend-team-toggle:active {
+    background: var(--pressed);
 }
 
 .spend-team .grow {
@@ -16384,6 +16578,11 @@ textarea.notes {
     margin: 0;
     font: inherit;
     font-weight: 600;
+}
+
+/* The toggle bleeds 6px and 2px past the heading, so its focus ring and corners show. Beats `.spend-row > .grow`. */
+.spend-team-total > h3.grow {
+    overflow: visible;
 }
 
 .spend-change {
@@ -16423,6 +16622,21 @@ textarea.notes {
     }
     .spend-usage {
         width: 64px;
+    }
+    /* The title gives way, with the count under it, so the bar and the amount stay on its line. */
+    .spend-team-total > .grow {
+        min-width: 0;
+    }
+    .spend-team-toggle {
+        flex-wrap: wrap;
+    }
+    .spend-team-name {
+        flex: 1 1 0;
+        min-width: 0;
+    }
+    .spend-team-toggle > .muted {
+        flex-basis: 100%;
+        padding-inline-start: 20px;
     }
 }
 
@@ -17101,6 +17315,45 @@ textarea.notes {
 .setting-row .setting-text span + span {
     font-size: 12px;
     color: var(--muted);
+}
+
+/* App settings → Assistant mode → Shortcut: the keys, a field that records new ones, and Reset. The help takes the
+   whole width and the buttons go under it: App settings is 320px wide beside the app on a desktop. */
+.setting-row.shortcut-setting {
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.shortcut-setting .setting-text {
+    flex-basis: 100%;
+}
+
+.shortcut-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    max-width: 100%;
+}
+
+.shortcut-field {
+    min-width: 7.5rem;
+    gap: 3px;
+}
+
+/* The keys are the field's value, not a hint beside a label: full strength, as kbd is elsewhere. */
+.button.shortcut-field kbd {
+    opacity: 1;
+    border-color: var(--hair-2);
+}
+
+.shortcut-field.recording {
+    border-color: var(--accent-line);
+    background: var(--accent-soft);
+    color: var(--text);
+}
+
+.setting-row .setting-text .shortcut-status.refused {
+    color: var(--err);
 }
 
 /* Appearance → Layout: a slot's items, each with arrows to move it and a switch to show it. */
@@ -24015,7 +24268,20 @@ textarea.notes {
     border: 1px solid var(--hair-2);
     border-radius: 50%;
     box-shadow: var(--shadow);
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
     animation: pip-in 0.32s var(--ease-out);
+    transition:
+        transform var(--t-hover) var(--ease-out),
+        background-color var(--t-hover) var(--ease-out),
+        border-color var(--t-hover) var(--ease-out);
+}
+
+.pip-bubble.holding {
+    transform: scale(0.92);
+    background: var(--accent-soft);
+    border-color: var(--accent-line);
 }
 
 .pip-bubble.leaving {
@@ -27857,6 +28123,10 @@ button.live-why.open {
         min-height: 40px;
         width: 40px;
         height: 40px;
+    }
+
+    .spend-team-toggle {
+        min-height: 44px;
     }
 
     .spend-change {

@@ -65,7 +65,7 @@ function ThemeCard({ id, desktop = false }) {
         class=${`theme-card ${on ? "on" : ""} ${desktop ? "theme-desktop" : ""}`}
         aria-pressed=${on}
         style=${vars}
-        title=${desktop ? "Follow the Omarchy theme of the machine Pi Pocket runs on" : palette.name}
+        title=${desktop ? "Follow your Omarchy desktop theme" : palette.name}
         onMouseEnter=${() => matchMedia("(hover: hover)").matches && preview(id)}
         onMouseLeave=${() => preview(null)}
         onFocus=${() => preview(id)}
@@ -77,9 +77,7 @@ function ThemeCard({ id, desktop = false }) {
             desktop
                 ? html`<div class="tc-text">
                     ${name}
-                    <div class="tc-note">
-                        Follows your desktop: change the Omarchy theme and Pi Pocket changes with it.
-                    </div>
+                    <div class="tc-note">Follows your Omarchy theme.</div>
                     <div class="tc-dots">
                         ${dots.map((dot) => html`<i style=${`background:var(${dot})`}></i>`)}
                     </div>
@@ -169,10 +167,7 @@ function Duplicate({ from, label, colors = false, onDone }) {
         if (made) {
             // The server lists it a moment after it answers: choose it once this tab has heard.
             await listed(made.id);
-            notify(
-                "info",
-                `Made “${name}”: its folder is in the data folder's themes/. Edit with Pi changes it.`,
-            );
+            notify("info", `Made “${name}”.`);
             onDone(made.id);
         }
     };
@@ -234,21 +229,21 @@ function LookTools() {
             <${Icon} name="copy" size=${14} /> Duplicate
         </button>
         ${
-            look && !look.builtIn
-                ? html`<button class="button" onClick=${() => attempt(() => editWithPi(id))}>
-                        <${Icon} name="sparkle" size=${14} /> Edit with Pi
-                    </button>
-                    ${
-                        galleryAvailable() &&
-                        html`<button
-                            class="button"
-                            onClick=${() => openSheet({ type: "gallery-share", id, theme: true })}
-                        >
-                            Share…
-                        </button>`
-                    }
-                    <button class="button ghost" onClick=${remove}>Remove</button>`
-                : html`<span class="muted small">Duplicate it to make a theme of your own.</span>`
+            look &&
+            !look.builtIn &&
+            html`<button class="button" onClick=${() => attempt(() => editWithPi(id))}>
+                    <${Icon} name="sparkle" size=${14} /> Edit with Pi
+                </button>
+                ${
+                    galleryAvailable() &&
+                    html`<button
+                        class="button"
+                        onClick=${() => openSheet({ type: "gallery-share", id, theme: true })}
+                    >
+                        Share…
+                    </button>`
+                }
+                <button class="button ghost" onClick=${remove}>Remove</button>`
         }
     </div>`;
 }
@@ -425,9 +420,6 @@ function FontTools() {
                       <button class="button" onClick=${() => setNaming(true)}>
                           <${Icon} name="copy" size=${14} /> Duplicate to change
                       </button>
-                      <span class="muted small">
-                          ${look.name} comes with the app: its fonts stay as they are.
-                      </span>
                   </div>`)
         }
     </section>`;
@@ -652,10 +644,7 @@ export function AppearanceSheet() {
         }
         <div class="label">Layout and motion</div>
         <div class="sheet-list">
-            <${SettingRow}
-                title="Tiled windows"
-                detail="Wide screens: the sidebar and the session as Hyprland windows, with gaps and the active border"
-            >
+            <${SettingRow} title="Tiled windows" detail="Wide screens: pane gaps and active border">
                 <${Switch}
                     on=${p.tiling}
                     label="Tiled windows"
@@ -664,7 +653,7 @@ export function AppearanceSheet() {
             <//>
             <${SettingRow}
                 title="Peek tiles"
-                detail=${`Other sessions beside this one, live while on screen: working, waiting for you, done since you looked, and pinned. Also the tiles button in the top bar${touch ? "" : ", or Alt+P"}`}
+                detail=${`Active sessions beside this one${touch ? "" : " (Alt+P)"}`}
             >
                 <${Switch}
                     on=${p.peeks}
@@ -676,7 +665,7 @@ export function AppearanceSheet() {
                 desktop?.wallpaper &&
                 html`<${SettingRow}
                     title="Desktop wallpaper"
-                    detail="Your wallpaper in the gaps between windows, while following the desktop"
+                    detail="Requires Tiled windows and Desktop colors"
                 >
                     <${Switch}
                         on=${p.wallpaper}
@@ -688,7 +677,7 @@ export function AppearanceSheet() {
             }
             <${SettingRow}
                 title="Switch sessions with"
-                detail="Tabs: a strip above the session, one segment for each of the first nine sessions. Choosing Tabs folds the sidebar to its rail, and Sidebar unfolds it"
+                detail="Tabs shows the first 9 sessions above the chat and folds the sidebar"
             >
                 <div class="segmented">
                     ${[
@@ -711,10 +700,7 @@ export function AppearanceSheet() {
                     )}
                 </div>
             <//>
-            <${SettingRow}
-                title="Sidebar"
-                detail="Folded, it shows numbered sessions like workspaces"
-            >
+            <${SettingRow} title="Sidebar">
                 <div class="segmented">
                     ${[
                         ["open", "Open"],
@@ -733,10 +719,7 @@ export function AppearanceSheet() {
             <//>
             ${
                 pipAvailable() &&
-                html`<${SettingRow}
-                    title="PiP"
-                    detail="Floating: a window in the corner, or a sheet on a phone. Board: its conversation in the session's place, with every step and its menu"
-                >
+                html`<${SettingRow} title="PiP" detail="Corner window or full conversation view">
                     <div class="segmented">
                         ${[
                             ["floating", "Floating"],
@@ -756,7 +739,7 @@ export function AppearanceSheet() {
             }
             <${SettingRow}
                 title="Motion"
-                detail="Auto follows your system's reduced-motion setting. Fluid adds springs, staggered entrances, and layout changes that morph"
+                detail="Auto follows your system setting; Fluid adds spring motion"
             >
                 <div class="segmented">
                     ${[
@@ -778,14 +761,11 @@ export function AppearanceSheet() {
             <//>
             <${SettingRow}
                 title="Text size"
-                detail=${`The conversation's, in pixels: any from ${MIN_TEXT} to ${MAX_TEXT}`}
+                detail=${`Conversation text (${MIN_TEXT}–${MAX_TEXT} px)`}
             >
                 <${TextSize} size=${textSizeOf(p.text)} />
             <//>
-            <${SettingRow}
-                title="Width"
-                detail="Wide screens: how much of the window the conversation and the message box take. Comfortable grows with the window"
-            >
+            <${SettingRow} title="Width" detail="Wide screens only">
                 <div class="segmented">
                     ${[
                         ["comfortable", "Comfortable"],
@@ -803,10 +783,7 @@ export function AppearanceSheet() {
                     )}
                 </div>
             <//>
-            <${SettingRow}
-                title="Density"
-                detail="Less room around messages, rows, and the message box, to fit more on a screen"
-            >
+            <${SettingRow} title="Density">
                 <div class="segmented">
                     ${[
                         ["comfortable", "Comfortable"],
@@ -829,7 +806,7 @@ export function AppearanceSheet() {
         <div class="sheet-list">
             <${SettingRow}
                 title="Show thinking"
-                detail=${`Shows Pi's current thought above the live line as it comes, and its finished thoughts. The chevron before the line folds the live one${touch ? "" : ". Also Alt+T"}`}
+                detail=${`Live and finished thoughts${touch ? "" : " · Alt+T"}`}
             >
                 <${Switch}
                     on=${p.showThinking}
@@ -839,7 +816,7 @@ export function AppearanceSheet() {
             <//>
             <${SettingRow}
                 title="Keep activity folded"
-                detail="Pi's thinking and tool calls stay on their one line until you open them, also while it works and in the newest turn"
+                detail="Keep thinking and tool calls collapsed, even while running"
             >
                 <${Switch}
                     on=${p.foldActivity}
@@ -851,7 +828,7 @@ export function AppearanceSheet() {
                 memoryAvailable() &&
                 html`<${SettingRow}
                     title="Lessons in folded activity"
-                    detail="A lesson Pi saved that still waits for a decision, when its activity is folded. Card: its Approve card stays under the line. Badge: the line says how many wait"
+                    detail="Pending lessons: show Approve card or count badge"
                 >
                     <div class="segmented">
                         ${[
@@ -884,7 +861,7 @@ export function AppearanceSheet() {
                 p.quoteReply &&
                 html`<${SettingRow}
                     title="Quotes in the message box"
-                    detail="How a passage you reply to shows. In the box, with your words: Fade, a tint that fades out to the right; Tint, a soft block; Ghost, faded words only. Separate: each in a strip over the box, sent first"
+                    detail="Inline style or a separate strip above the box"
                 >
                     <div class="segmented">
                         ${QUOTE_STYLES.map(
@@ -915,7 +892,7 @@ export function AppearanceSheet() {
             }
             <${SettingRow}
                 title="Wait for updates"
-                detail="Going back to a session that changed while you were away: show it once its updates have come, instead of your last copy at once with the updates sliding in"
+                detail="Wait for fresh updates before showing a session you return to"
             >
                 <${Switch}
                     on=${p.waitForUpdates}
@@ -936,10 +913,7 @@ export function AppearanceSheet() {
         </div>
         <div class="label">Status line</div>
         <div class="sheet-list">
-            <${SettingRow}
-                title="Reply speed"
-                detail="Under the message box: how fast the last answer came, in tokens a second, and how long its first token took"
-            >
+            <${SettingRow} title="Reply speed" detail="Show tokens/sec and time to first token">
                 <${Switch}
                     on=${p.speed}
                     label="Reply speed"

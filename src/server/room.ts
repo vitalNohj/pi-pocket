@@ -204,8 +204,8 @@ export interface Client {
     /** The blocks of the live message this tab has, for protocol 3: undefined when it has none. */
     liveBlocks?: ClientBlock[];
     /**
-     * What a tab of protocol 6 kept of the session it opens, from an earlier visit or before a reconnect (`have` in
-     * `web/store.js`): the first `count` ids of the order, which join to `key` (`fingerprint`), and the entries from
+     * What a tab of protocol 6 kept of the session it opens, from an earlier visit or before a reconnect (`haveOf` in
+     * `web/view-cache.js`): the first `count` ids of the order, which join to `key` (`fingerprint`), and the entries from
      * `from` to `count` whole, as a server of build `build` (`serverBuild`) sent them. Its first full view (`Room.push`)
      * then leaves those out, with that part of the order. Used once, then cleared.
      */
@@ -1156,6 +1156,7 @@ export class Room {
             }),
             // Reports on their way that a spend limit holds back, and why: the subagents bar says so.
             subagentsHeld: this.#reporting.size > 0 ? (this.#held ?? null) : null,
+            linkedReportsHeld: this.#app.linkedSessions.heldFor(this.id) ?? null,
             authors: this.authors,
             // The session each linked session's message is from, by its address: only those this person may open.
             linkedPeers: Object.fromEntries(

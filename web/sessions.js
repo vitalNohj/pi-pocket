@@ -2,6 +2,8 @@
 // sidebar, the drawer, and a phone's home screen; and the order and archiving of sessions.
 import { Component } from "preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
+import { useTouchHoldToTalk } from "./assistant-hold.js";
+import { assistantEnabled, openAssistant } from "./assistant-mode.js";
 import { Avatar, folderColor, initials } from "./avatar.js";
 import { goBack, goHome, routeUnder, useBack } from "./back.js";
 import {
@@ -28,6 +30,7 @@ import {
     inlineDirectChildren,
     NO_BRANCHES,
     recentRows,
+    shortcutsMore,
 } from "./session-tree.js";
 import {
     actions,
@@ -670,6 +673,10 @@ function groupView(group, asking, all, expand = null) {
         }));
     }
 
+    if (group.more) {
+        items = [...items, { kind: "more", ...group.more, depth: 0, branches: null }];
+    }
+
     const total = items.filter((item) => item.kind === "row").length;
     const whole = () => ({
         items,
@@ -729,7 +736,7 @@ function groupView(group, asking, all, expand = null) {
     };
 }
 
-async function dismissFailures(list) {
+export async function dismissFailures(list) {
     const runs = list.filter((session) => failedRun(session));
     const ids = runs.map((session) => session.id);
     const seen = seenSnapshot(ids);
@@ -1003,6 +1010,11 @@ function familyButton(id, kids, trouble, { expanded = false, onToggle = null } =
 }
 
 /** A row's inline style: where it rises in, its indent under a lead, and how wide its count is (for what sits beside it). */
+/** No extension buttons on a row: the same array each time, so a memoized row does not draw again for it. */
+const NO_ACTIONS = Object.freeze([]);
+/** The most extension buttons a row shows (`pocket.sessionAction` with `row`): the rest stay in its menu. */
+const ROW_ACTIONS_MAX = 2;
+
 function rowStyle(arrival, depth, kids, trouble, chevron = false) {
     const style = [
         arrival === null ? "" : `--i:${arrival}`,
@@ -1050,8 +1062,20 @@ const LeadRow = memo(function LeadRow({ session, kids, trouble, onLead }) {
     </div>`;
 });
 
-/** What a lead has past the few shown in one group or inline expansion: its family's index, filtered where it can. */
-const MoreRow = memo(function MoreRow({ lead, count, filter, depth = 1, branches = null }) {
+/**
+ * What a lead has past the few shown in one group or inline expansion: its family's index, filtered where it can. Recent's
+ * linked shortcuts give their own index (`scope`), Back's target (`opener`), and `label`.
+ */
+const MoreRow = memo(function MoreRow({
+    lead,
+    count,
+    filter,
+    depth = 1,
+    branches = null,
+    scope = lead.id,
+    opener = "more-" + lead.id,
+    label = `${count} more linked sessions of ${lead.title ?? "New session"}`,
+}) {
     return html`<div
         class="session-row family-more-row"
         data-part="session-more-family"
@@ -1060,14 +1084,27 @@ const MoreRow = memo(function MoreRow({ lead, count, filter, depth = 1, branches
         <${SessionBranches} branches=${branches} />
         <button
             class="family-more"
-            data-family-open=${"more-" + lead.id}
-            aria-label=${`${count} more linked sessions of ${lead.title ?? "New session"}`}
-            onClick=${(event) => openFamily(lead.id, "", event.currentTarget, filter)}
+            data-family-open=${opener}
+            aria-label=${label}
+            onClick=${(event) => openFamily(scope, "", event.currentTarget, filter)}
         >
             +${count.toLocaleString()} more
         </button>
     </div>`;
 });
+
+/** Recent's linked shortcuts past their limit (`shortcutsMore`) as the props of a `MoreRow`, or `null`. */
+function shortcutsMoreRow(more) {
+    if (!more) {
+        return null;
+    }
+
+    const what = { working: "working", pinned: "pinned" }[more.filter] ?? "pinned or working";
+    const noun = more.count === 1 ? "linked session" : "linked sessions";
+    const of = more.lead ? ` of ${more.lead.title ?? "New session"}` : "";
+
+    return { ...more, opener: "more-shortcuts", label: `${more.count} more ${what} ${noun}${of}` };
+}
 
 /**
  * One session on one line: its folder's color in the shape of its state, its title, and on the right what goes on there (its working subagents,
@@ -1115,6 +1152,7 @@ function SessionRow({
     onReview,
     onAnswer,
     onDismiss,
+    rowActions = NO_ACTIONS,
 }) {
     // Where it rises in, in turn, when it is new to this page; null when it shows as it was.
     const [arrival] = useState(() => {
@@ -1143,10 +1181,14 @@ function SessionRow({
     const person = collabs ? (session.people ?? []).find((each) => each.id !== meId) : undefined;
     const mark = stateMark(session, live > 0, marked, unseen, team);
     const ask = need === "ask" ? session.approval : undefined;
+    // A card Pi waits on, when no call waits for approval there: it opens where the card is.
+    const card = need === "ask" && ask === undefined ? session.card : undefined;
     const names = (session.failedAgents ?? []).map((agent) => agent.name);
     const why =
         need === "ask"
-            ? ask && `${ask.tool} · ${ask.subject}`
+            ? ask
+                ? `${ask.tool} · ${ask.subject}`
+                : card && `Card · ${card.title}`
             : need === "failed"
               ? `Run failed${session.failure ? `: ${session.failure}` : ""}`
               : need === "agents"
@@ -1165,14 +1207,17 @@ function SessionRow({
     const tip = [title, ...(why ? [why] : []), ...(folders ? where.reverse() : where)].join(" · ");
 
     const inlineFold = Boolean(onToggleFamily && kids > 0);
+    // Extensions' buttons on the row (`pocket.sessionAction` with `row`), not where Review or Dismiss is.
+    const acts = slot === "needs" ? NO_ACTIONS : rowActions;
+    const style = rowStyle(arrival, depth, kids, trouble, inlineFold);
 
     return html`<div
-        class=${`session-row ${kids !== null ? "with-fold" : ""} ${arrival === null ? "" : "arriving"} ${slot === "needs" ? "needs-you" : ""} ${expanded ? "asking" : ""} ${glow ? "glow" : ""} ${open ? "active" : ""} ${selected ? "selected" : ""} ${pressing ? "pressing" : ""} ${moving ? "moving" : ""} ${marked ? "marked-unread" : ""} ${unseen ? "unseen" : ""} ${chips.length > 0 ? "with-chips" : ""}`}
+        class=${`session-row ${acts.length > 0 ? "with-acts" : ""} ${kids !== null ? "with-fold" : ""} ${arrival === null ? "" : "arriving"} ${slot === "needs" ? "needs-you" : ""} ${expanded ? "asking" : ""} ${glow ? "glow" : ""} ${open ? "active" : ""} ${selected ? "selected" : ""} ${pressing ? "pressing" : ""} ${moving ? "moving" : ""} ${marked ? "marked-unread" : ""} ${unseen ? "unseen" : ""} ${chips.length > 0 ? "with-chips" : ""}`}
         data-part="session-row"
         data-state=${ROW_STATES[mark.shape.split(" ")[0]]}
         data-id=${session.id}
         data-linked-depth=${depth > 0 ? depth : undefined}
-        style=${rowStyle(arrival, depth, kids, trouble, inlineFold)}
+        style=${acts.length > 0 ? [style, `--acts:${acts.length}`].filter(Boolean).join(";") : style}
     >
         <${SessionBranches} branches=${branches} />
         <button
@@ -1316,21 +1361,59 @@ function SessionRow({
                     chip.run
                         ? html`<button
                             key=${chip.key}
+                            type="button"
                             class="session-chip"
                             data-part="session-chip"
                             title=${chip.title}
                             onClick=${chip.run}
                         >
-                            ${chip.label}
+                            <span class="session-chip-text">${chip.label}</span>
                         </button>`
-                        : html`<span
-                            key=${chip.key}
-                            class="session-chip"
-                            data-part="session-chip"
-                            title=${chip.title}
+                        : chip.more
+                          ? html`<button
+                                key=${chip.key}
+                                type="button"
+                                class="session-chip more"
+                                data-part="session-chip"
+                                title=${chip.title}
+                                aria-label=${`${chip.label} more: ${chip.title}`}
+                                onClick=${(event) => {
+                                    event.stopPropagation();
+                                    notify("info", chip.title);
+                                }}
+                            >
+                                <span class="session-chip-text">${chip.label}</span>
+                            </button>`
+                          : html`<span
+                                key=${chip.key}
+                                class="session-chip"
+                                data-part="session-chip"
+                                title=${chip.title}
+                                onPointerDown=${(event) => onSelect(event, session.id, setPressing)}
+                                onClick=${(event) => onPick(event, session.id)}
+                                onContextMenu=${(event) => onMenu(event, session.id)}
+                            >
+                                <span class="session-chip-text">${chip.label}</span>
+                            </span>`,
+                )}
+            </span>`
+        }
+        ${
+            acts.length > 0 &&
+            html`<span class="session-actions" data-part="session-actions">
+                ${acts.map(
+                    (action) =>
+                        html`<button
+                            key=${action.key}
+                            type="button"
+                            class="session-act"
+                            data-part="session-action"
+                            title=${action.title}
+                            aria-label=${action.title}
+                            onClick=${() => action.run([session.id])}
                         >
-                            ${chip.label}
-                        </span>`,
+                            <${Icon} path=${action.iconPath} size=${14} />
+                        </button>`,
                 )}
             </span>`
         }
@@ -1343,10 +1426,22 @@ function SessionRow({
                     data-part="session-review"
                     data-review=${session.id}
                     aria-expanded=${expanded}
-                    title="See the call, then allow or deny it"
                     onClick=${() => onReview(session.id)}
                 >
                     Review
+                </button>
+            </span>`
+        }
+        ${
+            card &&
+            html`<span class="session-quick" data-part="session-quick">
+                <button
+                    class="quick-pill attn"
+                    data-part="session-card"
+                    title="Open the card Pi waits on"
+                    onClick=${() => navigate(card.conversationId)}
+                >
+                    Open
                 </button>
             </span>`
         }
@@ -1787,10 +1882,12 @@ function AllSessions({ compact = false, explorer = null }) {
             return !needle || ancestry.has(node) || haystackOf(s, home).includes(needle);
         });
 
-        const groupRows = (group) => {
+        // Linked shortcuts count and mark the ones past their limit (`overflow`) too.
+        const groupRows = ({ overflow = [], ...group }) => {
             const rows = group.rows.map((session) => ({ session }));
+            const hidden = [...rows, ...overflow.map((session) => ({ session }))];
 
-            return { ...group, rows, total: rows.length, hidden: rows };
+            return { ...group, rows, total: hidden.length, hidden };
         };
 
         if (explorer || needle) {
@@ -1847,14 +1944,26 @@ function AllSessions({ compact = false, explorer = null }) {
             return { shown, kept, groups };
         }
 
-        const { shortcuts, roots } = recentRows(shown, tree, pinned, openId, expandedFamilies);
+        const { shortcuts, overflow, roots } = recentRows(
+            shown,
+            tree,
+            pinned,
+            openId,
+            expandedFamilies,
+        );
         const recent = tab === "recent";
         const folders = tab === "folders";
         const topRows = recent ? roots : folders ? folderRoots(shown, tree, pinned) : shown;
         const groups = groupsOf(topRows, { tab, needle, home, pinned, today });
 
         if (recent && shortcuts.length) {
-            groups.unshift({ key: "linked-shortcuts", label: "Linked shortcuts", rows: shortcuts });
+            groups.unshift({
+                key: "linked-shortcuts",
+                label: "Linked shortcuts",
+                rows: shortcuts,
+                overflow,
+                more: shortcutsMoreRow(shortcutsMore(overflow, tree, pinned)),
+            });
         }
 
         return {
@@ -2562,6 +2671,12 @@ function AllSessions({ compact = false, explorer = null }) {
     const steers = canSteer();
     // Made again only when extensions or this person's steering change.
     const extActions = useMemo(sessionActions, [extensionsRev, steers]);
+    // The ones that also show as buttons on rows, the first few in the server's order of modules.
+    const rowActions = useMemo(() => {
+        const shown = extActions.filter((action) => action.row).slice(0, ROW_ACTIONS_MAX);
+
+        return shown.length > 0 ? shown : NO_ACTIONS;
+    }, [extActions]);
     // Rows' handlers that stay the same from draw to draw, so a row draws again only when what it shows changes. They
     // call this draw's `pick` and `select`, which see this draw's selection.
     const handlers = useRef(null);
@@ -2607,6 +2722,7 @@ function AllSessions({ compact = false, explorer = null }) {
         moved,
         steers,
         expandedFamilies,
+        rowActions,
         ...ROW_KEYS.map((key) => store.state[key]),
     ];
     // The list's rows are not drawn while a search hides them, past the draw that hides them.
@@ -2746,6 +2862,7 @@ function AllSessions({ compact = false, explorer = null }) {
             onReview=${onReview}
             onAnswer=${onAnswer}
             onDismiss=${onDismiss}
+            rowActions=${rowActions}
         />`;
 
         drawnRows.current[view].rows.set(session.id, { place, row });
@@ -2879,12 +2996,15 @@ function AllSessions({ compact = false, explorer = null }) {
                                 ? leadOf(item.session)
                                 : item.kind === "more"
                                   ? html`<${MoreRow}
-                                        key=${"more:" + item.lead.id}
+                                        key=${"more:" + (item.opener ?? item.lead.id)}
                                         lead=${item.lead}
                                         count=${item.count}
                                         filter=${item.filter}
                                         depth=${item.depth ?? 1}
                                         branches=${item.branches ?? null}
+                                        scope=${item.scope}
+                                        opener=${item.opener}
+                                        label=${item.label}
                                     />`
                                   : rowOf(
                                         item.row,
@@ -3368,9 +3488,6 @@ export const toggleBoard = (which = "subagents") =>
             : { board: which, boardAgents: null, drawer: false, page: null, sheet: null },
     );
 
-/** Open the Running now board, or close it. */
-export const toggleRunning = () => toggleBoard("running");
-
 /** The folded sidebar's sessions, numbered like Waybar's workspaces. */
 function RailTiles() {
     const conversationId = markedOpen();
@@ -3428,6 +3545,8 @@ function Rail({ folded = false, mobile = false }) {
     const role = me?.word ?? "";
     const more = useScrollMore();
     const root = useRef(null);
+    const assistantHold = useTouchHoldToTalk({ onBeforeStart: closeSheet });
+    const showAssistant = mobile && assistantEnabled();
 
     if (
         !sheet ||
@@ -3527,9 +3646,7 @@ function Rail({ folded = false, mobile = false }) {
             </button>`
         }
         ${place("sessions", "Sessions", html`<${Icon} name="chat" size=${19} />`, {
-            title: mobile
-                ? "Sessions"
-                : `Sessions (${keys} ${folded ? "unfolds" : "folds"} the list)`,
+            title: mobile ? "Sessions" : `Sessions (${keys})`,
             description: needs
                 ? `Sessions, ${needs} ${needs === 1 ? "needs" : "need"} you`
                 : "Sessions",
@@ -3562,6 +3679,22 @@ function Rail({ folded = false, mobile = false }) {
                 .filter(Boolean)
                 .join(", "),
         })}
+        ${
+            showAssistant &&
+            html`<button
+                type="button"
+                class="rail-button rail-place rail-assistant"
+                data-part="rail-button"
+                data-assistant-trigger="rail"
+                title="Assistant"
+                aria-label="Assistant: tap to open, hold to talk"
+                onPointerDown=${assistantHold.onPointerDown}
+                onClick=${openAssistant}
+            >
+                <${Icon} name="mic" size=${19} />
+                <span class="rail-label">Assistant</span>
+            </button>`
+        }
         ${place("tools", "Tools", html`<${Icon} name="grid" size=${19} />`, {
             news: server?.pip && (pip?.busy || (!pipOpen && pipUnread())),
         })}
@@ -3602,6 +3735,7 @@ const RAIL_KEYS = [
     "board",
     "pip",
     "pipOpen",
+    "pipSeen",
     "page",
     "extPanel",
     "family",

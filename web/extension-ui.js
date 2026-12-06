@@ -36,9 +36,13 @@ import {
     store,
 } from "./store.js";
 import { askPipFrom } from "./pip.js";
+import { setSpeeches } from "./speech.js";
+import { dictateInSession, setDictations } from "./voice.js";
 import { fromExtensions, SLOTS, slotsChanged } from "./slots.js";
 import { setCallSummary } from "./turns.js";
 import {
+    formatAgo,
+    formatDuration,
     html,
     Icon,
     iconPath,
@@ -77,6 +81,8 @@ const KINDS = [
     "sessionFilter",
     "sessionSearch",
     "composerKey",
+    "dictation",
+    "speech",
     "fence",
     "mathInline",
     "surfaceComponent",
@@ -781,6 +787,38 @@ function check(kind, spec, module) {
         }
     };
 
+    // A recognizer for the mic: a label for its tooltip, and a function that makes one recognizer per dictation.
+    if (kind === "dictation") {
+        text("label");
+
+        if (typeof spec.recognition !== "function") {
+            throw new Error(
+                `${name} ${spec.id}: give it a recognition function, which makes a recognizer`,
+            );
+        }
+
+        return;
+    }
+
+    // Speech output for Assistant mode: a label, `speak(text, { signal, onlevel })`, and an optional `prepare(text)` hint.
+    if (kind === "speech") {
+        text("label");
+
+        if (typeof spec.speak !== "function") {
+            throw new Error(`${name} ${spec.id}: give it a speak function`);
+        }
+
+        if (spec.prepare !== undefined && typeof spec.prepare !== "function") {
+            throw new Error(`${name} ${spec.id}: prepare must be a function`);
+        }
+
+        if (spec.unlock !== undefined && typeof spec.unlock !== "function") {
+            throw new Error(`${name} ${spec.id}: unlock must be a function`);
+        }
+
+        return;
+    }
+
     // A key in the message boxes: only a run, which gets the box.
     if (kind === "composerKey") {
         text("label");
@@ -902,6 +940,10 @@ function check(kind, spec, module) {
         !["steer", "view"].includes(spec.access)
     ) {
         throw new Error(`${name} ${spec.id}: access is "steer" or "view"`);
+    }
+
+    if (kind === "sessionAction" && spec.row !== undefined && typeof spec.row !== "boolean") {
+        throw new Error(`${name} ${spec.id}: row is true or false`);
     }
 
     if (
@@ -1115,6 +1157,9 @@ function pocketFor(record) {
         Loader,
         Markdown,
         Switch,
+        // Times in the app's words, so a module says them as the rest of the app does.
+        formatAgo,
+        formatDuration,
         /** Who uses this tab. */
         me: () => {
             tick(record);
@@ -1278,6 +1323,7 @@ function pocketFor(record) {
             // The artifact option names one of that session's artifacts; anything else in it is ignored.
             const artifact = typeof options?.artifact === "string" ? options.artifact : "";
             const version = options?.version;
+            const dictate = options?.dictate === true;
 
             navigate(
                 value,
@@ -1291,6 +1337,23 @@ function pocketFor(record) {
                           },
                       },
             );
+
+            // The session's message box starts dictation when it shows (`voice.js`), unless the person goes elsewhere
+            // first: then the mic must not start when they come back.
+            if (dictate) {
+                const request = dictateInSession(value);
+                let arrived = store.state.conversationId === value;
+                const stop = store.subscribe((state) => {
+                    if (!request.waits()) {
+                        stop();
+                    } else if (state.conversationId === value) {
+                        arrived = true;
+                    } else if (arrived) {
+                        stop();
+                        request.cancel();
+                    }
+                });
+            }
         },
         /**
          * Call one of the module's routes: `api("status")` gets, `api("items", { name })` posts, and
@@ -1368,6 +1431,8 @@ function pocketFor(record) {
         sessionFilter: (spec) => add("sessionFilter", spec),
         sessionSearch: (spec) => add("sessionSearch", spec),
         composerKey: (spec) => add("composerKey", spec),
+        dictation: (spec) => add("dictation", spec),
+        speech: (spec) => add("speech", spec),
         fence: (spec) => add("fence", spec),
         mathInline: (spec) => add("mathInline", spec),
         /** How this browser draws a surface component the module registered on the server (`web.surfaceComponent`). */
@@ -1919,6 +1984,27 @@ function added(kind) {
         .flatMap((record) => [...record.adds[kind].values()].map((spec) => ({ record, spec })));
 }
 
+// The recognizers modules give the mic (`voice.js`): the first live one, in the server's order, is used.
+setDictations(() =>
+    added("dictation")
+        .filter(({ record }) => liveRecord(record))
+        .map(({ spec }) => ({ label: spec.label, recognition: () => spec.recognition() })),
+);
+
+// Speech providers modules give Assistant mode (`speech.js`): the first live one, in the server's order, is used.
+setSpeeches(() =>
+    added("speech")
+        .filter(({ record }) => liveRecord(record))
+        .map(({ spec }) => ({
+            label: spec.label,
+            speak: (text, options) => spec.speak(text, options),
+            ...(typeof spec.prepare === "function"
+                ? { prepare: (text, options) => spec.prepare(text, options) }
+                : {}),
+            ...(typeof spec.unlock === "function" ? { unlock: () => spec.unlock() } : {}),
+        })),
+);
+
 // The keys modules give the message boxes (`box-keys.js`), each run as its module: a failure says so in a notice.
 setBoxKeys(() =>
     added("composerKey")
@@ -2021,6 +2107,27 @@ export function browserModuleState(module) {
     }
 
     return { status: record.status, error: record.error };
+}
+
+/**
+ * Whether a browser module that runs here has the sheet `sheetId`: the app opens a built-in module's own view from its
+ * cards that way (Antigravity's run viewer, `agy-links.js`). False while it loads, when it is off, or not for this person.
+ */
+export function moduleSheetReady(module, sheetId) {
+    const record = modules.get(module);
+
+    return liveRecord(record) && record.adds.sheet.has(sheetId);
+}
+
+/** Open a module's sheet for the app, as its own `pocket.openSheet` would; false when `moduleSheetReady` is not. */
+export function openModuleSheet(module, sheetId, props = {}) {
+    if (!moduleSheetReady(module, sheetId)) {
+        return false;
+    }
+
+    openExtensionSheet(module, sheetId, props);
+
+    return true;
 }
 
 /**
@@ -2164,6 +2271,8 @@ export function moduleEntryPoints(moduleName) {
             ["sessionChips", "Session list"],
             ["status", "Status bar"],
             ["composerKey", "Keyboard shortcuts"],
+            ["dictation", "Dictation"],
+            ["speech", "Speech"],
         ];
 
         for (const [kind, where] of places) {
@@ -2269,8 +2378,11 @@ export function extensionLauncherItems() {
 
 // ─── The session list ────────────────────────────────────────────────────────
 
-/** The most chips one module puts on a row, the longest a chip's text shows, and the most search words per session. */
-const CHIPS_MAX = 6;
+/**
+ * The most chips one module puts on a row (as many as Session tags allows a session; the row wraps them), the longest a
+ * chip's text shows, and the most search words per session.
+ */
+const CHIPS_MAX = 10;
 const CHIP_TEXT = 32;
 const WORDS_MAX = 32;
 const WORD_TEXT = 100;
@@ -2338,7 +2450,10 @@ function cutText(text, max) {
 const cachedChips = new WeakMap();
 let chipsRev = 0;
 
-/** The chips that extensions put on a session's row: `{ key, label, title, run }`, `run` only for one that does something. */
+/**
+ * The chips that extensions put on a session's row: `{ key, label, title, run, more }`, `run` only for one that does
+ * something, `more` only for the "+N" that counts the chips past the limit.
+ */
 export function sessionChips(session) {
     const revision = chipsRev;
     const cached = cachedChips.get(session);
@@ -2354,18 +2469,33 @@ export function sessionChips(session) {
             return [];
         }
 
-        return chips
-            .filter((chip) => typeof chip?.label === "string" && chip.label.trim() !== "")
-            .slice(0, CHIPS_MAX)
-            .map((chip, index) => ({
-                key: `${record.module}:${spec.id}:${index}`,
-                label: cutText(chip.label, CHIP_TEXT),
-                title: typeof chip.title === "string" ? chip.title : chip.label,
-                run:
-                    typeof chip.run === "function"
-                        ? () => activate(record, { id: spec.id, run: chip.run })
-                        : undefined,
-            }));
+        const valid = chips.filter(
+            (chip) => typeof chip?.label === "string" && chip.label.trim() !== "",
+        );
+        const shown = valid.slice(0, CHIPS_MAX).map((chip, index) => ({
+            key: `${record.module}:${spec.id}:${index}`,
+            label: cutText(chip.label, CHIP_TEXT),
+            title: typeof chip.title === "string" ? chip.title : chip.label,
+            run:
+                typeof chip.run === "function"
+                    ? () => activate(record, { id: spec.id, run: chip.run })
+                    : undefined,
+        }));
+
+        // Chips past the limit are counted, so the row never looks complete when it is not.
+        if (valid.length > CHIPS_MAX) {
+            const hidden = valid.slice(CHIPS_MAX);
+
+            shown.push({
+                key: `${record.module}:${spec.id}:more`,
+                label: `+${hidden.length}`,
+                title: hidden.map((chip) => chip.label.trim()).join(", "),
+                run: undefined,
+                more: true,
+            });
+        }
+
+        return shown;
     });
 
     cachedChips.set(session, { revision, chips });
@@ -2402,7 +2532,10 @@ export function sessionWords(session) {
     return words;
 }
 
-/** The actions extensions offer on sessions: `run(ids)` does the action on those sessions. */
+/**
+ * The actions extensions offer on sessions: `run(ids)` does the action on those sessions. `row` marks one that also
+ * shows as a button on each row (`sessions.js`), with its icon, or the app's square of four when it gave none.
+ */
 export function sessionActions() {
     const steer = canSteer();
 
@@ -2413,8 +2546,11 @@ export function sessionActions() {
             label: cutText(spec.label, ACTION_TEXT),
             title: spec.label,
             module: record.title,
-            // Kept for extensions that read it; rows draw no hover buttons since 0.31.0 (`sessions.js`).
-            iconPath: spec.icon !== undefined || spec.iconPath !== undefined ? pathOf(spec) : null,
+            row: spec.row === true,
+            iconPath:
+                spec.row === true || spec.icon !== undefined || spec.iconPath !== undefined
+                    ? pathOf(spec)
+                    : null,
             run: (ids) => {
                 const sessions = Object.freeze([...ids]);
 
@@ -2539,7 +2675,7 @@ function revisionOf(spec) {
 
 /**
  * The status line's items that extensions added. One that opens or runs something is a button. A narrow line shows
- * each one's `short` form, after it gives up "1 here" and before the guard's word (`SHORTER`, composer.js).
+ * each one's `short` form, after it gives up "1 here" and before the guard's word (`SHORTER`, status-line.js).
  */
 function statusItems() {
     return added("status").map(({ record, spec }) => ({
@@ -2564,7 +2700,7 @@ function statusNode(record, spec) {
     const toggles = spec.page !== undefined || spec.panel !== undefined;
     const toggle = () => (open ? closeOf(spec) : activate(record, spec));
 
-    // One that acts is a button; a tap on it does not explain the line (composer.js).
+    // One that acts is a button; a tap on it does not explain the line (status-line.js).
     return html`<${acts ? "button" : "span"}
         type=${acts ? "button" : undefined}
         class=${`ext-status ${spec.tone ?? ""} ${open ? "on" : ""}`}

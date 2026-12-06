@@ -1410,7 +1410,7 @@ export class LimitGate {
             }));
 
         try {
-            writeFileSync(`${file}.tmp`, JSON.stringify({ version: 2, gates }), { mode: 0o600 });
+            writeFileSync(`${file}.tmp`, JSON.stringify({ version: 3, gates }), { mode: 0o600 });
             renameSync(`${file}.tmp`, file);
         } catch (error) {
             this.#deps.log(`Provider limits not saved: ${String(error)}`);
@@ -1436,7 +1436,10 @@ export class LimitGate {
         try {
             const saved = JSON.parse(text) as { version?: unknown; gates?: unknown };
 
-            if ((saved.version !== 1 && saved.version !== 2) || !Array.isArray(saved.gates)) {
+            if (
+                (saved.version !== 1 && saved.version !== 2 && saved.version !== 3) ||
+                !Array.isArray(saved.gates)
+            ) {
                 return;
             }
 

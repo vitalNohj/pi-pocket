@@ -51,6 +51,7 @@ const ORDER = [
     "agent-teams.ts",
     "schedules.ts",
     "background.ts",
+    "antigravity.ts",
     "goals.ts",
     "plan.ts",
     "anthropic-subscription.ts",
@@ -73,6 +74,8 @@ const ORDER = [
     "design.ts",
     "tool-search.ts",
     "gondolin.ts",
+    "hush.ts",
+    "pippen-voice.ts",
 ];
 
 /** The built-in modules' names (their files' without `.ts`): a drop-in with one of them is never loaded. */
@@ -92,6 +95,9 @@ const OFF_BY_DEFAULT = new Set([
     "relay-triage.ts",
     "run-outcomes.ts",
     "gondolin.ts",
+    "hush.ts",
+    "pippen-voice.ts",
+    "antigravity.ts",
 ]);
 const TITLES: Record<string, string> = {
     "prompt.ts": "System prompt",
@@ -102,6 +108,7 @@ const TITLES: Record<string, string> = {
     "agent-teams.ts": "Agent Teams",
     "schedules.ts": "Scheduled messages",
     "background.ts": "Background tasks",
+    "antigravity.ts": "Antigravity",
     "goals.ts": "Done when",
     "plan.ts": "Plan mode",
     "anthropic-subscription.ts": "Claude subscription billing",
@@ -124,6 +131,8 @@ const TITLES: Record<string, string> = {
     "design.ts": "Design",
     "tool-search.ts": "Tool search",
     "gondolin.ts": "Gondolin sandboxes",
+    "hush.ts": "Hush",
+    "pippen-voice.ts": "Pippen voice",
 };
 
 /**
@@ -147,6 +156,7 @@ export const BUILT_IN_TOOLS: ReadonlySet<string> = new Set([
     "team",
     "schedule",
     "background",
+    "antigravity",
     "codemode",
     "tool_search",
     "memory",
@@ -184,6 +194,8 @@ export interface ExtensionInfo {
     summary: string;
     enabled: boolean;
     required: boolean;
+    /** Its extensions also go to PiP's conversation: the module says so (`export const pip = true`). */
+    pip?: boolean;
     /**
      * What the module installed: each extension's tools (and which of them say they only read), the hooks' handlers,
      * prompt sections, and the tools and sections it wraps (`tool bash`).
@@ -398,6 +410,9 @@ export class ExtensionLoader {
     readonly #stamps = new Map<string, string | undefined>();
     /** How to end each load still waiting for its module: the server stopping ends them. */
     readonly #waiting = new Set<() => void>();
+    /** The files whose installed extensions also go to PiP (`export const pip = true`). */
+    readonly #pip = new Set<string>();
+    readonly #pipChanged: () => void;
     #closed = false;
 
     /**
@@ -420,6 +435,8 @@ export class ExtensionLoader {
             loadLimitMs?: number;
             /** Told after a module's extensions were installed or taken away, which may change `remoteNames`. */
             onChange?: () => void;
+            /** Called after a module whose extensions go to PiP installs, goes, or stops sending them there. */
+            pipChanged?: () => void;
         } = {},
     ) {
         this.#registry = registry;
@@ -431,6 +448,7 @@ export class ExtensionLoader {
         this.#notify = options.notify ?? ((level, message) => host.notice(level, message));
         this.#loadLimitMs = options.loadLimitMs ?? LOAD_LIMIT_MS;
         this.#onChange = options.onChange ?? (() => {});
+        this.#pipChanged = options.pipChanged ?? (() => {});
         this.#stopDocumentImports =
             this.#dropIn === undefined
                 ? () => {}
@@ -591,6 +609,10 @@ export class ExtensionLoader {
 
         this.#errors.delete(file);
         this.#stamps.delete(file);
+
+        if (this.#pip.delete(file)) {
+            this.#pipChanged();
+        }
     }
 
     /**
@@ -673,6 +695,7 @@ export class ExtensionLoader {
                         : header.declaresExtraPaths,
                 enabled,
                 required: REQUIRED.has(file),
+                ...(this.#pip.has(file) ? { pip: true } : {}),
                 extensions: (installed?.extensions ?? []).map(declared),
                 ...(web === undefined ? {} : { web }),
                 ...(error === undefined ? {} : { error }),
@@ -694,6 +717,16 @@ export class ExtensionLoader {
         return [...this.#installed]
             .filter(([file]) => this.#remote.has(file))
             .flatMap(([, { extensions }]) => extensions.map((extension) => extension.name));
+    }
+
+    /**
+     * The extensions that also go to PiP, as their modules say, in the order the modules installed. From what is
+     * installed, not from the folders: a file an editor removes for a moment while it saves keeps its place.
+     */
+    pipExtensions(): string[] {
+        return [...this.#installed].flatMap(([file, { extensions }]) =>
+            this.#pip.has(file) ? extensions.map((extension) => extension.name) : [],
+        );
     }
 
     async #load(file: string, cacheBust: boolean, until?: number): Promise<Extension[]> {
@@ -775,6 +808,12 @@ export class ExtensionLoader {
             );
         }
 
+        const pip: unknown = loaded.pip;
+
+        if (pip !== undefined && typeof pip !== "boolean") {
+            throw new Error("the module's `pip` export must be true or false");
+        }
+
         // What it adds to the app counts only once it installed; a version that fails leaves the one before in place,
         // and what it set up (its cleanups) goes. The new version starts before the old one's cleanups run.
         const { part, web } = this.#webs.stage(file, module.directory, titleOf(file));
@@ -821,6 +860,17 @@ export class ExtensionLoader {
                 this.#checkNames(file, extensions);
             }
 
+            // PiP's runs end in the commit that settles their inputs, which assistant mode's `seenAt` needs (`pip.ts`).
+            const late = extensions.find((extension) =>
+                (extension.hooks ?? []).some((each) => "afterRun" in each.handlers),
+            );
+
+            if (pip === true && late !== undefined) {
+                throw new Error(
+                    `the module sends its extensions to PiP, but ${late.name} has an afterRun hook, which PiP's runs cannot have`,
+                );
+            }
+
             // A new array, so that one the module froze or keeps is not changed.
             const installed =
                 module.source === "drop-in" ? extensions.map(keepsContent) : extensions;
@@ -847,6 +897,15 @@ export class ExtensionLoader {
                 declaresExtraPaths && stamp !== undefined && stamp === stampOf(path);
             committed = true;
             this.#announce();
+
+            // PiP's list changes when this version sends its extensions there, or the one before did.
+            if (this.#pip.delete(file) || pip === true) {
+                if (pip === true) {
+                    this.#pip.add(file);
+                }
+
+                this.#pipChanged();
+            }
 
             return installed;
         } finally {
