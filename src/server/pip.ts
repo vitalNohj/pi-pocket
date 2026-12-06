@@ -34,14 +34,7 @@ import {
     type Tx,
 } from "@earendil-works/pi-durable";
 import { THIS_SERVER } from "./access.ts";
-import {
-    ComputerRefusal,
-    computerNamed,
-    lineOf,
-    linesOf,
-    requireOnline,
-    startable,
-} from "./agent-computers.ts";
+import { ComputerRefusal, lineOf, linesOf, startable, startTarget } from "./agent-computers.ts";
 import type { PocketApp } from "./app.ts";
 import type { User } from "./config.ts";
 import { AuthorsDoc, FollowsDoc, PipAskedDoc, SessionsDoc } from "./docs.ts";
@@ -1172,14 +1165,12 @@ export class Pip {
         };
         const named = given(asked.computer)?.trim();
         // A name that is none of their computers, and a computer that is not connected, are refused before anything is
-        // counted or made.
-        const computer = named === undefined ? THIS_SERVER : computerNamed(app, user, named);
+        // counted or made, as for every agent's start there (`agent-computers.ts` `startTarget`). PiP is no sandbox.
+        const computer = startTarget(app, user, THIS_SERVER, named, () => false);
 
         if (computer !== THIS_SERVER && request.repo !== undefined) {
             throw new ComputerRefusal(409, "A repository's checkout is on this server.");
         }
-
-        requireOnline(app, computer);
 
         // Before anything is made: a model that is not there, or that nobody chose, leaves no session behind.
         const model =
@@ -1278,7 +1269,11 @@ export class Pip {
 
         for (const meta of Object.values(app.sessionCatalogue())) {
             // A session on another computer has its folder there.
-            if (meta.pip === undefined && meta.runner === undefined && meta.createdBy === user.id) {
+            if (
+                meta.pip === undefined &&
+                meta.runner === undefined &&
+                app.policy.starter(meta) === user.id
+            ) {
                 folders.add(meta.worktree?.source ?? meta.cwd);
             }
         }

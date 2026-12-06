@@ -575,7 +575,7 @@ export class AccessChanges {
 
         if (
             right === "manages"
-                ? this.#app.config.linkerOf(id) === target.id
+                ? this.#app.policy.linkerOf(id) === target.id
                 : this.#app.policy.inCharge(target, id)
         ) {
             throw new HttpError(
@@ -644,7 +644,7 @@ export class AccessChanges {
         if (
             !invited &&
             this.#app.policy.starter(facts) !== person.id &&
-            facts.sharedWith?.includes(person.id) !== true
+            !this.#app.policy.hasShare(person, facts.id)
         ) {
             throw new HttpError(404, `${person.name} does not have that session.`);
         }
@@ -706,7 +706,7 @@ export class AccessChanges {
                     noteShares(meta);
                 }
 
-                if (meta.createdBy !== person || meta.pip !== undefined) {
+                if (this.#app.policy.starter(meta) !== person || meta.pip !== undefined) {
                     continue;
                 }
 
@@ -741,10 +741,7 @@ export class AccessChanges {
         this.#app.worksFor(person, lost);
 
         if (gone) {
-            this.#app.attribution.forget(
-                person,
-                (id) => this.#app.sessionMeta(this.#app.rootOf(id))?.createdBy,
-            );
+            this.#app.attribution.forget(person, (id) => this.#app.starterOf(id));
         }
     }
 
@@ -935,10 +932,9 @@ export class AccessChanges {
             return handed;
         }
 
-        const starter = now.createdBy;
+        const starter = this.#app.policy.starter(now);
 
         if (
-            starter !== undefined &&
             this.#app.policy.mayUseFolder({ id: starter }, computer, from) &&
             !this.#app.policy.mayUseFolder({ id: starter }, computer, to)
         ) {
@@ -1353,7 +1349,7 @@ export class AccessChanges {
                     continue;
                 }
 
-                const starter = meta.createdBy ?? owner;
+                const starter = this.#app.policy.starter(meta);
                 const next = [
                     ...new Set([
                         ...(meta.sharedWith ?? []),
@@ -1388,7 +1384,7 @@ export class AccessChanges {
                               session: key,
                               computer: THIS_SERVER,
                               folder: this.#app.accessFolder(meta),
-                              user: meta.createdBy ?? owner,
+                              user: this.#app.policy.starter(meta),
                           })),
                       "owner",
                       owner,
@@ -1509,13 +1505,7 @@ export class AccessChanges {
         }
 
         // The computer's owner has it without being chosen. A person who manages it must be chosen for it.
-        if (
-            on &&
-            target.id ===
-                (id === THIS_SERVER
-                    ? this.#app.ownerId()
-                    : this.#app.config.runnerById(id)?.createdBy)
-        ) {
+        if (on && target.id === this.#app.policy.linkerOf(id)) {
             throw new HttpError(400, `${target.name} is in charge of it, and has it anyway.`);
         }
 
@@ -1582,7 +1572,7 @@ export class AccessChanges {
                 const given =
                     chosen !== undefined
                         ? chosen.includes(key) && this.#app.policy.mayShare(by, key)
-                        : (meta.createdBy ?? this.#app.ownerId()) === inviter &&
+                        : this.#app.policy.starter(meta) === inviter &&
                           (folder === undefined ||
                               (computer === folder.computer &&
                                   inFolder(this.#app.accessFolder(meta), folder.path)));

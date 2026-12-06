@@ -716,10 +716,10 @@ export class Alerts {
         const app = this.#app;
         const root = app.rootOf(id);
         const people = new Set<string>();
-        const createdBy = app.sessionMeta(root)?.createdBy;
+        const meta = app.sessionMeta(root);
 
-        if (createdBy !== undefined) {
-            people.add(createdBy);
+        if (meta !== undefined) {
+            people.add(app.policy.starter(meta));
         }
 
         for (const userId of Object.values(

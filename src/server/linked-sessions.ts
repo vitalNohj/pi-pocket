@@ -27,13 +27,7 @@ import type {
 import type { RequestActor } from "./extension-request.ts";
 import { LinkedSessionCallsDoc, LinkedSessionPeersDoc, PlanDoc, TurnsDoc } from "./docs.ts";
 import { THIS_SERVER } from "./access.ts";
-import {
-    computerNamed,
-    noComputer,
-    noSandbox,
-    requireOnline,
-    switched,
-} from "./agent-computers.ts";
+import { noComputer, noSandbox, requireOnline, startTarget, switched } from "./agent-computers.ts";
 import { ChooseModelError, describe, HttpError } from "./errors.ts";
 import { EXTRA_FOLDERS_PERMISSION } from "./extension-settings.ts";
 import { defang, INVISIBLE_CLASS } from "./fence.ts";
@@ -818,7 +812,8 @@ export class LinkedSessions implements LinkedSessionsApi {
     /**
      * The computer a linked session of `source` starts on: the source's own, unless Pi's call names another and a
      * person switched that on for the session (`PocketApp.otherComputers`). With the switch off a named computer is no
-     * computer. A person's own request (`byPerson`) always starts on the source's.
+     * computer. A person's own request (`byPerson`) always starts on the source's. Another computer is checked as every
+     * agent's start there is (`agent-computers.ts` `startTarget`); `#directory` asks again once the start goes on.
      */
     #target(source: ConversationId, user: User, named: unknown, byPerson: boolean): string {
         const app = this.#app;
@@ -832,7 +827,7 @@ export class LinkedSessions implements LinkedSessionsApi {
             throw noComputer(named);
         }
 
-        return computerNamed(app, user, named.trim());
+        return startTarget(app, user, own, named.trim(), () => app.isIsolatedConversation(source));
     }
 
     async #start(

@@ -2831,7 +2831,7 @@ export class PocketApp {
                 [SCOPE_CONVERSATION]: placed.conversation,
                 id: placed.place.permission ?? String(placed.conversation),
                 folder,
-                person: this.config.userById(meta?.createdBy ?? "")?.name ?? "The owner",
+                person: this.config.userById(this.policy.starter(meta ?? {}))?.name ?? "The owner",
             };
         }
 
@@ -2861,7 +2861,7 @@ export class PocketApp {
             [SCOPE_CONVERSATION]: root,
             id: meta?.runnerPermission ?? String(root),
             folder: inWorktree ? meta!.worktree!.source : folder,
-            person: this.config.userById(meta?.createdBy ?? "")?.name ?? "The owner",
+            person: this.config.userById(this.policy.starter(meta ?? {}))?.name ?? "The owner",
             // RunnerEnv can outlive a settings change or a reconnect. Read the grants at each send.
             get extra() {
                 return app.#sessions[String(root)]?.extraFolders;
@@ -4771,7 +4771,7 @@ export class PocketApp {
 
         return (
             meta.usedBy?.[person] ??
-            (meta.usedBy === undefined && (meta.createdBy ?? this.ownerId()) === person
+            (meta.usedBy === undefined && this.policy.starter(meta) === person
                 ? meta.updatedAt
                 : undefined)
         );
@@ -4814,6 +4814,11 @@ export class PocketApp {
     /** The owner's id. */
     ownerId(): string {
         return this.config.owner?.id ?? "";
+    }
+
+    /** Who started conversation `id`'s session (its top session's starter, by the policy's one rule `starter`). */
+    starterOf(id: ConversationId): string {
+        return this.policy.starter(this.#sessions[String(this.rootOf(id))] ?? {});
     }
 
     /**
@@ -5242,9 +5247,7 @@ export class PocketApp {
                 continue;
             }
 
-            if (meta.createdBy !== undefined) {
-                people.add(meta.createdBy);
-            }
+            people.add(this.policy.starter(meta));
 
             for (const each of chosen) {
                 if (this.config.seenFolders(THIS_SERVER, each).length > 0) {
@@ -5308,37 +5311,47 @@ export class PocketApp {
      * `reader`: the person the refusal goes to, who reads the computer's name only when told of it (`computerFor`).
      */
     requireRunnerAccess(meta: SessionMeta, reader?: Pick<User, "id">): void {
-        const runner = meta.runner;
+        if (meta.runner !== undefined) {
+            this.requireRun(meta.runner, [this.policy.starter(meta)], undefined, reader);
+        }
+    }
 
-        if (runner === undefined) {
+    /**
+     * Refuse work for `people` on computer `computer` (in `folder`, when given) that may no longer run there, with the
+     * words of the policy's one rule (`access.ts` `runRefusal`): a session on a runner (`requireRunnerAccess`) and a
+     * placed subagent (`agent-computers.ts` `requirePlaced`) both ask here. `reader`: the person the refusal goes to,
+     * who reads the computer's name only when told of it (`computerFor`).
+     */
+    requireRun(
+        computer: string,
+        people: readonly string[],
+        folder?: string,
+        reader?: Pick<User, "id">,
+    ): void {
+        const refusal = this.policy.runRefusal(computer, people, folder);
+
+        if (refusal === undefined) {
             return;
         }
 
-        if (this.config.runnerById(runner) === undefined) {
-            throw new HttpError(
-                403,
-                "The computer this session ran on was removed from this server, so it cannot run there.",
-            );
+        switch (refusal.kind) {
+            case "removed":
+                throw new HttpError(
+                    403,
+                    "The computer this session ran on was removed from this server, so it cannot run there.",
+                );
+            // Its linker was made a viewer: nothing runs there, whoever started it.
+            case "blocked":
+                throw new HttpError(
+                    403,
+                    this.runners.blockedReason(computer, this.computerFor(reader, computer, true)),
+                );
+            case "person":
+                throw new HttpError(
+                    403,
+                    `${this.config.userById(refusal.person)?.name ?? "The person who started this session"} can no longer use ${this.computerFor(reader, computer)}, so this session cannot run there.`,
+                );
         }
-
-        // Its linker was made a viewer: nothing runs there, whoever started it (`access.ts` `blocked`).
-        if (this.policy.blocked(runner)) {
-            throw new HttpError(
-                403,
-                this.runners.blockedReason(runner, this.computerFor(reader, runner, true)),
-            );
-        }
-
-        const starter = meta.createdBy ?? this.ownerId();
-
-        if (this.policy.mayStart({ id: starter }, runner)) {
-            return;
-        }
-
-        throw new HttpError(
-            403,
-            `${this.config.userById(starter)?.name ?? "The person who started this session"} can no longer use ${this.computerFor(reader, runner)}, so this session cannot run there.`,
-        );
     }
 
     /**
