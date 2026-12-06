@@ -444,7 +444,7 @@ describe("may this person see and steer this session", () => {
     it("gives older sessions, with no starter, to the owner", () => {
         const { policy } = world();
 
-        assert.equal(policy.starter({ id: "12", computer: THIS_SERVER, createdAt: 0 }), owner.id);
+        assert.equal(policy.starter(policy.session("12")!), owner.id);
         assert.equal(policy.maySee(guest, "12"), false);
     });
 

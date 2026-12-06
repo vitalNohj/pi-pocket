@@ -256,9 +256,17 @@ export class AccessPolicy {
         return this.#facts.session(id);
     }
 
-    /** Who started session `facts`: older sessions, with no starter, are the owner's. */
-    starter(facts: SessionFacts): string {
+    /**
+     * Who started a session, from its facts or its saved record: older sessions, with no starter, are the owner's. The
+     * one rule: nothing else reads `createdBy` with a fallback of its own.
+     */
+    starter(facts: Pick<SessionFacts, "createdBy">): string {
         return facts.createdBy ?? this.#facts.ownerId;
+    }
+
+    /** Who linked computer `id`: the owner for this server, a runner's linker for it; undefined for no such computer. */
+    linkerOf(id: string): string | undefined {
+        return this.#facts.computer(id)?.linker;
     }
 
     // Computers.
@@ -356,6 +364,41 @@ export class AccessPolicy {
      */
     mayStart(person: Pick<Person, "id">, id: string): boolean {
         return this.#promptsHere(person, id) && !this.blocked(id);
+    }
+
+    /** May `person` still work in `folder` on computer `id`, as a new session of theirs there would (`requireFolder`). */
+    mayWorkIn(person: Pick<Person, "id">, id: string, folder: string): boolean {
+        return this.mayStart(person, id) && this.mayUseFolder(person, id, folder);
+    }
+
+    /**
+     * May work for `people` run on computer `id` now, or why not: the one rule for a session on a runner
+     * (`app.ts` `requireRunnerAccess`, for its starter) and a subagent placed on a computer (`agent-computers.ts`
+     * `requirePlaced`, for its session's starter and the person it works for, in its folder). "removed": a runner no
+     * longer linked here. "blocked" (`blocked`). "person": the first of `people` who may no longer start sessions
+     * there (`mayStart`), or, with `folder`, work in it (`mayWorkIn`). Asked at each use, so a right taken back stops the
+     * work at once.
+     */
+    runRefusal(
+        id: string,
+        people: readonly string[],
+        folder?: string,
+    ): { kind: "removed" } | { kind: "blocked" } | { kind: "person"; person: string } | undefined {
+        if (id !== THIS_SERVER && this.#facts.computer(id) === undefined) {
+            return { kind: "removed" };
+        }
+
+        if (this.blocked(id)) {
+            return { kind: "blocked" };
+        }
+
+        const person = people.find((each) =>
+            folder === undefined
+                ? !this.mayStart({ id: each }, id)
+                : !this.mayWorkIn({ id: each }, id, folder),
+        );
+
+        return person === undefined ? undefined : { kind: "person", person };
     }
 
     /**
@@ -1266,6 +1309,17 @@ export class AccessPolicy {
             (this.starter(facts) === current.id && this.mayUse(current, facts.computer)) ||
             this.#seesByFolder(current, facts)
         );
+    }
+
+    /**
+     * Is session `id` (any session of its tree) shared with `person`, one at a time (`#sharedWith`): not while they are
+     * leaving its computer. What a Sharing row, a share, and a revoke ask, so none of them decides it from the saved
+     * list alone.
+     */
+    hasShare(person: Pick<Person, "id">, id: string): boolean {
+        const facts = this.#facts.session(id);
+
+        return facts !== undefined && this.#sharedWith(person, facts);
     }
 
     /**

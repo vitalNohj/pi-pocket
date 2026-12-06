@@ -134,10 +134,32 @@ export function computerNamed(app: PocketApp, user: Pick<User, "id">, named: str
     return found;
 }
 
-/** Whether `person` may still work in `folder` on `computer`, as a new session of theirs there would. */
-const mayWork = (app: PocketApp, person: string, computer: string, folder: string) =>
-    app.policy.mayStart({ id: person }, computer) &&
-    app.policy.mayUseFolder({ id: person }, computer, folder);
+/**
+ * The computer work an agent starts for `user` goes to: the one `named` means for them (`computerNamed`), or `own`, the
+ * computer of the session it comes from, when none is named. The one order of the checks for each such start (a
+ * subagent, a linked session, a session PiP starts) on another computer: a name that is none of theirs, then a sandbox
+ * (`sandboxed`), which keeps its work inside itself, then a computer that is not connected. Then each asks for the
+ * folder there and its approval as a new session of theirs there would (`PocketApp.approveStart`).
+ */
+export function startTarget(
+    app: PocketApp,
+    user: Pick<User, "id">,
+    own: string,
+    named: string | undefined,
+    sandboxed: () => boolean,
+): string {
+    const target = named === undefined ? own : computerNamed(app, user, named);
+
+    if (target !== own) {
+        if (sandboxed()) {
+            throw noSandbox();
+        }
+
+        requireOnline(app, target);
+    }
+
+    return target;
+}
 
 /**
  * Where the subagent that conversation `source` spawns runs, when the spawn names a computer or a folder; undefined
@@ -180,18 +202,22 @@ export async function placeFor(
     }
 
     const own = app.runnerOf(source) ?? THIS_SERVER;
-    const target = named === undefined ? own : computerNamed(app, user, named);
+    const sandboxed = () => app.isIsolatedConversation(source);
+    const target = startTarget(app, user, own, named, sandboxed);
 
-    if (target === own && folder === undefined) {
-        return undefined;
+    if (target === own) {
+        if (folder === undefined) {
+            return undefined;
+        }
+
+        // A sandbox keeps its work inside itself: a folder outside it is on the computer, not in the sandbox.
+        if (sandboxed()) {
+            throw noSandbox();
+        }
+
+        // Its folder is read there.
+        requireOnline(app, target);
     }
-
-    // A sandbox keeps its work inside itself: a folder outside it is on the computer, not in the sandbox.
-    if (app.isIsolatedConversation(source)) {
-        throw noSandbox();
-    }
-
-    requireOnline(app, target);
 
     // No folder named on another computer: where a new session starts there.
     const cwd =
@@ -204,12 +230,12 @@ export async function placeFor(
     }
 
     const approved = await app.approveStart(user, cwd, signal, target);
-    const starter = app.sessionMeta(app.rootOf(source))?.createdBy ?? app.ownerId();
+    const starter = app.starterOf(source);
 
     const check = () => {
         approved.check();
 
-        if (starter !== user.id && !mayWork(app, starter, target, cwd)) {
+        if (starter !== user.id && !app.policy.mayWorkIn({ id: starter }, target, cwd)) {
             // Their session cannot hold work there: said as the person's own refusal would be.
             if (named !== undefined) {
                 throw noComputer(named);
@@ -252,33 +278,14 @@ export function requirePlaced(
     place: SubagentPlace,
     folder: string,
 ): void {
-    const computer = place.computer;
-
-    if (computer !== THIS_SERVER) {
-        if (app.config.runnerById(computer) === undefined) {
-            throw new HttpError(
-                403,
-                "The computer this session ran on was removed from this server, so it cannot run there.",
-            );
-        }
-
-        // Its linker was made a viewer: nothing runs there, whoever started it (`access.ts` `blocked`).
-        if (app.policy.blocked(computer)) {
-            throw new HttpError(403, app.runners.blockedReason(computer));
-        }
-    }
-
-    const starter = app.sessionMeta(app.rootOf(conversation))?.createdBy ?? app.ownerId();
+    const starter = app.starterOf(conversation);
     const requester = app.attribution.requesterOf(conversation);
 
-    for (const person of new Set([starter, ...(requester === undefined ? [] : [requester])])) {
-        if (!mayWork(app, person, computer, folder)) {
-            throw new HttpError(
-                403,
-                `${app.config.userById(person)?.name ?? "The person who started this session"} can no longer use ${app.computerName(computer)}, so this session cannot run there.`,
-            );
-        }
-    }
+    app.requireRun(
+        place.computer,
+        [...new Set([starter, ...(requester === undefined ? [] : [requester])])],
+        folder,
+    );
 }
 
 /** This server's system, in the word a linked computer's has (`runners.ts`). */
@@ -303,7 +310,7 @@ export function computersLine(app: PocketApp, id: ConversationId): string | unde
         return undefined;
     }
 
-    const starter = app.config.userById(meta.createdBy ?? app.ownerId());
+    const starter = app.config.userById(app.policy.starter(meta));
 
     if (starter === undefined) {
         return undefined;

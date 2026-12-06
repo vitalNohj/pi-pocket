@@ -1496,7 +1496,7 @@ export class Commands {
         }
 
         const computer = meta.runner ?? THIS_SERVER;
-        const starter = app.policy.starter({ id: String(root), computer, ...meta });
+        const starter = app.policy.starter(meta);
 
         // As the policy counts it: a share still saved for someone who is leaving the computer is not theirs.
         const shared = app.policy.sharedNow(computer, meta.sharedWith ?? []);
@@ -1560,12 +1560,11 @@ export class Commands {
         }
 
         const computer = meta.runner ?? THIS_SERVER;
-        const starter = app.policy.starter({ id: String(root), computer, ...meta });
+        const starter = app.policy.starter(meta);
         const shared: string[] = [];
-        // Who is leaving its computer (no longer chosen there, their shares not taken back yet) no longer has it.
-        const leaving = (): readonly string[] => app.config.leaving(meta.runner ?? THIS_SERVER);
         const had = new Set(meta.sharedWith ?? []);
-        const before = new Set([...had].filter((each) => !leaving().includes(each)));
+        // Who is leaving its computer (no longer chosen there, their shares not taken back yet) no longer has it.
+        const before = new Set(app.policy.sharedNow(computer, [...had]));
 
         for (const each of new Set(people)) {
             const person = app.config.userById(each);
@@ -1626,7 +1625,8 @@ export class Commands {
     ): Promise<string[]> {
         const app = this.#app;
         const computer = runner ?? THIS_SERVER;
-        const leaving = (): readonly string[] => app.config.leaving(computer);
+        // Who it is shared with by the policy's rule: not who is leaving its computer (`access.ts` `sharedNow`).
+        const shared = (list: readonly string[]): string[] => app.policy.sharedNow(computer, list);
         let saved: string[] = [];
         // Whom it was shared with as this change was saved, but who is leaving its computer.
         let was: string[] = [];
@@ -1654,22 +1654,18 @@ export class Commands {
 
             // Whom `user` takes off: not who only leaves the list because they are leaving its computer.
             if (
-                now.some(
+                shared(now).some(
                     (each) =>
-                        !wanted.includes(each) &&
-                        !leaving().includes(each) &&
-                        !app.policy.mayUnshare(user, String(root), each),
+                        !wanted.includes(each) && !app.policy.mayUnshare(user, String(root), each),
                 )
             ) {
                 throw new HttpError(403, CANNOT_UNSHARE);
             }
 
-            was = now.filter((each) => !leaving().includes(each));
+            was = shared(now);
 
-            saved = wanted.filter(
-                (each) =>
-                    !leaving().includes(each) &&
-                    (now.includes(each) || app.policy.mayUse({ id: each }, computer)),
+            saved = shared(wanted).filter(
+                (each) => now.includes(each) || app.policy.mayUse({ id: each }, computer),
             );
 
             if (saved.length === 0) {
@@ -1829,14 +1825,13 @@ export class Commands {
                 return [];
             }
 
-            const starter = app.policy.starter({ id: String(id), computer, ...meta });
+            const starter = app.policy.starter(meta);
             const state: SharingRow["state"] =
                 person.sessions?.includes(String(id)) === true
                     ? "invited"
                     : starter === person.id
                       ? "started"
-                      : meta.sharedWith?.includes(person.id) === true &&
-                          !app.config.leaving(meta.runner ?? THIS_SERVER).includes(person.id)
+                      : app.policy.hasShare(person, String(id))
                         ? "shared"
                         : app.seesByFolder(person, id)
                           ? "folder"
@@ -2126,9 +2121,8 @@ export class Commands {
                 // Theirs already: every session on a computer they are in charge of, one they started, one shared.
                 if (
                     app.policy.inCharge(person, computer) ||
-                    app.policy.starter({ id: String(root), computer, ...meta }) === person.id ||
-                    (meta.sharedWith?.includes(person.id) === true &&
-                        !app.config.leaving(meta.runner ?? THIS_SERVER).includes(person.id))
+                    app.policy.starter(meta) === person.id ||
+                    app.policy.hasShare(person, String(root))
                 ) {
                     return;
                 }
@@ -2165,7 +2159,7 @@ export class Commands {
                     return;
                 }
 
-                if (meta.sharedWith?.includes(person.id) !== true) {
+                if (!app.policy.hasShare(person, String(root))) {
                     throw new HttpError(
                         400,
                         person.sessions?.includes(String(root)) === true
@@ -3180,11 +3174,7 @@ export class Commands {
 
             // The first use kept leaves its starter the last activity before it as theirs (`app.ts` `usedAt`).
             if (by !== undefined && meta.pip === undefined) {
-                const starter = this.#app.policy.starter({
-                    id: String(id),
-                    computer: meta.runner ?? THIS_SERVER,
-                    ...meta,
-                });
+                const starter = this.#app.policy.starter(meta);
 
                 meta.usedBy = {
                     ...(meta.usedBy ?? (starter === by ? {} : { [starter]: meta.updatedAt })),
