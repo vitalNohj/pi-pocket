@@ -326,6 +326,11 @@ test("webhook prompt updates enforce ownership and validate the request over HTT
 
     const edited = await request(`hooks/${hook.id}`, { instructions: "Owner's edit" });
 
+    // Who edits what Pi is told answers for it from now on (`hooks.ts` `update`).
     assert.equal(edited.status, 200);
-    assert.deepEqual(await edited.json(), { ...hook, instructions: "Owner's edit" });
+    assert.deepEqual(await edited.json(), {
+        ...hook,
+        instructions: "Owner's edit",
+        by: app.config.owner!.id,
+    });
 });

@@ -646,8 +646,13 @@ function planOverlap(index: number): Step {
 
     overlapTurns.set(`${change}/${traffic}`, fewest + 1);
 
+    // Who writes a note must steer the session: a viewer reads the notes (`collab.ts` `saveNotes`).
     const keepers = people.filter(
-        (each) => each !== person && each !== sten && sees(each, session),
+        (each) =>
+            each !== person &&
+            each !== sten &&
+            sees(each, session) &&
+            (traffic !== "note" || app.policy.maySteer(each, session.id)),
     );
     const actor =
         traffic === "peek"
