@@ -250,9 +250,16 @@ function Topbar() {
               .replace(/[\\/]+$/, "")
               .split(/[\\/]/)
               .pop();
-    const computer = conversation?.runnerName;
+    const onRunner = conversation?.runner !== undefined;
+    // Where it runs: a linked computer's name as the server tells it to this person (`runners.ts`), or this server's
+    // once it is named (`docs/runners.md`, "This server's name"); a server with no name says nothing.
+    const computer = onRunner
+        ? conversation.runnerName
+        : conversation
+          ? store.state.server?.name
+          : undefined;
     // Offline is offline (`docs/runners.md`): its work waits for the computer, and the top bar says so.
-    const offline = Boolean(computer) && conversation?.runnerOnline === false;
+    const offline = onRunner && Boolean(computer) && conversation.runnerOnline === false;
     const branch = headLabel(view.branch) || conversation?.worktree?.branch;
     const { sessions, conversationId } = store.state;
     // The top bar draws with each update of the conversation, as an answer streams: the session list is looked

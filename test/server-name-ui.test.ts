@@ -403,3 +403,38 @@ test("the server's Settings page says Tools on its name", real, async () => {
         `Tools on ${NAME}`,
     );
 });
+
+/** The top bar's line under the title, as it shows: the folder, then where the session runs. */
+const topbarSub = () =>
+    inPage<string>(
+        `return JSON.stringify(document.querySelector('[data-part="topbar-sub"]')?.textContent.replace(/\\s+/g, " ").trim() ?? "")`,
+    );
+
+test(
+    "a session's top bar says on the server's name under its title once it is named, and nothing while it is not",
+    real,
+    async () => {
+        const session = await newSession(app);
+
+        await load(`/s/${session}`);
+        await until(async () => (await topbarSub()) !== "", "the line under the session's title");
+        assert.doesNotMatch(await topbarSub(), / on /);
+
+        // Named while the session is open: its top bar follows with no reload.
+        app.nameServer(owner(app), NAME);
+        await until(
+            async () => (await topbarSub()).endsWith(`on ${NAME}`),
+            "on the name in the top bar",
+        );
+        assert.match(
+            await inPage<string>(
+                `return JSON.stringify(document.querySelector('[data-part="topbar"] .title-open').getAttribute("aria-label"))`,
+            ),
+            new RegExp(` on ${NAME}: session menu$`),
+        );
+
+        // Taken away: nothing again.
+        app.nameServer(owner(app), null);
+        await until(async () => !(await topbarSub()).includes(" on "), "no name in the top bar");
+    },
+);
