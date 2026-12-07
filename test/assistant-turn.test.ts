@@ -2,7 +2,7 @@
 // again after a failure, stops for good on 401, 403, and 404 and once the turn ends, and a timeout for dead sockets.
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
-import { followTurn, newRequestId } from "../web/assistant-turn.js";
+import { askTurn, followTurn, newRequestId } from "../web/assistant-turn.js";
 
 type Snapshot = {
     turn: number;
@@ -59,6 +59,22 @@ const never = (signal: AbortSignal) =>
             reject(error);
         });
     });
+
+test("a stalled initial ask times out and the same request can be tried again", async () => {
+    const ids: string[] = [];
+
+    globalThis.fetch = (async (_input: string, init: RequestInit) => {
+        ids.push(JSON.parse(String(init.body)).requestId);
+
+        return ids.length === 1 ? never(init.signal!) : json(first);
+    }) as typeof fetch;
+
+    await assert.rejects(askTurn("check on this", "same-request", { timeoutMs: 5 }), {
+        name: "AbortError",
+    });
+    assert.deepEqual(await askTurn("check on this", "same-request"), first);
+    assert.deepEqual(ids, ["same-request", "same-request"]);
+});
 
 test("rows only grow, the poll says what it has and whether the page shows, and the end stops it", async () => {
     const answers: Snapshot[] = [

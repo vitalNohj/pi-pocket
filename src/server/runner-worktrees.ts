@@ -1,6 +1,7 @@
 /** Runner worktrees use only the session's approved runner environment. */
 import { randomUUID } from "node:crypto";
-import { copyFile, mkdir } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
+import { copyWorktreeFile } from "./runner-worktree-copy.ts";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { getOrThrow, type ExecutionEnv } from "@earendil-works/pi-durable/env";
 import type { RemoteInfo } from "@earendil-works/pi-env";
@@ -14,7 +15,7 @@ import type { Worktree } from "./worktrees.ts";
 /** The same worktree steps on either disk: git and path rules, with folders and copies on that disk only. */
 export type WorktreeAccess = FolderAccess & {
     mkdir(path: string): Promise<void>;
-    copyFile(from: string, to: string): Promise<void>;
+    copyNewFile: typeof copyWorktreeFile;
 };
 
 export const localWorktrees: WorktreeAccess = {
@@ -22,8 +23,13 @@ export const localWorktrees: WorktreeAccess = {
     async mkdir(path) {
         await mkdir(path, { recursive: true });
     },
-    copyFile,
+    copyNewFile: copyWorktreeFile,
 };
+
+// Runs on Node on the runner's computer; the literal argv are never parsed by a shell.
+const COPY_FILE = `const copy = (${copyWorktreeFile.toString()});
+const [root, tree, file, left] = process.argv.slice(1);
+console.log(JSON.stringify(await copy(root, tree, file, Number(left))));`;
 
 /** No Node file operation reaches a session's computer: even the copied bytes use its approved environment. */
 export function remoteWorktrees(env: ExecutionEnv, info: Pick<RemoteInfo, "os">): WorktreeAccess {
@@ -34,28 +40,54 @@ export function remoteWorktrees(env: ExecutionEnv, info: Pick<RemoteInfo, "os">)
         async mkdir(path) {
             getOrThrow(await env.createDir(path, { recursive: true }, context));
         },
-        async copyFile(from, to) {
-            const reader = getOrThrow(
-                await env.openBinaryReader(from, { noFollow: true }, context),
+        async copyNewFile(root, tree, file, left) {
+            let output = "";
+            const result = getOrThrow(
+                await env.exec(
+                    [
+                        "node",
+                        "--input-type=module",
+                        "-e",
+                        COPY_FILE,
+                        "--",
+                        root,
+                        tree,
+                        file,
+                        String(left),
+                    ],
+                    {
+                        cwd: root,
+                        timeout: 60,
+                        onOutput: (text, _context, info) => {
+                            if (info.stream === "stdout") {
+                                output = (output + text).slice(-512);
+                            }
+                        },
+                    },
+                    context,
+                ),
             );
 
-            try {
-                getOrThrow(await env.writeFile(to, new Uint8Array(), context));
-
-                // Stay below the runner's frame limit, including when one new file uses the whole 50 MiB budget.
-                for (let offset = 0; ;) {
-                    const bytes = getOrThrow(await reader.read(offset, 1024 * 1024, context));
-
-                    if (bytes.length === 0) {
-                        break;
-                    }
-
-                    getOrThrow(await env.appendFile(to, bytes, context));
-                    offset += bytes.length;
-                }
-            } finally {
-                await reader.close(context);
+            if (result.exitCode !== 0) {
+                throw new Error("The runner could not copy a new worktree file.");
             }
+
+            const copied: unknown = JSON.parse(output.trim());
+
+            if (copied === "skip" || copied === "too-large") {
+                return copied;
+            }
+
+            if (
+                typeof copied !== "number" ||
+                !Number.isSafeInteger(copied) ||
+                copied < 0 ||
+                copied > left
+            ) {
+                throw new Error("The runner did not report a valid worktree copy size.");
+            }
+
+            return copied;
         },
     };
 }
@@ -95,14 +127,15 @@ async function copyNewFiles(root: string, into: string, access: WorktreeAccess):
             continue;
         }
 
-        if (copied + stats.size > MAX_COPIED_BYTES) {
-            skipped.push(path);
-            continue;
-        }
+        const left = MAX_COPIED_BYTES - copied;
+        const result =
+            stats.size > left ? "too-large" : await access.copyNewFile(root, into, path, left);
 
-        await access.mkdir(access.path.dirname(access.path.join(into, path)));
-        await access.copyFile(from, access.path.join(into, path));
-        copied += stats.size;
+        if (result === "too-large") {
+            skipped.push(path);
+        } else if (typeof result === "number") {
+            copied += result;
+        }
     }
 
     return skipped;

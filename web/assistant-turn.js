@@ -8,6 +8,7 @@ export const TERMINAL = new Set(["done", "stopped", "failed"]);
 
 /** Longer than the server's 25 s hold: a poll that hears nothing by then is on a dead socket (a phone slept). */
 const POLL_TIMEOUT_MS = 35_000;
+const ASK_TIMEOUT_MS = 35_000;
 /** Waits before the next try after a failed poll. */
 const BACKOFF_MS = [500, 1000, 2000, 5000];
 /** Answers that no try changes: signed out, not allowed, or no such turn. */
@@ -19,8 +20,15 @@ export function newRequestId() {
 }
 
 /** Ask PiP: the turn's first snapshot. The same `requestId` again gives the same turn. */
-export function askTurn(text, requestId) {
-    return api("pip/ask", { text, requestId });
+export async function askTurn(text, requestId, { timeoutMs = ASK_TIMEOUT_MS } = {}) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), timeoutMs);
+
+    try {
+        return await api("pip/ask", { text, requestId }, { signal: controller.signal });
+    } finally {
+        clearTimeout(timeout);
+    }
 }
 
 const pageVisible = () => typeof document === "undefined" || document.visibilityState !== "hidden";

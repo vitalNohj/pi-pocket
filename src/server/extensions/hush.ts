@@ -239,7 +239,7 @@ export default function createHush(host: PocketHost, web?: ExtensionWeb) {
                 installingTier = undefined;
 
                 // The owner chose another tier while this one set up: set that one up too.
-                if (failure === undefined && chosen() !== tier && !modelInstalled()) {
+                if (!stop.signal.aborted && chosen() !== tier && !modelInstalled()) {
                     void setup();
                 } else {
                     changed();
@@ -510,7 +510,7 @@ export default function createHush(host: PocketHost, web?: ExtensionWeb) {
             }
 
             if (id === undefined) {
-                if (streams.size >= MAX_STREAMS) {
+                if (streams.size + closing >= MAX_STREAMS) {
                     throw web.error(503, "Too many people dictate at once. Try again in a moment.");
                 }
 

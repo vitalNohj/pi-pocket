@@ -8032,12 +8032,15 @@ export class PocketApp {
         const stops = [...this.#busy]
             .filter(([, task]) => revoked.has(task))
             .map(async ([id, task]) => {
-                await this.noteStop(
-                    id,
-                    { by: "access", ...(who === undefined ? {} : { who }) },
-                    task,
-                );
-                await this.harness.abortTask(task, context);
+                try {
+                    await this.noteStop(
+                        id,
+                        { by: "access", ...(who === undefined ? {} : { who }) },
+                        task,
+                    );
+                } finally {
+                    await this.harness.abortTask(task, context);
+                }
             });
 
         await Promise.all([queues, this.surfacePending.cancelRevoked(personId), ...stops]);

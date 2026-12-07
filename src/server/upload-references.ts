@@ -17,16 +17,23 @@ export type Attachment = { path: string; name: string; mime: string; size: numbe
 const validRef = (ref: unknown): ref is string =>
     typeof ref === "string" && /^[1-9]\d*\/(?!\.{1,2}$)[^/\\\x00-\x1f]+$/u.test(ref);
 
-export function uploadInput(refs: readonly string[]) {
+export function uploadInput(refs: readonly string[], runnerPaths?: readonly string[]) {
     return refs.length === 0
         ? {}
         : {
-              entry: { kind: UPLOAD_INPUT, data: { uploads: [...refs] } },
+              entry: {
+                  kind: UPLOAD_INPUT,
+                  data: {
+                      uploads: [...refs],
+                      ...(runnerPaths === undefined ? {} : { runnerPaths: [...runnerPaths] }),
+                  },
+              },
           };
 }
 
 export function uploadData(entry: unknown) {
-    const input = entry as { kind?: unknown; data?: { uploads?: unknown } } | null | undefined;
+    const input = entry as
+        { kind?: unknown; data?: { uploads?: unknown; runnerPaths?: unknown } } | null | undefined;
 
     return input?.kind === UPLOAD_INPUT ? input.data : undefined;
 }

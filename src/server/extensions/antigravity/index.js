@@ -483,7 +483,11 @@ export default function setup(pocket) {
         }, []);
 
         if (settings === null) {
-            return html`<${pocket.Loader} label="Antigravity" />`;
+            return error === null
+                ? html`<${pocket.Loader} label="Antigravity" />`
+                : html`<div class="error-box small" role="alert">
+                      Could not load Antigravity settings: ${error}
+                  </div>`;
         }
 
         const models = catalog?.models ?? [];

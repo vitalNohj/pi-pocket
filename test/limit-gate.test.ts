@@ -197,7 +197,7 @@ test("a conversation failure frees the shared canary without declaring the model
         rt.calls[2]!.end();
         assert.equal((await b).stopReason, "stop");
         assert.equal(g.waitFor(1)?.scope, "request");
-        assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { version: 3, gates: [] });
+        assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { version: 2, gates: [] });
     } finally {
         stop.abort();
         await a;

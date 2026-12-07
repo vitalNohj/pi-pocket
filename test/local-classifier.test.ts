@@ -1135,7 +1135,7 @@ test("splitMemoryChunks preserves every middle paragraph across long multi-parag
     }
 });
 
-test("LocalClassifier refuses relay inbound and outbound on pre-0.4.0 bundles", async () => {
+test("LocalClassifier requires 0.3.0 for outbound screening and 0.4.0 for inbound screening", async () => {
     const dir = mkdtempSync(join(tmpdir(), "pulse-nano-v2-relay-"));
 
     try {
@@ -1177,7 +1177,7 @@ test("LocalClassifier refuses relay inbound and outbound on pre-0.4.0 bundles", 
                     },
                 },
             }),
-            /v0\.2\.0 does not support relay screening; update Pulse Nano to v0\.4\.0/i,
+            /v0\.2\.0 does not support relay screening; update Pulse Nano to v0\.3\.0/i,
         );
         localV2.close();
 
@@ -1447,6 +1447,16 @@ test("LocalClassifier in-place update during an in-flight model load never deadl
 
         assert.equal(nextResult.outcome?.type, "choice");
         assert.equal(nextResult.outcome.choice, "completed");
+
+        const screening = await local.classify({
+            state: { connector: "slack", reply: "I found the build report." },
+            questions: {
+                look: { type: "choice", instructions: "", criteria: { clean: "", secret: "" } },
+            },
+        });
+
+        assert.equal(screening.look?.type, "choice");
+        assert.equal(screening.look.choice, "clean");
         local.close();
     } finally {
         delete hook.__pulseNanoRace;

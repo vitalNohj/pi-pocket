@@ -219,6 +219,39 @@ test(
                 `return JSON.stringify(/^Stop its job sleep 60\\?/.test(document.querySelector(".team-confirm p")?.textContent ?? ""))`,
                 "the job's confirm",
             );
+            // The server can replace a job without changing the number of running jobs on this row.
+            await inPage(`
+                window.originalJobFetch = window.fetch;
+                window.fetch = async (...args) => {
+                    const result = await window.originalJobFetch(...args);
+                    if (!String(args[0]).endsWith('/c/${Number(worker)}/background')) return result;
+                    const data = await result.json();
+                    return Response.json({ ...data, tasks: data.tasks.map(job => ({ ...job, taskId: 'replacement' })) });
+                };
+                return "null";
+            `);
+
+            try {
+                await click(".team-confirm .button.danger");
+                await see(
+                    `return JSON.stringify(document.querySelector(".team-confirm [role=status]")?.textContent.includes("confirm again") === true)`,
+                    "the changed job to require confirmation",
+                );
+                assert.equal(
+                    (await app.background.list(worker)).find((item) => item.id === job.id)?.status,
+                    "running",
+                );
+            } finally {
+                await inPage(
+                    'window.fetch = window.originalJobFetch; delete window.originalJobFetch; return "null";',
+                );
+            }
+
+            await click(".team-confirm .button.danger");
+            await see(
+                `return JSON.stringify(!document.querySelector(".team-confirm .button.danger")?.disabled)`,
+                "the refreshed confirmation",
+            );
             await click(".team-confirm .button.danger");
             await until(
                 async () =>

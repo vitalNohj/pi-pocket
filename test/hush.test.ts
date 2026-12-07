@@ -2,7 +2,16 @@
 // stand-in for `onnxruntime-node` (a Silero VAD stand-in that hears any loud sample, and a Moonshine stand-in that
 // counts what it got), so the test downloads nothing. Before setup, dictation says so; set up, words come back as
 // phrases settle.
-import { addPerson, type App, cleanUp, openApp, owner, root, scriptedModel } from "./helpers.ts";
+import {
+    addPerson,
+    type App,
+    cleanUp,
+    openApp,
+    owner,
+    root,
+    scriptedModel,
+    until,
+} from "./helpers.ts";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import {
@@ -52,11 +61,21 @@ const accurateFiles = [
     "silero_vad.onnx",
 ];
 const fetched: string[] = [];
-const host = createServer((request, response) => {
+let liteManifest: { started: () => void; done: Promise<void> } | undefined;
+const host = createServer(async (request, response) => {
     const url = request.url ?? "";
     const body = (url.startsWith("/acc/") ? accurate : release)[url.split("/").at(-1) ?? ""];
 
     fetched.push(url);
+
+    if (url === "/v0/manifest.json" && liteManifest !== undefined) {
+        liteManifest.started();
+        await liteManifest.done;
+        response.writeHead(404).end();
+
+        return;
+    }
+
     response.writeHead(body === undefined ? 404 : 200).end(body);
 });
 
@@ -650,6 +669,35 @@ test("a dictation open when the owner switches tiers goes on to its end; a faile
     }
 
     assert.equal((await settled()).state, "ready");
+});
+
+test("a newly selected Hush tier starts setup after the previous tier fails", async () => {
+    assert.equal((await call("owner", "setup", "DELETE")).status, 200);
+    fakeEngine(hush, { model: false });
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+
+    liteManifest = { started: started.resolve, done: release.promise };
+
+    try {
+        assert.equal((await call("owner", "setup", "POST", {})).status, 200);
+        await started.promise;
+        await app.setExtensionSettings(owner(app), "hush", { tier: "accurate" });
+        release.resolve();
+        await until(
+            async () => (await call("owner", "status")).data.state !== "installing",
+            "Hush setup to settle",
+        );
+        const { data } = await call("owner", "status");
+
+        assert.equal(data.tier, "accurate");
+        assert.equal(data.state, "ready");
+    } finally {
+        release.resolve();
+        liteManifest = undefined;
+        fakeEngine(hush);
+        await app.setExtensionSettings(owner(app), "hush", { tier: "lite" });
+    }
 });
 
 test("vocab.json tokenizer decoding handles empty, special tokens, multi-byte UTF-8, and leading spaces", () => {

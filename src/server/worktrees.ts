@@ -6,12 +6,14 @@
  */
 import { randomUUID } from "node:crypto";
 import { constants, existsSync, mkdirSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { copyFile, lstat, mkdir, readFile, symlink } from "node:fs/promises";
+import { copyFile, lstat, mkdir, opendir, realpath } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { inflateSync } from "node:zlib";
 import { describe, HttpError } from "./errors.ts";
 import { git as runGit, GitError } from "./git.ts";
 import { localAccess, type FolderAccess } from "./folder-access.ts";
+import { openNoFollow } from "./no-follow.ts";
+import { copyWorktreeFile } from "./runner-worktree-copy.ts";
 import {
     createRunnerWorktree,
     removeRunnerWorktree,
@@ -47,6 +49,8 @@ export type Worktree = {
 const MAX_COPIED_BYTES = 50 * 1024 * 1024;
 /** Maximum size of a repo-root `.worktreeinclude` manifest. */
 const MAX_INCLUDE_BYTES = 64 * 1024;
+/** Bound the walk even when the included directories contain many empty files. */
+const MAX_INCLUDE_ENTRIES = 10_000;
 /** Maximum parallel `git worktree add` commands per repository. */
 const MAX_CONCURRENT_WORKTREE_ADDS = 8;
 
@@ -627,20 +631,37 @@ async function prepareWorktreeDestination(
     return leaf.kind === "missing" ? checked.dest : undefined;
 }
 
-/**
- * Bootstrap optional repo-root `.worktreeinclude` entries into `into`: directories (such as `node_modules`) are
- * symlinked, regular files are copied up to `MAX_COPIED_BYTES`. Only safe relative paths resolving inside `root`
- * (never `.git`) and targeting confined, non-existent destinations inside `into` are allowed.
- */
+/** Bootstrap `.worktreeinclude` with independent copies, never links into the source checkout. */
 async function applyWorktreeInclude(root: string, into: string): Promise<void> {
-    const manifest = join(root, ".worktreeinclude");
-    const stats = await lstat(manifest).catch(() => undefined);
+    const manifest = await openNoFollow(join(root, ".worktreeinclude")).catch(() => undefined);
 
-    if (stats === undefined || !stats.isFile() || stats.size > MAX_INCLUDE_BYTES) {
+    if (manifest === undefined) {
         return;
     }
 
-    const raw = await readFile(manifest, "utf8").catch(() => "");
+    const bytes = Buffer.alloc(MAX_INCLUDE_BYTES + 1);
+    let raw: string;
+
+    try {
+        const info = await manifest.stat();
+
+        if (!info.isFile() || info.size > MAX_INCLUDE_BYTES) {
+            return;
+        }
+
+        const { bytesRead } = await manifest.read(bytes, 0, bytes.length, 0);
+
+        if (bytesRead > MAX_INCLUDE_BYTES) {
+            return;
+        }
+
+        raw = bytes.toString("utf8", 0, bytesRead);
+    } catch {
+        return;
+    } finally {
+        await manifest.close();
+    }
+
     const realRoot = realStrict(root);
     const realInto = realStrict(into);
 
@@ -648,69 +669,53 @@ async function applyWorktreeInclude(root: string, into: string): Promise<void> {
         return;
     }
 
-    let copied = 0;
+    let left = MAX_COPIED_BYTES;
+    let entries = MAX_INCLUDE_ENTRIES;
+
+    const seed = async (parts: string[]): Promise<void> => {
+        if (left === 0 || entries-- <= 0 || parts.at(-1)?.toLowerCase() === ".git") {
+            return;
+        }
+
+        const source = join(realRoot, ...parts);
+        const info = await lstat(source);
+
+        if (info.isFile() && info.size <= left) {
+            const result = await copyWorktreeFile(realRoot, realInto, parts.join("/"), left);
+
+            if (typeof result === "number") {
+                left -= result;
+            }
+        } else if (info.isDirectory() && relative(source, await realpath(source)) === "") {
+            const dir = await opendir(source);
+
+            for await (const entry of dir) {
+                if (left === 0 || entries <= 0) {
+                    break;
+                }
+
+                await seed([...parts, entry.name]).catch(() => undefined);
+            }
+        }
+    };
 
     for (const rawLine of raw.split(/\r?\n/)) {
         const line = rawLine.trim().replace(/\\/g, "/").replace(/\/+$/, "");
-
-        if (line === "" || line.startsWith("#")) {
-            continue;
-        }
-
-        if (isAbsolute(line) || /^[A-Za-z]:/.test(line)) {
-            continue;
-        }
-
         const parts = line.split("/");
 
         if (
-            parts.some((part) => part === "" || part === "." || part === "..") ||
-            parts[0] === ".git"
+            line.startsWith("#") ||
+            isAbsolute(line) ||
+            /^[A-Za-z]:/.test(line) ||
+            parts.some(
+                (part) =>
+                    part === "" || part === "." || part === ".." || part.toLowerCase() === ".git",
+            )
         ) {
             continue;
         }
 
-        const from = resolve(realRoot, ...parts);
-
-        if (!withinDir(realRoot, from)) {
-            continue;
-        }
-
-        const entry = await lstat(from).catch(() => undefined);
-
-        if (entry === undefined) {
-            continue;
-        }
-
-        const resolvedFrom = realStrict(from);
-
-        // Reject symlinks escaping the repository root or paths that fail to resolve.
-        if (
-            resolvedFrom === undefined ||
-            (resolvedFrom !== realRoot && !withinDir(realRoot, resolvedFrom))
-        ) {
-            continue;
-        }
-
-        if (entry.isDirectory()) {
-            const dest = await prepareWorktreeDestination(realInto, parts);
-
-            if (dest !== undefined) {
-                await symlink(resolvedFrom, dest, "junction").catch(() => undefined);
-            }
-        } else if (entry.isFile() && copied + entry.size <= MAX_COPIED_BYTES) {
-            const dest = await prepareWorktreeDestination(realInto, parts);
-
-            if (dest !== undefined) {
-                const ok = await copyFile(resolvedFrom, dest, constants.COPYFILE_EXCL)
-                    .then(() => true)
-                    .catch(() => false);
-
-                if (ok) {
-                    copied += entry.size;
-                }
-            }
-        }
+        await seed(parts).catch(() => undefined);
     }
 }
 

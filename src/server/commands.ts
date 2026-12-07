@@ -1190,7 +1190,7 @@ export class Commands {
         const draft = {
             type: "input" as const,
             content,
-            ...uploadInput(refs),
+            ...uploadInput(refs, heading === attachmentsHeading() ? undefined : placed),
             whenBusy: request.mode === "steer" ? ("steer" as const) : ("followUp" as const),
             requestId,
         };
@@ -1418,8 +1418,8 @@ export class Commands {
     abort(
         id: ConversationId,
         user: User,
-        cause?: { by: "lead" | "deadline"; note?: string },
-    ): Promise<{ withdrawn: number }> {
+        cause?: { by: "lead" | "deadline"; note?: string; task?: TaskId },
+    ): Promise<{ withdrawn: number; stale?: true }> {
         return this.#queue.abort(id, user, cause);
     }
 

@@ -73,21 +73,36 @@ export async function editableInput(
         throw unsafe();
     }
 
-    const at = written.lastIndexOf(ATTACHMENTS_HEADING);
+    const [text, files, heading] = splitAttachments(written, true);
 
-    if (at < 0) {
+    if (files === undefined) {
         throw unsafe();
     }
 
-    const lines = written.slice(at + ATTACHMENTS_HEADING.length).split("\n");
+    const lines = files.split("\n");
     const attachments = await checkedUploads(app, id, { refs }).catch(() => {
         throw unsafe();
     });
 
+    const runner = app.runnerOf(id);
+    const system = runner === undefined ? undefined : app.runners.system(runner);
+    // Old entries have verified server receipts but no stored placements. Use the known runner folder for those.
+    const folder = system === undefined ? undefined : uploadsFolder(system, app.runnerScope(id).id);
+    const placed = data.runnerPaths;
+
     if (
         lines.length !== attachments.length ||
         !attachments.every((file, index) => {
-            const line = attachmentLine(file);
+            const remote = Array.isArray(placed)
+                ? placed[index]
+                : folder && uploadedThere(folder, file.path);
+            const path = heading === ATTACHMENTS_HEADING ? file.path : remote;
+
+            if (typeof path !== "string") {
+                return false;
+            }
+
+            const line = attachmentLine({ ...file, path });
 
             return lines[index] === line || lines[index]!.startsWith(line + " [Image: ");
         })
@@ -118,7 +133,7 @@ export async function editableInput(
         }
     }
 
-    return { text: written.slice(0, at), attachments };
+    return { text, attachments };
 }
 
 /** How many `@` mentioned files go along with a message, and how much of them. */

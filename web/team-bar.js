@@ -308,6 +308,7 @@ function StopConfirm({ item, onClose }) {
     const [running, setRunning] = useState([]);
     const [loadingJobs, setLoadingJobs] = useState(hasJobs);
     const [alsoJobs, setAlsoJobs] = useState(false);
+    const [jobsChanged, setJobsChanged] = useState(false);
     const [busy, setBusy] = useState(false);
     const keep = useRef(null);
 
@@ -345,18 +346,28 @@ function StopConfirm({ item, onClose }) {
     const stop = async () => {
         setBusy(true);
         const done = await attempt(async () => {
+            const jobsToStop =
+                idle || alsoJobs ? liveJobs((await api(`c/${item.id}/background`)).tasks) : [];
+
+            if (idle || alsoJobs) {
+                const shown = new Set(running.map((job) => job.taskId));
+
+                if (
+                    shown.size !== jobsToStop.length ||
+                    jobsToStop.some((job) => !shown.has(job.taskId))
+                ) {
+                    setRunning(jobsToStop);
+                    setJobsChanged(true);
+
+                    return false;
+                }
+            }
+
             if (!idle) {
                 await api(`c/${item.id}/abort`, {});
             }
 
-            if (idle || alsoJobs) {
-                const jobsToStop =
-                    running.length > 0
-                        ? running
-                        : hasJobs
-                          ? liveJobs((await api(`c/${item.id}/background`)).tasks)
-                          : [];
-
+            if (jobsToStop.length > 0) {
                 await stopJobs(item.session, jobsToStop);
             }
 
@@ -381,6 +392,7 @@ function StopConfirm({ item, onClose }) {
 
     return html`<div class="team-confirm" role="group" aria-label=${`Stop ${item.title}`}>
         <p>${question}</p>
+        ${jobsChanged && html`<p role="status">The jobs changed. Check and confirm again.</p>`}
         ${
             !idle &&
             (running.length > 0 || (hasJobs && !loadingJobs)) &&
@@ -398,7 +410,7 @@ function StopConfirm({ item, onClose }) {
             <button class="button small" ref=${keep} disabled=${busy} onClick=${onClose}>
                 Keep
             </button>
-            <button class="button small danger" disabled=${busy} onClick=${stop}>
+            <button class="button small danger" disabled=${busy || (idle && loadingJobs)} onClick=${stop}>
                 <${Icon} name="stop" size=${12} /> ${idle ? "Stop jobs" : "Stop"}
             </button>
         </div>

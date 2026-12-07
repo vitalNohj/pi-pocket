@@ -543,30 +543,30 @@ export function savePipDraft(text) {
     }
 
     composerDraft.syncText();
-    const existing = composerDraft.state.text.trim();
+    const before = composerDraft.state.text;
+    const existing = before.trim();
 
     if (existing === trimmed || existing.endsWith(`\n\n${trimmed}`)) {
         return;
     }
 
-    composerDraft.changeText(existing ? `${existing}\n\n${trimmed}` : trimmed);
+    const after = existing ? `${before}\n\n${trimmed}` : trimmed;
+
+    composerDraft.changeText(after);
+
+    return { before, after };
 }
 
-/** Remove `text` previously saved by `savePipDraft` if it is still untouched in PiP's box. */
-export function clearSavedPipDraft(text) {
-    const trimmed = String(text ?? "").trim();
-
-    if (trimmed === "") {
+/** Restore the exact prior text only when the append this request made is still untouched. */
+export function clearSavedPipDraft(saved) {
+    if (saved === undefined) {
         return;
     }
 
     composerDraft.syncText();
-    const existing = composerDraft.state.text.trim();
 
-    if (existing === trimmed) {
-        composerDraft.changeText("");
-    } else if (existing.endsWith(`\n\n${trimmed}`)) {
-        composerDraft.changeText(existing.slice(0, -(trimmed.length + 2)));
+    if (composerDraft.state.text === saved.after) {
+        composerDraft.changeText(saved.before);
     }
 }
 

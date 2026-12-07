@@ -362,6 +362,7 @@ function ExtensionCard({ id, owner, confirm, setConfirm }) {
     const kind = extensionKind(id, status, run);
     const on = enabled?.[file] === true;
     const ready = kind === "ready" || kind === "update";
+    const removable = ready || (id === "hush" && status?.tiers?.some((each) => each.installed));
     const progress = downloadProgress(status);
     const working = busy[id] === true || (run?.active && run.steps[id] !== "skip");
     const facts = [
@@ -414,7 +415,7 @@ function ExtensionCard({ id, owner, confirm, setConfirm }) {
             </button>`
         }
         ${
-            ready &&
+            removable &&
             html`<button
                 type="button"
                 class="button small ghost"

@@ -247,19 +247,9 @@ export default function createRelayTriage(host: PocketHost, web?: ExtensionWeb) 
      * replies to others come here.
      */
     const outbound: RelayOutbound = async (event: RelayOutboundEvent) => {
-        const chosen = model();
-
-        if (typeof host.classify !== "function" || chosen === undefined) {
+        if (web.setting("screenOutbound") === false) {
             return "send";
         }
-
-        const value = web.setting("screenOutbound");
-
-        if (value === false) {
-            return "send";
-        }
-
-        counts.outbound.asked += 1;
 
         // Deterministic scan over the full uncapped reply first so known live keys or private keys
         // buried past any truncation window or inside dense CJK/base64 text are always held.
@@ -274,6 +264,13 @@ export default function createRelayTriage(host: PocketHost, web?: ExtensionWeb) 
             return "block";
         }
 
+        const chosen = model();
+
+        if (typeof host.classify !== "function" || chosen === undefined) {
+            return "send";
+        }
+
+        counts.outbound.asked += 1;
         const answers = await classifyFor(
             host.classify,
             "relay-outbound",

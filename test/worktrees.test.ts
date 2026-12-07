@@ -294,7 +294,11 @@ test("parallel worktree creation serializes per repo without index.lock races, h
 
     const first = made[0]!;
 
-    assert.ok(lstatSync(join(first.worktree.path, "node_modules")).isSymbolicLink());
+    assert.ok(lstatSync(join(first.worktree.path, "node_modules")).isDirectory());
+    assert.equal(
+        readFileSync(join(first.worktree.path, "node_modules", "pkg", "index.js"), "utf8"),
+        "module.exports = 1;\n",
+    );
     assert.equal(readFileSync(join(first.worktree.path, ".env.local"), "utf8"), "LOCAL=1\n");
     assert.equal(existsSync(join(first.worktree.path, "escape-link")), false);
     assert.equal(existsSync(join(first.worktree.path, "outside-secret.txt")), false);
@@ -558,7 +562,16 @@ test(".worktreeinclude bootstraps nested files and directories while leaving tra
             readFileSync(join(made.worktree.path, "config", "local", "override.json"), "utf8"),
             '{"port":3000}\n',
         );
-        assert.ok(lstatSync(join(made.worktree.path, "packages", "web", "cache")).isSymbolicLink());
+        const cache = join(made.worktree.path, "packages", "web", "cache");
+        const item = join(cache, "item.txt");
+
+        assert.ok(lstatSync(cache).isDirectory());
+        assert.equal(readFileSync(item, "utf8"), "cached\n");
+        writeFileSync(item, "updated in the worktree\n");
+        assert.equal(
+            readFileSync(join(includeRepo, "packages", "web", "cache", "item.txt"), "utf8"),
+            "cached\n",
+        );
         assert.equal(
             readFileSync(join(made.worktree.path, "tracked.txt"), "utf8"),
             "edited-uncommitted\n",

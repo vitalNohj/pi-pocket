@@ -260,8 +260,8 @@ test("linked sessions exchange more than 10 turns, and no message count stops th
 });
 
 /** The reports of linked sessions' runs in `id`: what the fence of each carries. */
-const reports = async (id: ConversationId, ended: RegExp) =>
-    (await modelTexts(app, id))
+const reports = async (id: ConversationId, ended: RegExp, on = app) =>
+    (await modelTexts(on, id))
         // A message to the lead (a string), not the lead's answer about it (an array of parts).
         .filter((text) => text.startsWith('"') && ended.test(text))
         .map(
@@ -1776,6 +1776,41 @@ test("a lead that turns its answers off hears no run end: done, failed, or stopp
         assert.equal(isolated.isBusy(lead), false);
     } finally {
         ends.off();
+        await isolated.close();
+    }
+});
+
+test("turning reports off while the worker outcome is being classified prevents delivery", async () => {
+    const isolated = await openApp(
+        scriptedModel(),
+        join(root, "reports-off-during-classification"),
+    );
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+
+    try {
+        const lead = await newSession(isolated);
+
+        await say(isolated, lead, "hello");
+
+        isolated.classifyRunOutcome = async (id) => {
+            if (id !== lead) {
+                started.resolve();
+                await release.promise;
+            }
+
+            return undefined;
+        };
+
+        await isolated.linkedSessions.start(lead, { message: "Please check in." }, "work");
+        await started.promise;
+        await takes(lead, false, "off-during-classification", isolated);
+        release.resolve();
+        await settle();
+
+        assert.deepEqual(await reports(lead, runEndReport, isolated), []);
+    } finally {
+        release.resolve();
         await isolated.close();
     }
 });

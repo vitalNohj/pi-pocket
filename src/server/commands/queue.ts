@@ -55,11 +55,33 @@ export class RunQueue {
     async abort(
         id: ConversationId,
         user: User,
-        cause?: { by: "lead" | "deadline"; note?: string },
-    ): Promise<{ withdrawn: number }> {
+        cause?: { by: "lead" | "deadline"; note?: string; task?: TaskId },
+    ): Promise<{ withdrawn: number; stale?: true }> {
         const app = this.#app;
 
         app.requireSteer(user, id);
+
+        if (cause?.task !== undefined) {
+            const { held, withdrawn, stale } = await this.#hold(id, true, {
+                ...cause,
+                task: cause.task,
+                user,
+            });
+
+            if (stale) {
+                return { withdrawn, stale };
+            }
+
+            await app.harness.abortTask(cause.task, context);
+            await app.collab.activity(
+                id,
+                user,
+                `stopped the run, through the stall watch of its lead${held === 0 ? "" : `; ${held} queued ${held === 1 ? "message waits" : "messages wait"} to be sent`}`,
+            );
+
+            return { withdrawn };
+        }
+
         const conversation = await app.conversation(id);
         const busy = app.isBusy(id);
 
@@ -208,10 +230,15 @@ export class RunQueue {
     async #hold(
         id: ConversationId,
         agentsOut = false,
-    ): Promise<{ held: number; withdrawn: number }> {
+        stop?: { by: "lead" | "deadline"; task: TaskId; note?: string; user: User },
+    ): Promise<{ held: number; withdrawn: number; stale?: true }> {
         const app = this.#app;
 
         return app.harness.commit(async (tx) => {
+            if (stop !== undefined && (await tx.doc(LiveDoc, id)).run?.taskId !== stop.task) {
+                return { held: 0, withdrawn: 0, stale: true as const };
+            }
+
             const items = (await tx.doc(InboxDoc, id)).items;
             // Every table read comes before the commit's first table write.
             const subagents = await tx.doc(SubagentsDoc, id);
@@ -255,6 +282,23 @@ export class RunQueue {
                     ...(person?.wrote === true ? { by: person.userId } : {}),
                     heldAt: now,
                 });
+            }
+
+            if (stop !== undefined) {
+                const failure = await tx.doc(RunFailureDoc, id);
+
+                await this.#markStopped(tx, id);
+                this.requireRequester(id, stop.user.id);
+                failure.stop = {
+                    by: stop.by,
+                    who: stop.user.name,
+                    ...(stop.note === undefined ? {} : { note: stop.note }),
+                    at: now,
+                };
+
+                if (subagents.sending !== undefined) {
+                    subagents.sending = { ...subagents.sending, discarded: true };
+                }
             }
 
             if (taken.size === 0) {
@@ -382,7 +426,8 @@ export class RunQueue {
 
         const draft = await editableInput(app, id, item.content as UserInput, item.entry);
 
-        await this.#unhold(id, key);
+        await this.#unhold(id, key, user.id);
+        this.requireRequester(id, user.id);
 
         return draft;
     }
@@ -399,10 +444,14 @@ export class RunQueue {
         return item;
     }
 
-    async #unhold(id: ConversationId, key: string): Promise<void> {
+    async #unhold(id: ConversationId, key: string, by?: string): Promise<void> {
         const gone = await this.#app.harness.commit(async (tx) => {
             const doc = await tx.doc(HeldDoc, id);
             const before = doc.items.length;
+
+            if (by !== undefined) {
+                this.requireRequester(id, by);
+            }
 
             doc.items = doc.items.filter((item) => item.key !== key);
 
@@ -509,15 +558,23 @@ export class RunQueue {
         }
 
         const draft = await editableInput(app, id, item.content, item.entry);
-        const result = await app.harness.abortSubmission(
-            submissionId as unknown as SubmissionId,
-            context,
-            id,
-        );
 
-        if (result !== "aborted") {
-            throw new HttpError(409, "That message has already gone to Pi.");
-        }
+        await app.harness.commit(async (tx) => {
+            const inbox = await tx.doc(InboxDoc, id);
+            const index = inbox.items.findIndex(
+                (each) => each.id === item.id && each.mode !== "write",
+            );
+
+            this.requireRequester(id, user.id);
+
+            if (index < 0) {
+                throw new HttpError(409, "That message has already gone to Pi.");
+            }
+
+            inbox.items.splice(index, 1);
+            tx.settleSubmission(item.id, { status: "unanswered", reason: "aborted" });
+        }, context);
+        this.requireRequester(id, user.id);
 
         return draft;
     }

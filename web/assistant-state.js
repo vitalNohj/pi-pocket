@@ -485,7 +485,7 @@ export function startHold(source) {
 
             if (dictationHadError) {
                 // The words may be cut off: keep them for review, and let Retry send them.
-                savePipDraft(finalText);
+                pending.savedDraft = savePipDraft(finalText);
                 state.prompt = finalText;
                 state.settled = "";
                 state.interim = "";
@@ -772,7 +772,7 @@ async function sendTurn(request, { retrying = false } = {}) {
         }
 
         // Keep the spoken words in the overlay and in PiP's box so nothing is lost; Retry keeps the request id.
-        savePipDraft(request.text);
+        request.savedDraft ??= savePipDraft(request.text);
         state.sending = false;
         state.phase = "error";
         state.activity = "";
@@ -793,7 +793,7 @@ async function sendTurn(request, { retrying = false } = {}) {
     }
 
     if (retrying) {
-        clearSavedPipDraft(request.text);
+        clearSavedPipDraft(request.savedDraft);
     }
 
     pending = null;

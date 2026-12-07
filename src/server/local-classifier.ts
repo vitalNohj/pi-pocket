@@ -1224,8 +1224,14 @@ export class LocalClassifier {
             );
         }
 
-        if (matched.head === "relay_inbound" || matched.head === "relay_outbound") {
-            const minVersion = "0.4.0";
+        const minVersion =
+            matched.head === "relay_inbound"
+                ? "0.4.0"
+                : matched.head === "relay_outbound"
+                  ? "0.3.0"
+                  : undefined;
+
+        if (minVersion !== undefined) {
             const installed = this.#checkBundle().manifest;
 
             if (
@@ -1241,9 +1247,7 @@ export class LocalClassifier {
         const runtime = await this.#acquireRuntime();
 
         try {
-            if (matched.head === "relay_inbound" || matched.head === "relay_outbound") {
-                const minVersion = "0.4.0";
-
+            if (minVersion !== undefined) {
                 if ((compareReleases(runtime.manifest.version, minVersion) ?? -1) < 0) {
                     throw new Error(
                         `host.classify: ${LOCAL_CLASSIFIER_SPEC} v${runtime.manifest.version} does not support ${matched.head === "relay_inbound" ? "relay inbound screening" : "relay screening"}; update Pulse Nano to v${minVersion} in Menu → Providers.`,

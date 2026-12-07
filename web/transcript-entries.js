@@ -4,6 +4,7 @@
 import { useState } from "preact/hooks";
 import { resendable } from "./entry-presentation.js";
 import { fromServer } from "./seen.js";
+import { startCopy } from "./sheets/copy.js";
 import { defineItem, slotItems } from "./slots.js";
 import { actions, attempt, canSteer, collab, discuss, notify, openSheet, store } from "./store.js";
 import { says } from "./turns.js";
@@ -15,7 +16,7 @@ import {
     plainText,
     replyText,
     Spinner,
-    writtenText,
+    splitAttachments,
 } from "./ui.js";
 import { clock, settledFor } from "./transcript-shared.js";
 import { UserEntry } from "./transcript-messages.js";
@@ -160,18 +161,18 @@ const CONTEXT_ERROR =
 const AUTH_ERROR =
     /auth|api[_ ]?key|unauthoriz|forbidden|\b401\b|\b403\b|sign[- ]?in|credential|invalid.*key/i;
 
-/** The last resendable user message text in the active context, for Retry on a failed turn. */
-function lastPromptText() {
+/** The last resendable user message in the active context, for Retry on a failed turn. */
+function lastPrompt() {
     const { view } = store.state;
 
     for (let index = view.order.length - 1; index >= 0; index--) {
         const entry = view.entries.get(view.order[index]);
 
         if (entry?.kind === "user" && resendable(entry)) {
-            const text = writtenText(entry).trim();
+            const [text, attached] = splitAttachments(entry.text);
 
-            if (text !== "") {
-                return text;
+            if (attached !== undefined || text.trim() !== "") {
+                return { id: entry.id, text: text.trim(), attached: attached !== undefined };
             }
         }
     }
@@ -212,18 +213,26 @@ export function TurnRecovery({ kind, errorText = "" }) {
         </div>`;
     }
 
-    const retryText = lastPromptText();
+    const prompt = lastPrompt();
+    const retry = () =>
+        prompt.attached
+            ? startCopy(
+                  (signal) => actions.resend(prompt.id, {}, signal),
+                  "Opened the new session with the original attachments. The original is unchanged.",
+              )
+            : actions.submit(prompt.text, [], "followUp");
     const wantsCompact = CONTEXT_ERROR.test(errorText);
     const wantsProviders = AUTH_ERROR.test(errorText);
 
     return html`<div class="turn-recovery" data-part="turn-recovery">
         ${
-            retryText !== null &&
+            prompt !== null &&
+            (prompt.attached || prompt.text !== "") &&
             html`<button
                 type="button"
                 class="button small"
                 disabled=${working}
-                onClick=${() => void run(() => actions.submit(retryText, [], "followUp"))}
+                onClick=${() => void run(retry)}
             >
                 Retry
             </button>`

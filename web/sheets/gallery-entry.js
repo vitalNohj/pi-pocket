@@ -497,13 +497,10 @@ export function GalleryEntrySheet({
     // entry is read again (run's reload) for the owner to look at once more.
     const install = (andOn) =>
         run(async () => {
-            const result = await galleryApi(`install/${encodeURIComponent(name)}`, {
+            await galleryApi(`install/${encodeURIComponent(name)}`, {
                 pin: entry.pin,
+                ...(andOn ? { turnOn: true } : {}),
             });
-
-            if (andOn) {
-                await setEnabled(result, true);
-            }
 
             setAsking(false);
         });

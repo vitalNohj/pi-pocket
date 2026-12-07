@@ -561,27 +561,26 @@ export class LancetGuard {
 
         // Guard Pi Pocket's live SQLite database against unapproved shell copies/backups/edits under load,
         // even when the optional ONNX classifier is not installed or disabled.
-        if (
+        const liveDatabase: ToolJudgement | undefined =
             SHELL_TOOLS.has(tool) &&
             typeof args.command === "string" &&
             LIVE_DB_PATTERN.test(args.command)
-        ) {
-            return {
-                subject: args.command,
-                decision: {
-                    action: "ask",
-                    source: "live-database",
-                    reason: "it touches Pi Pocket's live SQLite database (copying or modifying it while the server writes can stall the host or corrupt state)",
-                },
-            };
-        }
+                ? {
+                      subject: args.command,
+                      decision: {
+                          action: "ask",
+                          source: "live-database",
+                          reason: "it touches Pi Pocket's live SQLite database (copying or modifying it while the server writes can stall the host or corrupt state)",
+                      },
+                  }
+                : undefined;
 
         if (!SHELL_TOOLS.has(tool) && !FILE_TOOLS.has(tool)) {
             return undefined;
         }
 
         if (this.disabled || this.directory === undefined) {
-            return undefined;
+            return liveDatabase;
         }
 
         let modules: LancetModules;
@@ -590,7 +589,7 @@ export class LancetGuard {
             modules = await this.#load();
         } catch (error) {
             if (!this.#switchedOn()) {
-                return undefined;
+                return liveDatabase;
             }
 
             return {
@@ -607,7 +606,7 @@ export class LancetGuard {
         const settings = modules.loadSettings(this.settingsFile);
 
         if (settings.enabled !== true) {
-            return undefined;
+            return liveDatabase;
         }
 
         if (SHELL_TOOLS.has(tool)) {
@@ -632,10 +631,11 @@ export class LancetGuard {
                 return verdict;
             };
 
-            return {
-                subject: command,
-                decision: await modules.judgeCommand(command, "bash", settings, score),
-            };
+            const decision = await modules.judgeCommand(command, "bash", settings, score);
+
+            return liveDatabase !== undefined && decision?.action !== "block"
+                ? liveDatabase
+                : { subject: command, decision };
         }
 
         const target = typeof args.path === "string" ? args.path : "";

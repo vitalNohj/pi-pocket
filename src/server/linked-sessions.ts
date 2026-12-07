@@ -3,7 +3,8 @@
  * at the target's next pause, and each one's final answer carried back to the session that started it.
  */
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { lstat, realpath } from "node:fs/promises";
+import { openNoFollow } from "./no-follow.ts";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
 import type { AssistantMessage, ModelThinkingLevel } from "@earendil-works/pi-ai";
@@ -203,17 +204,42 @@ const KEEP_CHANGES = 2000;
 /** Each folder's repository, for the same-file note: its main `.git` folder and its top folder, or none. */
 const places = new Map<string, { repo?: string; top: string }>();
 
+class ReportsDisabled extends Error {}
+
 /** The main `.git` folder of a repository: `.git` itself, or the one a worktree's `.git` file points into. */
-function repoOf(dotGit: string): string {
+async function repoOf(dotGit: string): Promise<string> {
+    const limit = 4096;
+
     try {
-        if (statSync(dotGit).isDirectory()) {
+        const info = await lstat(dotGit);
+
+        if (!info.isFile() || info.size > limit) {
             return dotGit;
         }
 
-        const target = /^gitdir:\s*(.+)$/m.exec(readFileSync(dotGit, "utf8"))?.[1]?.trim();
-        const dir = target === undefined ? dotGit : resolve(dirname(dotGit), target);
+        const file = await openNoFollow(dotGit);
 
-        return basename(dirname(dir)) === "worktrees" ? dirname(dirname(dir)) : dir;
+        try {
+            if (!(await file.stat()).isFile()) {
+                return dotGit;
+            }
+
+            const bytes = Buffer.alloc(limit + 1);
+            const { bytesRead } = await file.read(bytes, {
+                offset: 0,
+                length: bytes.length,
+                position: 0,
+            });
+            const target =
+                bytesRead <= limit
+                    ? /^gitdir:\s*(.+)$/m.exec(bytes.toString("utf8", 0, bytesRead))?.[1]?.trim()
+                    : undefined;
+            const dir = target === undefined ? dotGit : resolve(dirname(dotGit), target);
+
+            return basename(dirname(dir)) === "worktrees" ? dirname(dirname(dir)) : dir;
+        } finally {
+            await file.close();
+        }
     } catch {
         return dotGit;
     }
@@ -223,15 +249,15 @@ function repoOf(dotGit: string): string {
  * Where a file is, for the same-file note: its repository and its path from that repository's top, so two worktrees of
  * one repository match; or its own real path when it is in none.
  */
-function placeOf(path: string): string {
+async function placeOf(path: string): Promise<string> {
     let file = path;
 
     // The file itself when it is there (a link counts as its target), else its folder: a file not written yet.
     try {
-        file = realpathSync.native(path);
+        file = await realpath(path);
     } catch {
         try {
-            file = join(realpathSync.native(dirname(path)), basename(path));
+            file = join(await realpath(dirname(path)), basename(path));
         } catch {
             // A folder that is not there yet: the path as given.
         }
@@ -244,13 +270,16 @@ function placeOf(path: string): string {
     if (place === undefined) {
         let at = folder;
 
-        while (!existsSync(join(at, ".git")) && dirname(at) !== at) {
+        while (!(await lstat(join(at, ".git")).catch(() => undefined)) && dirname(at) !== at) {
             at = dirname(at);
         }
 
-        place = existsSync(join(at, ".git"))
-            ? { repo: repoOf(join(at, ".git")), top: at }
-            : { top: folder };
+        const marker = join(at, ".git");
+
+        place =
+            (await lstat(marker).catch(() => undefined)) === undefined
+                ? { top: folder }
+                : { repo: await repoOf(marker), top: at };
 
         if (places.size >= KEEP_CHANGES) {
             places.clear();
@@ -1055,7 +1084,7 @@ export class LinkedSessions implements LinkedSessionsApi {
 
             if (facts !== undefined) {
                 for (const file of facts.files) {
-                    this.#recordChanged(id, join(worktree.path, file));
+                    await this.#recordChanged(id, join(worktree.path, file));
                 }
 
                 if (facts.mergeNote !== undefined) {
@@ -1083,7 +1112,11 @@ export class LinkedSessions implements LinkedSessionsApi {
             label,
             worktreeNote,
             { skipExistingCheck: true },
-        );
+        ).catch((error: unknown) => {
+            if (!(error instanceof ReportsDisabled)) {
+                throw error;
+            }
+        });
 
         if (this.#owed.delete(owed)) {
             app.scheduleRoom?.(lead);
@@ -1417,12 +1450,19 @@ export class LinkedSessions implements LinkedSessionsApi {
             return false;
         }
 
-        await this.#app.commands.abort(id, this.#app.steeringUser(id, by)!, {
+        const user = this.#app.steeringUser(id, by);
+
+        if (user === undefined || !this.#leads(source, id)) {
+            return false;
+        }
+
+        const result = await this.#app.commands.abort(id, user, {
             by: "deadline",
+            task: live.run.taskId,
             ...(request.quiet === undefined ? {} : { note: request.quiet }),
         });
 
-        return true;
+        return result.stale !== true;
     }
 
     /**
@@ -1448,7 +1488,7 @@ export class LinkedSessions implements LinkedSessionsApi {
             return undefined;
         }
 
-        const key = `${String(meta.linkedFrom?.id ?? source)}:${placeOf(resolve(cwd, path))}`;
+        const key = `${String(meta.linkedFrom?.id ?? source)}:${await placeOf(resolve(cwd, path))}`;
         const now = app.now();
         const last = this.#changes.get(key);
 
@@ -1489,7 +1529,7 @@ export class LinkedSessions implements LinkedSessionsApi {
     }
 
     /** Record that `source` changed `path` (for committed worktree files, including `bash` edits) without consuming `#noted`. */
-    #recordChanged(source: ConversationId, path: string): void {
+    async #recordChanged(source: ConversationId, path: string): Promise<void> {
         const app = this.#app;
         const meta = app.sessionMeta(source);
         const cwd = app.cwdOf(source);
@@ -1502,7 +1542,7 @@ export class LinkedSessions implements LinkedSessionsApi {
             return;
         }
 
-        const key = `${String(meta.linkedFrom?.id ?? source)}:${placeOf(resolve(cwd, path))}`;
+        const key = `${String(meta.linkedFrom?.id ?? source)}:${await placeOf(resolve(cwd, path))}`;
         const now = app.now();
 
         this.#changes.delete(key);
@@ -2878,6 +2918,9 @@ export class LinkedSessions implements LinkedSessionsApi {
 
                     if (ended === undefined) {
                         app.spend.check(current, source);
+                    } else if (this.#reportsTo(source) !== target) {
+                        // This runs again at admission, after any awaits for the driver and input.
+                        throw new ReportsDisabled();
                     }
                 },
                 actor === undefined

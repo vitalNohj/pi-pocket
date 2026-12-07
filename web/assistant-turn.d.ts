@@ -10,7 +10,11 @@ export interface TurnSnapshot {
 
 export const TERMINAL: ReadonlySet<string>;
 export function newRequestId(): string;
-export function askTurn(text: string, requestId: string): Promise<TurnSnapshot>;
+export function askTurn(
+    text: string,
+    requestId: string,
+    options?: { timeoutMs?: number },
+): Promise<TurnSnapshot>;
 export function followTurn<T extends TurnSnapshot>(
     first: T,
     onSnapshot: (snapshot: T) => void,

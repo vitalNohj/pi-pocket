@@ -50,7 +50,8 @@ test("a guard that cannot load stays out of the way while off, and blocks while 
     }
 });
 
-test("live pocket.sqlite shell commands always require approval regardless of guard settings", async () => {
+test("live pocket.sqlite shell commands require approval while the optional guard is off", async () => {
+    rmSync(join(root, "home", ".pi", "lancet-guard.json"), { force: true });
     const lancet = new LancetGuard();
 
     for (const command of [
@@ -72,4 +73,10 @@ test("live pocket.sqlite shell commands always require approval regardless of gu
 
     assert.equal(bg?.decision.action, "ask");
     assert.equal(bg?.decision.source, "live-database");
+
+    // An approval requirement is a floor, not an override for a guard block. No command is executed.
+    writeFileSync(join(root, "home", ".pi", "lancet-guard.json"), '{"enabled": true}');
+    const blocked = await lancet.judge("bash", { command: "ls pocket.sqlite" }, root);
+
+    assert.equal(blocked?.decision.action, "block");
 });
