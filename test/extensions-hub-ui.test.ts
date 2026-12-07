@@ -242,7 +242,7 @@ test(
         await page.type({ selector: query }, "Relay triage");
         await page.click({ selector: row("relay-triage.ts") });
         await see(
-            `document.querySelector('.library-detail')?.textContent.includes('including secrets in reply text')`,
+            `document.querySelector('.library-detail')?.textContent.includes('Holds replies that look like secrets')`,
             "privacy note before changing the classifier",
         );
         await hub.settle();

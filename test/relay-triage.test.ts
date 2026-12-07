@@ -626,7 +626,7 @@ test("a reply to a message from an owner is never screened; a reply to anyone el
     await relay.stop();
 });
 
-test("with no classifier chosen nothing is screened; the shared choice and a module's own setting are used as named", async () => {
+test("without a classifier, local checks still screen outbound secrets; a chosen classifier is used as named", async () => {
     let shared: string | undefined;
     const asked: ClassifyRequest[] = [];
     const host = {
@@ -661,6 +661,17 @@ test("with no classifier chosen nothing is screened; the shared choice and a mod
         await outbound()({ connector: "Chat", kind: "mock", text: "hi", files: [] }),
         "send",
     );
+    const secret = {
+        connector: "Chat",
+        kind: "mock",
+        text: "-----BEGIN PRIVATE KEY-----\nnot a real key\n-----END PRIVATE KEY-----",
+        files: [],
+    };
+
+    assert.equal(await outbound()(secret), "block");
+    values.screenOutbound = false;
+    assert.equal(await outbound()(secret), "send");
+    values.screenOutbound = true;
     assert.equal(asked.length, 0, "no default classifier: nothing was sent");
 
     shared = "shared/jev";

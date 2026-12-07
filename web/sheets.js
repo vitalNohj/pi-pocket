@@ -27,6 +27,7 @@ import { MemorySheet } from "./sheets/memory.js";
 import { MenuSheet, PlacesSheet } from "./sheets/menu.js";
 import { MessageSheet } from "./sheets/message.js";
 import { ModelPicker } from "./sheets/model.js";
+import { ModelsSheet } from "./sheets/models.js";
 import { OwnerSetupSheet } from "./sheets/owner-setup.js";
 import { InviteSheet } from "./sheets/people.js";
 import { AccessSheet } from "./sheets/access-sheet.js";
@@ -151,7 +152,7 @@ let focusRoot = null;
 let lastFocus = null;
 
 addEventListener("focusin", (event) => {
-    if (!event.target.closest?.(".sheet-host, .launcher-overlay")) {
+    if (!event.target.closest?.(".sheet-host, .launcher-overlay, .assistant-overlay")) {
         lastFocus = event.target;
     }
 });
@@ -329,6 +330,10 @@ function sheetBody(sheet) {
         case "providers":
             body = html`<${ProvidersSheet} />`;
             break;
+        case "models":
+            body = html`<${ModelsSheet} focus=${sheet.focus ?? null} />`;
+            break;
+        // Only the owner has any: the menu's Providers is theirs too.
         case "keep-warm":
             body = html`<${KeepWarmSheet} />`;
             break;
@@ -522,7 +527,7 @@ function sheetBody(sheet) {
         case "reset":
             body = html`<${TextSheet}
                 title="New context"
-                hint="Pi starts fresh: it no longer sees the messages so far, though everyone here still does."
+                hint="Pi starts without prior messages; chat history stays visible."
                 label="Handoff note (optional)"
                 placeholder="e.g. We fixed the login bug; next is the signup form."
                 multiline=${true}
@@ -533,7 +538,7 @@ function sheetBody(sheet) {
         case "instructions":
             body = html`<${TextSheet}
                 title="Instructions for Pi"
-                hint="Pi gets these with every message in this session, after its own instructions. Everyone here can see them. Leave empty for none."
+                hint="Sent with every message in this session. Visible to everyone here."
                 label="Instructions"
                 initial=${view.agent?.instructions ?? ""}
                 placeholder="e.g. Use pnpm, not npm. Ask before adding dependencies."

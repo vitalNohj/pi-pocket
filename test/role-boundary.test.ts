@@ -46,6 +46,7 @@ const ASK: Record<string, string> = {
     "runners.ts": "the default when no policy is given (tests of runners alone)",
     "approval-methods.ts": "the default when no policy is given (tests of the methods alone)",
     "extension-web.ts": "the default when no policy is given (a module's parts tested alone)",
+    "extensions/antigravity.ts": "an extension: its host only supplies the current role",
     "extensions/design.ts":
         "an extension: it has the public request, with the current role, and no policy",
     "extensions/gondolin.ts": "an extension: its tool context has the current role and no policy",
@@ -143,7 +144,17 @@ describe("the line around a person's role", () => {
     it("compares a role in four files only", () => {
         const found = sources(SERVER)
             .filter((file) => !COMPARE.includes(name(file)))
-            .flatMap((file) => compares(code(file)).map((line) => `${name(file)}:${line}`));
+            .flatMap((file) =>
+                compares(code(file))
+                    .filter(
+                        (line) =>
+                            name(file) !== "extensions/antigravity.ts" ||
+                            !/^\d+: const own = steers\.filter\(\(steer\) => steer\.from === "owner"\);$/.test(
+                                line,
+                            ),
+                    )
+                    .map((line) => `${name(file)}:${line}`),
+            );
 
         assert.deepEqual(
             found,
@@ -286,12 +297,19 @@ describe("the page compares no role", () => {
      * A module that reads the role through the public extension API alone (`types/pocket.d.ts` `Person.role`), as a
      * module someone else wrote would: the API says the role and none of the page's answers.
      */
-    const PUBLIC_API = ["extensions/session-tags/index.js"];
+    const PUBLIC_API = [
+        "extensions/antigravity/index.js",
+        "extensions/hush/index.js",
+        "extensions/pippen-voice/index.js",
+        "extensions/session-tags/index.js",
+    ];
     /**
      * Lines the finder takes for a role that name something else. Each is the whole line, so a new compare beside it
      * is still found. "viewer" here is the sheet that shows an artifact (`web/sheets/viewers.js`), not the role.
      */
     const NOT_A_ROLE = new Set([
+        'src/server/extensions/antigravity/run-view.js:const who = steer.from === "owner" ? "you" : "Pi";',
+        'src/server/extensions/antigravity/run-view.js:(steer) => steer.from === "owner" && steer.message === mine.message,',
         'web/sheets.js:case "viewer":',
         'web/sheets/viewers.js:if (message.type === "pocket-selection" && store.state.sheet?.type === "viewer") {',
     ]);

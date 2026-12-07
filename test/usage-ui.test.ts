@@ -334,7 +334,7 @@ test(
 
         assert.equal(popover.above, true, "above the status line");
         assert.equal(popover.within, true);
-        assert.equal(popover.head, "Usage From each provider’s last response. Sends nothing.");
+        assert.equal(popover.head, "Usage From last response · sends no requests.");
         assert.match(popover.current, /^\S+ (Subscription|API key)/);
         assert.match(popover.current, /as of (just now|\d+ (s|min) ago)/);
         assert.match(popover.current, /5-hour window 32% used/);
@@ -614,7 +614,7 @@ test("a provider that sends no usage, or none yet, has no item and a plain row",
     await settle();
     assert.match(
         await ev<string>(`return document.querySelector(".usage-current").innerText`),
-        /No usage yet\. It updates after the next request\./,
+        /No usage yet\. Updates after next request\./,
     );
     await page.press("Escape");
     await wait(`return !document.querySelector(".sheet-host")`, "closed");

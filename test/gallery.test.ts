@@ -174,6 +174,53 @@ test("an install goes ahead only as the owner saw it, not as the index changed i
     assert.ok(!existsSync(join(dropIns, "seen.ts")));
 });
 
+test("install and turn on activates the version the owner confirmed before removal can proceed", async () => {
+    const name = "confirmed";
+    const file = name + ".ts";
+    const original = clock
+        .replaceAll("test-clock", "test-confirmed")
+        .replaceAll("test_clock", "test_confirmed");
+
+    await index(entry(name, { [file]: original }, "5".repeat(40)));
+    const reviewed = await pin(name);
+    const on = owner(app);
+    const enabling = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const setEnabled = app.setExtensionEnabled.bind(app);
+
+    app.setExtensionEnabled = async (user, name, enabled) => {
+        if (name === file && enabled) {
+            enabling.resolve();
+            await release.promise;
+            assert.equal(readFileSync(join(dropIns, file), "utf8"), original);
+        }
+
+        return setEnabled(user, name, enabled);
+    };
+
+    const installing = app.gallery.install(name, reviewed, undefined, on);
+
+    try {
+        assert.equal(
+            await Promise.race([
+                enabling.promise.then(() => "enabling"),
+                installing.then(() => "installed"),
+            ]),
+            "enabling",
+        );
+        const removing = app.gallery.uninstall(on, name);
+
+        release.resolve();
+        assert.equal(((await installing) as Installed).enabled, true);
+        await removing;
+        assert.equal(existsSync(join(dropIns, file)), false);
+    } finally {
+        release.resolve();
+        app.setExtensionEnabled = setEnabled;
+        await installing.catch(() => undefined);
+    }
+});
+
 test("updates and removal never reach past an extension's own files: not through a link, nor to others", async () => {
     await index(
         entry(
