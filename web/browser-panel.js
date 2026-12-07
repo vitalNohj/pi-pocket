@@ -53,15 +53,16 @@ function ViewportControls({ selected, disabled, onSelect }) {
     </div>`;
 }
 
-/** The panel's own size as a viewport, pixel for pixel. */
+/** The panel's size in CSS pixels, within the browser's viewport bounds. */
 function fitViewport(stage) {
-    const width = Math.min(stage.clientWidth, 3840);
-    const height = Math.min(stage.clientHeight, 3840);
+    const { clientWidth, clientHeight } = stage;
 
-    if (width < 240 || height < 240) {
+    if (clientWidth === 0 || clientHeight === 0) {
         return undefined;
     }
 
+    const width = Math.min(3840, Math.max(240, clientWidth));
+    const height = Math.min(3840, Math.max(240, clientHeight));
     const touch = matchMedia("(pointer: coarse)").matches;
 
     return {

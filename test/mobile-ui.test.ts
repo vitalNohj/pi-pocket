@@ -461,6 +461,51 @@ test(
     },
 );
 
+test("Browser viewport: Fit uses the minimum for a short or narrow stage", real, async () => {
+    const id = await viewportSession({ ...VIEWPORTS.mobile, height: 300 });
+
+    try {
+        await openBrowserPanel();
+        await page.type({ selector: `${browserBar} input[aria-label="Address"]` }, viewportFixture);
+        await page.press("Enter");
+        await until(
+            () => app.browsers.page(Number(id))?.title === "Viewport test",
+            "the local test page",
+        );
+        const short = await stageSize();
+
+        assert.ok(short.height > 0 && short.height < 240, JSON.stringify(short));
+        await expectViewportControls("Fit");
+        await expectBrowserSize(
+            id,
+            { width: short.width, height: 240 },
+            "initial Fit on a short stage",
+        );
+
+        await page.setViewport({ ...VIEWPORTS.mobile, width: 230 });
+        await until(async () => (await stageSize()).width === 230, "the narrow stage");
+        const fitted = { width: 240, height: (await stageSize()).height };
+
+        await expectBrowserSize(id, fitted, "Fit after narrowing the stage");
+        await page.click({ selector: browserButton("Phone") });
+        await expectViewportControls("Phone");
+        await expectBrowserSize(id, { width: 390, height: 844 }, "Phone on the narrow stage");
+        await page.click({ selector: browserButton("Fit") });
+        await expectViewportControls("Fit");
+        await expectBrowserSize(id, fitted, "selecting Fit on the narrow stage");
+
+        await page.setViewport({ ...VIEWPORTS.mobile, height: 48 });
+        await until(async () => (await stageSize()).height === 0, "the collapsed stage");
+        // The stage's ResizeObserver waits before it applies a measurement.
+        await new Promise((resolve) => setTimeout(resolve, 450));
+        assert.deepEqual(await contentSize(id), fitted, "a zero-height stage does not set a size");
+        await page.setViewport(VIEWPORTS.mobile);
+        await expectBrowserSize(id, await stageSize(), "Fit resumes on a visible stage");
+    } finally {
+        await page.navigate(`${base}/`);
+    }
+});
+
 test("Browser viewport: a wide panel fits a page Pi opened with no size", real, async () => {
     const id = await viewportSession({ ...VIEWPORTS.desktop, width: 1200, height: 790 });
 
