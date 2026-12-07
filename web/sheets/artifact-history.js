@@ -13,7 +13,6 @@ const mount = (location) => ({
     key: ++nextMount,
     location,
     started: false,
-    ready: false,
     blocked: false,
     loads: 0,
 });
@@ -61,8 +60,9 @@ export function useArtifactHistory(sheet, frame, { conversationId, version, them
     };
 
     const show = (before, next, send) => {
+        // The first document's line can navigate before load. It restores scroll when the page is ready.
         if (
-            display.mount.ready &&
+            display.mount.started &&
             !display.mount.blocked &&
             sameDocument(before, next) &&
             send({ type: "pocket-viewer-visit", hash: next.hash, scroll: next.scroll })
@@ -145,7 +145,6 @@ export function useArtifactHistory(sheet, frame, { conversationId, version, them
             if (message.type === "pocket-viewer-away") {
                 block();
             } else if (message.type === "pocket-viewer-position" && message.hash === before.hash) {
-                display.mount.ready = true;
                 before.scroll = message.scroll;
             } else if (message.type === "pocket-viewer-link" && message.from === before.hash) {
                 before.scroll = message.scroll;

@@ -12,7 +12,7 @@ import {
 } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
-import { createServer, type Server } from "node:http";
+import { createServer, type Server, type ServerResponse } from "node:http";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { Browsers } from "../src/server/browser.ts";
@@ -74,6 +74,9 @@ function buttons() {
         `Array.from(document.querySelectorAll('.viewer-history button'), (button) => !button.disabled)`,
     );
 }
+
+const mountKey = () =>
+    inPage<string>(`document.querySelector('.viewer iframe').dataset.viewerMount`);
 
 async function availability(canBack: boolean, canForward: boolean) {
     await until(
@@ -153,8 +156,17 @@ test(
                 context,
             );
 
+        const heldImages = new Set<ServerResponse>();
+
         reportServer = createServer((request, response) => {
             const url = new URL(request.url ?? "/", "http://localhost");
+
+            if (url.pathname === "/held-image") {
+                heldImages.add(response);
+                response.on("close", () => heldImages.delete(response));
+
+                return;
+            }
 
             reports.push({
                 name: url.searchParams.get("name"),
@@ -206,9 +218,10 @@ test(
                     fixture(
                         report,
                         "handled-links",
-                        '<a href="#one" id="handled">Handled</a><a href="#two">Second</a>',
+                        '<a href="#one" id="handled">Handled</a><a href="#two">Second</a><a href="#one" id="stopped">Native</a>',
                     ) +
                     `<script>
+document.querySelector('#stopped').addEventListener('click', (click) => click.stopPropagation());
 // Install the Window handler during this click, after the bridge has already started listening.
 document.addEventListener('click', (click) => {
     if (!click.target.closest('#handled')) return;
@@ -221,6 +234,26 @@ document.addEventListener('click', (click) => {
 </script>`,
             },
             "fourth",
+        );
+        await publish(
+            {
+                id: "held-page",
+                content:
+                    fixture(report, "held-page", '<a href="#one">First</a>') +
+                    `<input aria-label="Draft" style="position:fixed;top:5px;left:100px;width:150px;height:26px">
+<img src="${report}/held-image" alt="" width="1" height="1">
+<script>
+const draft = document.querySelector('input');
+const reportDraft = () => {
+    if (document.readyState !== 'complete' && draft.value === 'Synthetic draft') {
+        fetch(report + '?name=draft-before-load&hash=' + encodeURIComponent(location.hash), { mode: 'no-cors' });
+    }
+};
+draft.addEventListener('input', reportDraft);
+addEventListener('hashchange', reportDraft);
+</script>`,
+            },
+            "fifth",
         );
         server = createServer(
             createHandler({ app, listen: { host: "127.0.0.1", port: 0 }, restart: () => {} }),
@@ -245,17 +278,12 @@ document.addEventListener('click', (click) => {
         await showing("v1");
 
         const appPlace = await inPage<[string, number]>("[location.pathname, history.length]");
-        const initialMount = await inPage<string>(
-            `document.querySelector('.viewer iframe').dataset.viewerMount`,
-        );
+        const initialMount = await mountKey();
 
         await tap(0);
         await showing("v1", "#one");
         await availability(true, false);
-        assert.equal(
-            await inPage<string>(`document.querySelector('.viewer iframe').dataset.viewerMount`),
-            initialMount,
-        );
+        assert.equal(await mountKey(), initialMount);
         const y = await scrollPastFirstAnchor("v1");
 
         await tap(1);
@@ -423,5 +451,71 @@ document.addEventListener('click', (click) => {
                 await availability(false, true);
             },
         );
+
+        await t.test(
+            "an anchor and Back keep form input before the document finishes loading",
+            async () => {
+                const draftAt = (hash: string, since: number) =>
+                    until(
+                        () =>
+                            reports
+                                .slice(since)
+                                .some(
+                                    (report) =>
+                                        report.name === "draft-before-load" && report.hash === hash,
+                                ),
+                        `the draft to stay at ${hash || "the first location"} while the image loads`,
+                        SLOW,
+                    );
+
+                await open(1, "held-page");
+
+                try {
+                    await until(() => heldImages.size > 0, "the image request to wait", SLOW);
+                    const opening = await mountKey();
+                    const beforeTyping = reports.length;
+
+                    await tap(2); // the fixed draft field
+                    await page.type(undefined, "Synthetic draft", { append: true });
+                    await draftAt("", beforeTyping);
+                    await tap(0);
+                    await availability(true, false);
+                    assert.equal(
+                        await mountKey(),
+                        opening,
+                        "the anchor keeps the frame while it loads",
+                    );
+                    await draftAt("#one", beforeTyping);
+
+                    const beforeBack = reports.length;
+
+                    await page.click({ selector: back });
+                    await availability(false, true);
+                    assert.equal(await mountKey(), opening, "Back keeps the frame while it loads");
+                    await draftAt("", beforeBack);
+                } finally {
+                    for (const response of heldImages) {
+                        response
+                            .writeHead(200, { "content-type": "image/svg+xml" })
+                            .end('<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>');
+                    }
+                }
+            },
+        );
+
+        await t.test("a click that does not bubble keeps native navigation", async () => {
+            await open(1, "handled-links");
+            await showing("handled-links");
+            await tap(1);
+            await showing("handled-links", "#two");
+            await availability(true, false);
+            await tap(2);
+            await showing("handled-links", "#one");
+            await until(
+                async () => (await buttons()).length === 0,
+                "the viewer to stop tracking the native visit",
+                SLOW,
+            );
+        });
     },
 );
