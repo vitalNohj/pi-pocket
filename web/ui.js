@@ -1440,6 +1440,8 @@ const ICONS = {
     collapse: "M7 20l5-5 5 5M7 4l5 5 5-5",
     // Settings: three horizontal sliders.
     sliders: "M4 6h5M13 6h7M9 4v4M4 12h11M19 12h1M15 10v4M4 18h3M11 18h9M7 16v4",
+    // Minimize: an arrow into a small box in the corner.
+    minimize: "M4 4l9 9M13 7v6H7M15 15h5v5h-5z",
     // Taking turns: a steering wheel.
     wheel: "M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18zM12 10a2 2 0 1 0 0 4 2 2 0 1 0 0-4zM3.3 11.2l6.7.6M20.7 11.2l-6.7.6M12 14v6.9",
 };

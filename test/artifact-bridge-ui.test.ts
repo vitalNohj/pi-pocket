@@ -1,7 +1,8 @@
 // What an artifact's page may ask of the app (#88, #89), in a real Chromium: its saved state, and a follow-up in the
 // message box, only after the person taps the page (not after `window.focus()`), marked as the artifact's, unsent;
 // nothing from a frame inside it, or once it navigates elsewhere (not even before that page's load event, and no answer
-// held back reaches it); one follow-up every 2 seconds; and a notice, not a message, for a viewer.
+// held back reaches it); one follow-up every 2 seconds; and a notice, not a message, for a viewer. Reply from an
+// artifact minimizes the viewer to a preview in the corner, unsent, and the preview shows the same page again.
 import {
     addPerson,
     type App,
@@ -184,6 +185,7 @@ const notices = () =>
 
 /** Open an artifact's viewer as the app does, once the one before has gone (a sheet stays for its fade). */
 async function openViewer(id: string) {
+    await inPage(`(await import("/store.js")).store.set({ viewerMini: null }); return "null";`);
     await until(
         async () =>
             !(await inPage<boolean>(
@@ -207,8 +209,11 @@ async function openViewer(id: string) {
     );
 }
 
+/** Close what is open: a sheet, and the artifact viewer, also when it is minimized. */
 const closeSheet = () =>
-    inPage(`const { closeSheet } = await import("/store.js"); closeSheet(); return "null";`);
+    inPage(
+        `const { store } = await import("/store.js"); store.set({ sheet: null, viewerMini: null }); return "null";`,
+    );
 
 /** Tap the middle of a frame, as a person does: the frame takes the focus, and its page the click. */
 async function tapFrame(selector: string) {
@@ -393,6 +398,15 @@ test(
             await boxText(),
             'my draft\n\nFrom the artifact “Calculator”:\nTell me about option 1\n\n```json\n{\n  "option": 1\n}\n```',
         );
+        // The viewer is in its preview in the corner, not closed, and its page offers nothing more from there.
+        await until(
+            async () =>
+                await inPage<boolean>(
+                    `return JSON.stringify(Boolean(document.querySelector('.viewer-host.minimized .viewer.mini[inert] iframe') && document.querySelector('.viewer-mini')))`,
+                ),
+            "the viewer minimized",
+            SLOW,
+        );
         assert.equal(
             (await app.transcripts.allEntries(session, false)).length,
             0,
@@ -544,7 +558,7 @@ test("the bridge checks an artifact's selection as bounded data", real, async ()
 
 for (const kind of ["html", "markdown"]) {
     test(
-        `Reply from a ${kind} artifact: place the pill by the passage and close the viewer`,
+        `Reply from a ${kind} artifact: place the pill by the passage and minimize the viewer`,
         real,
         async () => {
             await closeSheet();
@@ -623,12 +637,39 @@ for (const kind of ["html", "markdown"]) {
                 `document.querySelector('${pill} button')?.textContent.trim() === 'Reply'`,
                 "only Reply",
             );
-            await page.click({ selector: `${pill} button` });
-            await see("!document.querySelector('.viewer')", "the viewer closed");
-            assert.equal(
-                await boxText(),
-                `From the artifact "quote-${kind}" (quote-${kind}, v1):\n> Selected\n`,
+            // The same frame, the whole way: marked here, found again after the preview shows it.
+            await inPage(
+                `document.querySelector('.viewer iframe').dataset.mark = '${kind}'; return 'null';`,
             );
+            await page.click({ selector: `${pill} button` });
+            await see(
+                "document.querySelector('.viewer-host.minimized .viewer.mini[inert]') && document.querySelector('.viewer-mini')",
+                "the viewer minimized",
+            );
+            const quote = `From the artifact "quote-${kind}" (quote-${kind}, v1):\n> Selected\n`;
+
+            assert.equal(await boxText(), quote);
+            assert.equal(
+                await inPage<string | null>(
+                    `return JSON.stringify((await import('/store.js')).store.state.sheet)`,
+                ),
+                null,
+                "no sheet over the box",
+            );
+            // The box is free: typing goes in it, and nothing is sent.
+            await page.type(undefined, "my words", { append: true });
+            assert.equal(await boxText(), `${quote}my words`);
+            // A tap just after a layer went is let go (`tooSoon`, web/back.js): a person's next tap comes later.
+            await new Promise((resolve) => setTimeout(resolve, 320));
+            await page.click({ selector: ".viewer-mini" });
+            await see(
+                `document.querySelector('.viewer:not(.mini) iframe[data-mark="${kind}"]') && !document.querySelector('.viewer-mini')`,
+                "the same viewer and frame again",
+            );
+            assert.equal(await boxText(), `${quote}my words`, "the draft stays");
+            await closeSheet();
+            await see("!document.querySelector('.viewer')", "the viewer closed");
+            await setBox("");
             await inPage(
                 `(await import('/theme.js')).setPrefs({ askPipQuote: true }); return 'null';`,
             );

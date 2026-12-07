@@ -10,7 +10,15 @@
 // checks their shape and length (`checkPageMessage`) before it hands them on as data.
 import { useLayoutEffect, useRef } from "preact/hooks";
 import { QUOTE_MAX } from "./quote-text.js";
-import { api, canSteer, insertIntoComposer, notify, store } from "./store.js";
+import {
+    api,
+    canSteer,
+    insertIntoComposer,
+    minimizeViewer,
+    notify,
+    store,
+    viewerSheet,
+} from "./store.js";
 
 /** The most a follow-up's text and its selection (as JSON) may take, and how often a frame may send one. */
 const TEXT_MAX = 2000;
@@ -598,6 +606,11 @@ export function attachBridge(ref, settings = {}) {
             return answer({ ok: false, error: "Not in this session" });
         }
 
+        // A frame nobody can reach (the artifact viewer, minimized) offers nothing, even within a tap made before.
+        if (frame.closest("[inert]")) {
+            return answer({ ok: false, error: "Not shown" });
+        }
+
         if (now - lastFollowUp < FOLLOW_UP_MS) {
             return answer({ ok: false, error: "Too soon" });
         }
@@ -608,6 +621,12 @@ export function attachBridge(ref, settings = {}) {
             notify("info", `${capital(source)} offered a message, but you can only view here.`);
 
             return answer({ ok: false, error: "View only" });
+        }
+
+        // The artifact viewer shrinks to its preview in the corner, as for a Reply, so the box shows and the page waits
+        // there as it was; any other sheet closes (`insertIntoComposer`).
+        if (frame.closest(".viewer") && viewerSheet(store.state.sheet)) {
+            minimizeViewer();
         }
 
         insertIntoComposer(followUpText(data.text.trim(), data.selection, source));

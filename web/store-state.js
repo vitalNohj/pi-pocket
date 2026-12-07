@@ -182,6 +182,11 @@ export const store = {
         connection: "connecting",
         notices: [],
         sheet: null,
+        /**
+         * The artifact viewer, minimized to a preview in the corner (`minimizeViewer`): `{ sheet, conversationId }`, the
+         * viewer's sheet as it was and the session it belongs to. Only for that session: showing another drops it.
+         */
+        viewerMini: null,
         drawer: false,
         auth: null,
         /** A transcript message the next chat message discusses: `{ entryId, text }`. */

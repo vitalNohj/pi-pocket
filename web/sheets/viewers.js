@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { useArtifactBridge } from "../artifact-bridge.js";
 import { browserModuleState, openExtPanel } from "../extension-ui.js";
 import { reportFrameSelection } from "../quote-reply.js";
-import { api, attempt, closeSheet, notify, openSheet, store } from "../store.js";
+import { api, attempt, closeSheet, minimizeViewer, notify, openSheet, store } from "../store.js";
 import { modeOf, paletteOf, themeVars } from "../theme.js";
 import { copyText, formatBytes, formatWhen, html, Icon, Loader, Sheet, timeAgo } from "../ui.js";
 import { prompts } from "../roles.js";
@@ -188,7 +188,12 @@ function useHeadLayout(ref, title) {
 /** When the picker last opened another artifact: that viewer takes focus on its picker, and does not scale in. */
 let pickedAt = -Infinity;
 
-export function ArtifactViewer({ id, version }) {
+/**
+ * An artifact, full screen. With `mini`, it is minimized (`minimizeViewer`): `ViewerHost` in `sheets.js` shows it as a
+ * small picture in the corner, and it takes no tap, key, or focus. It stays mounted, with its frame, so it shows again
+ * as it was: the same version, and the page as the person left it.
+ */
+export function ArtifactViewer({ id, version, mini = false }) {
     const { view, me } = store.state;
     const artifact = view.artifacts.find((each) => each.id === id);
     const title = artifact?.title ?? id;
@@ -209,6 +214,17 @@ export function ArtifactViewer({ id, version }) {
             pickerButton.current?.focus({ preventScroll: true });
         }
     }, []);
+
+    // Shown again from the corner: keys go to the viewer, at the button that minimizes it again.
+    const wasMini = useRef(mini);
+
+    useEffect(() => {
+        if (wasMini.current && !mini) {
+            bar.current?.querySelector(".viewer-minimize")?.focus({ preventScroll: true });
+        }
+
+        wasMini.current = mini;
+    }, [mini]);
 
     // Another artifact opens as a link to it does: its newest version, never this one's number.
     const choose = (other) => {
@@ -258,7 +274,11 @@ export function ArtifactViewer({ id, version }) {
         openExtPanel("design", "design");
     };
 
-    return html`<div class=${`viewer ${fromPicker ? "picked" : ""}`}>
+    return html`<div
+        class=${`viewer ${fromPicker ? "picked" : ""} ${mini ? "mini" : ""}`}
+        inert=${mini}
+        aria-hidden=${mini ? "true" : undefined}
+    >
         <header class="viewer-head">
             <div class="viewer-bar" ref=${bar}>
                 <div class="viewer-start">
@@ -347,6 +367,14 @@ export function ArtifactViewer({ id, version }) {
                                 <${Icon} name="trash" />
                             </button>`
                         }
+                        <button
+                            class="icon-button viewer-minimize"
+                            title="Minimize: keep it in a corner while you write"
+                            aria-label="Minimize"
+                            onClick=${minimizeViewer}
+                        >
+                            <${Icon} name="minimize" size=${18} />
+                        </button>
                     </div>
                     <button
                         class="icon-button viewer-close"
