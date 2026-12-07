@@ -52,6 +52,23 @@ async function showing(name: string, hash = "", y?: number) {
     });
 }
 
+async function scrollPastFirstAnchor(name: string): Promise<number> {
+    // The fixture scrolls to the start of the second 1400px section, with a 100px margin.
+    await showing(name, "#one", 1300);
+    await page.scroll(undefined, 240);
+    await until(
+        () => {
+            const last = reports.at(-1);
+
+            return last?.name === name && last.hash === "#one" && last.y > 1400;
+        },
+        `${name} to report scroll past its first anchor`,
+        SLOW,
+    );
+
+    return reports.at(-1)!.y;
+}
+
 function buttons() {
     return inPage<boolean[]>(
         `Array.from(document.querySelectorAll('.viewer-history button'), (button) => !button.disabled)`,
@@ -239,10 +256,8 @@ document.addEventListener('click', (click) => {
             await inPage<string>(`document.querySelector('.viewer iframe').dataset.viewerMount`),
             initialMount,
         );
-        await page.scroll(undefined, 240);
-        const y = reports.at(-1)!.y;
+        const y = await scrollPastFirstAnchor("v1");
 
-        assert.ok(y > 1400, "scrolled past the first anchor");
         await tap(1);
         await showing("v1", "#two");
         await page.click({ selector: back });
@@ -339,11 +354,8 @@ document.addEventListener('click', (click) => {
                 await open(1);
                 await showing("v1");
                 await tap(2);
-                await showing("detail1", "#one");
-                await page.scroll(undefined, 240);
-                const y = reports.at(-1)!.y;
+                const y = await scrollPastFirstAnchor("detail1");
 
-                assert.ok(y > 1400, "scrolled past the detail anchor");
                 await tap(0);
                 await showing("other", "#two");
                 await page.click({ selector: back });
