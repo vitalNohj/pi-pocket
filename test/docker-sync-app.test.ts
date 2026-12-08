@@ -229,9 +229,17 @@ test("syncAppVolume only installs checkout dependencies on a separate mount and 
         assert.equal(syncAppVolume(separate), entry);
         assert.equal(installs, 1);
 
-        writeFileSync(lockfile, "updated lockfile");
+        // Replace only the runner volume. The root still has a stamp for this lockfile and Node version.
+        rmSync(runnerModules, { recursive: true });
+        mkdirSync(runnerModules);
+        assert.equal(syncAppVolume(separate), entry);
+        assert.equal(installs, 2, "the fresh runner volume needs an install too");
         assert.equal(syncAppVolume(separate), entry);
         assert.equal(installs, 2);
+
+        writeFileSync(lockfile, "updated lockfile");
+        assert.equal(syncAppVolume(separate), entry);
+        assert.equal(installs, 3);
     } finally {
         rmSync(root, { recursive: true, force: true });
     }

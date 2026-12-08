@@ -184,10 +184,12 @@ function prepareCheckout(
         );
     }
 
-    for (const dir of [
+    const dependencyDirs = [
         modules,
         ...(workspaces?.length ? [join(appDir, "packages", "runner", "node_modules")] : []),
-    ]) {
+    ];
+
+    for (const dir of dependencyDirs) {
         if (!(options.isMountPoint ?? isMountPoint)(dir)) {
             throw new Error(
                 `Mount a separate volume at ${dir} for a host checkout (use docker-compose.checkout.yml).`,
@@ -201,20 +203,27 @@ function prepareCheckout(
         }
     }
 
-    const stamp = join(modules, ".pocket-checkout-deps");
+    const stamps = dependencyDirs.map((dir) => join(dir, ".pocket-checkout-deps"));
     const fingerprint = createHash("sha256")
         .update(readFileSync(join(appDir, "package-lock.json")))
         .update(JSON.stringify([process.platform, process.arch, process.version]))
         .digest("hex");
 
-    if (existsSync(stamp) && readFileSync(stamp, "utf8") === fingerprint) {
+    if (stamps.every((stamp) => existsSync(stamp) && readFileSync(stamp, "utf8") === fingerprint)) {
         return;
     }
 
     log("Installing runtime packages from the mounted checkout's lockfile…");
-    rmSync(stamp, { force: true });
+
+    for (const stamp of stamps) {
+        rmSync(stamp, { force: true });
+    }
+
     (options.installModules ?? defaultInstallModules)(appDir);
-    writeFileSync(stamp, fingerprint);
+
+    for (const stamp of stamps) {
+        writeFileSync(stamp, fingerprint);
+    }
 }
 
 function replacePackage(
