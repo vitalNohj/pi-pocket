@@ -85,18 +85,18 @@ export function useArtifactHistory(sheet, frame, { conversationId, version, them
         remount();
     };
 
-    const push = (next, send) => {
-        show(next, send, () => {
-            const before = current(history);
+    const record = (next) => {
+        const before = current(history);
 
-            if (!sameDocument(before, next) || before.hash !== next.hash) {
-                history.locations = [...history.locations.slice(0, history.index + 1), next].slice(
-                    -HISTORY_LIMIT,
-                );
-                history.index = history.locations.length - 1;
-            }
-        });
+        if (!sameDocument(before, next) || before.hash !== next.hash) {
+            history.locations = [...history.locations.slice(0, history.index + 1), next].slice(
+                -HISTORY_LIMIT,
+            );
+            history.index = history.locations.length - 1;
+        }
     };
+
+    const push = (next, send) => show(next, send, () => record(next));
 
     const step = (delta, send) => {
         const index = history.index + delta;
@@ -125,9 +125,11 @@ export function useArtifactHistory(sheet, frame, { conversationId, version, them
         back: history.index > 0,
         forward: history.index + 1 < history.locations.length,
         reload: remount,
-        choose(version, send) {
-            if (active()) {
-                push(locationOf(version), send);
+        choose(version) {
+            if (active() && current(history).version !== version) {
+                // A version choice belongs to the viewer, not the frame. It can replace a visit still on the line.
+                record(locationOf(version));
+                remount();
             }
         },
         step,

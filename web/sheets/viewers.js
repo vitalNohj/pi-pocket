@@ -260,7 +260,7 @@ export function ArtifactViewer({ sheet }) {
 
     const chooseVersion = (version) => {
         if (artifact?.versions.some((each) => each.version === version)) {
-            history.choose(version, bridge.send);
+            history.choose(version);
         }
     };
 

@@ -113,6 +113,34 @@ async function tap(which: number) {
     await page.click(xy);
 }
 
+// Let the test move the viewer or the document while a command is still on its way to the frame.
+async function holdVisit() {
+    await page.evaluate(`
+const post = MessagePort.prototype.postMessage;
+const hold = {
+    send: null,
+    release() {
+        MessagePort.prototype.postMessage = post;
+        hold.send?.();
+        delete window.heldViewerVisit;
+    }
+};
+window.heldViewerVisit = hold;
+MessagePort.prototype.postMessage = function (message, ...transfer) {
+    if (message?.type === 'pocket-viewer-visit') {
+        MessagePort.prototype.postMessage = post;
+        hold.send = () => post.call(this, message, ...transfer);
+        return;
+    }
+    return post.call(this, message, ...transfer);
+};`);
+
+    return {
+        held: () => inPage<boolean>(`Boolean(window.heldViewerVisit?.send)`),
+        release: () => page.evaluate(`window.heldViewerVisit?.release();`),
+    };
+}
+
 function fixture(report: string, name: string, links: string) {
     return `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
 <style>
@@ -122,8 +150,13 @@ a,button{display:inline-grid;place-items:center;width:72px;height:42px} section{
 <section id="two">Second</section>
 <script>
 const report = ${JSON.stringify(report)};
-const update = (event) => fetch(report + '?name=' + ${JSON.stringify(name)} + '&hash=' +
-    encodeURIComponent(location.hash) + '&y=' + Math.round(scrollY) + '&event=' + event, { mode: 'no-cors' });
+let pendingReport = Promise.resolve();
+const update = (event) => {
+    const address = report + '?name=' + ${JSON.stringify(name)} + '&hash=' +
+        encodeURIComponent(location.hash) + '&y=' + Math.round(scrollY) + '&event=' + event;
+    // Send captured readings in order. An older scroll must not arrive after a newer reading from this document.
+    pendingReport = pendingReport.then(() => fetch(address, { mode: 'no-cors' })).catch(() => {});
+};
 for (const event of ['load', 'scroll', 'hashchange']) addEventListener(event, () => update(event));
 addEventListener('load', () => {
     if (location.hash !== '#one') return;
@@ -625,33 +658,11 @@ for (const id of ['state', 'replace', 'push', 'hash']) {
                     await availability(true, true);
                 }
 
-                // Hold one app-to-frame command so the router can move before the frame receives Back.
-                await page.evaluate(`
-const post = MessagePort.prototype.postMessage;
-const hold = {
-    send: null,
-    release() {
-        MessagePort.prototype.postMessage = post;
-        hold.send?.();
-        delete window.heldViewerVisit;
-    }
-};
-window.heldViewerVisit = hold;
-MessagePort.prototype.postMessage = function (message, ...transfer) {
-    if (message?.type === 'pocket-viewer-visit') {
-        MessagePort.prototype.postMessage = post;
-        hold.send = () => post.call(this, message, ...transfer);
-        return;
-    }
-    return post.call(this, message, ...transfer);
-};`);
+                const visit = await holdVisit();
 
                 try {
                     await page.click({ selector: back });
-                    assert.equal(
-                        await inPage<boolean>(`Boolean(window.heldViewerVisit?.send)`),
-                        true,
-                    );
+                    assert.equal(await visit.held(), true);
                     await tap(3);
                     await until(
                         async () => (await buttons()).length === 0,
@@ -659,7 +670,7 @@ MessagePort.prototype.postMessage = function (message, ...transfer) {
                         SLOW,
                     );
                 } finally {
-                    await page.evaluate(`window.heldViewerVisit?.release();`);
+                    await visit.release();
                 }
 
                 const reloading = reports.length;
@@ -670,6 +681,37 @@ MessagePort.prototype.postMessage = function (message, ...transfer) {
                 await page.click({ selector: forward });
                 await showing(name, "#two");
                 await availability(true, false);
+            },
+        );
+
+        await t.test(
+            "an explicit version change takes precedence over a pending Back",
+            async () => {
+                await open(1);
+                await showing("v1");
+                await tap(0);
+                await showing("v1", "#one");
+                await tap(1);
+                await showing("v1", "#two");
+                await availability(true, false);
+                const visit = await holdVisit();
+
+                try {
+                    await page.click({ selector: back });
+                    assert.equal(await visit.held(), true);
+                    await page.select(
+                        { selector: '.viewer-head select[aria-label="Version"]' },
+                        "2",
+                    );
+                    await showing("v2");
+                } finally {
+                    await visit.release();
+                }
+
+                await availability(true, false);
+                await page.click({ selector: back });
+                await showing("v1", "#two");
+                await availability(true, true);
             },
         );
 
