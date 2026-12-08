@@ -9,7 +9,6 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { nowDoing } from "./agent-now.js";
 import { useOnScreen, wholeOnTile } from "./peeks.js";
 import { receiverName } from "./report-names.js";
-import { isOwner } from "./roles.js";
 import { fromServer } from "./seen.js";
 import { dismissFailures, needOf } from "./sessions.js";
 import {
@@ -21,7 +20,17 @@ import {
     SubagentModel,
     unresolved,
 } from "./subagents.js";
-import { actions, api, attempt, canSteer, navigate, notify, openSheet, store } from "./store.js";
+import {
+    actions,
+    allowsOwn,
+    api,
+    attempt,
+    canSteer,
+    navigate,
+    notify,
+    openSheet,
+    store,
+} from "./store.js";
 import { clockTime, formatDuration, html, Icon, Spinner, timeAgo } from "./ui.js";
 import { managesServer, sessionReadEvents } from "./store.js";
 
@@ -418,11 +427,11 @@ function StopConfirm({ item, onClose }) {
 }
 
 /** Allow or deny a call from its row, as from its tile: a command that does not show whole opens instead. */
-function Approval({ approval }) {
+function Approval({ approval, session }) {
     const [busy, setBusy] = useState(false);
     const { me, server } = store.state;
-    const own =
-        server?.approvalRule === "others" && !isOwner(me) && approval.requestedBy === me?.id;
+    const needsOther =
+        server?.approvalRule === "others" && !allowsOwn(session) && approval.requestedBy === me?.id;
 
     const answer = (allow) => {
         setBusy(true);
@@ -450,7 +459,7 @@ function Approval({ approval }) {
         <button class="button small" disabled=${busy} onClick=${() => answer(false)}>Deny</button>
         ${
             wholeOnTile(approval)
-                ? !own &&
+                ? !needsOther &&
                   html`<button
                       class="button small primary"
                       disabled=${busy}
@@ -666,7 +675,12 @@ function ItemRow({ item }) {
                 </button>`
             }
         </div>
-        ${state === "waiting" && steer && call && html`<${Approval} approval=${call} />`}
+        ${
+            state === "waiting" &&
+            steer &&
+            call &&
+            html`<${Approval} approval=${call} session=${session ?? store.state.view.conversation} />`
+        }
         ${
             state === "waiting" &&
             !call &&

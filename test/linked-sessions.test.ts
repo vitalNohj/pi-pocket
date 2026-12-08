@@ -23,7 +23,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
-import { type ConversationId, InboxDoc } from "@earendil-works/pi-durable";
+import { type ConversationId, InboxDoc, LiveDoc, type TaskId } from "@earendil-works/pi-durable";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import {
     HeldDoc,
@@ -1121,6 +1121,41 @@ test("a run end that never reached its lead is reported after a restart, once", 
     }
 });
 
+test("a sweep reports completed runs while the next run has no transcript entries", async () => {
+    const lead = await source();
+
+    await app.linkedSessions.reports(lead, { take: false }, "sweep-off");
+    const { session } = await start(lead);
+
+    await until(
+        () => app.endedAt(session) !== undefined && !app.isBusy(session),
+        "the first run ended",
+    );
+    await app.linkedSessions.reports(lead, { take: true }, "sweep-on");
+
+    // Model the short interval after the run exists in LiveDoc but before it writes to the transcript.
+    await app.harness.commit(async (tx) => {
+        (await tx.doc(LiveDoc, session)).run = {
+            taskId: 999999 as unknown as TaskId,
+            inputs: [],
+            turns: 0,
+        };
+    }, context);
+
+    try {
+        await app.linkedSessions.sweep();
+        await until(
+            async () => (await modelTexts(app, lead)).some((text) => /finished its run/.test(text)),
+            "the completed run's report",
+            1500,
+        );
+    } finally {
+        await app.harness.commit(async (tx) => {
+            delete (await tx.doc(LiveDoc, session)).run;
+        }, context);
+    }
+});
+
 test("after a restart, every recent run its lead missed is reported, oldest first; a reset starts none", async () => {
     const dataDir = join(root, "sweep-runs-data");
     const model = scriptedModel();
@@ -2215,6 +2250,70 @@ test("send with interrupt stops a busy worker without a stop report and delivers
             "interrupting with a new order does not send a spurious stop report",
         );
     } finally {
+        await local.close();
+    }
+});
+
+test("a linked interrupt leaves a newer run alone if the intended run has ended", async (t) => {
+    const { promise: oldDone, resolve: finishOld } = Promise.withResolvers<void>();
+    const { promise: newDone, resolve: finishNew } = Promise.withResolvers<void>();
+    let newSignal: AbortSignal | undefined;
+    const model = scriptedModel(async (request, options) => {
+        const text = lastText(request as never).text;
+
+        if (text.includes("RUN_ONE")) {
+            await oldDone;
+        } else if (text.includes("RUN_TWO")) {
+            newSignal = options!.signal!;
+            newSignal.throwIfAborted();
+            await Promise.race([
+                newDone,
+                new Promise<never>((_, reject) => {
+                    newSignal!.addEventListener("abort", () => reject(newSignal!.reason), {
+                        once: true,
+                    });
+                }),
+            ]);
+        }
+
+        return fauxAssistantMessage([fauxText("Done")]);
+    });
+    const local = await openApp(model, join(root, "send-interrupt-stale-data"));
+
+    try {
+        const origin = await newSession(local);
+
+        await say(local, origin, "hello");
+        const { session, address } = await local.linkedSessions.start(
+            origin,
+            { message: "RUN_ONE" },
+            "old",
+        );
+
+        await until(() => local.isBusy(session), "the intended run started");
+        const abort = local.commands.abort.bind(local.commands);
+
+        // Make the inspected run end before the cancellation boundary runs.
+        t.mock.method(local.commands, "abort", async (...args: Parameters<typeof abort>) => {
+            finishOld();
+            await until(() => !local.isBusy(session), "the intended run ended");
+            await local.commands.submit(session, owner(local), {
+                text: "RUN_TWO",
+                requestId: "new",
+            });
+            await until(() => newSignal !== undefined, "the next run started");
+
+            return abort(...args);
+        });
+        await local.linkedSessions.send(
+            origin,
+            { to: address, message: "ORDER", interrupt: true, steer: false },
+            "send",
+        );
+        assert.equal(newSignal?.aborted, false);
+    } finally {
+        finishOld();
+        finishNew();
         await local.close();
     }
 });

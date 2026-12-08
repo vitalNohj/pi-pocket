@@ -922,7 +922,7 @@ export class LinkedSessions implements LinkedSessionsApi {
 
             const live = await tx.doc(LiveDoc, id);
             const suppressed = new Set((await tx.doc(RunFailureDoc, id)).suppressed ?? []);
-            const activeFirst = live.run === undefined ? undefined : Number(live.run.first ?? 0);
+            const activeFirst = live.run?.first === undefined ? undefined : Number(live.run.first);
             const runs = await recentRuns(tx, id, app.now() - SWEEP_MS, MAX_SWEPT);
             const ends = runs.flatMap((run, at) => {
                 // Skip the in-flight run (its own `run.ended` will report it), but still check earlier completed runs.
@@ -2371,6 +2371,7 @@ export class LinkedSessions implements LinkedSessionsApi {
                     }
 
                     const live = await tx.doc(LiveDoc, id);
+                    const currentTask = live.run?.taskId ?? null;
                     const currentRun = runKey(live.run);
                     const inbox = (await tx.doc(InboxDoc, id)).items.some(
                         (item) => item.mode !== "write",
@@ -2383,7 +2384,8 @@ export class LinkedSessions implements LinkedSessionsApi {
                     return {
                         alreadySent: false as const,
                         targetRun: record.interruptRun,
-                        currentRun,
+                        currentTask,
+                        matches: record.interruptRun === currentRun,
                         inbox,
                     };
                 }, context);
@@ -2391,18 +2393,12 @@ export class LinkedSessions implements LinkedSessionsApi {
                 busy = handoff.targetRun !== null;
 
                 if (!handoff.alreadySent) {
-                    const shouldAbort =
-                        (handoff.targetRun !== null && handoff.currentRun === handoff.targetRun) ||
-                        (handoff.targetRun === null &&
-                            handoff.currentRun === null &&
-                            handoff.inbox);
-
-                    if (shouldAbort) {
+                    if (handoff.matches && (handoff.currentTask !== null || handoff.inbox)) {
                         await app.commands.abort(id, user, {
                             by: "lead",
                             note: "replaced by new order",
+                            task: handoff.currentTask,
                         });
-                        await (await app.conversation(id)).abort(context);
                     }
                 }
             }

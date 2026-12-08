@@ -4,8 +4,9 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { compareVersions, syncAppVolume } from "../docker/sync-app.ts";
+import { compareVersions, listedMountPoint, syncAppVolume } from "../docker/sync-app.ts";
 import { npmInstallKind, npmWritable } from "../src/server/npm-install.ts";
+import { updatePaths, writePending } from "../src/server/update-state.ts";
 
 function writePackage(dir: string, version: string, marker: string, buildId?: string): void {
     mkdirSync(join(dir, "bin"), { recursive: true });
@@ -95,20 +96,38 @@ test("syncAppVolume never overwrites while an update is pending and restores a m
 
     try {
         writePackage(imageDir, "0.32.0", "image-032", "build-3");
-        const nodeModulesDir = join(appDir, "node_modules");
-        const updateDir = join(nodeModulesDir, ".pi-pocket-update");
-        const previousDir = join(updateDir, "previous");
+        const liveDir = join(appDir, "node_modules", "pi-pocket");
+        const { previous, failed } = updatePaths(liveDir);
+        const pending = {
+            v: 1,
+            kind: "npm-global",
+            tag: "v0.31.1",
+            fromVersion: "0.31.0",
+            toVersion: "0.31.1",
+            from: "",
+            to: "",
+            branch: null,
+            modules: false,
+            oneWay: true,
+            phase: "switching",
+            at: 0,
+        } as const;
 
-        writePackage(previousDir, "0.31.0", "previous-copy");
-        writeFileSync(
-            join(updateDir, "pending.json"),
-            JSON.stringify({ v: 1, kind: "npm-global" }),
-        );
+        writePackage(previous, "0.31.0", "previous-copy");
+        writePending(liveDir, pending);
 
         const entry = syncAppVolume({ imageDir, appDir, log: () => {} });
 
-        assert.equal(entry, join(nodeModulesDir, "pi-pocket", "bin", "pi-pocket.js"));
+        assert.equal(entry, join(liveDir, "bin", "pi-pocket.js"));
         assert.ok(readFileSync(entry, "utf8").includes("previous-copy"));
+
+        rmSync(liveDir, { recursive: true });
+        writePackage(previous, "0.31.0", "previous-copy");
+        writePackage(failed, "0.31.1", "one-way-copy");
+        writePending(liveDir, { ...pending, modules: true });
+        assert.equal(syncAppVolume({ imageDir, appDir, log: () => {} }), entry);
+        assert.ok(readFileSync(entry, "utf8").includes("one-way-copy"));
+        assert.ok(existsSync(previous), "the older copy is kept for manual recovery");
     } finally {
         rmSync(root, { recursive: true, force: true });
     }
@@ -133,7 +152,22 @@ test("syncAppVolume refuses to overwrite an unrelated non-empty /app folder", ()
     }
 });
 
-test("syncAppVolume runs a bind-mounted host git checkout directly and installs missing node_modules once", () => {
+test("mount discovery distinguishes a nested mount from a directory on the app mount", () => {
+    const app = "79 66 8:1 /src /app rw - ext4 /dev/sda1 rw";
+    const modules = "80 79 8:1 /vol /app/node_modules rw - ext4 /dev/sda1 rw";
+
+    assert.equal(listedMountPoint(app, "/app/node_modules"), false);
+    assert.equal(listedMountPoint(app + "\n" + modules, "/app/node_modules"), true);
+    assert.equal(
+        listedMountPoint(
+            modules.replace("/app/", "/app\\040checkout/"),
+            "/app checkout/node_modules",
+        ),
+        true,
+    );
+});
+
+test("syncAppVolume only installs checkout dependencies on a separate mount and refreshes after lockfile changes", () => {
     const root = mkdtempSync(join(tmpdir(), "pocket-docker-host-"));
     const imageDir = join(root, "image");
     const appDir = join(root, "host-checkout");
@@ -144,21 +178,33 @@ test("syncAppVolume runs a bind-mounted host git checkout directly and installs 
         writePackage(appDir, "0.31.0", "host-git");
         mkdirSync(join(appDir, ".git"), { recursive: true });
 
-        const installModules = (dir: string) => {
-            installs += 1;
-            mkdirSync(join(dir, "node_modules"), { recursive: true });
+        const modules = join(appDir, "node_modules");
+        const lockfile = join(appDir, "package-lock.json");
+        const options = {
+            imageDir,
+            appDir,
+            log: () => {},
+            installModules: () => {
+                installs++;
+            },
         };
 
-        const entry1 = syncAppVolume({ imageDir, appDir, log: () => {}, installModules });
+        mkdirSync(modules);
+        writeFileSync(lockfile, "first lockfile");
+        assert.throws(() => syncAppVolume(options), /mount .*node_modules/i);
+        assert.equal(installs, 0);
 
-        assert.equal(entry1, join(appDir, "bin", "pi-pocket.js"));
+        const separate = { ...options, isMountPoint: (path: string) => path === modules };
+        const entry = syncAppVolume(separate);
+
+        assert.equal(entry, join(appDir, "bin", "pi-pocket.js"));
+        assert.equal(installs, 1);
+        assert.equal(syncAppVolume(separate), entry);
         assert.equal(installs, 1);
 
-        // Second start skips npm ci because node_modules already exists.
-        const entry2 = syncAppVolume({ imageDir, appDir, log: () => {}, installModules });
-
-        assert.equal(entry2, join(appDir, "bin", "pi-pocket.js"));
-        assert.equal(installs, 1);
+        writeFileSync(lockfile, "updated lockfile");
+        assert.equal(syncAppVolume(separate), entry);
+        assert.equal(installs, 2);
     } finally {
         rmSync(root, { recursive: true, force: true });
     }

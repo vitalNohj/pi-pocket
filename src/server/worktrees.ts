@@ -256,28 +256,7 @@ function findGitCommonDirSync(dir: string): string | undefined {
                     return real(dotGit);
                 }
 
-                if (stats.isFile()) {
-                    const content = readFileSync(dotGit, "utf8").trim();
-                    const match = /^gitdir:\s*(.+)$/.exec(content);
-
-                    if (match === null) {
-                        return undefined;
-                    }
-
-                    const worktreeGitDir = resolve(current, match[1]!.trim());
-                    const commonFile = join(worktreeGitDir, "commondir");
-
-                    if (existsSync(commonFile)) {
-                        const common = readFileSync(commonFile, "utf8").trim();
-
-                        if (common !== "") {
-                            return real(resolve(worktreeGitDir, common));
-                        }
-                    }
-
-                    return real(worktreeGitDir);
-                }
-
+                // Git pointer files (including commondir) are resolved by the timed Git subprocess.
                 return undefined;
             }
 
@@ -471,7 +450,7 @@ async function inspectRepo(
         if (lines.length >= 4 && lines[0]!.trim() !== "" && lines[3]!.trim() !== "") {
             return {
                 root: lines[0]!.trim(),
-                within: lines[1]!.trim(),
+                within: lines[1]!,
                 gitDir: real(resolve(cwd, lines[2]!.trim())),
                 head: lines[3]!.trim(),
             };

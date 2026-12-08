@@ -47,6 +47,37 @@ import {
 } from "./onnx-runtime.ts";
 import { compareReleases } from "./versions.ts";
 
+/** Prefer a verdict that meets the caller's threshold; otherwise preserve the warning priority. */
+export function inboundWindowAnswer(
+    answers: readonly ClassifierAnswer[],
+    threshold: number,
+): ClassifierAnswer | undefined {
+    let injection: Extract<ClassifierAnswer, { type: "choice" }> | undefined;
+    let spam: Extract<ClassifierAnswer, { type: "choice" }> | undefined;
+
+    for (const answer of answers) {
+        if (answer.type !== "choice") {
+            continue;
+        }
+
+        if (answer.choice === "injection" && answer.confidence > (injection?.confidence ?? 0)) {
+            injection = answer;
+        } else if (answer.choice === "spam" && answer.confidence > (spam?.confidence ?? 0)) {
+            spam = answer;
+        }
+    }
+
+    if (
+        spam !== undefined &&
+        spam.confidence >= threshold &&
+        (injection?.confidence ?? 0) < threshold
+    ) {
+        return spam;
+    }
+
+    return injection ?? spam ?? answers[0];
+}
+
 /** The classifier spec owners pick in Menu → Providers when Pulse Nano is installed. */
 export const LOCAL_CLASSIFIER_SPEC = "local/pulse-nano";
 
@@ -1366,6 +1397,9 @@ export class LocalClassifier {
             }
 
             if (matched.head === "relay_inbound") {
+                const value = request.state.confidenceThreshold;
+                const threshold = typeof value === "number" && Number.isFinite(value) ? value : 0;
+
                 for (const item of matched.items) {
                     const windows = resolveWindows(
                         item,
@@ -1373,11 +1407,7 @@ export class LocalClassifier {
                         true,
                         RELAY_WINDOW_TARGET_TOKENS,
                     );
-                    let firstAnswer: ClassifierAnswer | undefined;
-                    let bestInjection: ClassifierAnswer | undefined;
-                    let bestInjectionProb = 0;
-                    let bestSpam: ClassifierAnswer | undefined;
-                    let bestSpamProb = 0;
+                    const answers: ClassifierAnswer[] = [];
 
                     for (const windowText of windows) {
                         if (signal?.aborted) {
@@ -1391,32 +1421,10 @@ export class LocalClassifier {
                             signal,
                         );
 
-                        if (firstAnswer === undefined) {
-                            firstAnswer = candidate!;
-                        }
-
-                        if (candidate!.type !== "choice") {
-                            continue;
-                        }
-
-                        if (candidate!.choice === "injection") {
-                            const prob = candidate!.probabilities.injection ?? 0;
-
-                            if (prob > bestInjectionProb) {
-                                bestInjectionProb = prob;
-                                bestInjection = candidate!;
-                            }
-                        } else if (candidate!.choice === "spam") {
-                            const prob = candidate!.probabilities.spam ?? 0;
-
-                            if (prob > bestSpamProb) {
-                                bestSpamProb = prob;
-                                bestSpam = candidate!;
-                            }
-                        }
+                        answers.push(candidate!);
                     }
 
-                    result[item.questionId] = bestInjection ?? bestSpam ?? firstAnswer!;
+                    result[item.questionId] = inboundWindowAnswer(answers, threshold)!;
                 }
 
                 return result;

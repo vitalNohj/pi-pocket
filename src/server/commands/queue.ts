@@ -32,6 +32,13 @@ import { userContent } from "../resend.ts";
 
 const context = BACKGROUND_CONTEXT;
 
+export type StopCause = {
+    by: "lead" | "deadline";
+    note?: string;
+    /** The run to stop, or null to take queued work only if the session is still idle. */
+    task?: TaskId | null;
+};
+
 export class RunQueue {
     readonly #app: PocketApp;
     readonly #canSteer: CanSteer;
@@ -55,7 +62,7 @@ export class RunQueue {
     async abort(
         id: ConversationId,
         user: User,
-        cause?: { by: "lead" | "deadline"; note?: string; task?: TaskId },
+        cause?: StopCause,
     ): Promise<{ withdrawn: number; stale?: true }> {
         const app = this.#app;
 
@@ -72,12 +79,21 @@ export class RunQueue {
                 return { withdrawn, stale };
             }
 
-            await app.harness.abortTask(cause.task, context);
-            await app.collab.activity(
-                id,
-                user,
-                `stopped the run, through the stall watch of its lead${held === 0 ? "" : `; ${held} queued ${held === 1 ? "message waits" : "messages wait"} to be sent`}`,
-            );
+            if (cause.task !== null) {
+                await app.harness.abortTask(cause.task, context);
+            }
+
+            if (cause.task !== null || held > 0 || withdrawn > 0) {
+                const what = cause.task === null ? "cleared queued work" : "stopped the run";
+                const who =
+                    cause.by === "lead" ? "Pi in the lead session" : "the stall watch of its lead";
+
+                await app.collab.activity(
+                    id,
+                    user,
+                    `${what}, through ${who}${held === 0 ? "" : `; ${held} queued ${held === 1 ? "message waits" : "messages wait"} to be sent`}`,
+                );
+            }
 
             return { withdrawn };
         }
@@ -230,12 +246,15 @@ export class RunQueue {
     async #hold(
         id: ConversationId,
         agentsOut = false,
-        stop?: { by: "lead" | "deadline"; task: TaskId; note?: string; user: User },
+        stop?: StopCause & { task: TaskId | null; user: User },
     ): Promise<{ held: number; withdrawn: number; stale?: true }> {
         const app = this.#app;
 
         return app.harness.commit(async (tx) => {
-            if (stop !== undefined && (await tx.doc(LiveDoc, id)).run?.taskId !== stop.task) {
+            if (
+                stop !== undefined &&
+                ((await tx.doc(LiveDoc, id)).run?.taskId ?? null) !== stop.task
+            ) {
                 return { held: 0, withdrawn: 0, stale: true as const };
             }
 
@@ -285,16 +304,19 @@ export class RunQueue {
             }
 
             if (stop !== undefined) {
-                const failure = await tx.doc(RunFailureDoc, id);
-
-                await this.#markStopped(tx, id);
                 this.requireRequester(id, stop.user.id);
-                failure.stop = {
-                    by: stop.by,
-                    who: stop.user.name,
-                    ...(stop.note === undefined ? {} : { note: stop.note }),
-                    at: now,
-                };
+
+                if (stop.task !== null) {
+                    const failure = await tx.doc(RunFailureDoc, id);
+
+                    await this.#markStopped(tx, id);
+                    failure.stop = {
+                        by: stop.by,
+                        who: stop.user.name,
+                        ...(stop.note === undefined ? {} : { note: stop.note }),
+                        at: now,
+                    };
+                }
 
                 if (subagents.sending !== undefined) {
                     subagents.sending = { ...subagents.sending, discarded: true };

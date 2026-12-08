@@ -57,29 +57,30 @@ export async function copyWorktreeFile(
         return current;
     };
 
-    const sourceParent = await inside(await fs.realpath(root), false);
-
-    if (sourceParent === undefined) {
-        return "skip";
-    }
-
-    const source = path.join(sourceParent, leaf);
-    const before = await fs.lstat(source, { bigint: true });
-
-    if (!before.isFile()) {
-        return "skip";
-    }
-
-    if (before.size > BigInt(budget)) {
-        return "too-large";
-    }
-
-    const input = await fs.open(
-        source,
-        constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0),
-    );
+    let input: Awaited<ReturnType<typeof fs.open>> | undefined;
 
     try {
+        const sourceParent = await inside(await fs.realpath(root), false);
+
+        if (sourceParent === undefined) {
+            return "skip";
+        }
+
+        const source = path.join(sourceParent, leaf);
+        const before = await fs.lstat(source, { bigint: true });
+
+        if (!before.isFile()) {
+            return "skip";
+        }
+
+        if (before.size > BigInt(budget)) {
+            return "too-large";
+        }
+
+        input = await fs.open(
+            source,
+            constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0),
+        );
         const current = await input.stat({ bigint: true });
 
         if (!current.isFile() || current.dev !== before.dev || current.ino !== before.ino) {
@@ -163,6 +164,6 @@ export async function copyWorktreeFile(
 
         throw error;
     } finally {
-        await input.close();
+        await input?.close();
     }
 }

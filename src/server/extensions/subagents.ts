@@ -2514,6 +2514,7 @@ export default function createSubagents(host: PocketHost, web?: ExtensionWeb) {
                     }
 
                     const turns = await tx.doc(TurnsDoc, api.conversationId);
+                    const childTurns = await tx.doc(TurnsDoc, conversationId);
                     const source = await tx.doc(AgentDoc, api.conversationId);
                     const current = await tx.doc(AgentDoc, conversationId);
                     const beforeModel =
@@ -2531,7 +2532,10 @@ export default function createSubagents(host: PocketHost, web?: ExtensionWeb) {
                         context.abortSignal?.throwIfAborted();
                         requireSteering(conversationId);
 
-                        if (turns.on && turns.driver !== requestedBy) {
+                        if (
+                            (turns.on && turns.driver !== requestedBy) ||
+                            (childTurns.on && childTurns.driver !== requestedBy)
+                        ) {
                             throw new Error(
                                 "Take turns is on: only the driver can send an override. No message was sent.",
                             );

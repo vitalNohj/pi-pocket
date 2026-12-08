@@ -248,7 +248,12 @@ export function expandFamilyRows(
 export function isExpandedInTree(
     node,
     expanded,
-    { shownIds = null, sameFolder = false, limit = INLINE_FAMILY_LIMIT } = {},
+    {
+        shownIds = null,
+        sameFolder = false,
+        limit = INLINE_FAMILY_LIMIT,
+        rootVisible = () => true,
+    } = {},
 ) {
     if (!node?.parent || expanded.size === 0) {
         return false;
@@ -274,7 +279,7 @@ export function isExpandedInTree(
         current = current.parent;
     }
 
-    return true;
+    return (!shownIds || shownIds.has(current.session.id)) && rootVisible(current.session);
 }
 
 /** Top-level rows for the Folders tab: roots, pinned sessions, and linked sessions in a different folder from their parent. */
@@ -301,13 +306,13 @@ export const SHORTCUT_LIMIT = 2;
  * (`shortcuts`), the other pinned or working ones (`overflow`), and all ordinary roots. One shown inside an expanded
  * parent is in neither.
  */
-export function recentRows(shown, index, pins, open, expanded = null) {
+export function recentRows(shown, index, pins, open, expanded = null, rootVisible) {
     const pinned = new Set(pins);
     const shownIds = new Set(shown.map((s) => s.id));
     const linked = shown.filter((s) => index.nodes.get(s.id)?.parent);
     const candidates = linked.filter((s) => pinned.has(s.id) || atWork(s));
     const hiddenByExpand = (s) =>
-        expanded && isExpandedInTree(index.nodes.get(s.id), expanded, { shownIds });
+        expanded && isExpandedInTree(index.nodes.get(s.id), expanded, { shownIds, rootVisible });
     const eligible = candidates.filter((s) => !hiddenByExpand(s));
     const shortcuts = eligible.slice(0, SHORTCUT_LIMIT);
     const current = linked.find((s) => s.id === open);

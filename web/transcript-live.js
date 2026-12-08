@@ -87,7 +87,9 @@ const THINKING_FOLDED_KEY = "pocket.thinkingFolded";
 const thinkingFolded = new Set(
     (() => {
         try {
-            return JSON.parse(sessionStorage.getItem(THINKING_FOLDED_KEY) ?? "[]");
+            const saved = JSON.parse(sessionStorage.getItem(THINKING_FOLDED_KEY) ?? "[]");
+
+            return Array.isArray(saved) ? saved : [];
         } catch {
             return [];
         }

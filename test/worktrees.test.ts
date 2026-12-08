@@ -30,6 +30,7 @@ import type { FauxResponseStep } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { SubagentsDoc } from "../src/server/docs.ts";
 import { git as runGit, GitError } from "../src/server/git.ts";
+import { copyWorktreeFile } from "../src/server/runner-worktree-copy.ts";
 import {
     checkWorktreeDestination,
     createWorktree,
@@ -335,7 +336,7 @@ test("parallel worktree creation serializes per repo without index.lock races, h
 
 test("worktree singleflight snapshots stay fresh across waves, interleave safely with discard, and verify multi-commit and subdir merges", async () => {
     const waveRepo = join(root, "wave-repo");
-    const subDir = join(waveRepo, "sub");
+    const subDir = join(waveRepo, " sub");
     const outDir = join(root, "wave-worktrees");
 
     mkdirSync(subDir, { recursive: true });
@@ -366,7 +367,8 @@ test("worktree singleflight snapshots stay fresh across waves, interleave safely
             readFileSync(join(entry.worktree.path, "untracked.txt"), "utf8").trim(),
             "fresh-file",
         );
-        assert.equal(entry.cwd, join(entry.worktree.path, "sub"));
+        assert.equal(entry.cwd, join(entry.worktree.path, " sub"));
+        assert.ok(existsSync(join(entry.cwd, "nested.txt")));
     }
 
     // Wave 2 after Wave 1 settles: modifying the source repo must NOT see a stale Wave 1 snapshot,
@@ -523,6 +525,16 @@ test("worktree destination confinement policy allows confined missing leaves and
     } else {
         assert.deepEqual(backslashResult, { dest: join(base, "a\\b.txt"), missingFrom: -1 });
     }
+});
+
+test("a new worktree file gone before it is copied can be skipped", async () => {
+    const source = join(root, "copy-source");
+    const destination = join(root, "copy-destination");
+
+    mkdirSync(source, { recursive: true });
+    mkdirSync(destination, { recursive: true });
+    assert.equal(await copyWorktreeFile(source, destination, "gone.txt", 100), "skip");
+    assert.equal(await copyWorktreeFile(source, destination, "missing/gone.txt", 100), "skip");
 });
 
 test(".worktreeinclude bootstraps nested files and directories while leaving tracked user files untouched", async () => {

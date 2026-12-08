@@ -620,8 +620,6 @@ export default function setup(pocket) {
             }
         };
 
-        const showAgentRow = agents.length > 0 || savedAgent !== "" || agentChoice !== "";
-
         return html`<div class="agy-sheet">
             <p class="small">Uses your local <span class="mono">agy</span> CLI sign-in.</p>
             <div class="setting wrap">
@@ -726,54 +724,51 @@ export default function setup(pocket) {
                     Could not load models from agy: ${catalog.error}
                 </div>`
             }
-            ${
-                showAgentRow &&
-                html`<div class="setting wrap">
-                    <div class="grow">
-                        <label class="small" for="agy-agent-select">Custom agent</label>
-                    </div>
-                    <div class="agy-row">
-                        <select
-                            id="agy-agent-select"
+            <div class="setting wrap">
+                <div class="grow">
+                    <label class="small" for="agy-agent-select">Custom agent</label>
+                </div>
+                <div class="agy-row">
+                    <select
+                        id="agy-agent-select"
+                        disabled=${saving}
+                        value=${agentChoice}
+                        onChange=${(event) => {
+                            const next = event.currentTarget.value;
+
+                            setAgentChoice(next);
+                            setSaved(false);
+
+                            if (next === CUSTOM && customAgent === "" && savedAgent !== "") {
+                                setCustomAgent(savedAgent);
+                            }
+                        }}
+                    >
+                        <option value="">Antigravity's default agent</option>
+                        ${agents.map(
+                            (item) =>
+                                html`<option value=${item.id}>
+                                    ${item.description ? `${item.id} — ${item.description}` : item.id}
+                                </option>`,
+                        )}
+                        <option value=${CUSTOM}>Custom agent name…</option>
+                    </select>
+                    ${
+                        agentChoice === CUSTOM &&
+                        html`<input
+                            type="text"
+                            autocomplete="off"
                             disabled=${saving}
-                            value=${agentChoice}
-                            onChange=${(event) => {
-                                const next = event.currentTarget.value;
-
-                                setAgentChoice(next);
+                            placeholder="Agent name"
+                            value=${customAgent}
+                            onInput=${(event) => {
+                                setCustomAgent(event.currentTarget.value);
                                 setSaved(false);
-
-                                if (next === CUSTOM && customAgent === "" && savedAgent !== "") {
-                                    setCustomAgent(savedAgent);
-                                }
                             }}
-                        >
-                            <option value="">Antigravity's default agent</option>
-                            ${agents.map(
-                                (item) =>
-                                    html`<option value=${item.id}>
-                                        ${item.description ? `${item.id} — ${item.description}` : item.id}
-                                    </option>`,
-                            )}
-                            <option value=${CUSTOM}>Custom agent name…</option>
-                        </select>
-                        ${
-                            agentChoice === CUSTOM &&
-                            html`<input
-                                type="text"
-                                autocomplete="off"
-                                disabled=${saving}
-                                placeholder="Agent name"
-                                value=${customAgent}
-                                onInput=${(event) => {
-                                    setCustomAgent(event.currentTarget.value);
-                                    setSaved(false);
-                                }}
-                            />`
-                        }
-                    </div>
-                </div>`
-            }
+                        />`
+                    }
+                </div>
+            </div>
             <div class="agy-section">
                 <div class="small">Guardrails</div>
                 <div class="setting wrap">

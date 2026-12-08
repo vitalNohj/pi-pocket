@@ -1,0 +1,13 @@
+# Use with docker-compose.yml to run the host checkout without its native dependencies.
+services:
+    pi-pocket:
+        volumes:
+            - .:/app
+            - type: volume
+              source: pi-pocket-checkout-modules
+              target: /app/node_modules
+              volume:
+                  nocopy: true
+
+volumes:
+    pi-pocket-checkout-modules:

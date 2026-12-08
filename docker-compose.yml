@@ -44,7 +44,7 @@ services:
 
         volumes:
             # Pi Pocket's live runtime package, so Menu -> Update Pi Pocket survives container
-            # recreations. Set PI_POCKET_APP=. in .env to run a host git checkout directly instead.
+            # recreations. For a host checkout, add docker-compose.checkout.yml.
             - ${PI_POCKET_APP:-pi-pocket-app}:/app
             # Pi Pocket's database, people, settings, uploads, worktrees, and themes.
             - ${PI_POCKET_DATA:-./data}:/data

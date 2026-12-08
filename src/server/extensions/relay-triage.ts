@@ -165,15 +165,12 @@ export default function createRelayTriage(host: PocketHost, web?: ExtensionWeb) 
     };
 
     /** How sure the classifier must be before it drops or holds; the setting, or its default. */
-    const sureEnough = (confidence: number): boolean => {
+    const confidenceThreshold = (): number => {
         const value = web.setting("confidenceThreshold");
 
-        const threshold =
-            typeof value === "number" && Number.isFinite(value)
-                ? Math.min(1, Math.max(0, value))
-                : DEFAULT_CONFIDENCE;
-
-        return confidence >= threshold;
+        return typeof value === "number" && Number.isFinite(value)
+            ? Math.min(1, Math.max(0, value))
+            : DEFAULT_CONFIDENCE;
     };
 
     const hook: RelayTriage = async (event) => {
@@ -187,6 +184,7 @@ export default function createRelayTriage(host: PocketHost, web?: ExtensionWeb) 
 
         counts.asked += 1;
 
+        const threshold = confidenceThreshold();
         const answers = await classifyFor(
             host.classify,
             "relay-inbound",
@@ -199,6 +197,7 @@ export default function createRelayTriage(host: PocketHost, web?: ExtensionWeb) 
                     fromId: event.author.id,
                     ...(event.channel === undefined ? {} : { channel: event.channel }),
                     attachments: event.files.map((file) => `${file.name} (${file.type})`),
+                    ...(chosen === LOCAL_CLASSIFIER_SPEC ? { confidenceThreshold: threshold } : {}),
                     message: capText(
                         event.text,
                         chosen === LOCAL_CLASSIFIER_SPEC ? MAX_RELAY_TEXT : MAX_CLASSIFY_TEXT,
@@ -225,7 +224,7 @@ export default function createRelayTriage(host: PocketHost, web?: ExtensionWeb) 
         // Spam and injection are dropped only when the classifier is sure enough; a less sure call names what it
         // might be, and the message goes on, so a wrong drop never costs a person their words.
         if (label === "spam" || label === "injection") {
-            if (sureEnough(confidenceOf(answer))) {
+            if (confidenceOf(answer) >= threshold) {
                 counts[label] += 1;
 
                 return "drop";
@@ -307,7 +306,7 @@ export default function createRelayTriage(host: PocketHost, web?: ExtensionWeb) 
             return "send";
         }
 
-        if (!sureEnough(confidenceOf(answer))) {
+        if (confidenceOf(answer) < confidenceThreshold()) {
             return "send";
         }
 

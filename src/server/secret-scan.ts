@@ -8,14 +8,8 @@
 
 const ZERO_WIDTH = /[\u200b-\u200d\u2060\ufeff\u00ad]/g;
 
-/** Common doc/example/redacted markers inside a matched token that mean it is not a live secret. */
-const PLACEHOLDER_WORD =
-    /(?:example|placeholder|dummy|redacted|your[_-]|changeme|replace[_-]?me|fake|sample)/i;
-const REDACTED_MASK = /[*•·xX]{5,}|0{8,}|12345678/;
-const KNOWN_EXAMPLE_KEYS = new Set([
-    "AKIAIOSFODNN7EXAMPLE",
-    "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
-]);
+// Only exact, published examples are safe to exempt from a provider's credential pattern.
+const KNOWN_EXAMPLE_KEYS = new Set(["AKIAIOSFODNN7EXAMPLE"]);
 
 interface SecretRule {
     kind: string;
@@ -98,25 +92,6 @@ const RULES: readonly SecretRule[] = [
     },
 ];
 
-function isPlaceholder(token: string): boolean {
-    if (KNOWN_EXAMPLE_KEYS.has(token)) {
-        return true;
-    }
-
-    if (PLACEHOLDER_WORD.test(token) || REDACTED_MASK.test(token)) {
-        return true;
-    }
-
-    // Reject single-character padding like "ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".
-    const body = token.includes("_") ? token.slice(token.indexOf("_") + 1) : token;
-
-    if (body.length >= 12 && new Set(body.toLowerCase()).size <= 3) {
-        return true;
-    }
-
-    return false;
-}
-
 function scanOnce(text: string): string | undefined {
     for (const rule of RULES) {
         if (rule.structural) {
@@ -130,7 +105,7 @@ function scanOnce(text: string): string | undefined {
         rule.pattern.lastIndex = 0;
 
         for (let match = rule.pattern.exec(text); match !== null; match = rule.pattern.exec(text)) {
-            if (!isPlaceholder(match[0])) {
+            if (!KNOWN_EXAMPLE_KEYS.has(match[0])) {
                 return rule.kind;
             }
         }
