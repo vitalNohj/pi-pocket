@@ -13,6 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, describe, it, type TestContext } from "node:test";
+import { Activity, type ActivityState } from "../src/activity.ts";
 import { FRAME, frame, readFrame, SESSION_FIELD, type SessionScope } from "../src/protocol.ts";
 import { canonical, RequestGate, type GateOptions } from "../src/request-gate.ts";
 
@@ -24,7 +25,7 @@ type Outcome = ReturnType<typeof readFrame> & { route: "send" | "reply" };
 
 async function fixture(
     t: TestContext,
-    options: Partial<Pick<GateOptions, "resolvePath" | "shared">> = {},
+    options: Partial<Pick<GateOptions, "resolvePath" | "shared" | "working">> = {},
 ) {
     const dir = realpathSync(mkdtempSync(join(root, "gate-")));
     const folder = join(dir, "project");
@@ -99,7 +100,81 @@ function refused(outcome: Outcome, message: RegExp): void {
     assert.match(String(outcome.json.message), message);
 }
 
+function trackActivity(t: TestContext) {
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+    const seen: ActivityState[] = [];
+    const activity = new Activity((state) => seen.push(state));
+
+    t.after(() => activity.stop());
+
+    return { activity, seen, working: (folder: string) => activity.begin(folder) };
+}
+
 describe("runner RequestGate", () => {
+    it("stays idle through periodic session folder listings and lookups", async (t) => {
+        const { activity, seen, working } = trackActivity(t);
+        const { a, gate, request, outside } = await fixture(t, { working });
+        const scope: SessionScope = { ...a, extra: [{ path: outside, access: "read" }] };
+        const lookups = [
+            { op: "hello" },
+            { op: "lstat", path: outside },
+            { op: "realpath", path: outside },
+            { op: "opendir", path: outside },
+            { op: "readdir", handle: 123 },
+            { op: "close", handle: 123 },
+            { op: "listFiles", path: outside },
+        ];
+
+        // The log sweep lists a session's folder every 5 s. Slow lookups must not start or prolong work.
+        for (let poll = 0; poll < 3; poll++) {
+            for (const json of lookups) {
+                const outcome = await request(json, scope);
+
+                assert.equal(outcome.route, "send", json.op);
+                t.mock.timers.tick(500);
+                gate.output(
+                    frame(FRAME.result, outcome.id, json.op === "opendir" ? { handle: 123 } : {}),
+                );
+            }
+
+            t.mock.timers.tick(5_000 - 500 * lookups.length);
+        }
+
+        assert.deepEqual(activity.state(), { working: false, folders: [] });
+        assert.deepEqual(seen, []);
+    });
+
+    it("reports reads, writes and commands as work, but not file metadata", async (t) => {
+        const { seen, working } = trackActivity(t);
+        const { folder, gate, request } = await fixture(t, { working });
+        const path = join(folder, "file.txt");
+        const opened = await request({ op: "open", path });
+
+        assert.equal(opened.route, "send");
+        gate.output(frame(FRAME.result, opened.id, { handle: 123 }));
+        const stat = await request({ op: "fstat", handle: 123 });
+
+        assert.equal(stat.route, "send");
+        t.mock.timers.tick(500);
+        gate.output(frame(FRAME.result, stat.id, {}));
+        assert.deepEqual(seen, [], "fstat is not work");
+
+        for (const json of [
+            { op: "pread", handle: 123, offset: 0, length: 6 },
+            { op: "write", path },
+            { op: "exec", command: "printf ok" },
+        ]) {
+            const outcome = await request(json);
+
+            assert.equal(outcome.route, "send", json.op);
+            t.mock.timers.tick(500);
+            assert.deepEqual(seen.at(-1), { working: true, folders: [folder] }, json.op);
+            gate.output(frame(FRAME.result, outcome.id, {}));
+            t.mock.timers.tick(5_000);
+            assert.deepEqual(seen.at(-1), { working: false, folders: [] }, json.op);
+        }
+    });
+
     it("grants only the named file, with its own access mode", async (t) => {
         const { a, gate, request, folder, outside } = await fixture(t);
         const path = join(outside, "file.txt");

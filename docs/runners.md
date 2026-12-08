@@ -146,7 +146,7 @@ The runner says when sessions work on the computer, for a tray icon, keeping the
 - `working`: sessions use this computer now.
 - `folders`: the real folders of those sessions, sorted. Empty when `working` is false.
 
-A file or command request of a session counts from when the runner sends it to the computer's tool process until its result, so a long command counts all the time it runs. Folder listings for the folder picker, file watches, and the browser's network connections do not count. The line says nothing about the commands, tools, or sessions themselves.
+File reads, writes, and commands count from when work starts until the result, so a long command counts all the time it runs. Folder listings, metadata lookups, file watches, and the browser's network connections do not count. The line says nothing about the commands, tools, or sessions themselves.
 
 The state is smoothed, so short requests do not make it flicker. A folder shows after its work lasted 0.5 s, and stays 5 s after its last request ended, so the requests of one turn show as one stretch of work. When the runner stops, it writes a last line with `working` false if it was working.
 
