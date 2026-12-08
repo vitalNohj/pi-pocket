@@ -43,8 +43,15 @@ before(async () => {
         restart: () => {},
     });
 
-    // Delay the server's view at reload, so a save of the new view cannot repair a wrong cached place.
     server = createServer(async (request, response) => {
+        if (request.url === "/scroll-fixture") {
+            response.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+            response.end("<!doctype html><title>Scroll fixture</title>");
+
+            return;
+        }
+
+        // Delay the server's view at reload, so a save of the new view cannot repair a wrong cached place.
         if (/^\/api\/(events|poll)\?/.test(request.url ?? "")) {
             await opening;
         }
@@ -113,9 +120,15 @@ async function withTabs(
 
     try {
         const page = await another();
+        const login = new URL("/login", base);
 
-        await page.navigate(`${base}/login?token=${encodeURIComponent(app.config.ownerToken)}`);
-        await page.navigate(`${base}/s/${id}`);
+        login.searchParams.set("token", app.config.ownerToken);
+        login.searchParams.set("next", `/s/${id}`);
+        await activate(page);
+        // Initialize the real database on this origin, before booting the app in this fresh context.
+        await page.navigate(`${base}/scroll-fixture`);
+        await cacheReady(page);
+        await page.navigate(login.href);
         await ready(page);
         await run(page, another);
     } finally {
@@ -214,9 +227,8 @@ async function expectPlace(page: BrowserPage, row: number): Promise<void> {
     );
 }
 
-/** Wait for the exit save so a new tab has a real fallback on the device. */
-async function leaveAt(page: BrowserPage, row: number): Promise<void> {
-    // Open IndexedDB before the exit save. Its short open deadline can expire on a busy test runner.
+/** A slow IndexedDB open can outlast one cache call, but it still opens for later calls. */
+async function cacheReady(page: BrowserPage): Promise<void> {
     await until(
         () =>
             inPage<boolean>(
@@ -239,6 +251,11 @@ async function leaveAt(page: BrowserPage, row: number): Promise<void> {
             ),
         "the session cache to open",
     );
+}
+
+/** Wait for the exit save so a new tab has a real fallback on the device. */
+async function leaveAt(page: BrowserPage, row: number): Promise<void> {
+    await cacheReady(page);
     const keep = await scroll(page, row, true);
 
     await until(
