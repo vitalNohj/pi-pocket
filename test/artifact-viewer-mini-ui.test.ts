@@ -400,6 +400,12 @@ test(
         await openViewer("plan", 1);
         // The person picks v2 in the viewer's own list, then minimizes it.
         await evaluate(`
+        window.planLoads = 0;
+        document.addEventListener("load", (event) => {
+            if (event.target.matches?.(".viewer iframe") && /\\/plan\\/2$/.test(event.target.getAttribute("src"))) {
+                window.planLoads += 1;
+            }
+        }, true);
         const select = document.querySelector(".viewer select");
         select.value = "2";
         select.dispatchEvent(new Event("change", { bubbles: true }));
@@ -411,6 +417,12 @@ test(
         );
         await evaluate(
             `document.querySelector(".viewer iframe").dataset.mark = "v2"; return "null";`,
+        );
+        // Read the bar once v2 has loaded, not before: its load can come before or after the page's bridge says hello,
+        // and the history settles what it shows then (`loaded` in `artifact-history.js`).
+        await waitFor("version 2 loaded", `return JSON.stringify(window.planLoads > 0)`);
+        await evaluate(
+            `await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))); return "null";`,
         );
         const before = await navigation();
 
