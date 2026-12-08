@@ -49,7 +49,6 @@ import {
 } from "@earendil-works/pi-durable";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
-import { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
 import {
     type NodeSqliteDatabase,
     openNodeSqliteDatabase,
@@ -173,6 +172,7 @@ import { SeenLooks } from "./seen.ts";
 import { BackgroundTasks } from "./background.ts";
 import { SessionCleanup } from "./session-cleanup.ts";
 import { runStartupPurgeIfScheduled } from "./sqlite-purge.ts";
+import { openPocketStorage } from "./pocket-storage.ts";
 import { Shares } from "./share.ts";
 import { CommandEnvs, HiddenValues, wrapEnv } from "./hidden.ts";
 import { TurnNotes } from "./turn-notes.ts";
@@ -1724,7 +1724,7 @@ export class PocketApp {
         await runStartupPurgeIfScheduled(db, dbPath, this.dataDir, (line) => this.#log(line), {
             defer: readPendingUpdate(this.#appRoot) !== undefined,
         });
-        const storage = await SqliteStorage.open(db);
+        const storage = await openPocketStorage(db);
 
         this.#db = db;
         this.#dbPath = dbPath;
@@ -2559,6 +2559,8 @@ export class PocketApp {
         return {
             // A phase can wait for hours without changing state; repeated process kills must not park it.
             restartLimit: Infinity,
+            // Keep the complete model context while work is active, not during idle or parked periods.
+            contextRetentionMs: 0,
             // Every installed extension, in install order, but PiP's: its tools and prompt are for its conversation only,
             // which selects it by name (`pip.ts`).
             get extensions() {
