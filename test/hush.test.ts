@@ -408,6 +408,39 @@ test("a dictation goes through the engine: phrases settle as they end, the rest 
     assert.equal((await call("Gale", "listen", "POST", { pcm: pcm(5, false) })).status, 400);
 });
 
+test("dictation limits concurrent tabs for one person without using another person's slots", async () => {
+    fakeEngine(hush);
+    await app.setExtensionEnabled(owner(app), "hush.ts", true);
+    const streams: string[] = [];
+
+    try {
+        for (let i = 0; i < 2; i++) {
+            const opened = await call("Gale", "listen", "POST", {});
+
+            assert.equal(opened.status, 200);
+            streams.push(opened.data.stream as string);
+        }
+
+        const extra = await call("Gale", "listen", "POST", {});
+
+        if (typeof extra.data.stream === "string") {
+            streams.push(extra.data.stream);
+        }
+
+        assert.equal(extra.status, 429);
+        assert.equal((await call("owner", "listen", "POST", { end: true })).status, 200);
+        assert.equal(
+            (await call("Gale", "listen", "POST", { stream: streams[0], end: true })).status,
+            200,
+        );
+        assert.equal((await call("Gale", "listen", "POST", { end: true })).status, 200);
+    } finally {
+        for (const stream of streams) {
+            await call("Gale", "listen", "POST", { stream, end: true });
+        }
+    }
+});
+
 test("the engine skips caching pre-optimized slim models, and caches un-optimized legacy models once", async () => {
     // The dictation above ran the pre-optimized v0.3.1 slim model, so no cache folder was needed.
     assert.ok(!existsSync(join(hush, "cache")), "pre-optimized v0.3.1 writes no cache files");

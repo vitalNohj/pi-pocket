@@ -9,5 +9,5 @@ rm -f \
     "$data/browser/profile/SingletonLock" \
     "$data/browser/profile/SingletonSocket"
 
-entry="$(node /usr/local/lib/pi-pocket-sync.ts)"
+entry="$(node /opt/pi-pocket/docker/sync-app.ts)"
 exec node "$entry" "$@"

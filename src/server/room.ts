@@ -77,6 +77,7 @@ import {
     turnStart,
 } from "./projection.ts";
 import type { RoleWord } from "./rights.ts";
+import { roomTranscript, watchRoom } from "./room-history.ts";
 import { describeRepeat } from "./when.ts";
 import type { Surface } from "./surfaces/types.ts";
 import { viewOf } from "./surfaces/view.ts";
@@ -587,7 +588,9 @@ export class Room {
     }
 
     async #open(conversation: Conversation): Promise<void> {
-        const watch = await conversation.watch(context);
+        const watch = await watchRoom(this.#app.harness, conversation, true, (error) => {
+            this.#app.log(`The view of session ${this.id} did not update: ${describe(error)}`);
+        });
 
         this.#watch = watch;
 
@@ -608,7 +611,7 @@ export class Room {
 
     /** Read a first view without starting a follower or any timers. This room is never registered with the app. */
     async read(conversation: Conversation): Promise<void> {
-        const watch = await conversation.watch(context);
+        const watch = await watchRoom(this.#app.harness, conversation, false, () => {});
         const first = watch.value;
 
         await watch.stop();
@@ -645,7 +648,7 @@ export class Room {
             siblings,
             parentTitle,
         ] = await Promise.all([
-            run(() => conversation.context(context)),
+            run(() => roomTranscript(conversation)),
             run(() => harness.snapshot(AuthorsDoc, this.id, context)),
             run(() => harness.snapshot(ArtifactsDoc, this.id, context)),
             run(() => harness.snapshot(SubagentsDoc, this.id, context)),
@@ -672,7 +675,7 @@ export class Room {
         this.#view = {
             conversation: initial.conversation,
             docs: initial.docs,
-            entries: transcript.entries,
+            entries: transcript,
         };
         this.authors = { ...(authors?.entries ?? {}) };
         this.artifacts = { ...(artifacts?.items ?? {}) } as Record<string, ArtifactMeta>;
@@ -839,7 +842,7 @@ export class Room {
                 (view.before !== undefined && view.before > newest) ||
                 added.some((entry) => entry.head !== undefined)
             ) {
-                entries = (await conversation.context(context)).entries;
+                entries = await roomTranscript(conversation);
             } else if (added.length > 0) {
                 entries = [...held.entries, ...added];
             }

@@ -92,7 +92,24 @@ docker compose up -d --build
 
 A rebuilt image refreshes `/app` automatically when its version is the same (new build) or newer, and never overwrites an in-app update that moved `/app` ahead of the image or an update in flight. The external folders and the database are untouched.
 
-**Optional: run a host git checkout (`PI_POCKET_APP=.`).** Set `PI_POCKET_APP=.` in `.env` to bind-mount your host git clone at `/app`. The container runs that checkout directly (installing runtime `node_modules` once if missing) and in-app updates move the host git checkout forward. Keep the trade-offs in mind: bind-mounted `node_modules` can be slow on Docker Desktop, files written by the container follow the container user's uid, and only one server should run per checkout.
+**Optional: run a host git checkout.** Add the checkout override to bind-mount the clone at `/app`:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.checkout.yml up -d --build
+```
+
+Use both Compose files for later commands too. The override mounts separate volumes at `/app/node_modules` and `/app/packages/runner/node_modules` so `npm ci` cannot clear or load dependencies from the host. It installs runtime dependencies from the checkout's lockfile on first start and again when the lockfile or Node version changes. If you already set `PI_POCKET_APP=.`, add the override before the next start. For plain Docker or Podman, mount separate volumes at both paths with volume copy-up disabled. Run only one server per checkout.
+
+If you set a non-root `user` in Compose, initialize the fresh dependency volumes before you start Pi Pocket. Use the same UID and GID as `user` in place of `1000:1000`. This command changes the owner of the two named volume roots, not files in the checkout:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.checkout.yml build
+docker compose -f docker-compose.yml -f docker-compose.checkout.yml run --rm --no-deps \
+  --user 0:0 --entrypoint chown pi-pocket 1000:1000 \
+  /app/node_modules /app/packages/runner/node_modules
+```
+
+In-app updates can move a host checkout forward only if the runtime dependencies do not change. For an update that changes them, stop the checkout container, update the clone with Git on the host, and start the container again. Startup installs the new dependencies in the volumes. This limit does not apply to the default container mode.
 
 ## Security
 

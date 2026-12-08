@@ -413,7 +413,8 @@ export async function themeDefaultStillHere(
             before.colors !== DEFAULT_COLORS &&
             !(await app.themes.hasColors(before.colors));
 
-        if (!lookGone && !colorsGone) {
+        // Do not replace a choice the owner made during the colors check.
+        if (app.config.themeDefault !== before || (!lookGone && !colorsGone)) {
             return;
         }
 

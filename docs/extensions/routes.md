@@ -41,7 +41,7 @@ What the handler returns goes back as JSON. `undefined` goes back as `{}`.
 
 Since 0.32.0 · Experimental
 
-A route handler can return a Web `Response` (including one backed by a `ReadableStream`) to stream binary or chunked data directly to the browser.
+A route handler can return a Web `Response` (including one backed by a `ReadableStream`) to stream binary or chunked data directly to the browser. If the browser renders the response as a document, the server's `Content-Security-Policy: sandbox` gives it a separate origin and does not let it run scripts. For an interactive app page, use a [browser module](browser-modules.md) and fetch data from the route.
 
 - Only `content-type`, `content-disposition`, `cache-control`, and `x-*` headers are forwarded (`cache-control` defaults to `no-store`, `content-type` defaults to `application/octet-stream`, and `x-content-type-options: nosniff` is always set). Other headers such as `set-cookie`, `www-authenticate`, `clear-site-data`, `location`, `content-length`, and `content-encoding` are dropped.
 - A `3xx` redirect status is refused with a `500` error (the owner sees why; other people see only that the extension failed).

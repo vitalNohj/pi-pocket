@@ -1200,6 +1200,51 @@ test(
     },
 );
 
+test(
+    "a saved non-list thinking fold state does not prevent the app from loading",
+    real,
+    async () => {
+        await visit(base + "/s/" + session);
+        await inPage(`
+        sessionStorage.setItem("pocket.thinkingFolded", "{}");
+        return "null";
+    `);
+
+        try {
+            await visit(base + "/s/" + session);
+            await meterReady();
+        } finally {
+            await inPage(`sessionStorage.removeItem("pocket.thinkingFolded"); return "null"`);
+        }
+    },
+);
+
+test("Antigravity offers a custom agent when its catalog is empty", real, async () => {
+    await app.setExtensionEnabled(owner(app), "antigravity.ts", true);
+
+    try {
+        await visit(base + "/s/" + session);
+        await meterReady();
+        await inPage(`
+            const fetchApi = window.fetch;
+            window.fetch = (input, init) => String(input).includes("/api/x/antigravity/agents")
+                ? Promise.resolve(Response.json({ agents: [] }))
+                : fetchApi(input, init);
+            (await import("/store.js")).openSheet({ type: "ext", module: "antigravity", sheetId: "models" });
+            return "null";
+        `);
+        await until(() => has("#agy-agent-select"), "Antigravity's custom agent selector");
+        assert.deepEqual(
+            await inPage(
+                `return JSON.stringify([...document.querySelector("#agy-agent-select").options].map((option) => option.textContent.trim()))`,
+            ),
+            ["Antigravity's default agent", "Custom agent name…"],
+        );
+    } finally {
+        await app.setExtensionEnabled(owner(app), "antigravity.ts", false);
+    }
+});
+
 test("turning the module off takes away its button and closes its page", real, async () => {
     await page.navigate(`${base}/s/${session}`);
     await meterReady();

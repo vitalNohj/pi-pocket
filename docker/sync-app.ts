@@ -8,10 +8,13 @@
  *   (new build) or newer, and never overwrites an in-app update that moved `/app` ahead or an
  *   update still in flight.
  * - Host checkout mode (`PI_POCKET_APP=.`): when `/app/.git` exists, runs the mounted checkout
- *   directly (installing runtime `node_modules` once if absent).
+ *   directly, with its runtime packages on a separate container-owned mount.
  */
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
+    accessSync,
+    constants,
     cpSync,
     existsSync,
     mkdirSync,
@@ -23,6 +26,8 @@ import {
 } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { isMountPoint } from "../src/server/mount-points.ts";
+import { restoreMissingNpmPackage, updatePaths } from "../src/server/update-state.ts";
 
 const IMAGE_STAMP = ".pocket-image.json";
 const RELEASE_VERSION =
@@ -35,7 +40,8 @@ export interface SyncAppOptions {
     appDir?: string;
     log?: (line: string) => void;
     installModules?: (appDir: string) => void;
-    restorePending?: (liveDir: string) => void;
+    isMountPoint?: (path: string) => boolean;
+    isWritable?: (path: string) => boolean;
 }
 
 function readJson(path: string): Record<string, unknown> | undefined {
@@ -149,11 +155,74 @@ function defaultInstallModules(appDir: string): void {
     }
 }
 
-function defaultRestorePending(liveDir: string): void {
-    const previous = join(liveDir, "..", ".pi-pocket-update", "previous");
+function isWritable(path: string): boolean {
+    try {
+        accessSync(path, constants.W_OK | constants.X_OK);
 
-    if (!existsSync(liveDir) && existsSync(previous)) {
-        renameSync(previous, liveDir);
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+function prepareCheckout(
+    appDir: string,
+    log: (line: string) => void,
+    options: SyncAppOptions,
+): void {
+    const modules = join(appDir, "node_modules");
+
+    const workspaces = readJson(join(appDir, "package.json"))?.workspaces;
+
+    // npm ci clears node_modules in the root and every workspace. Refuse unfamiliar layouts until they get mounts.
+    if (
+        workspaces !== undefined &&
+        (!Array.isArray(workspaces) || workspaces.some((each) => each !== "packages/runner"))
+    ) {
+        throw new Error(
+            "The host checkout has workspaces not covered by docker-compose.checkout.yml.",
+        );
+    }
+
+    const dependencyDirs = [
+        modules,
+        ...(workspaces?.length ? [join(appDir, "packages", "runner", "node_modules")] : []),
+    ];
+
+    for (const dir of dependencyDirs) {
+        if (!(options.isMountPoint ?? isMountPoint)(dir)) {
+            throw new Error(
+                `Mount a separate volume at ${dir} for a host checkout (use docker-compose.checkout.yml).`,
+            );
+        }
+
+        if (!(options.isWritable ?? isWritable)(dir)) {
+            throw new Error(
+                `The checkout dependency volume at ${dir} is not writable; see the non-root checkout setup in docs/docker.md.`,
+            );
+        }
+    }
+
+    const stamps = dependencyDirs.map((dir) => join(dir, ".pocket-checkout-deps"));
+    const fingerprint = createHash("sha256")
+        .update(readFileSync(join(appDir, "package-lock.json")))
+        .update(JSON.stringify([process.platform, process.arch, process.version]))
+        .digest("hex");
+
+    if (stamps.every((stamp) => existsSync(stamp) && readFileSync(stamp, "utf8") === fingerprint)) {
+        return;
+    }
+
+    log("Installing runtime packages from the mounted checkout's lockfile…");
+
+    for (const stamp of stamps) {
+        rmSync(stamp, { force: true });
+    }
+
+    (options.installModules ?? defaultInstallModules)(appDir);
+
+    for (const stamp of stamps) {
+        writeFileSync(stamp, fingerprint);
     }
 }
 
@@ -203,10 +272,7 @@ export function syncAppVolume(options: SyncAppOptions = {}): string {
 
     // Optional host checkout mode (`PI_POCKET_APP=.`): run the mounted git repository directly.
     if (existsSync(join(appDir, ".git")) && readPackageVersion(appDir) !== undefined) {
-        if (!existsSync(join(appDir, "node_modules"))) {
-            log("Installing runtime packages in mounted /app checkout…");
-            (options.installModules ?? defaultInstallModules)(appDir);
-        }
+        prepareCheckout(appDir, log, options);
 
         return join(appDir, "bin", "pi-pocket.js");
     }
@@ -223,12 +289,14 @@ export function syncAppVolume(options: SyncAppOptions = {}): string {
     };
     const nodeModulesDir = join(appDir, "node_modules");
     const liveDir = join(nodeModulesDir, "pi-pocket");
-    const pendingPath = join(nodeModulesDir, ".pi-pocket-update", "pending.json");
+    const { pending } = updatePaths(liveDir);
 
-    // Never overwrite while an in-app update is pending; repair a missing live folder if killed mid-swap.
-    if (existsSync(pendingPath)) {
-        if (!existsSync(liveDir)) {
-            (options.restorePending ?? defaultRestorePending)(liveDir);
+    // Never overwrite a pending update. Use the launcher's recovery rules, including for one-way updates.
+    if (existsSync(pending)) {
+        if (!existsSync(liveDir) && !restoreMissingNpmPackage(liveDir)) {
+            throw new Error(
+                "The live npm package is missing and its pending update cannot be read.",
+            );
         }
 
         return join(liveDir, "bin", "pi-pocket.js");
