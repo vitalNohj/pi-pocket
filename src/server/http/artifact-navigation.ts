@@ -48,6 +48,7 @@ export const ARTIFACT_NAVIGATION = String.raw`(send, listen, { root, pages, asse
     let departed = false;
     let timer = 0;
     let restore = null;
+    let initialAnchor = false;
     let drawPending = false;
 
     const away = () => {
@@ -85,7 +86,7 @@ export const ARTIFACT_NAVIGATION = String.raw`(send, listen, { root, pages, asse
         }
     };
 
-    // Initial anchor scrolling happens at load; on a visit, apply the saved scroll after the native fragment jump.
+    // Apply saved scroll after the native fragment jump. A new bundle frame can miss its load-time jump.
     const restored = () => {
         if (document.readyState !== "complete" || drawPending || !active) {
             return;
@@ -99,9 +100,20 @@ export const ARTIFACT_NAVIGATION = String.raw`(send, listen, { root, pages, asse
                 return;
             }
 
+            const retryAnchor = initialAnchor;
+            initialAnchor = false;
+
             if (restore !== null) {
                 scrollTo({ left: restore[0], top: restore[1], behavior: "instant" });
                 restore = null;
+            } else if (retryAnchor && scrollX === 0 && scrollY === 0) {
+                // The new frame is still at the top. Let the browser resolve the same fragment after layout.
+                try {
+                    replace(here + expected);
+                } catch {
+                    away();
+                    return;
+                }
             }
 
             position();
@@ -245,7 +257,9 @@ export const ARTIFACT_NAVIGATION = String.raw`(send, listen, { root, pages, asse
                 away();
                 return true;
             }
+            initialAnchor = asset !== null && expected !== "" && message.scroll === null;
         } else if (active && hash() === expected) {
+            initialAnchor = false;
             expected = message.hash;
             // Replace this subframe's fragment entry, not the app's history. Keep this document and its form state.
             try {

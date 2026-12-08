@@ -397,9 +397,20 @@ document.getElementById('far').addEventListener('click', () => scrollTo(0, scrol
             },
             "eighth",
         );
-        server = createServer(
-            createHandler({ app, listen: { host: "127.0.0.1", port: 0 }, restart: () => {} }),
-        );
+        const handle = createHandler({
+            app,
+            listen: { host: "127.0.0.1", port: 0 },
+            restart: () => {},
+        });
+
+        server = createServer((request, response) => {
+            if (request.url?.includes("/guide/1/sub/page.html?")) {
+                // Reproduce a skipped load-time fragment scroll without changing in-page fragment visits.
+                response.setHeader("document-policy", "force-load-at-top");
+            }
+
+            return handle(request, response);
+        });
         const base = await listen(server);
 
         browsers = new Browsers({
