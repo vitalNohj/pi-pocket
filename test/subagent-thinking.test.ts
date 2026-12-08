@@ -23,7 +23,7 @@ import {
     fauxToolCall,
 } from "@earendil-works/pi-ai/providers/faux";
 import type { ConversationId } from "@earendil-works/pi-durable";
-import { SubagentsDoc } from "../src/server/docs.ts";
+import { SubagentsDoc, TurnsDoc } from "../src/server/docs.ts";
 
 // On the worker, echo the model and effort that the request actually used, not what the tool reported.
 const route: FauxResponseStep = (request, options, _state, model) => {
@@ -197,6 +197,19 @@ test("thinking-only can change the worker on the inherited model without an allo
     assert.equal((await app.agentState(id))?.thinkingLevel, "medium");
     assert.equal((await app.agentState(child))?.thinkingLevel, "high");
     assert.deepEqual(await workerAnswers(child), ["Used deep at low", "Used deep at high"]);
+});
+
+test("a subagent override respects the child's take turns setting", async () => {
+    const { id, child } = await spawn("deep", "spawn driver low");
+
+    await until(async () => (await workerAnswers(child)).length === 1, "the first answer");
+    await app.harness.commit(async (tx) => {
+        (await tx.doc(TurnsDoc, child)).on = true;
+    }, context);
+
+    assert.match(await send(id, "send driver high"), /only the driver's turn|only the driver/);
+    assert.equal((await app.agentState(child))?.thinkingLevel, "low");
+    assert.deepEqual(await workerAnswers(child), ["Used deep at low"]);
 });
 
 test("send validates effort against the worker or requested model and only normalizes inherited effort", async () => {

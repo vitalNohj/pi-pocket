@@ -18,6 +18,7 @@ import {
     evaluateLocalHead,
     validateLocalHeadsIndex,
 } from "../src/server/local-classifier/heads.ts";
+import { inboundWindowAnswer } from "../src/server/local-classifier/relay-inbound.ts";
 import {
     cpLen,
     cpSlice,
@@ -41,6 +42,25 @@ import {
 import { findLikelySecret } from "../src/server/secret-scan.ts";
 import { resetSharedOnnxRuntimeForTest } from "../src/server/onnx-runtime.ts";
 import { advanceLoopWatch, LOOP_CHECK, recentWork } from "../src/server/stall-facts.ts";
+
+test("inbound windows prioritize verdicts that meet the caller's threshold", () => {
+    const choice = (label: string, confidence: number) => ({
+        type: "choice" as const,
+        choice: label,
+        confidence,
+        probabilities: { [label]: confidence },
+    });
+    const clean = choice("chat", 0.95);
+    const uncertain = choice("injection", 0.65);
+    const spam = choice("spam", 0.95);
+    const injection = choice("injection", 0.85);
+
+    assert.equal(inboundWindowAnswer([clean, uncertain, spam], 0.8), spam);
+    assert.equal(inboundWindowAnswer([clean, spam, injection], 0.8), injection);
+    assert.equal(inboundWindowAnswer([clean, uncertain, spam], 0.6), uncertain);
+    assert.equal(inboundWindowAnswer([clean, uncertain], 0.8), uncertain);
+    assert.equal(inboundWindowAnswer([clean], 0.8), clean);
+});
 
 const sha256 = (buf: Buffer) => createHash("sha256").update(buf).digest("hex");
 
@@ -1594,7 +1614,7 @@ test("findLikelySecret catches real credentials past 6,000 chars and ignores pla
     assert.equal(findLikelySecret("AKIA9Z8Y7X6W5V4U3T2S"), "aws-access-key");
     // Placeholders, redacted masks, AWS doc example keys, and SSH public keys stay clean.
     assert.equal(findLikelySecret("AKIAIOSFODNN7EXAMPLE"), undefined);
-    assert.equal(findLikelySecret("ghp_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"), undefined);
+    assert.equal(findLikelySecret("GITHUB_TOKEN=[redacted]"), undefined);
     assert.equal(findLikelySecret("sk-ant-api03-••••••••••••••••••••9xQa"), undefined);
     assert.equal(findLikelySecret("ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQ user@host"), undefined);
     assert.equal(

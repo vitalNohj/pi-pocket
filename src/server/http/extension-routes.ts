@@ -246,6 +246,8 @@ async function sendResponse(
     const headers: Record<string, string> = {
         "cache-control": "no-store",
         "x-content-type-options": "nosniff",
+        // If the browser renders this response as a document, it must not get the app's origin or run scripts.
+        "content-security-policy": "sandbox",
     };
 
     webResponse.headers.forEach((value, key) => {

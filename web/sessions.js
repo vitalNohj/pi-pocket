@@ -1555,6 +1555,8 @@ function NeedAsk({ session, ask, steers, ownCall, answering, onAnswer }) {
 /** A row draws again when what it shows changes. Its place (`index`) counts only as it mounts, for its rise-in. */
 const MemoRow = memo(SessionRow, ["index"]);
 
+const recentDayKey = (session, today) => `day:${dayGroup(session.updatedAt, today)}`;
+
 /**
  * Sessions in groups: pinned, then by day or by folder. While searching, one flat list of matches. `today` is when
  * today began, and changes the day groups as days pass.
@@ -1578,7 +1580,7 @@ function groupsOf(shown, { tab, needle, home, pinned, today }) {
 
     for (const session of rest) {
         const day = tab === "folders" ? "" : dayGroup(session.updatedAt, today);
-        const key = tab === "folders" ? `dir:${session.cwd}` : `day:${day}`;
+        const key = tab === "folders" ? `dir:${session.cwd}` : recentDayKey(session, today);
 
         if (!byKey.has(key)) {
             byKey.set(key, {
@@ -1950,6 +1952,8 @@ function AllSessions({ compact = false, explorer = null }) {
             pinned,
             openId,
             expandedFamilies,
+            (session) =>
+                !closed.has(pins.has(session.id) ? "pinned" : recentDayKey(session, today)),
         );
         const recent = tab === "recent";
         const folders = tab === "folders";
@@ -1994,6 +1998,7 @@ function AllSessions({ compact = false, explorer = null }) {
         store.state.server,
         answered,
         expandedFamilies,
+        closed,
     ];
     // The list as it is with no search (`base`), and a search's matches (`found`): a search keeps the list, hidden.
     const base = useMemo(
