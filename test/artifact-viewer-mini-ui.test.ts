@@ -382,6 +382,66 @@ test(
     },
 );
 
+test(
+    "a link to a version shows that version, after another was picked in the viewer",
+    real,
+    async () => {
+        await closeAll();
+        await openViewer("plan", 1);
+        // The person picks v2 in the viewer's own list, then minimizes it.
+        await evaluate(`
+        const select = document.querySelector(".viewer select");
+        select.value = "2";
+        select.dispatchEvent(new Event("change", { bubbles: true }));
+        return "null";
+    `);
+        await waitFor(
+            "version 2",
+            `return JSON.stringify(/\\/plan\\/2$/.test(document.querySelector(".viewer iframe")?.getAttribute("src") ?? ""))`,
+        );
+        await evaluate(
+            `document.querySelector(".viewer iframe").dataset.mark = "v2"; return "null";`,
+        );
+        await minimize();
+        // The preview's own button: still v2, the same frame.
+        await restore();
+        assert.match((await viewer()).src ?? "", /\/plan\/2$/);
+        assert.equal((await viewer()).mark, "v2");
+        await minimize();
+        // A link to v1 (a card's Open): v1, not the v2 picked before.
+        await evaluate(
+            `(await import("/store.js")).openSheet({ type: "viewer", id: "plan", version: 1 }); return "null";`,
+        );
+        await waitFor(
+            "version 1",
+            `return JSON.stringify(Boolean(document.querySelector(".viewer:not(.mini)")) && /\\/plan\\/1$/.test(document.querySelector(".viewer iframe")?.getAttribute("src") ?? ""))`,
+        );
+        assert.equal((await viewer()).version, "html · version 1 · latest is v2");
+        assert.equal((await viewer()).frames, 1);
+        await evaluate(
+            `document.querySelector(".viewer iframe").dataset.mark = "v1"; return "null";`,
+        );
+        // A link to the version already shown keeps its frame.
+        await minimize();
+        await evaluate(
+            `(await import("/store.js")).openSheet({ type: "viewer", id: "plan", version: 1 }); return "null";`,
+        );
+        await waitFor(
+            "shown",
+            `return JSON.stringify(Boolean(document.querySelector(".viewer:not(.mini)")))`,
+        );
+        assert.equal((await viewer()).mark, "v1");
+        // A link with no version: the newest.
+        await evaluate(
+            `(await import("/store.js")).openSheet({ type: "viewer", id: "plan" }); return "null";`,
+        );
+        await waitFor(
+            "the newest",
+            `return JSON.stringify(/\\/plan\\/2$/.test(document.querySelector(".viewer iframe")?.getAttribute("src") ?? ""))`,
+        );
+    },
+);
+
 test("another session, or the artifact deleted, drops the preview", real, async () => {
     await closeAll();
     await openViewer("scratch");

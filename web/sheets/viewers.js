@@ -192,8 +192,11 @@ let pickedAt = -Infinity;
  * An artifact, full screen. With `mini`, it is minimized (`minimizeViewer`): `ViewerHost` in `sheets.js` shows it as a
  * small picture in the corner, and it takes no tap, key, or focus. It stays mounted, with its frame, so it shows again
  * as it was: the same version, and the page as the person left it.
+ *
+ * `request` is the sheet that asked for it. Showing it again from the corner gives the same one, which changes nothing; a
+ * new one (a link, a card's Open) shows the version it names, or the newest, even after the person picked another here.
  */
-export function ArtifactViewer({ id, version, mini = false }) {
+export function ArtifactViewer({ id, version, request = null, mini = false }) {
     const { view, me } = store.state;
     const artifact = view.artifacts.find((each) => each.id === id);
     const title = artifact?.title ?? id;
@@ -214,6 +217,18 @@ export function ArtifactViewer({ id, version, mini = false }) {
             pickerButton.current?.focus({ preventScroll: true });
         }
     }, []);
+
+    // A new request for this artifact: its version, in the same frame when that is the one shown already.
+    const asked = useRef(request);
+
+    useLayoutEffect(() => {
+        if (asked.current === request) {
+            return;
+        }
+
+        asked.current = request;
+        setShown(version ?? artifact?.versions.at(-1)?.version);
+    }, [request]);
 
     // Shown again from the corner: keys go to the viewer, at the button that minimizes it again.
     const wasMini = useRef(mini);
