@@ -264,17 +264,17 @@ function updateProblem(
         return `${entry.title} is up to date`;
     }
 
-    // The two indexes can publish at different times. Keep the installed version unless the offer is newer.
-    if (
-        isOfficial(provenance.index) &&
-        (isMirror(address) || isMirror(provenance.pinIndex ?? provenance.index))
-    ) {
+    const fromMirror = isMirror(provenance.pinIndex ?? provenance.index);
+    const toMirror = isMirror(address);
+
+    // The indexes can publish at different times. A same-version correction is safe to offer from the same index.
+    if (isOfficial(provenance.index) && (fromMirror || toMirror)) {
         const order = compareReleases(
             releaseLabel(entry.version),
             releaseLabel(provenance.entry.version),
         );
 
-        if (order === undefined || order <= 0) {
+        if (order === undefined || order < 0 || (order === 0 && fromMirror !== toMirror)) {
             return `The index does not list a newer version of ${entry.title}`;
         }
     }

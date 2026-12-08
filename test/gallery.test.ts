@@ -285,8 +285,28 @@ test("an existing profile without a saved choice gets mirrored updates and revoc
     assert.equal(fromCustom.update, null);
     await assert.rejects(existing.gallery.updatePreview(custom.name), { status: 409 });
 
-    const third = "3".repeat(40);
-    const officialRevoked = [{ commit: second, reason: "Use the official fix." }];
+    // A correction from the same index can keep the version label and replace a revoked pin.
+    const corrected = "3".repeat(40);
+
+    serveIndex(
+        INDEX,
+        ...mirrorEntries(corrected, "v1.2.0", [{ commit: second, reason: "Use the mirror fix." }]),
+    );
+    const correction = await existing.gallery.listing(true);
+
+    for (const { name } of original) {
+        const state = correction.installed.find((each) => each.name === name);
+
+        assert.equal(state?.revoked, "Use the mirror fix.");
+        assert.equal(state.update?.commit, corrected);
+        const preview = await existing.gallery.updatePreview(name);
+        const updated = await existing.gallery.update(name, preview.to.pin, false);
+
+        assert.equal(updated.commit, corrected);
+    }
+
+    const third = "4".repeat(40);
+    const officialRevoked = [{ commit: corrected, reason: "Use the official fix." }];
 
     // A mirror update keeps the official channel, but it must not roll back to an old official release.
     serveIndex(OFFICIAL_URL, ...mirrorEntries(first, "v1.1.0", officialRevoked));
