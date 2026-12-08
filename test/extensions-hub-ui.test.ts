@@ -429,6 +429,27 @@ test(
     },
 );
 
+test("Discover can reset an explicit choice of the current default index", real, async (t) => {
+    const hub = await openHub(t);
+    const { app, page, data, see, click, enter } = hub;
+
+    await app.gallery.setIndex("vitalNohj/pi-pocket-extensions");
+    await enter(VIEWPORTS.desktop);
+    await menu(hub);
+    await click("Discover");
+    await click("Where these come from");
+    await click("Change");
+    const reset = ".gallery-index-form button.ghost";
+
+    await see(
+        `document.querySelector('${reset}')?.textContent.includes('Use the default') === true`,
+        "the reset action for a saved choice of the default",
+    );
+    await page.click({ selector: reset });
+    await see("document.querySelector('.gallery-index-form') === null", "the index form closes");
+    assert.deepEqual(JSON.parse(readFileSync(join(data, "gallery", "settings.json"), "utf8")), {});
+});
+
 function offer(
     version: string,
     commit: string,

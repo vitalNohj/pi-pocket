@@ -15,7 +15,7 @@ Each entry gives the files of one drop-in, at one commit of a GitHub repository,
 
 The index lists themes too, with `"kind": "theme"` ([Themes](themes.md#themes-in-the-gallery)). A theme installs into the data folder's `themes/`, after the same checks as every theme folder, and each person chooses it in Appearance. A Pi Pocket before 0.14.0 counts a theme's entry as one it cannot read, so it never installs one as an extension.
 
-When you use the default index, an extension installed from the official gallery keeps its files. The mirror supplies updates and revocation notices for that install. If the mirror does not list an entry, it stays installed but cannot receive updates or notices for revocations the mirror does not have. To read the official index again, choose `TannerMidd/pi-pocket-extensions`.
+When you use the default index, an extension or theme from the official gallery stays installed. The mirror can supply updates and revocation notices. If the mirror is behind, Pi Pocket does not offer a lower version as an update. If the mirror does not list an entry, it cannot supply updates or notices for revocations it does not have. Choose `TannerMidd/pi-pocket-extensions` to read the official index again, even after you applied an update from the mirror.
 
 ## What Pi Pocket checks
 

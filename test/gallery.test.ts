@@ -79,6 +79,17 @@ function entry(name: string, files: Record<string, string>, commit: string, extr
     };
 }
 
+function theme(name: string, css: string, commit: string, extra = {}) {
+    const files = {
+        [`${name}/theme.json`]: '{ "themeApi": 1, "name": "Test theme" }\n',
+        [`${name}/theme.css`]: css,
+        [`${name}/colors-light.toml`]: 'background = "#fafafa"\nforeground = "#222222"\n',
+    };
+    const { pocketApi: _api, declares: _declares, ...rest } = entry(name, files, commit, extra);
+
+    return { ...rest, kind: "theme", themeApi: 1 };
+}
+
 /** Serve an index of these entries. */
 function serveIndex(url: string, ...entries: unknown[]) {
     served.set(url, JSON.stringify({ format: 1, extensions: entries }));
@@ -120,7 +131,11 @@ after(async () => {
 test("a new profile reads the fork's published index by default", async () => {
     const listing = await index(entry("fork-only", { "fork-only.ts": clock }, "1".repeat(40)));
 
-    assert.deepEqual(await app.gallery.settings(), { index: FORK, default: FORK });
+    assert.deepEqual(await app.gallery.settings(), {
+        index: FORK,
+        default: FORK,
+        usingDefault: true,
+    });
     assert.equal(listing.repoUrl, `https://github.com/${FORK}`);
     assert.deepEqual(
         listing.entries.map((each) => each.name),
@@ -130,7 +145,7 @@ test("a new profile reads the fork's published index by default", async () => {
 });
 
 test("a saved choice survives a new default, even when it names the old default", async (t) => {
-    for (const [number, address] of [OFFICIAL, OFFICIAL_URL, CUSTOM].entries()) {
+    for (const [number, address] of [OFFICIAL, OFFICIAL_URL, CUSTOM, FORK].entries()) {
         const dir = join(root, `gallery-saved-${number}`);
         const folder = join(dir, "gallery");
         const settings = join(folder, "settings.json");
@@ -140,12 +155,20 @@ test("a saved choice survives a new default, even when it names the old default"
         const existing = await openGallery(dir);
 
         t.after(() => existing.close());
-        assert.deepEqual(await existing.gallery.settings(), { index: address, default: FORK });
+        assert.deepEqual(await existing.gallery.settings(), {
+            index: address,
+            default: FORK,
+            usingDefault: false,
+        });
         assert.deepEqual(JSON.parse(readFileSync(settings, "utf8")), { index: address });
 
         await existing.gallery.setIndex("");
         assert.equal(JSON.parse(readFileSync(settings, "utf8")).index, undefined);
-        assert.deepEqual(await new Gallery(existing).settings(), { index: FORK, default: FORK });
+        assert.deepEqual(await new Gallery(existing).settings(), {
+            index: FORK,
+            default: FORK,
+            usingDefault: true,
+        });
     }
 });
 
@@ -153,14 +176,30 @@ test("an existing profile without a saved choice gets mirrored updates and revoc
     const dir = join(root, "gallery-previous-default");
     const first = "1".repeat(40);
     const second = "2".repeat(40);
-    const mirrored = entry("mirrored", { "mirrored.ts": clock }, first);
+    const mirrorEntries = (
+        commit: string,
+        version: string,
+        revoked: { commit: string; reason: string }[] = [],
+    ) => [
+        entry("mirrored", { "mirrored.ts": `${clock}// ${version}\n` }, commit, {
+            version,
+            revoked,
+        }),
+        theme("mirrored-look", `:root { --accent: #c2410c; } /* ${version} */\n`, commit, {
+            version,
+            revoked,
+        }),
+    ];
+    const original = mirrorEntries(first, "1.1.0");
+    const oldAddress = OFFICIAL.toLowerCase();
+    const oldUrl = OFFICIAL_URL.replace(OFFICIAL, oldAddress);
     const missing = entry("upstream-only", { "upstream-only.ts": clock }, first);
     const custom = entry("custom-clock", { "custom-clock.ts": clock }, first);
     const previous = await openGallery(dir);
 
     try {
-        serveIndex(OFFICIAL_URL, mirrored, missing);
-        await previous.gallery.setIndex(OFFICIAL);
+        serveIndex(oldUrl, ...original, missing);
+        await previous.gallery.setIndex(oldAddress);
         const official = await previous.gallery.listing(false);
 
         for (const each of official.entries) {
@@ -175,6 +214,7 @@ test("an existing profile without a saved choice gets mirrored updates and revoc
             (await previous.gallery.listing(false)).entries[0]?.pin,
         );
         // The old profile had the official index in its cache but no explicit choice in settings.
+        serveIndex(OFFICIAL_URL, ...original, missing);
         await previous.gallery.setIndex(OFFICIAL);
         await previous.gallery.listing(true);
     } finally {
@@ -182,30 +222,57 @@ test("an existing profile without a saved choice gets mirrored updates and revoc
     }
 
     rmSync(join(dir, "gallery", "settings.json"));
-    const changed = clock.replace("now", "later");
+    const revoked = [{ commit: first, reason: "Do not use this commit." }];
 
-    serveIndex(
-        INDEX,
-        entry("mirrored", { "mirrored.ts": changed }, second, {
-            version: "1.1.0",
-            revoked: [{ commit: first, reason: "Use the fixed version." }],
-        }),
-        entry("custom-clock", { "custom-clock.ts": changed }, second),
-    );
+    serveIndex(INDEX, ...mirrorEntries("0".repeat(40), "1.0.0", revoked));
     const existing = await openGallery(dir);
 
     t.after(() => existing.close());
-    const listing = await existing.gallery.listing(false);
+    const behind = await existing.gallery.listing(false);
 
-    assert.equal(listing.address, FORK);
-    const fromOfficial = listing.installed.find((each) => each.name === mirrored.name);
+    assert.equal(behind.address, FORK);
+
+    for (const { name } of original) {
+        const state = behind.installed.find((each) => each.name === name);
+        const shown = behind.entries.find((each) => each.name === name);
+
+        assert.ok(shown);
+        assert.equal(state?.listed, true);
+        assert.equal(state.revoked, "Do not use this commit.");
+        assert.equal(state.update, null);
+        await assert.rejects(existing.gallery.updatePreview(name), { status: 409 });
+        await assert.rejects(existing.gallery.update(name, shown.pin, false), { status: 409 });
+    }
+
+    serveIndex(
+        INDEX,
+        ...mirrorEntries(second, "1.2.0", revoked),
+        entry("custom-clock", { "custom-clock.ts": clock }, second),
+    );
+    const listing = await existing.gallery.listing(true);
     const noMirror = listing.installed.find((each) => each.name === missing.name);
     const fromCustom = listing.installed.find((each) => each.name === custom.name);
 
-    assert.equal(fromOfficial?.index, OFFICIAL);
-    assert.equal(fromOfficial.listed, true);
-    assert.equal(fromOfficial.revoked, "Use the fixed version.");
-    assert.equal(fromOfficial.update?.commit, second);
+    for (const { name } of original) {
+        const state = listing.installed.find((each) => each.name === name);
+
+        assert.equal(state?.index, oldAddress);
+        assert.equal(state.listed, true);
+        assert.equal(state.revoked, "Do not use this commit.");
+        assert.equal(state.update?.commit, second);
+        const preview = await existing.gallery.updatePreview(name);
+
+        assert.equal(preview.to.pin, state.update.pin);
+        const updated = await existing.gallery.update(name, preview.to.pin, false);
+
+        assert.equal(updated.index, oldAddress);
+        assert.equal(updated.commit, second);
+    }
+
+    assert.equal(
+        readFileSync(join(dir, "extensions", "mirrored.ts"), "utf8"),
+        `${clock}// 1.2.0\n`,
+    );
     assert.equal(noMirror?.unlisted, "the index no longer lists it");
     assert.equal(noMirror.update, null);
     assert.equal(noMirror.revoked, null);
@@ -214,14 +281,22 @@ test("an existing profile without a saved choice gets mirrored updates and revoc
     assert.equal(fromCustom.update, null);
     await assert.rejects(existing.gallery.updatePreview(custom.name), { status: 409 });
 
-    const preview = await existing.gallery.updatePreview(mirrored.name);
+    const third = "3".repeat(40);
 
-    assert.equal(preview.to.pin, fromOfficial.update.pin);
-    const updated = await existing.gallery.update(mirrored.name, preview.to.pin, false);
+    serveIndex(
+        OFFICIAL_URL,
+        ...mirrorEntries(third, "1.3.0", [{ commit: second, reason: "Use the official fix." }]),
+    );
+    await existing.gallery.setIndex(OFFICIAL_URL);
+    const backOnOfficial = await existing.gallery.listing(true);
 
-    assert.equal(updated.index, FORK);
-    assert.equal(updated.commit, second);
-    assert.equal(readFileSync(join(dir, "extensions", "mirrored.ts"), "utf8"), changed);
+    for (const { name } of original) {
+        const state = backOnOfficial.installed.find((each) => each.name === name);
+
+        assert.equal(state?.revoked, "Use the official fix.");
+        assert.equal(state.update?.commit, third);
+        assert.equal((await existing.gallery.updatePreview(name)).to.commit, third);
+    }
 });
 
 test("an entry whose file would leave the extensions folder is not listed, and writes nothing", async () => {
@@ -458,18 +533,6 @@ test("a revoked version is flagged where it is installed, and is never installed
 
 test("a theme installs into the themes folder only as pinned, and only when its CSS passes the theme check", async () => {
     const themes = join(dataDir, "themes");
-
-    const theme = (name: string, css: string, commit: string) => {
-        const files = {
-            [`${name}/theme.json`]: '{ "themeApi": 1, "name": "Test theme" }\n',
-            [`${name}/theme.css`]: css,
-            // A light palette beside the theme: part of the format, so part of an entry.
-            [`${name}/colors-light.toml`]: 'background = "#fafafa"\nforeground = "#222222"\n',
-        };
-        const { pocketApi: _api, declares: _declares, ...rest } = entry(name, files, commit);
-
-        return { ...rest, kind: "theme", themeApi: 1 };
-    };
 
     const good = ":root { --accent: #c2410c; }\n";
 
