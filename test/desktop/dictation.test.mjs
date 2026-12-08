@@ -184,16 +184,46 @@ test("only an unhandled native gesture can request the anywhere fallback", async
     assert.deepEqual(outgoing, [{ ...packet, op: "key-unhandled", id }]);
 });
 
+const setupCleanups = new WeakMap();
+
+function afterSetup(t, close) {
+    let cleanups = setupCleanups.get(t);
+
+    if (!cleanups) {
+        cleanups = [];
+        setupCleanups.set(t, cleanups);
+        t.after(async () => {
+            // A controller can still write its log, including one reopened on the same
+            // folder. Close every controller and server before removing its folder.
+            const errors = [];
+
+            for (const cleanup of cleanups.toReversed()) {
+                try {
+                    await cleanup();
+                } catch (error) {
+                    errors.push(error);
+                }
+            }
+
+            if (errors.length) {
+                throw new AggregateError(errors, "Dictation fixture cleanup failed");
+            }
+        });
+    }
+
+    cleanups.push(close);
+}
+
 async function setup(t, reuse, platform = "windows") {
     const folder = reuse ?? (await mkdtemp(join(tmpdir(), "desktop-dictation-")));
 
     if (!reuse) {
-        t.after(() => rm(folder, { recursive: true, force: true }));
+        afterSetup(t, () => rm(folder, { recursive: true, force: true }));
     }
 
     const remote = await fixture();
 
-    t.after(() => remote.close());
+    afterSetup(t, () => remote.close());
     const packets = [];
     let id = 0;
     let fails = false;
@@ -220,7 +250,7 @@ async function setup(t, reuse, platform = "windows") {
         },
     });
 
-    t.after(() => controller.close());
+    afterSetup(t, () => controller.close());
     await registerDictation(controller, {
         folder,
         extension: {
@@ -845,7 +875,7 @@ test("a switch discards the prior connection's history before its detach arrives
     await feed(pending, 40);
     const other = await fixture();
 
-    t.after(() => other.close());
+    afterSetup(t, () => other.close());
     assert.equal((await action("home.connect", { address: other.address })).ok, true);
     assert.deepEqual(visibleHistory(controller), []);
     assert(!hasCopyLast(controller));
