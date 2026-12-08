@@ -722,7 +722,7 @@ test("worktree per-repo gate keeps setup git reads exclusive with discard mutati
         assert.equal(existsSync(seed2.worktree.path), false);
         assert.equal(existsSync(seed3.worktree.path), false);
 
-        // 3. Concurrent `createWorktree` calls still overlap `worktree add` + `stash apply` in parallel.
+        // 3. Git adds update shared metadata one at a time; stash applies still run in parallel.
         let releaseParallel!: () => void;
         let bothInStashApply!: () => void;
         const bothInStashApplyPromise = new Promise<void>((resolve) => {
@@ -731,10 +731,23 @@ test("worktree per-repo gate keeps setup git reads exclusive with discard mutati
         const parallelGate = new Promise<void>((resolve) => {
             releaseParallel = resolve;
         });
+        let activeAdds = 0;
+        let maxConcurrentAdds = 0;
         let activeStashApplies = 0;
         let maxConcurrentStashApplies = 0;
 
         setWorktreeGitForTest(async (cwd, args, options) => {
+            if (args[0] === "worktree" && args[1] === "add") {
+                activeAdds++;
+                maxConcurrentAdds = Math.max(maxConcurrentAdds, activeAdds);
+
+                try {
+                    return await runGit(cwd, args, options);
+                } finally {
+                    activeAdds--;
+                }
+            }
+
             if (args[0] === "stash" && args[1] === "apply") {
                 activeStashApplies++;
                 maxConcurrentStashApplies = Math.max(maxConcurrentStashApplies, activeStashApplies);
@@ -764,6 +777,12 @@ test("worktree per-repo gate keeps setup git reads exclusive with discard mutati
         assert.equal(maxConcurrentStashApplies, 2, "parallel worktree setups must not serialize");
         releaseParallel();
         const parallelMade = await parallelCreates;
+
+        assert.equal(
+            maxConcurrentAdds,
+            1,
+            "one Git add must finish writing metadata before another starts",
+        );
 
         // 4. `stash apply` failure (even matching LOCK_RACE) does not double-create or deadlock during cleanup.
         let worktreeAddCalls = 0;
