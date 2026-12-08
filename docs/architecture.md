@@ -8,6 +8,8 @@ Pi Durable owns the lasting state of conversations: conversations, entries, task
 
 - At startup, `#recover` reads each conversation's run, agent, chat, subagents, and who Pi works for in it.
 - After that, every stored commit goes through `#committed`, which keeps the memory up to date.
+- Pi Durable retains the model context while a conversation has active work. When it is idle or its work is parked, Pocket sets the retention to zero. The next turn or resumed task reads the complete active context from storage. The browser's initial row limit does not truncate what the model sees.
+- `pocket-storage.ts` caps the number of entry payloads each SQLite query returns and replays document deltas in pages in the same transaction. Neither changes the stored format.
 
 Pi Durable 1.4.0 migrates SQLite storage to schema version 2 when it opens. Older Durable versions cannot open that database. Back up the complete data folder with the server stopped before upgrading to Pi Pocket 0.21.0.
 
@@ -277,7 +279,7 @@ The message Pi is writing goes as what changed since the tab's last update (`liv
 
 A tab's connection names what its code understands (`p`, `PROTOCOL` in `web/store.js`). 2 keeps the queue when an update leaves it out; 3 takes the message as what changed; 4 takes a full view with only the newest entries; 5 takes them light at first; 6 names what it kept of the session and takes the order as what comes after it. A tab below 3 gets the whole message with each update, and one that names none (older code, as a tab asleep through an update keeps) also gets the queue with each update, because its code drops a queue that an update leaves out.
 
-A room keeps the active context's entries itself. Since Pi Durable 1.5, a conversation's view holds only a window of the newest 50 to 100 entries of the whole history. The room reads the active context from `Conversation.context()` as it opens, after each new head marker (a compaction, a reset), and when the window no longer reaches the newest entry the room has. Between these reads, it adds the entries the window adds.
+`room-history.ts` reads the active transcript in pages when a room opens, after a head marker (a compaction or reset), or when the room missed entries. It keeps only image slots, not the bytes. The browser requests an image by entry ID and slot, so the same stored images also work in older history and forks. A bounded watch follows committed entries and observes `pi.live` directly for progress that Durable has not stored yet. When the last tab or peek leaves, the room drops this view after a short grace period.
 
 The room indexes the active context by entry id and row kind. It uses this index to choose entries for streamed views, one-shot first views, earlier pages, and `pocket.messages`. It projects their bodies on demand and reuses each projection. Entry changes or a change to how entries are presented invalidate the index.
 
