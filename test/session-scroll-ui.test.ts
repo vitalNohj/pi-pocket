@@ -143,11 +143,17 @@ async function ready(page: BrowserPage, connected = true): Promise<void> {
             inPage<boolean>(
                 page,
                 `
-                const { store } = await import('/store.js');
                 const element = ${scroller};
 
+                // A reload entry can appear before the import map. A rendered transcript means the app has started.
+                if (!element) {
+                    return 'false';
+                }
+
+                const { store } = await import('/store.js');
+
                 return JSON.stringify((${!connected} || store.state.connection === 'open') &&
-                    element?.clientHeight > 0 && element.scrollHeight > element.clientHeight + 800 &&
+                    element.clientHeight > 0 && element.scrollHeight > element.clientHeight + 800 &&
                     element.textContent.includes('Reading row 10'));
             `,
             ),

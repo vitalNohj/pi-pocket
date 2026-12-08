@@ -27,7 +27,13 @@ let server: Server;
 let reportServer: Server;
 let browsers: Browsers;
 let page: BrowserPage;
-const reports: { name: string | null; hash: string | null; y: number; event: string | null }[] = [];
+const reports: {
+    name: string | null;
+    hash: string | null;
+    y: number;
+    event: string | null;
+    anchorInView: boolean;
+}[] = [];
 const shareScroll = 700;
 const back = ".viewer-history button:first-child";
 const forward = ".viewer-history button:last-child";
@@ -162,22 +168,15 @@ a,button{display:inline-grid;place-items:center;width:72px;height:42px} section{
 const report = ${JSON.stringify(report)};
 let pendingReport = Promise.resolve();
 const update = (event) => {
+    const target = location.hash === '#one' && document.getElementById('one')?.getBoundingClientRect();
+    const anchorInView = Boolean(target && target.top < innerHeight && target.bottom > 0);
     const address = report + '?name=' + ${JSON.stringify(name)} + '&hash=' +
-        encodeURIComponent(location.hash) + '&y=' + Math.round(scrollY) + '&event=' + event;
+        encodeURIComponent(location.hash) + '&y=' + Math.round(scrollY) + '&event=' + event +
+        '&anchorInView=' + anchorInView;
     // Send captured readings in order. An older scroll must not arrive after a newer reading from this document.
     pendingReport = pendingReport.then(() => fetch(address, { mode: 'no-cors' })).catch(() => {});
 };
 for (const event of ['load', 'scroll', 'hashchange']) addEventListener(event, () => update(event));
-addEventListener('load', () => {
-    if (location.hash !== '#one') return;
-    const watch = new IntersectionObserver(([entry]) => {
-        if (entry.isIntersecting && location.hash === '#one') {
-            update('anchor-visible');
-            watch.disconnect();
-        }
-    });
-    watch.observe(document.getElementById('one'));
-});
 </script>`;
 }
 
@@ -234,6 +233,7 @@ test(
                 hash: url.searchParams.get("hash"),
                 y: Number(url.searchParams.get("y")),
                 event: url.searchParams.get("event"),
+                anchorInView: url.searchParams.get("anchorInView") === "true",
             });
             response.writeHead(204).end();
         });
@@ -254,6 +254,9 @@ test(
                             ) +
                             `<script>
 document.getElementById('scroll-for-share').addEventListener('click', () => scrollTo(0, ${shareScroll}));
+addEventListener('load', () => {
+    requestAnimationFrame(() => requestAnimationFrame(() => update('share-ready')));
+}, { once: true });
 </script>`,
                     },
                     {
@@ -440,21 +443,22 @@ document.getElementById('far').addEventListener('click', () => scrollTo(0, scrol
             const since = reports.length;
 
             await tap(2); // a branch after Back, still in the old bundle
-            // Wait for layout to put the target in view, not for a particular order of load and scroll events.
+            // Any new layout reading can show the target; do not depend on an observer callback arriving.
             await until(
                 () =>
                     reports
                         .slice(since)
                         .some(
-                            ({ name, hash, y, event }) =>
-                                name === "detail1" &&
-                                hash === "#one" &&
-                                y > 0 &&
-                                event === "anchor-visible",
+                            ({ name, hash, y, anchorInView }) =>
+                                name === "detail1" && hash === "#one" && y > 0 && anchorInView,
                         ),
                 "the initial bundle anchor #one to come into view",
                 SLOW,
-            );
+            ).catch((error: unknown) => {
+                throw new Error(
+                    `${String(error)}; new frame reports: ${JSON.stringify(reports.slice(since))}`,
+                );
+            });
         });
         await showing("detail1", "#one");
         await availability(true, false);
@@ -541,11 +545,26 @@ document.getElementById('far').addEventListener('click', () => scrollTo(0, scrol
 
                 await open(1);
                 await showing("v1", "", undefined, opening);
+                const bundle = reports.length;
+
                 await tap(2);
-                await showing("detail1", "#one");
+                // Wait for the new frame to draw the button. This does not require a particular anchor offset.
+                await until(
+                    () =>
+                        reports
+                            .slice(bundle)
+                            .some(
+                                ({ name, hash, event }) =>
+                                    name === "detail1" &&
+                                    hash === "#one" &&
+                                    event === "share-ready",
+                            ),
+                    "the new Share fixture to draw its scroll button",
+                    SLOW,
+                );
                 const since = reports.length;
 
-                // Move to a known position other than the fragment's native offset, regardless of that jump.
+                // Move to a known position other than the fragment's native offset.
                 await tap(1);
                 const { y } = await showing("detail1", "#one", shareScroll, since);
 
@@ -809,9 +828,18 @@ document.getElementById('far').addEventListener('click', () => scrollTo(0, scrol
             "a details summary keeps its action, but its contents can follow a link",
             async () => {
                 const name = "shadow-links";
+                const opening = reports.length;
 
                 await open(1, name);
-                await showing(name);
+                // The preceding test used the same fixture. Wait for this frame, not its old report.
+                await until(
+                    () =>
+                        reports
+                            .slice(opening)
+                            .some((row) => row.name === name && row.event === "load"),
+                    "the new disclosure frame to load",
+                    SLOW,
+                );
                 const since = reports.length;
 
                 await tap(3, 10);
