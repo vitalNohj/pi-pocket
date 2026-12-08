@@ -17,6 +17,7 @@ import { createHandler } from "../src/server/http.ts";
 import type { ExtensionWeb, PocketHost } from "../src/server/host.ts";
 import { type ClassifyRequest } from "../src/server/classify.ts";
 import createRelayTriage from "../src/server/extensions/relay-triage.ts";
+import { LOCAL_CLASSIFIER_SPEC } from "../src/server/local-classifier.ts";
 import { type ConnectorConfig, Relay } from "../src/server/extensions/pocket-relay/runtime.ts";
 import type {
     RelayConnector,
@@ -252,6 +253,41 @@ test("deliveries are dropped only when the classifier is sure, and named as what
     assert.equal(status.labeled, 5);
     assert.equal(status.failed, 1);
     assert.deepEqual(status.outbound, { asked: 0, held: 0, failed: 0 });
+});
+
+test("an inbound drop uses the current threshold if it changes while classification is pending", async () => {
+    const started = Promise.withResolvers<ClassifyRequest>();
+    const release = Promise.withResolvers<void>();
+    const host = {
+        classify: async (request: ClassifyRequest) => {
+            started.resolve(request);
+            await release.promise;
+
+            return {
+                triage: {
+                    type: "choice" as const,
+                    choice: "spam",
+                    probabilities: {},
+                    confidence: 0.9,
+                },
+            };
+        },
+    } as unknown as PocketHost;
+    const { web, values, offer, triage } = fakeWeb({
+        classifyModel: LOCAL_CLASSIFIER_SPEC,
+        confidenceThreshold: 0.8,
+    });
+
+    createRelayTriage(host, web);
+    offer();
+    const result = triage()(seen("An advert"));
+    const request = await started.promise;
+
+    values.confidenceThreshold = 0.95;
+    release.resolve();
+
+    assert.equal((request.state as { confidenceThreshold?: number }).confidenceThreshold, 0.8);
+    assert.deepEqual(await result, { label: "possible spam, low confidence (by relay-triage)" });
 });
 
 test("replies are held only when the classifier is sure they hold a secret; the rest go as today", async () => {

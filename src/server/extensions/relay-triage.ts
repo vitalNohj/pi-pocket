@@ -184,7 +184,6 @@ export default function createRelayTriage(host: PocketHost, web?: ExtensionWeb) 
 
         counts.asked += 1;
 
-        const threshold = confidenceThreshold();
         const answers = await classifyFor(
             host.classify,
             "relay-inbound",
@@ -197,7 +196,9 @@ export default function createRelayTriage(host: PocketHost, web?: ExtensionWeb) 
                     fromId: event.author.id,
                     ...(event.channel === undefined ? {} : { channel: event.channel }),
                     attachments: event.files.map((file) => `${file.name} (${file.type})`),
-                    ...(chosen === LOCAL_CLASSIFIER_SPEC ? { confidenceThreshold: threshold } : {}),
+                    ...(chosen === LOCAL_CLASSIFIER_SPEC
+                        ? { confidenceThreshold: confidenceThreshold() }
+                        : {}),
                     message: capText(
                         event.text,
                         chosen === LOCAL_CLASSIFIER_SPEC ? MAX_RELAY_TEXT : MAX_CLASSIFY_TEXT,
@@ -221,10 +222,10 @@ export default function createRelayTriage(host: PocketHost, web?: ExtensionWeb) 
 
         const label = answer.choice as Label;
 
-        // Spam and injection are dropped only when the classifier is sure enough; a less sure call names what it
-        // might be, and the message goes on, so a wrong drop never costs a person their words.
+        // Read the current setting: the owner can change it while the classifier is running.
+        // A result below the threshold labels the message instead of dropping it.
         if (label === "spam" || label === "injection") {
-            if (confidenceOf(answer) >= threshold) {
+            if (confidenceOf(answer) >= confidenceThreshold()) {
                 counts[label] += 1;
 
                 return "drop";
