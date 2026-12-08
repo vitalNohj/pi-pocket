@@ -27,7 +27,8 @@ let server: Server;
 let reportServer: Server;
 let browsers: Browsers;
 let page: BrowserPage;
-const reports: { name: string | null; hash: string | null; y: number }[] = [];
+const reports: { name: string | null; hash: string | null; y: number; event: string | null }[] = [];
+const shareScroll = 700;
 const back = ".viewer-history button:first-child";
 const forward = ".viewer-history button:last-child";
 const SLOW = 15_000;
@@ -36,12 +37,17 @@ async function inPage<T>(expression: string): Promise<T> {
     return JSON.parse(await page.evaluate(`return JSON.stringify(${expression})`)) as T;
 }
 
-async function showing(name: string, hash = "", y?: number) {
+async function showing(name: string, hash = "", y?: number, since = 0) {
     await until(
         () => {
             const last = reports.at(-1);
 
-            return last?.name === name && last.hash === hash && (y === undefined || last.y === y);
+            return (
+                reports.length > since &&
+                last?.name === name &&
+                last.hash === hash &&
+                (y === undefined || last.y === y)
+            );
         },
         `${name}${hash}${y === undefined ? "" : ` at scroll ${y}`}`,
         SLOW,
@@ -50,6 +56,8 @@ async function showing(name: string, hash = "", y?: number) {
             `${String(error)}; last frame reports: ${JSON.stringify(reports.slice(-5))}`,
         );
     });
+
+    return reports.at(-1)!;
 }
 
 async function scrollPastFirstAnchor(name: string): Promise<number> {
@@ -109,14 +117,24 @@ function fixture(report: string, name: string, links: string) {
     return `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
 <style>
 body{margin:0;font:16px system-ui} nav{position:fixed;top:0;left:0;background:white}
-a{display:inline-grid;place-items:center;width:72px;height:42px} section{height:1400px;scroll-margin-top:100px}
+a,button{display:inline-grid;place-items:center;width:72px;height:42px} section{height:1400px;scroll-margin-top:100px}
 </style><nav>${links}</nav><section>${name}</section><section id="one">First</section>
 <section id="two">Second</section>
 <script>
 const report = ${JSON.stringify(report)};
-const update = () => fetch(report + '?name=' + ${JSON.stringify(name)} + '&hash=' +
-    encodeURIComponent(location.hash) + '&y=' + Math.round(scrollY), { mode: 'no-cors' });
-for (const event of ['load', 'scroll', 'hashchange']) addEventListener(event, update);
+const update = (event) => fetch(report + '?name=' + ${JSON.stringify(name)} + '&hash=' +
+    encodeURIComponent(location.hash) + '&y=' + Math.round(scrollY) + '&event=' + event, { mode: 'no-cors' });
+for (const event of ['load', 'scroll', 'hashchange']) addEventListener(event, () => update(event));
+addEventListener('load', () => {
+    if (location.hash !== '#one') return;
+    const watch = new IntersectionObserver(([entry]) => {
+        if (entry.isIntersecting && location.hash === '#one') {
+            update('anchor-visible');
+            watch.disconnect();
+        }
+    });
+    watch.observe(document.getElementById('one'));
+});
 </script>`;
 }
 
@@ -172,6 +190,7 @@ test(
                 name: url.searchParams.get("name"),
                 hash: url.searchParams.get("hash"),
                 y: Number(url.searchParams.get("y")),
+                event: url.searchParams.get("event"),
             });
             response.writeHead(204).end();
         });
@@ -184,7 +203,15 @@ test(
                 assets: [
                     {
                         name: "sub/page.html",
-                        content: fixture(report, "detail1", `<a href="../other.htm#two">Other</a>`),
+                        content:
+                            fixture(
+                                report,
+                                "detail1",
+                                `<a href="../other.htm#two">Other</a><button id="scroll-for-share">Scroll</button>`,
+                            ) +
+                            `<script>
+document.getElementById('scroll-for-share').addEventListener('click', () => scrollTo(0, ${shareScroll}));
+</script>`,
                     },
                     {
                         name: "other.htm",
@@ -297,7 +324,26 @@ addEventListener('hashchange', reportDraft);
         await showing("v1", "#one", y);
         await availability(true, true);
 
-        await tap(2); // a branch after Back, still in the old bundle
+        await t.test("a bundle link scrolls its new page to the initial anchor", async () => {
+            const since = reports.length;
+
+            await tap(2); // a branch after Back, still in the old bundle
+            // Wait for layout to put the target in view, not for a particular order of load and scroll events.
+            await until(
+                () =>
+                    reports
+                        .slice(since)
+                        .some(
+                            ({ name, hash, y, event }) =>
+                                name === "detail1" &&
+                                hash === "#one" &&
+                                y > 0 &&
+                                event === "anchor-visible",
+                        ),
+                "the initial bundle anchor #one to come into view",
+                SLOW,
+            );
+        });
         await showing("detail1", "#one");
         await availability(true, false);
         await tap(0);
@@ -379,10 +425,17 @@ addEventListener('hashchange', reportDraft);
         await t.test(
             "Close in Share restores the bundle page, scroll, and both directions",
             async () => {
+                const opening = reports.length;
+
                 await open(1);
-                await showing("v1");
+                await showing("v1", "", undefined, opening);
                 await tap(2);
-                const y = await scrollPastFirstAnchor("detail1");
+                await showing("detail1", "#one");
+                const since = reports.length;
+
+                // Move to a known position other than the fragment's native offset, regardless of that jump.
+                await tap(1);
+                const { y } = await showing("detail1", "#one", shareScroll, since);
 
                 await tap(0);
                 await showing("other", "#two");
@@ -408,9 +461,8 @@ addEventListener('hashchange', reportDraft);
                 await page.click({
                     selector: '[data-sheet="artifact-share"] button[aria-label="Close"]',
                 });
-                await until(() => reports.length > count, "the viewer page to load again", SLOW);
                 await availability(true, true);
-                await showing("detail1", "#one", y);
+                await showing("detail1", "#one", y, count);
                 await page.click({ selector: forward });
                 await showing("other", "#two");
                 await page.click({ selector: back });
