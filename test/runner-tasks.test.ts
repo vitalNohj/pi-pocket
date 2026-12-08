@@ -15,15 +15,17 @@ import {
 } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
+import { once } from "node:events";
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import { Runner, type RunnerOptions } from "../packages/runner/src/runner.ts";
-import { taskImports } from "../packages/runner/src/tasks.ts";
+import { taskImports, type TaskInput } from "../packages/runner/src/tasks.ts";
 import { RemoteBackground } from "../src/server/background-remote.ts";
 import { BackgroundDoc } from "../src/server/docs.ts";
 import { createHandler } from "../src/server/http.ts";
@@ -471,6 +473,69 @@ test("signals still reach descendants of an ended task", async () => {
     await app.runners.link(computer).taskSignal(app.runnerScope(id), item.id, "KILL");
     await until(() => !living(pid), "signalled descendant of an ended task");
 });
+
+test(
+    "a group KILL is recorded as 137 even if the shell exits with 0",
+    { skip: process.platform === "win32" },
+    async (t) => {
+        const cwd = join(there, "killpg");
+
+        mkdirSync(cwd);
+        // On macOS a descendant can receive KILL before the shell. Model the case where the shell
+        // exits before its turn by delivering the group signal to this task's descendant only.
+        const simulateKillpg = `
+            import assert from "node:assert/strict";
+            import { readFileSync } from "node:fs";
+            const kill = process.kill;
+            process.kill = (pid, signal) => {
+                if (pid < 0 && signal === "SIGKILL") {
+                    const member = Number(readFileSync("child.pid", "utf8"));
+                    assert(Number.isSafeInteger(member) && member > 1);
+                    return kill(member, signal);
+                }
+                return kill(pid, signal);
+            };
+        `;
+        const host = spawn(
+            process.execPath,
+            [
+                ...taskImports(),
+                `--import=data:text/javascript,${encodeURIComponent(simulateKillpg)}`,
+                fileURLToPath(new URL("../packages/runner/src/task-host.ts", import.meta.url)),
+            ],
+            { cwd, stdio: ["pipe", "ignore", "inherit", "ipc"] },
+        );
+        const exited = once(host, "exit");
+        const input: TaskInput = {
+            cwd,
+            shell: "/bin/sh",
+            command:
+                'sleep 30 & printf "%s\\n" "$!" > child.pid; : > ready; wait "$!"; : > returned; exit 0',
+            env: {},
+            logPrefix: join(cwd, "task.log."),
+            exitFile: join(cwd, "task.exit"),
+            segment: 8192,
+        };
+
+        t.after(async () => {
+            host.stdin!.end();
+            await exited;
+        });
+        host.stdin!.write(`${JSON.stringify(input)}\n`);
+        await until(() => existsSync(join(cwd, "ready")), "the task's descendant to start");
+        host.send({ signal: "KILL" });
+        await until(
+            () => host.exitCode !== null || host.signalCode !== null,
+            "the task host to exit",
+        );
+        assert.deepEqual(await exited, [0, null]);
+        assert.ok(
+            existsSync(join(cwd, "returned")),
+            "the shell continued after its descendant died",
+        );
+        assert.equal(readFileSync(input.exitFile, "utf8"), "137 0");
+    },
+);
 
 test("runner.stop stops running and ended task groups within 7 seconds, including TERM-resistant commands", async () => {
     const id = await session();
