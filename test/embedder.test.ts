@@ -1,8 +1,10 @@
 // The app bridge's server side: `/api/pocket/info`, and notifications sent to embedders
 // over their live connections (`embedder-notify`), with the same rules as Web Push.
 import assert from "node:assert/strict";
+import { mkdtempSync } from "node:fs";
 import { createServer } from "node:http";
-import { after, before, test } from "node:test";
+import { join } from "node:path";
+import { after, afterEach, beforeEach, test } from "node:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import { createHandler } from "../src/server/http.ts";
@@ -16,6 +18,7 @@ import {
     newSession,
     openApp,
     owner,
+    root,
     say,
     scriptedModel,
     until,
@@ -26,14 +29,16 @@ const model = scriptedModel();
 
 let app: App;
 
-before(async () => {
-    app = await openApp(model);
+beforeEach(async () => {
+    // Embedders receive account-wide notices. A delayed finish from one case must not reach the next.
+    app = await openApp(model, mkdtempSync(join(root, "embedder-")));
 });
 
-after(async () => {
+afterEach(async () => {
     await app?.close();
-    cleanUp();
 });
+
+after(cleanUp);
 
 /** An embedder's tab: a tab whose connection said `embedder=notify`. */
 function embedderTab(id: ConversationId | undefined, user = owner(app)) {
@@ -160,9 +165,12 @@ test("an approval reaches an embedder with the whole call, and whether its perso
 
 test("another person's embedder gets nothing of a session they cannot see", async () => {
     const id = await newSession(app);
+    const shared = await newSession(app);
     const mine = embedderTab(id);
-    const guest = (await addPerson(app, "Desk Guest", "guest")).user;
+    const guest = (await addPerson(app, "Desk Guest", "guest", [String(shared)])).user;
     const theirs = embedderTab(undefined, guest);
+
+    assert.equal(app.canSee(guest, id), false);
 
     for (const each of [mine, theirs]) {
         await app.attach(each.client);
