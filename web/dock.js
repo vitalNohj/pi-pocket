@@ -13,6 +13,9 @@
 //   to hand over to. Bars that still need more than the share show whole: the dock grows past it.
 // - Only where even that leaves the conversation less than a quarter of the room (a phone on its side with every bar
 //   up) does the dock stop there, and scroll: the conversation always keeps a few lines.
+// - A waiting message opened to read lets the queue grow past its few rows, as far as that message needs, to
+//   `READING` of the window, and the dock past its share. Whatever it holds, the message box with its dock never
+//   takes more than `MOST` of the window.
 //
 // CSS cannot measure the bars, so this sets the queue's and the list's heights. It does so as the dock's content changes
 // (not after every draw of the message box, which comes with each word Pi streams), and whenever the conversation's
@@ -25,6 +28,12 @@ const SHARE = 0.45;
 const LEAST_CONVERSATION = 0.3;
 /** What the conversation keeps whatever the dock holds: this share of the room, up to a few lines. */
 const FLOOR = 0.25;
+/** The most of the window the message box and its dock take together. */
+const MOST = 0.65;
+/** The queue's height: a few rows' at most (this share of the window, in rem), and more with a message open to read. */
+const QUEUE = { share: 0.28, rem: 12 };
+const BESIDE_LIST = { share: 0.14, rem: 6 };
+const READING = { share: 0.45, rem: 24 };
 
 /** An element's height with its margins; nothing for none. */
 function outer(element) {
@@ -73,6 +82,35 @@ function shared(dock) {
     return Math.max(0, room);
 }
 
+/**
+ * Mark the waiting messages their one line cuts short (`data-long`), for their Show more. Measured closed, against the
+ * whole width the words and the button share, so that the button showing does not change the answer. An open one keeps
+ * the answer it had.
+ */
+function markLong(rows) {
+    for (const row of rows) {
+        const body = row.querySelector(":scope > .queued-body");
+        const text = body?.querySelector(":scope > .queued-text");
+
+        if (!text || text.classList.contains("open")) {
+            continue;
+        }
+
+        if (text.scrollWidth > body.clientWidth + 1) {
+            row.dataset.long = "on";
+        } else {
+            delete row.dataset.long;
+        }
+    }
+}
+
+/** A waiting message's least height: a closed one's own, an open one's single line (its row's least height). */
+function rowLeast(row) {
+    return row.querySelector(".queued-text.open")
+        ? parseFloat(getComputedStyle(row).minHeight) || height(row)
+        : height(row);
+}
+
 /** Share the dock's room: set the queue's and the list's heights, and whether the queue folds and its count shows. */
 export function fitDock(dock) {
     if (!dock?.isConnected) {
@@ -81,7 +119,10 @@ export function fitDock(dock) {
 
     const queue = dock.querySelector(":scope > .inbox");
     const count = dock.querySelector(":scope > .inbox-count");
-    const bar = dock.querySelector(":scope > .agents-bar");
+    // The Team bar and the subagents bar look alike: the one unfolded gets the room, the first when both are.
+    const bar =
+        dock.querySelector(":scope > .agents-bar.open") ??
+        dock.querySelector(":scope > .agents-bar");
     const list = bar?.querySelector(".agents-list");
     const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
     const together = shared(dock);
@@ -89,17 +130,39 @@ export function fitDock(dock) {
     // What the queue and the list are: their rows' own heights, whatever room they have now. A small button's tap area
     // reaches past its row, and does not count.
     const rows = queue ? [...queue.querySelectorAll(":scope > .queued")] : [];
+
+    markLong(rows);
     const queueAll =
         rows.length === 0
             ? 0
             : rows.at(-1).getBoundingClientRect().bottom - rows[0].getBoundingClientRect().top;
-    const row = rows.length === 0 ? 0 : height(rows[0]);
+    // One row: the least a row takes, so that an open one, which can be long, does not make the least too much.
+    const row = rows.length === 0 ? 0 : Math.min(...rows.map(rowLeast));
+    const open = rows.find((each) => each.querySelector(".queued-text.open"));
+    const reading = open !== undefined;
+    // The queue's most at `cap`; with a message open, as tall as that message needs, up to `READING`.
+    const queueMost = (cap) =>
+        Math.min(
+            queueAll,
+            Math.max(
+                Math.min(innerHeight * cap.share, cap.rem * rem),
+                reading
+                    ? Math.min(height(open), innerHeight * READING.share, READING.rem * rem)
+                    : 0,
+            ),
+        );
+    // The most the dock can take: `MOST` of the window, less the rest of the message box.
+    const wrap = dock.closest(".composer-wrap");
+    const dockMost = innerHeight * MOST - (wrap ? outer(wrap) - height(dock) : 0);
+    const floor = Math.min(together * FLOOR, 5 * rem);
     const gap = queue ? parseFloat(getComputedStyle(queue).rowGap) || 0 : 0;
     const queueMargin = queue ? parseFloat(getComputedStyle(queue).marginBottom) || 0 : 0;
     const countHeight = count ? 1.5 * rem : 0;
     const listAll = list?.scrollHeight ?? 0;
     // One whole row, and the line above the rows.
-    const listLeast = list ? Math.min(listAll, height(list.querySelector(".agent-row")) + 1) : 0;
+    const listLeast = list
+        ? Math.min(listAll, height(list.querySelector(".agent-row, .team-finished")) + 1)
+        : 0;
     const least = list
         ? listLeast + (queue ? countHeight : 0)
         : queue
@@ -133,7 +196,11 @@ export function fitDock(dock) {
         fixed = fixedNow();
     }
 
-    const room = together * SHARE - fixed;
+    // A message open to read can take more than the dock's share: up to the most, and a few lines of conversation.
+    const room =
+        (reading
+            ? Math.max(together * SHARE, Math.min(dockMost, together - floor))
+            : Math.min(together * SHARE, dockMost)) - fixed;
     let queueHeight = Math.min(queueAll, row);
     let folded = false;
 
@@ -145,12 +212,10 @@ export function fitDock(dock) {
         let listHeight = Math.min(listMost, room);
 
         if (queue) {
-            const queueMost = Math.min(queueAll, innerHeight * 0.14, 6 * rem);
-
             queueHeight = clamp(
                 room - listMost - queueMargin,
                 Math.min(queueAll, 2 * row + gap),
-                queueMost,
+                queueMost(BESIDE_LIST),
             );
             listHeight = Math.min(listMost, room - taken(queueHeight));
 
@@ -167,8 +232,8 @@ export function fitDock(dock) {
 
         list.style.maxHeight = `${Math.max(listLeast, listHeight)}px`;
     } else if (queue) {
-        // The queue takes what the bars leave: one row at least, a few rows' height at most.
-        const most = Math.min(queueAll, innerHeight * 0.28, 12 * rem);
+        // The queue takes what the bars leave: one row at least, a few rows' height at most (more with one open).
+        const most = queueMost(QUEUE);
 
         queueHeight = clamp(room - queueMargin, row, most);
 
@@ -198,16 +263,16 @@ export function fitDock(dock) {
         delete dock.dataset.count;
     }
 
-    const floor = Math.min(together * FLOOR, 5 * rem);
-
     // Where the reader had the dock when the list unfolded: it goes back there when the list folds.
     if (list && dock.dataset.listShown !== "on") {
         dock.dataset.scrolledFrom = String(scrolled);
     }
 
-    if (together - height(dock) < floor) {
+    const capped = Math.min(together - floor, dockMost);
+
+    if (height(dock) > capped + 1) {
         dock.dataset.capped = "on";
-        dock.style.maxHeight = `${Math.max(0, together - floor)}px`;
+        dock.style.maxHeight = `${Math.max(0, capped)}px`;
         dock.scrollTop = scrolled;
 
         // A list just unfolded in a dock that scrolls: bring it into sight, once; then the scrolling is the reader's.

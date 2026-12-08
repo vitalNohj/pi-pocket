@@ -30,8 +30,6 @@ import { THIS_SERVER } from "../src/server/access.ts";
 import type { User } from "../src/server/config.ts";
 import { SessionsDoc, SubagentsDoc } from "../src/server/docs.ts";
 import { ExtensionWebs } from "../src/server/extension-web.ts";
-import createArtifacts from "../src/server/extensions/artifacts.ts";
-import type { PocketHost } from "../src/server/host.ts";
 import { createHandler } from "../src/server/http.ts";
 
 let app: App;
@@ -1358,9 +1356,8 @@ describe("linked sessions", () => {
 });
 
 describe("other lists that name sessions or folders", () => {
-    /** Each list, and what it says of the session nobody shares: its title, its artifact, or its subagent. */
+    /** Each list, and what it says of the session nobody shares: its title or its subagent. */
     const lists = [
-        ["artifacts", "hidden-artifact"],
         ["running", "Hidden title"],
         ["running/board", "Hidden title"],
         ["subagents", "hidden-helper"],
@@ -1369,22 +1366,9 @@ describe("other lists that name sessions or folders", () => {
         lists.map(([, marker]) => marker).filter((marker) => JSON.stringify(body).includes(marker));
     let scheduled: string;
 
-    // The session nobody shares has something for each list to hide: an artifact, a message that waits for its time,
-    // and a subagent.
+    // The session nobody shares has something for each list to hide: a message that waits for its time and a subagent.
     before(async () => {
         await app.commands.updateSession(hidden, owner(app), { title: "Hidden title" });
-        await createArtifacts({} as PocketHost).tools![0]!.execute(
-            { id: "hidden-artifact", title: "Kept from others", content: "<p>kept</p>" } as never,
-            {
-                conversationId: hidden,
-                taskId: 4321,
-                callId: "hidden-artifact-call",
-                agent: async () => ({ cwd: work }),
-                snapshot: app.harness.snapshot.bind(app.harness),
-                commit: app.harness.commit.bind(app.harness),
-            } as never,
-            context,
-        );
         scheduled = (
             await app.commands.schedule(hidden, owner(app), {
                 when: "in 2h look again",
@@ -1419,7 +1403,7 @@ describe("other lists that name sessions or folders", () => {
         }
     });
 
-    it("give a chosen guest only the sessions they may see: spend, artifacts, the board, and recent folders", async () => {
+    it("give a chosen guest only the sessions they may see: spend, the board, and recent folders", async () => {
         const spend = await call<{ sessions: { id: number }[] }>(guest, "spend");
 
         assert.equal(spend.status, 200);

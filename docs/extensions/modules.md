@@ -11,6 +11,20 @@ A module is one file that Pi Pocket loads. This page tells what the file must be
 
 Files that start with `_`, or end in `.test.ts`, are not modules. Use them for helpers and tests. Pi Pocket does not load a helper again when it changes, even when it loads the module that imports it again: a change to a helper needs a restart. Keep the code that you change often in the module itself.
 
+### Declare extra paths
+
+If the module uses `extraFolders` or `extraFiles` on `host.linkedSessions.start`, put `@pocketExtraPaths` on its own line in the leading doc comment of the server entry file:
+
+```ts
+/**
+ * Starts linked sessions with a reference folder.
+ *
+ * @pocketExtraPaths
+ */
+```
+
+A mention in a sentence, in another comment, in code, or in the gallery does not count. Pi Pocket reads the header of a module that is off without running its code. For a module with a version running, the declaration follows that version: an edit that fails to load does not change it. The tag lets the owner set the switch; it does not turn it on. See [Extra folders and files](linked-sessions.md#extra-folders-and-files) for the owner setting and update order.
+
 ## Turning it on and off
 
 Menu → Extensions opens **Installed**. Select a name to inspect it: the [desktop library](../../site/shots/extensions-desktop.webp) shows its details beside the list. On a phone, the [library](../../site/shots/extensions-phone-list.webp) and [inspector](../../site/shots/extensions-phone-detail.webp) share one screen. **Back to Installed** returns to the same place.
@@ -20,6 +34,26 @@ Menu → Extensions opens **Installed**. Select a name to inspect it: the [deskt
 - When the owner turns it off, Pi Pocket removes all that it installed, its routes and browser module too.
 
 You cannot turn on a drop-in yourself. Ask the owner to turn it on in Menu → Extensions.
+
+## Extensions for PiP
+
+PiP, the owner's assistant, runs with a fixed set of Pi Pocket's own extensions. The extensions of other modules do not go to PiP's conversation. A module can send its extensions to PiP too:
+
+```typescript
+export const pip = true;
+```
+
+- The module's extensions go to every other session as before, and also to PiP's conversation. They come after PiP's own.
+- The owner's on and off apply as for each module. While the module is off, PiP does not have its extensions. When the owner turns it on, each PiP gets them a moment later, with no restart.
+- A new version without `pip = true` takes them out of PiP again.
+- PiP still goes without `bash`, `write`, and `edit`, and Lancet Guard checks the module's tool calls in PiP as it does elsewhere.
+- An extension with an `afterRun` hook cannot go to PiP: Pi Pocket does not load such a module. PiP's runs must end in the commit that settles their inputs.
+- `pip` must be `true` or `false`. Pi Pocket does not load a module with another value.
+- Once the module is loaded, the Extensions sheet says it in the module's technical details: "Its extensions run in PiP too."
+
+PiP works for one person, as that person. Give it only tools that suit an assistant: PiP hands hands-on work to sessions. A tool's result in PiP is left out of PiP's own summaries when its context is compacted, as all text from outside is.
+
+`pip` came in 0.33.0, and is experimental. An older Pi Pocket ignores it: the module loads, but PiP does not get its extensions.
 
 ## Loading it again
 

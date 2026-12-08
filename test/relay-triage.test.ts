@@ -305,13 +305,14 @@ test("replies are held only when the classifier is sure they hold a secret; the 
     assert.equal(await goes("the key sk-still-here"), "send");
     assert.equal(asked.length, before, "no classify call with screening off");
 
-    // Experimental local Pulse Nano is skipped cleanly for both inbound and outbound relay screening.
+    // Local Pulse Nano is routed through host.classify just like a cloud classifier.
     values.screenOutbound = true;
     values.classifyModel = "local/pulse-nano";
     const beforeLocal = asked.length;
 
-    assert.equal(await goes("the key sk-pulse-nano"), "send");
-    assert.equal(asked.length, beforeLocal, "relay screening never routes to local/pulse-nano");
+    assert.equal(await goes("the key sk-pulse-nano"), "block");
+    assert.equal(asked.length, beforeLocal + 1, "relay screening routes to local/pulse-nano");
+    assert.equal(asked.at(-1)!.model, "local/pulse-nano");
     values.classifyModel = "";
 
     // A server too old for `host.classify` sends as today.
@@ -625,7 +626,7 @@ test("a reply to a message from an owner is never screened; a reply to anyone el
     await relay.stop();
 });
 
-test("with no classifier chosen nothing is screened; the shared choice and a module's own setting are used as named", async () => {
+test("without a classifier, local checks still screen outbound secrets; a chosen classifier is used as named", async () => {
     let shared: string | undefined;
     const asked: ClassifyRequest[] = [];
     const host = {
@@ -660,6 +661,17 @@ test("with no classifier chosen nothing is screened; the shared choice and a mod
         await outbound()({ connector: "Chat", kind: "mock", text: "hi", files: [] }),
         "send",
     );
+    const secret = {
+        connector: "Chat",
+        kind: "mock",
+        text: "-----BEGIN PRIVATE KEY-----\nnot a real key\n-----END PRIVATE KEY-----",
+        files: [],
+    };
+
+    assert.equal(await outbound()(secret), "block");
+    values.screenOutbound = false;
+    assert.equal(await outbound()(secret), "send");
+    values.screenOutbound = true;
     assert.equal(asked.length, 0, "no default classifier: nothing was sent");
 
     shared = "shared/jev";

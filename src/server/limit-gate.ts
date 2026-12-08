@@ -1410,6 +1410,7 @@ export class LimitGate {
             }));
 
         try {
+            // Live before this update reads the same model gates as version 2. Keep rollback safe.
             writeFileSync(`${file}.tmp`, JSON.stringify({ version: 2, gates }), { mode: 0o600 });
             renameSync(`${file}.tmp`, file);
         } catch (error) {
@@ -1436,7 +1437,10 @@ export class LimitGate {
         try {
             const saved = JSON.parse(text) as { version?: unknown; gates?: unknown };
 
-            if ((saved.version !== 1 && saved.version !== 2) || !Array.isArray(saved.gates)) {
+            if (
+                (saved.version !== 1 && saved.version !== 2 && saved.version !== 3) ||
+                !Array.isArray(saved.gates)
+            ) {
                 return;
             }
 

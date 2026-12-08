@@ -798,14 +798,22 @@ export class Gallery {
     }
 
     /**
-     * Install an extension the index lists, as the owner saw it (`pin`, `pinOf`). It arrives off: a choice left from a
-     * drop-in of that name before does not turn it on.
+     * Install the pinned version. It arrives off unless the owner explicitly confirms turning this version on.
      */
-    install(name: string, pin: unknown, signal?: AbortSignal): Promise<Installed | InstalledTheme> {
+    install(
+        name: string,
+        pin: unknown,
+        signal?: AbortSignal,
+        turnOn?: { id: string },
+    ): Promise<Installed | InstalledTheme> {
         return this.#exclusive(async () => {
             const theme = await this.#themeOf(name, true);
 
             if (theme?.listed !== undefined) {
+                if (turnOn !== undefined) {
+                    throw new HttpError(400, "Choose an installed theme in Appearance.");
+                }
+
                 return this.#installTheme(theme.listed, theme.read!, pin, signal);
             }
 
@@ -843,10 +851,24 @@ export class Gallery {
             const provenance = { index: read.address, installedAt: Date.now(), entry };
 
             await this.#place(name, files, [], provenance);
-            this.#app.ownerNotice(
-                "info",
-                `Installed ${entry.title} from the gallery. It is off: read its source, then turn it on in Extensions if you trust it.`,
-            );
+
+            if (turnOn !== undefined) {
+                const current = this.#app.config.userById(turnOn.id);
+
+                signal?.throwIfAborted();
+
+                if (current === undefined || !this.#app.policy.isOwner(current)) {
+                    throw new HttpError(403, "Only the owner can turn on a gallery extension.");
+                }
+
+                // Keep update and removal out until the version behind this exact pin is on.
+                await this.#app.setExtensionEnabled(current, `${name}.ts`, true);
+            } else {
+                this.#app.ownerNotice(
+                    "info",
+                    `Installed ${entry.title} from the gallery. It is off: read its source, then turn it on in Extensions if you trust it.`,
+                );
+            }
 
             return this.#state(provenance, read);
         });

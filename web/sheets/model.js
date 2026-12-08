@@ -20,9 +20,15 @@ import {
     Spinner,
 } from "../ui.js";
 
-/** Over the message box the picker is 330px wide; on a phone, the width `popAnchor` gives. */
+/**
+ * Over the message box the picker is 310px wide: a little more than the least (300px) at which every thinking level,
+ * off to max, shows in one row. Longer model names wrap and a long provider name ends in an ellipsis, rather than
+ * widening it. On a phone, the width `popAnchor` gives.
+ */
+const MENU_WIDTH = 310;
+
 const widthOf = (anchor) =>
-    matchMedia("(min-width: 700px)").matches ? Math.min(anchor.width, 330) : anchor.width;
+    matchMedia("(min-width: 700px)").matches ? Math.min(anchor.width, MENU_WIDTH) : anchor.width;
 
 const coarsePointer = matchMedia("(pointer: coarse)").matches;
 
@@ -76,7 +82,7 @@ function usageWords(view, now) {
           ? "does not report usage"
           : view.state === "ok"
             ? "limits open"
-            : "reset, waiting for new numbers";
+            : "reset";
 }
 
 /** One row over the models: the session's provider and how much of its limits is left, opening every provider's. */
@@ -97,7 +103,7 @@ function UsageRow() {
         data-state=${state}
         onClick=${() => openUsage("model")}
     >
-        <span class="model-usage-name">${view.provider.name}</span>
+        <span class="model-usage-name" title=${view.provider.name}>${view.provider.name}</span>
         <span class="model-usage-what">
             ${state === "limited" && html`<${Icon} name="clock" size=${12} />`}
             ${state === "low" && html`<${Icon} path=${USAGE_ICONS.warn} size=${12} />`}
@@ -208,8 +214,8 @@ export function ModelPicker() {
         models.some((model) => (!favoritesOnly || isFavorite(model)) && matches(model, query));
     const lockedReason =
         pipId !== undefined && view.conversation?.id !== pipId
-            ? "Loading PiP — model and thinking controls will unlock in a moment."
-            : "PiP is working — wait for it to finish before changing model or thinking.";
+            ? "Loading PiP…"
+            : "Wait for PiP to finish before changing model or thinking.";
     const busy = saving !== null;
     // The list can change while the picker is open.
     const active = Math.max(0, Math.min(picked, shown.length - 1));
@@ -573,7 +579,7 @@ export function ModelPicker() {
                     : forDefault
                       ? html`<div class="pop-menu-foot pop-menu-default">
                           <span class="muted">
-                              The owner default wins over project settings. Clear it to use a trusted project's model and thinking defaults for later new sessions. Existing sessions do not change.
+                              Overrides project defaults for new sessions. Existing sessions are unchanged.
                           </span>
                           ${
                               chosen
@@ -581,10 +587,10 @@ export function ModelPicker() {
                                         class="pop-menu-link"
                                         onClick=${() => attempt(() => actions.setDefaultModel(null))}
                                     >
-                                        Clear owner default: use project defaults, then last picked
+                                        Clear owner default
                                     </button>`
                                   : html`<span class="muted">
-                                        No owner default: new sessions use trusted project defaults, then the last model picked, then Pi's global default.
+                                        No default set: falls back to project default, last picked, then Pi's global default.
                                     </span>`
                           }
                       </div>`

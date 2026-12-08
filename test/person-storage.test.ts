@@ -10,6 +10,7 @@ const { createPersonStorage } = (await import(
         identify(person: string | null): void;
         get(key: string, person?: string): string | null;
         set(key: string, value: string | null, person?: string): boolean;
+        keys(prefix: string, person?: string): string[];
         clear(): void;
     };
 };
@@ -116,6 +117,33 @@ function notesOf(disk: Storage, person = "owner") {
 }
 
 const NOTES = "pocket.person.owner:notesDraft.1";
+
+test("keys lists a person's own values under a prefix, also the ones kept only in memory", () => {
+    const disk = memory();
+    const drafts = createPersonStorage(() => disk);
+
+    assert.deepEqual(drafts.keys("sendCard.1."), []);
+    drafts.identify("guest");
+    drafts.set("sendCard.1.theirs", "{}");
+    drafts.identify("owner");
+    drafts.set("sendCard.1.a", "{}");
+    drafts.set("sendCard.1.b", "{}");
+    drafts.set("sendCard.2.c", "{}");
+    assert.deepEqual(drafts.keys("sendCard.1.").sort(), ["a", "b"]);
+
+    // A full disk: a new value is in memory only, and a removal hides what the disk still has.
+    disk.setItem = () => {
+        throw new Error("full");
+    };
+
+    disk.removeItem = () => {
+        throw new Error("denied");
+    };
+
+    drafts.set("sendCard.1.d", "{}");
+    drafts.set("sendCard.1.a", null);
+    assert.deepEqual(drafts.keys("sendCard.1.").sort(), ["b", "d"]);
+});
 
 test("a notes draft keeps its first revision, and Cancel leaves another tab's newer draft", () => {
     const disk = memory({

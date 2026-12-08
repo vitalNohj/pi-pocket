@@ -438,6 +438,24 @@ button.dsn-chip {
     padding-bottom: 56px;
 }
 
+/* A page bigger than the room, in Preview: the canvas round it drags; Space or a drag puts a layer over the frame. */
+.dsn-canvas[data-pan="ready"] > .dsn-scroll {
+    cursor: grab;
+}
+
+.dsn-pan {
+    position: absolute;
+    inset: 0;
+    cursor: grab;
+    touch-action: none;
+}
+
+.dsn-canvas[data-pan="drag"],
+.dsn-canvas[data-pan="drag"] * {
+    cursor: grabbing !important;
+    user-select: none;
+}
+
 .dsn-stage {
     position: relative;
     flex: none;
@@ -1274,7 +1292,7 @@ button.dsn-chip {
 
 .dsn-present-bar {
     position: absolute;
-    top: calc(10px + env(safe-area-inset-top));
+    top: calc(10px + var(--inset-t, env(safe-area-inset-top)));
     right: 10px;
     display: flex;
     align-items: center;

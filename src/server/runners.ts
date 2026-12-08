@@ -252,10 +252,14 @@ class LinkSession {
     known = false;
     readonly number: number;
     readonly readSnapshot: boolean;
+    readonly extraFolders: boolean;
+    readonly extraFiles: boolean;
 
-    constructor(number: number, readSnapshot: boolean) {
+    constructor(number: number, hello: Hello) {
         this.number = number;
-        this.readSnapshot = readSnapshot;
+        this.readSnapshot = hello.readSnapshot === true;
+        this.extraFolders = hello.extraFolders === 1;
+        this.extraFiles = hello.extraFiles === 1;
     }
 }
 
@@ -303,6 +307,14 @@ export class RunnerLink {
 
     get supportsReadSnapshot(): boolean {
         return this.#session?.readSnapshot === true;
+    }
+
+    get supportsExtraFolders(): boolean {
+        return this.#session?.extraFolders === true;
+    }
+
+    get supportsExtraFiles(): boolean {
+        return this.#session?.extraFiles === true;
     }
 
     /** Its system as it last said (`hello`), kept with the computer. */
@@ -448,10 +460,29 @@ export class RunnerLink {
         // Nothing is sent to a blocked computer: every request of a session, a panel, or a task leaves from here.
         this.#refuse();
 
-        // The runner keeps each request inside the folder of the session it names (`request-gate.ts`).
-        if (scope !== undefined) {
-            json = { ...json, [SESSION_FIELD]: scope };
-        }
+        const scoped = (session: LinkSession) => {
+            if (scope === undefined) {
+                return json;
+            }
+
+            // Read the current grants when sending, not before waiting for a connection. Older runners ignore
+            // unknown scope fields, so do not send requests with grants they cannot enforce.
+            const unsupported =
+                scope.extra?.length && !session.extraFolders
+                    ? "extra folders"
+                    : scope.extraFiles?.length && !session.extraFiles
+                      ? "extra files"
+                      : undefined;
+
+            if (unsupported !== undefined) {
+                throw new HttpError(
+                    409,
+                    `Update the runner on ${this.name} to use ${unsupported}.`,
+                );
+            }
+
+            return { ...json, [SESSION_FIELD]: scope };
+        };
 
         if (options.session !== undefined) {
             const current = this.#session;
@@ -460,14 +491,16 @@ export class RunnerLink {
                 throw lost(`${this.name}: its connection was lost`);
             }
 
-            return this.#answer(op, this.#send(current, op, json, options));
+            return this.#answer(op, this.#send(current, op, scoped(current), options));
         }
 
         await this.info();
         // It was blocked while this waited for its daemon.
         this.#refuse();
 
-        return this.#answer(op, this.#send(this.#ready(), op, json, options));
+        const session = this.#ready();
+
+        return this.#answer(op, this.#send(session, op, scoped(session), options));
     }
 
     /** The daemon's answer as the env gets it: a folder's page without entries it could not read. */
@@ -675,7 +708,12 @@ export class RunnerLink {
 
         const current = this.#session;
         const resent =
-            current !== undefined && current.live && hello.session === current.id
+            current !== undefined &&
+            current.live &&
+            hello.session === current.id &&
+            // Requests already in the outbox must never replay to a runner that lost grant support.
+            current.extraFolders === (hello.extraFolders === 1) &&
+            current.extraFiles === (hello.extraFiles === 1)
                 ? current.outbox.resend(hello.received)
                 : undefined;
         let session: LinkSession;
@@ -703,7 +741,7 @@ export class RunnerLink {
                 );
             }
 
-            session = new LinkSession(++this.#sessions, hello.readSnapshot === true);
+            session = new LinkSession(++this.#sessions, hello);
             this.#session = session;
             this.#control({
                 type: "welcome",
@@ -1147,6 +1185,10 @@ function toBuffer(data: RawData): Buffer {
     return Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data);
 }
 
+/** Cache real sessions separately, even when they share a permission id. Symbols do not go on the wire. */
+export const SCOPE_CONVERSATION = Symbol("scope conversation");
+type RunnerScope = SessionScope & { [SCOPE_CONVERSATION]?: unknown };
+
 /** A session's environment on a computer: pi-env's, with which computer it is. */
 export class RunnerEnv extends RemoteExecutionEnv {
     readonly runner: string;
@@ -1398,8 +1440,8 @@ export class Runners {
     }
 
     /** The environment of a session that runs in `cwd` on computer `id`. */
-    env(id: string, cwd: string, scope?: SessionScope): RunnerEnv {
-        const key = `${id}\0${cwd}\0${scope?.id ?? ""}\0${scope?.folder ?? ""}`;
+    env(id: string, cwd: string, scope?: RunnerScope): RunnerEnv {
+        const key = `${id}\0${cwd}\0${scope?.id ?? ""}\0${scope?.folder ?? ""}\0${String(scope?.[SCOPE_CONVERSATION] ?? "")}`;
         let env = this.#envs.get(key);
 
         if (env === undefined) {
@@ -1464,13 +1506,32 @@ export class Runners {
      */
     async checkFolder(id: string, path: string): Promise<string> {
         const { env, path: absolute } = await this.#resolve(id, path);
+
+        return this.#checkPath(id, env, absolute, "directory");
+    }
+
+    /** An existing regular file on computer `id`, at its real absolute path. */
+    async checkFile(id: string, path: string): Promise<string> {
+        const info = await this.link(id).infoNow();
+
+        return this.#checkPath(id, this.env(id, info.home), path, "file");
+    }
+
+    async #checkPath(
+        id: string,
+        env: RunnerEnv,
+        absolute: string,
+        kind: "directory" | "file",
+    ): Promise<string> {
         const real = await env.canonicalPath(absolute, BACKGROUND);
         const info = real.ok ? await env.fileInfo(real.value, BACKGROUND) : real;
 
-        if (!real.ok || !info.ok || info.value.kind !== "directory") {
+        if (!real.ok || !info.ok || info.value.kind !== kind) {
+            const name = kind === "directory" ? "folder" : "regular file";
+
             throw new HttpError(
                 400,
-                `${absolute} is not a folder on ${this.name(id)}${info.ok ? "" : `: ${info.error.message}`}`,
+                `${absolute} is not a ${name} on ${this.name(id)}${info.ok ? "" : `: ${info.error.message}`}`,
             );
         }
 

@@ -16,6 +16,7 @@ import { mkdtempSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
+import type { ConversationId } from "@earendil-works/pi-durable";
 import { newIdentity } from "../src/server/runner-link/secure-link.ts";
 import { Chromium, type Json } from "../src/server/browser/cdp.ts";
 import { findBrowser, profileFolder } from "../src/server/browser/discovery.ts";
@@ -317,6 +318,88 @@ test("Runs on stays where it is while the places scroll", real, async () => {
         }
     }
 });
+
+test(
+    "extra folders can be added and removed in New session and in session settings",
+    real,
+    async () => {
+        const page = await openPage(1280, 1000);
+        const click = (selector: string) =>
+            page.evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
+        const waitFor = (selector: string) =>
+            until(
+                () =>
+                    page.evaluate<boolean>(
+                        `Boolean(document.querySelector(${JSON.stringify(selector)}))`,
+                    ),
+                selector,
+            );
+
+        const add = async () => {
+            await click(".extra-folders .extra-folder-add");
+            await waitFor(
+                '[aria-label="Choose an extra folder"] .fp-buttons .primary:not(:disabled)',
+            );
+            await click('[aria-label="Choose an extra folder"] .fp-buttons .primary');
+            await waitFor(".extra-folders .extra-folder-remove");
+        };
+
+        try {
+            await page.openPicker("new");
+            await add();
+            await click(".extra-folders .extra-folder-remove");
+            await add();
+            await click(".folder-sheet .fp-buttons .primary");
+            await until(
+                () =>
+                    app
+                        .sessions()
+                        .some(
+                            (session) =>
+                                app.sessionMeta(session.id as ConversationId)?.extraFolders
+                                    ?.length === 1,
+                        ),
+                "the saved extra folder",
+            );
+            await until(
+                () =>
+                    page.evaluate<boolean>(
+                        `import("/store.js").then(({ store }) => store.state.view.conversation?.extraFolders?.length === 1)`,
+                    ),
+                "the extra folder in session info",
+            );
+            await page.evaluate(
+                `import("/store.js").then(({ openSheet }) => openSheet({ type: "menu", section: "manage" }))`,
+            );
+            await waitFor(".extra-folders-settings");
+            await click(".extra-folders-settings");
+            await waitFor(".extra-folders .extra-folder-remove");
+            await click(".extra-folders .extra-folder-remove");
+            await until(
+                () =>
+                    page.evaluate<boolean>(
+                        `!document.querySelector('.extra-folders .extra-folder-remove')`,
+                    ),
+                "the folder to be removed",
+            );
+            await page.evaluate(`(() => {
+            const select = document.querySelector('.extra-folders select');
+            select.value = 'read-write';
+            select.dispatchEvent(new Event('change', { bubbles: true }));
+        })()`);
+            await add();
+            await until(
+                () =>
+                    page.evaluate<boolean>(
+                        `import("/store.js").then(({ store }) => store.state.view.conversation?.extraFolders?.[0]?.access === "read-write")`,
+                    ),
+                "the read-write grant in session info",
+            );
+        } finally {
+            await page.close();
+        }
+    },
+);
 
 test("moving a session: no Runs on, no links, no worktree", real, async () => {
     const id = await newSession(app);

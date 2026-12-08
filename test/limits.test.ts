@@ -270,6 +270,79 @@ test("a transient server failure may be about one conversation, not model load",
     }
 });
 
+test("usage limits stay scoped to one model regardless of how the reset was reported", () => {
+    const codexWeekly = {
+        "x-codex-secondary-used-percent": "100",
+        "x-codex-secondary-window-minutes": "10080",
+        "x-codex-secondary-reset-after-seconds": "86400",
+    };
+    const anthropic5h = {
+        "anthropic-ratelimit-unified-5h-status": "rejected",
+        "anthropic-ratelimit-unified-5h-reset": String(now / 1000 + 3_600),
+    };
+    const anthropic7d = {
+        "anthropic-ratelimit-unified-7d-status": "rejected",
+        "anthropic-ratelimit-unified-7d-reset": String(now / 1000 + 3 * 86_400),
+    };
+    const usageBody = '429 {"error":{"type":"usage_limit_reached","resets_in_seconds":3600}}';
+    const subscriptionMsg =
+        "The ChatGPT user has reached their Subscription Sharing usage limit. " +
+        "Ask the user to try again after their usage limit resets or use an API key instead.";
+
+    assert.deepEqual(ask("429 usage_limit_reached", 429, codexWeekly), {
+        type: "limit",
+        scope: "model",
+        resetAt: now + 86_400_000,
+        source: "header",
+        backoff: false,
+        usage: true,
+        long: true,
+        reason: "429 usage_limit_reached",
+    });
+    assert.deepEqual(ask("429 rate_limit_error", 429, anthropic5h), {
+        type: "limit",
+        scope: "model",
+        resetAt: now + 3_600_000,
+        source: "header",
+        backoff: false,
+        usage: true,
+        reason: "429 rate_limit_error",
+    });
+    assert.deepEqual(ask("429 rate_limit_error", 429, anthropic7d), {
+        type: "limit",
+        scope: "model",
+        resetAt: now + 3 * 86_400_000,
+        source: "header",
+        backoff: false,
+        usage: true,
+        long: true,
+        reason: "429 rate_limit_error",
+    });
+    assert.deepEqual(ask(usageBody, 429, {}), {
+        type: "limit",
+        scope: "model",
+        resetAt: now + 3_600_000,
+        source: "body",
+        backoff: false,
+        usage: true,
+        reason: usageBody,
+    });
+    assert.deepEqual(ask(subscriptionMsg, 429, {}), {
+        type: "limit",
+        scope: "model",
+        backoff: true,
+        subscription: true,
+        reason: subscriptionMsg,
+    });
+    assert.deepEqual(ask(subscriptionMsg, 403, {}), {
+        type: "limit",
+        scope: "model",
+        backoff: true,
+        subscription: true,
+        reason: subscriptionMsg,
+    });
+});
+
 test("only limit headers are kept from a response, never a key or a token", () => {
     const kept = responseFacts(
         429,

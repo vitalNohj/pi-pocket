@@ -13,6 +13,7 @@ import type { ConversationId } from "@earendil-works/pi-durable";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { Runner } from "../packages/runner/src/runner.ts";
 import type { PocketHost } from "../src/server/host.ts";
+import { findBrowser } from "../src/server/browser/discovery.ts";
 import { designTools } from "../src/server/design/index.ts";
 import { designGuide } from "../src/server/design/guide.ts";
 import { withDesignMirror, MIRROR_BYTES } from "../src/server/design/mirror.ts";
@@ -150,10 +151,17 @@ describe("design on a real runner", () => {
         assert.match(readFileSync(join(there, ".pi/design/dist/tokens.css"), "utf8"), /#fedcba/);
     });
 
-    it("renders a preview with server Chromium and exports both from the tool and from the panel", async () => {
-        const preview = await call("design_preview", { id: "remote", width: 390, height: 844 });
+    it(
+        "renders a preview with server Chromium",
+        { skip: findBrowser() === undefined ? "no Chromium-based browser on this machine" : false },
+        async () => {
+            const preview = await call("design_preview", { id: "remote", width: 390, height: 844 });
 
-        assert.equal(preview.output?.filter((part) => part.type === "image").length, 2);
+            assert.equal(preview.output?.filter((part) => part.type === "image").length, 2);
+        },
+    );
+
+    it("exports HTML both from the tool and from the panel", async () => {
         const exported = await call("design_export", {
             id: "remote",
             format: "html",
@@ -189,10 +197,15 @@ describe("design on a real runner", () => {
         mkdirSync(join(there, "node_modules/pkg"), { recursive: true });
         writeFileSync(join(there, "node_modules/pkg/styles.css"), ":root { --secret: red }");
         writeFileSync(join(there, "styles.css"), ":root { --brand: #123456 }");
-        await symlink(join(root, "outside"), join(there, "link"));
+        const outside = join(root, "outside");
+
+        mkdirSync(outside);
+        writeFileSync(join(outside, "styles.css"), ":root { --outside: #fa0099 }");
+        await symlink(outside, join(there, "link"));
         const scan = await call("design_system", { action: "scan" });
 
         assert.match(JSON.stringify(scan), /123456/);
+        assert.doesNotMatch(JSON.stringify(scan), /fa0099/);
         assert.equal(
             existsSync(join(app.dataDir, "design-mirrors", String(id), "node_modules")),
             false,
@@ -201,10 +214,19 @@ describe("design on a real runner", () => {
             call("design_export", { id: "remote", format: "html", path: "../escape.zip" }),
             /inside the session folder/,
         );
+        await mkdir(join(there, "exports"), { recursive: true });
+        await symlink(join(there, "exports"), join(there, "exports/alias"));
+        await assert.rejects(
+            call("design_export", { id: "remote", format: "html", path: "exports/alias/bad.zip" }),
+            /symbolic links/,
+        );
+        assert.equal(existsSync(join(there, "exports/bad.zip")), false);
+
+        // The runner refuses an outside target before the design mirror can inspect the link.
         await symlink(root, join(there, "exports/escape"));
         await assert.rejects(
             call("design_export", { id: "remote", format: "html", path: "exports/escape/bad.zip" }),
-            /symbolic links/,
+            /outside the session's folder on Design computer/,
         );
         assert.equal(existsSync(join(root, "bad.zip")), false);
     });

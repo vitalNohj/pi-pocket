@@ -4,6 +4,7 @@ import {
     cleanUp,
     context,
     lastText,
+    modelTexts,
     newSession,
     offerSubagents,
     openApp,
@@ -39,6 +40,8 @@ let server: Server;
 let browsers: Browsers;
 let page: BrowserPage;
 let base: string;
+const attachedRetry = "retry with the original file";
+let attachedAttempts = 0;
 
 const inPage = async <T>(expression: string): Promise<T> =>
     JSON.parse(await page.evaluate(`return JSON.stringify(${expression});`)) as T;
@@ -60,7 +63,7 @@ async function open(id: ConversationId) {
     await until(() => shown(composer), "the message box");
 }
 
-async function openPrompt(text: string) {
+async function openPrompt(text: string, message = text) {
     const prompt = `[data-part="prompt"]`;
     const match = `[...document.querySelectorAll('${prompt}')].find((el) => el.textContent.includes(${JSON.stringify(text)}))`;
 
@@ -70,7 +73,7 @@ async function openPrompt(text: string) {
     await until(
         () =>
             inPage<boolean>(
-                `Boolean(${selector(sheet)}?.textContent.includes(${JSON.stringify(text)}) || ${selector(`${sheet} textarea`)}?.value === ${JSON.stringify(text)})`,
+                `Boolean(${selector(sheet)}?.textContent.includes(${JSON.stringify(text)}) || ${selector(`${sheet} textarea`)}?.value === ${JSON.stringify(message)})`,
             ),
         "the prompt's sheet",
     );
@@ -107,7 +110,10 @@ before(async () => {
                 );
             }
 
-            if (text === "fail this one") {
+            if (
+                text.endsWith("fail this one") ||
+                (text.startsWith(attachedRetry) && attachedAttempts++ === 0)
+            ) {
                 return fauxAssistantMessage([], {
                     stopReason: "error",
                     errorMessage: "Scripted request failed.",
@@ -209,36 +215,80 @@ test(
     },
 );
 
-test("Undo reads Retry when Pi's answer failed, and puts the message back", real, async () => {
-    const id = await newSession(app);
+test(
+    "Undo reads Retry when Pi's answer failed, and puts the message back with its quote",
+    real,
+    async () => {
+        const id = await newSession(app);
+        const message = "> A reply from Pi\n\nfail this one";
 
-    await say(app, id, "this one works");
-    await say(app, id, "fail this one");
-    await open(id);
-    await until(
-        () => inPage<boolean>(`document.body.textContent.includes("Scripted request failed.")`),
-        "the failed answer",
-    );
-    await openPrompt("this one works");
-    assert.equal(await shown(retryButton), false, "an older prompt has neither");
-    assert.equal(await shown(undoButton), false);
-    await click(`${sheet} button[aria-label="Close"]`);
-    await openPrompt("fail this one");
-    assert.equal(await shown(retryButton), true);
-    assert.equal(await shown(undoButton), false);
-    await click(retryButton);
-    await draftInNewSession(id, "fail this one");
+        await say(app, id, "this one works");
+        await say(app, id, message);
+        await open(id);
+        await until(
+            () => inPage<boolean>(`document.body.textContent.includes("Scripted request failed.")`),
+            "the failed answer",
+        );
+        await openPrompt("this one works");
+        assert.equal(await shown(retryButton), false, "an older prompt has neither");
+        assert.equal(await shown(undoButton), false);
+        await click(`${sheet} button[aria-label="Close"]`);
+        await openPrompt("fail this one", message);
+        assert.equal(await shown(retryButton), true);
+        assert.equal(await shown(undoButton), false);
+        await click(retryButton);
+        await draftInNewSession(id, message);
+        assert.equal(
+            await inPage<string>(
+                `${selector('.composer [data-part="quote-block"]')}?.textContent.trim()`,
+            ),
+            "> A reply from Pi",
+        );
 
-    assert.equal(app.sessionMeta(id)?.archived, true);
-    await until(
-        () => notice("Your message is back in the box to send again. The original is archived."),
-        "the Retry notice",
-    );
-    // The fork ends with an answer that went through: its newest prompt reads Undo again.
-    await openPrompt("this one works");
-    assert.equal(await shown(undoButton), true);
-    assert.equal(await shown(retryButton), false);
-});
+        assert.equal(app.sessionMeta(id)?.archived, true);
+        await until(
+            () =>
+                notice("Your message is back in the box to send again. The original is archived."),
+            "the Retry notice",
+        );
+        // The fork ends with an answer that went through: its newest prompt reads Undo again.
+        await openPrompt("this one works");
+        assert.equal(await shown(undoButton), true);
+        assert.equal(await shown(retryButton), false);
+    },
+);
+
+test(
+    "Retry under a failed answer sends the original attachment in the new session",
+    real,
+    async () => {
+        const id = await newSession(app);
+        const name = "retry-note.txt";
+        const path = join(app.workspace.uploadDirectory(id), `upload-${name}`);
+        const body = "the original note\n";
+
+        writeFileSync(path, body);
+        await say(app, id, attachedRetry, [
+            { path, name, mime: "text/plain", size: Buffer.byteLength(body) },
+        ]);
+        await open(id);
+        const retry = '[data-part="turn-recovery"] button:first-child';
+
+        await until(
+            () => inPage<boolean>(`${selector(retry)}?.textContent.trim() === "Retry"`),
+            "Retry under the failed answer",
+        );
+        await click(retry);
+        const copy = await draftInNewSession(id, "");
+
+        await until(
+            async () =>
+                (await modelTexts(app, copy)).some((text) => text.includes(`${name}, text/plain`)),
+            "the original attachment in the resent input",
+        );
+        assert.equal(app.sessionMeta(id)?.archived, undefined);
+    },
+);
 
 test("In a subagent, the last message's Retry shows greyed out and says why", real, async () => {
     const id = await newSession(app);

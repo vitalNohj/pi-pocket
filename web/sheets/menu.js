@@ -1,5 +1,7 @@
 // The menu: what can be done in this session and in the app.
-import { useLayoutEffect, useRef } from "preact/hooks";
+import { useLayoutEffect, useRef, useState } from "preact/hooks";
+import { assistantEnabled, openAssistant } from "../assistant-mode.js";
+import { recordKey, shortcutKeys, shortcutText } from "../assistant-shortcut.js";
 import { browserAvailable, displayUrl, setBrowserOpen } from "../browser.js";
 import { chatUnread } from "../chat.js";
 import { schedulesAvailable, triggersOn, watchAvailable, watchPr } from "../commands.js";
@@ -33,14 +35,16 @@ import {
     store,
 } from "../store.js";
 import { defineItem, slotItems } from "../slots.js";
-import { isPinned, lookLabel, togglePin } from "../theme.js";
+import { moduleDictationAvailable } from "../voice.js";
+import { speechAvailable, speechProvider, unlockSpeech } from "../speech.js";
+import { isPinned, lookLabel, prefs, setPrefs, togglePin } from "../theme.js";
 import { currentTrust, trustAvailable } from "../trust.js";
 import { runnersHint } from "./computers.js";
 import { KeepWarmCard, keepWarmAvailable, keepWarmHint } from "./keep-warm.js";
 import { canShare, sharedHint } from "./session-share.js";
 import { memoryAvailable, memoryHint, useMemory } from "./memory.js";
 import { defaultLabel, defaultsKept } from "./model.js";
-import { copyText, html, Icon, item, PlaceTile, Sheet, shortPath } from "../ui.js";
+import { copyText, html, Icon, item, PlaceTile, Sheet, shortPath, Switch } from "../ui.js";
 import { isViewer } from "../roles.js";
 
 // Key hints are for people with a keyboard: a touch screen has none.
@@ -259,10 +263,11 @@ export function PlacesSheet() {
     return html`<${Sheet}
         title=${conversation?.title ?? "Open"}
         onClose=${closeSheet}
+        size="dialog"
         className="places-sheet"
     >
         <${Places} />
-        ${item("Session menu", () => openSheet({ type: "menu", fromPlaces: true }), "rename, context, settings")}
+        ${item("Session menu", () => openSheet({ type: "menu", fromPlaces: true }))}
     <//>`;
 }
 
@@ -320,9 +325,70 @@ function menuKeys(event) {
     }
 }
 
+/** The button that opens the session menu: the top bar's, or the home screen's. */
+const menuButton = () => document.querySelector('.topbar [aria-label="Menu"], .splash-menu');
+
+/**
+ * On a desktop the session menu is a 360 px dropdown under its button (`navigation-layout.css`): where it goes, as
+ * `--menu-left`, `--menu-top`, and `--menu-height` on the frame, again as the window changes. Narrower, the frame is a
+ * drawer or a bottom sheet, which reads none of them. A click outside closes it on the scrim's press, and the press then
+ * drops the focus on the page: once the menu is gone, its button (or what opened it) has the focus again.
+ */
+function useDropdown(ref) {
+    useLayoutEffect(() => {
+        const host = ref.current;
+        const active = document.activeElement;
+        const opener = active && active !== document.body ? active : menuButton();
+
+        const place = () => {
+            const rect = menuButton()?.getBoundingClientRect();
+            const top = (rect?.bottom ?? 58) + 6;
+            const bottom =
+                (visualViewport?.offsetTop ?? 0) + (visualViewport?.height ?? innerHeight);
+            const left = Math.max(
+                8,
+                Math.min((rect?.right ?? innerWidth - 8) - 360, innerWidth - 368),
+            );
+
+            host.style.setProperty("--menu-left", `${left}px`);
+            host.style.setProperty("--menu-top", `${top}px`);
+            host.style.setProperty("--menu-height", `${Math.max(100, bottom - top - 8)}px`);
+        };
+
+        place();
+        addEventListener("resize", place);
+        visualViewport?.addEventListener("resize", place);
+
+        return () => {
+            removeEventListener("resize", place);
+            visualViewport?.removeEventListener("resize", place);
+
+            const back = opener?.isConnected ? opener : menuButton();
+            const focused = document.activeElement;
+
+            // As sheets.js does: not behind a sheet the menu opened, and not into a text field on a touch screen,
+            // where its keyboard would pop up.
+            if (
+                !store.state.sheet &&
+                (focused === null || focused === document.body || host.contains(focused)) &&
+                back?.isConnected &&
+                !back.closest(".sheet-host") &&
+                !(
+                    matchMedia("(pointer: coarse)").matches &&
+                    back.matches("input, textarea, [contenteditable]")
+                )
+            ) {
+                back.focus({ preventScroll: true });
+            }
+        };
+    }, []);
+}
+
 export function MenuFrame({ title, eyebrow = "Pi Pocket", children }) {
     const ref = useRef(null);
     const sheet = store.state.sheet;
+
+    useDropdown(ref);
 
     useLayoutEffect(() => {
         if (!sheet) {
@@ -502,11 +568,28 @@ function overview(places) {
                 conversation.kind === "session" && html`<${KeepWarmCard} compact />`,
             ]),
         menuGroup("Application", [
+            assistantEnabled() &&
+                menuRow(
+                    "Assistant",
+                    () => {
+                        closeSheet();
+                        openAssistant();
+                    },
+                    {
+                        icon: "mic",
+                        hint: touch ? "Hold to talk to PiP" : `Hold ${shortcutText()}`,
+                    },
+                ),
             menuRow("Appearance", () => openSheet({ type: "appearance" }), {
                 icon: "palette",
                 next: true,
             }),
             sectionRow("settings", "sliders"),
+            menuRow("Pocket Models", () => openSheet({ type: "models" }), {
+                icon: "download",
+                hint: "local models",
+                next: true,
+            }),
             // A module's app rows (`pocket.menu`), one tap from the menu, with or without a session.
             ...extensionMenuItems().map((each) =>
                 menuRow(each.label, each.run, { icon: "grid", hint: each.hint }),
@@ -537,6 +620,15 @@ function workspaceGroups() {
                       () => openSheet({ type: "cwd", mode: "change" }),
                       shortPath(view.agent?.cwd, server?.home),
                   ),
+            conversation?.kind === "session" &&
+                html`<button
+                class="list-item extra-folders-settings"
+                type="button"
+                onClick=${() => openSheet({ type: "extra-folders", id: conversation.id })}
+            >
+                <span>Extra folders</span>
+                <span class="muted small">${conversation.extraFolders?.length ?? 0}</span>
+            </button>`,
             conversation &&
                 trustAvailable() &&
                 item("Project trust", () => openSheet({ type: "trust" }), trustHint()),
@@ -563,9 +655,7 @@ function workspaceGroups() {
                             await actions.turns(turns?.on ? "off" : "on");
                             closeSheet();
                         }),
-                    turns?.on
-                        ? "anyone here can send to Pi again"
-                        : "one person drives Pi at a time",
+                    turns?.on ? "anyone can send" : "one driver at a time",
                 ),
         ]),
         menuGroup(
@@ -654,12 +744,12 @@ function commands() {
                         closeSheet();
                         navigate(null);
                     },
-                    "this browser; opening it again clears it",
+                    "this browser",
                 ),
             conversation &&
                 html`<a class="list-item" href=${`/api/c/${conversation.id}/export`} download>
                     <span>Export as Markdown</span>
-                    <span class="muted small">the whole history</span>
+                    <span class="muted small">full history</span>
                 </a>`,
             session &&
                 steer &&
@@ -675,9 +765,134 @@ function commands() {
     ];
 }
 
+const assistantHelp = () => `Hold ${shortcutText()} anywhere to talk to PiP.`;
+
+/** The Set up row's words: what Pocket Models does for Assistant mode here. */
+const assistantSetupHelp = () =>
+    moduleDictationAvailable()
+        ? "Local dictation ready."
+        : "Requires local dictation from Pocket Models.";
+
+/** Assistant mode's shortcut: a field that records the keys pressed in it, and Reset for the platform's default. */
+function ShortcutSetting({ disabled }) {
+    const [recording, setRecording] = useState(false);
+    // What the live line under the help says, and whether it is a refusal. `seq` makes the same words new again, so a
+    // screen reader says a second refusal too.
+    const [status, setStatus] = useState({ text: "", refused: false, seq: 0 });
+    const chosen = prefs().assistantShortcut != null;
+    const say = (text, refused = false) =>
+        setStatus((last) => ({ text, refused, seq: last.seq + 1 }));
+
+    const stop = (text = "Shortcut unchanged.") => {
+        if (recording) {
+            setRecording(false);
+            say(text);
+        }
+    };
+
+    const onKeyDown = (event) => {
+        if (event.isComposing) {
+            return;
+        }
+
+        // Esc held down: its repeats after the first cancelled must not close App settings too.
+        if (!recording) {
+            if (event.key === "Escape" && event.repeat) {
+                event.preventDefault();
+            }
+
+            return;
+        }
+
+        // Tab and Shift+Tab move on, as everywhere: leaving the field cancels.
+        if (event.code === "Tab" && !event.ctrlKey && !event.altKey && !event.metaKey) {
+            return;
+        }
+
+        // Ahead of the app's own shortcuts, the sheet's Esc, and the browser's where it lets a page have them.
+        event.preventDefault();
+        const result = recordKey(event);
+
+        if (result.pending) {
+            return;
+        }
+
+        if (result.cancel) {
+            stop();
+
+            return;
+        }
+
+        if (result.reason) {
+            say(result.reason, true);
+
+            return;
+        }
+
+        setPrefs({ assistantShortcut: result.shortcut });
+        setRecording(false);
+        say(`Shortcut set to ${shortcutText(result.shortcut)}.`);
+    };
+
+    return html`<div class="setting-row shortcut-setting">
+        <div class="setting-text">
+            <span>Shortcut</span>
+            <span
+                class=${`shortcut-status${status.refused ? " refused" : ""}`}
+                role="status"
+                aria-live="polite"
+            >
+                ${status.text}${status.seq % 2 === 0 ? "" : "\u00a0"}
+            </span>
+        </div>
+        <div class="shortcut-actions">
+            <button
+                type="button"
+                class=${`button small shortcut-field${recording ? " recording" : ""}`}
+                aria-label=${recording ? "Shortcut: press the new keys" : `Shortcut: ${shortcutText()}`}
+                aria-pressed=${recording}
+                data-recording=${recording}
+                disabled=${disabled}
+                onClick=${(event) => {
+                    if (recording) {
+                        stop();
+
+                        return;
+                    }
+
+                    // Safari leaves a clicked button unfocused, and the keys go to what has focus.
+                    event.currentTarget.focus();
+                    setRecording(true);
+                    say("Press the new keys. Esc cancels.");
+                }}
+                onKeyDown=${onKeyDown}
+                onBlur=${() => stop()}
+            >
+                ${recording ? "Press keys…" : shortcutKeys().map((key) => html`<kbd>${key}</kbd>`)}
+            </button>
+            <button
+                type="button"
+                class="button small ghost"
+                aria-label="Reset shortcut"
+                disabled=${disabled || !chosen}
+                onClick=${() => {
+                    setPrefs({ assistantShortcut: null });
+                    setRecording(false);
+                    say(`Shortcut reset to ${shortcutText()}.`);
+                }}
+            >
+                Reset
+            </button>
+        </div>
+    </div>`;
+}
+
 function settings() {
     const { me, server } = store.state;
     const embedder = hostMenu();
+    const p = prefs();
+    const speech = speechProvider();
+    const hasSpeech = speechAvailable();
     const canManage = managesServer();
 
     return [
@@ -699,6 +914,60 @@ function settings() {
                     "Pi finished, approvals, chat",
                 ),
         ]),
+        pipAvailable() &&
+            menuGroup("Assistant mode", [
+                html`<div class="sheet-list">
+                    <div class="setting-row">
+                        <div class="setting-text">
+                            <span>Assistant mode</span>
+                            <span>${assistantHelp()}</span>
+                        </div>
+                        <${Switch}
+                            on=${p.assistantMode !== false}
+                            label="Assistant mode"
+                            onChange=${() => setPrefs({ assistantMode: p.assistantMode === false })}
+                        />
+                    </div>
+                    <div class="setting-row">
+                        <div class="setting-text">
+                            <span>Set up</span>
+                            <span>${assistantSetupHelp()}</span>
+                        </div>
+                        <button
+                            type="button"
+                            class="button small"
+                            onClick=${() => openSheet({ type: "models", focus: "assistant" })}
+                        >
+                            ${moduleDictationAvailable() ? "Manage…" : "Set up…"}
+                        </button>
+                    </div>
+                    <${ShortcutSetting} disabled=${p.assistantMode === false} />
+                    <div class="setting-row">
+                        <div class="setting-text">
+                            <span>Spoken replies</span>
+                            <span>
+                                ${
+                                    hasSpeech
+                                        ? `Using ${speech.label}`
+                                        : "Unavailable: no speech extension is active"
+                                }
+                            </span>
+                        </div>
+                        <${Switch}
+                            on=${hasSpeech && p.assistantSpeak === true}
+                            disabled=${!hasSpeech || p.assistantMode === false}
+                            label="Spoken replies"
+                            onChange=${() => {
+                                if (!p.assistantSpeak) {
+                                    unlockSpeech();
+                                }
+
+                                setPrefs({ assistantSpeak: !p.assistantSpeak });
+                            }}
+                        />
+                    </div>
+                </div>`,
+            ]),
         menuGroup("Administration", [
             (collab() || runnersOffered()) &&
                 item(
@@ -716,11 +985,12 @@ function settings() {
             canManage &&
                 keepWarmAvailable() &&
                 item("Keep warm", () => openSheet({ type: "keep-warm" }), keepWarmHint()),
+            item("Pocket Models", () => openSheet({ type: "models" }), "local models"),
             modelRefreshAvailable() &&
                 item(
                     "Refresh models",
                     refreshModels,
-                    store.state.modelRefresh.loading ? "refreshing…" : "models.json and providers",
+                    store.state.modelRefresh.loading ? "refreshing…" : "",
                 ),
             sectionRow("ext"),
         ]),
@@ -751,11 +1021,7 @@ function extensionGroup() {
         item("Extensions", () => openSheet({ type: "extensions" }), extensionsHint()),
         triggersOn() &&
             !isViewer(store.state.me) &&
-            item(
-                "Webhooks and watches",
-                () => openSheet({ type: "hooks" }),
-                "GitHub, other services",
-            ),
+            item("Webhooks and watches", () => openSheet({ type: "hooks" })),
         extensionMenuItems().map((each) => item(each.label, each.run, each.hint)),
     ]);
 }

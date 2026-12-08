@@ -32,4 +32,4 @@ Since 0.31.0 (experimental), a provider can set `isolated: true` to mark its sch
 - Host `commandEnv` variables are never injected into the workspace's `ExecutionEnv` (output secret redaction still runs).
 - Sessions cannot be moved into or out of an isolated workspace, and isolated sessions cannot start or message non-isolated linked sessions.
 - If a workspace URI's provider is disabled or unloaded, core treats it as isolated and fails closed until the provider returns.
-- Implement `disposeWorkspace?(cwd)` to stop or clean up workspace resources when no active session remains on `cwd`.
+- Implement `disposeWorkspace?(cwd)` to stop or clean up workspace resources when no active session remains on `cwd`. Pi Pocket also calls it for each workspace in use when the server stops, before the modules' cleanups, and waits up to 5 s for all of them: save there what must outlive the server.

@@ -5,6 +5,8 @@ import { mentionedPaths } from "../src/server/files.ts";
 type Block = { start: number; end: number; text: string };
 type Source = { label: string; line: string };
 type Quote = { text: string; source?: Source };
+type Strip = Quote & { at?: number; block?: string };
+type Draft = { text: string; pieces: Block[]; strips: Strip[] };
 type Step = {
     mark?: number;
     remove?: Block;
@@ -21,11 +23,13 @@ const {
     lineUnder,
     messageText,
     movePieces,
+    moveStrips,
     outsideQuotes,
     piecesIn,
     quoteBlocks,
     quoteParts,
     quoteStep,
+    restoreBack,
     splitQuote,
     withQuote,
     withQuotes,
@@ -44,8 +48,14 @@ const {
     ) => { text: string; at: number; block: string; start: number; end: number };
     isPiece: (text: string, piece: Block) => boolean;
     lineUnder: (text: string, block: Block) => { text: string; at: number };
-    messageText: (text: string, blocks: Block[], expand?: (words: string) => string) => string;
+    messageText: (
+        text: string,
+        blocks: Block[],
+        expand?: (words: string) => string,
+        strips?: Strip[],
+    ) => string;
     movePieces: (before: string, after: string, caret: number, pieces: Block[]) => Block[];
+    moveStrips: (before: string, after: string, caret: number, strips: Strip[]) => Strip[];
     outsideQuotes: (text: string) => string;
     piecesIn: (text: string, pieces: Block[]) => Block[];
     quoteBlocks: (text: string) => Block[];
@@ -59,6 +69,12 @@ const {
         data: string | null,
         marked: number | null,
     ) => Step;
+    restoreBack: (
+        text: string,
+        draft: Draft,
+        separate: boolean,
+        preserveText?: boolean,
+    ) => Draft & { at: number };
     splitQuote: (text: string) => { passage: string; rest: string; source?: string } | null;
     withQuote: (passage: string | null, reply: string, source?: Source) => string;
     withQuotes: (quotes: Quote[], reply: string) => string;
@@ -195,6 +211,93 @@ test("what goes to Pi sets each quote apart with a blank line, as Markdown needs
     ]);
     // No pieces: the text as it is.
     assert.equal(messageText("a\n> b", []), "a\n> b");
+});
+
+const emptyDraft: Draft = { text: "", pieces: [], strips: [] };
+
+test("a returned message makes each quote a piece and sends the same Markdown", () => {
+    for (const text of ["> one\n\nYes", "First\n\n> one\n\n> two\n> lines\n\nYes"]) {
+        const restored = restoreBack(text, emptyDraft, false);
+
+        assert.equal(restored.text, text);
+        assert.deepEqual(restored.pieces, quoteBlocks(text));
+        assert.equal(messageText(restored.text, restored.pieces), text);
+    }
+});
+
+test("a failed send card restores quotes only if the text can go out unchanged", () => {
+    const typed = "First\n> typed by hand";
+    const reply = "First\n\n> Reply quote";
+
+    for (const separate of [false, true]) {
+        const plain = restoreBack(typed, emptyDraft, separate, true);
+        const quoted = restoreBack(reply, emptyDraft, separate, true);
+
+        assert.deepEqual(plain, { ...emptyDraft, text: typed, at: typed.length });
+        assert.equal((separate ? quoted.strips : quoted.pieces).length, 1);
+        assert.equal(messageText(quoted.text, quoted.pieces, undefined, quoted.strips), reply);
+    }
+});
+
+test("a returned quote keeps either kind of source line as part of the piece", () => {
+    for (const source of [FILE, ARTIFACT]) {
+        const block = `${source.line}\n> a passage`;
+        const text = `First\n\n${block}\n\nYes`;
+        const restored = restoreBack(text, emptyDraft, false);
+
+        assert.deepEqual(restored.pieces, [{ start: 7, end: 7 + block.length, text: block }]);
+        assert.equal(messageText(restored.text, restored.pieces), text);
+    }
+});
+
+test("a returned quote in a closed code fence remains plain text", () => {
+    const code = "```txt\n> an example\n```";
+    const text = `${code}\n\n> an actual quote`;
+    const inline = restoreBack(text, emptyDraft, false);
+    const separate = restoreBack(text, emptyDraft, true);
+
+    assert.deepEqual(
+        inline.pieces.map((piece) => piece.text),
+        ["> an actual quote"],
+    );
+    assert.equal(separate.text, code);
+    assert.equal(messageText(separate.text, [], undefined, separate.strips), text);
+});
+
+test("a returned message goes before the draft without turning hand-typed quotes into pieces", () => {
+    const draft = { ...replied("> hand-typed", "same"), strips: [] };
+    const text = "> same";
+    const restored = restoreBack(text, draft, false);
+    const existing = draft.pieces[0]!;
+    const offset = text.length + 1;
+
+    assert.equal(restored.text, `${text}\n${draft.text}`);
+    assert.equal(restored.at, text.length);
+    assert.deepEqual(piecesIn(restored.text, restored.pieces), [
+        { start: 0, end: text.length, text },
+        { start: existing.start + offset, end: existing.end + offset, text: existing.text },
+    ]);
+});
+
+test("Separate removes the quotes from the box but keeps their sources, Markdown and order", () => {
+    const text = `First\n\n${FILE.line}\n> a passage\n\nMiddle\n\n${ARTIFACT.line}\n>another\n\nLast`;
+    const restored = restoreBack(text, emptyDraft, true);
+
+    assert.equal(restored.text, "First\n\nMiddle\n\nLast");
+    assert.deepEqual(restored.pieces, []);
+    assert.deepEqual(
+        restored.strips.map(({ text, source }) => ({ text, source })),
+        [
+            { text: "a passage", source: FILE },
+            { text: "another", source: ARTIFACT },
+        ],
+    );
+    assert.equal(messageText(restored.text, [], undefined, restored.strips), text);
+
+    const edited = restored.text.replace("First", "First draft");
+    const moved = moveStrips(restored.text, edited, "First draft".length, restored.strips);
+
+    assert.equal(messageText(edited, [], undefined, moved), text.replace("First", "First draft"));
 });
 
 test("a paste placeholder in a quote is the passage's words; in the person's own, it expands", () => {

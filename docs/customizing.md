@@ -12,6 +12,12 @@ Use Menu → **Instructions for Pi**, or `/instructions use pnpm, not npm`.
 
 Use them for rules that belong to one piece of work. A tool cannot set them: tell the person what to put there.
 
+## Extra folders for one session
+
+In **New session**, or in Menu → **Session commands** → **Manage session** → **Extra folders**, choose **Read only** or **Read and write**, then **Add folder…**. The list shows what the session has. Remove a folder with the × next to it. You can add up to 16 folders that already exist on the session's computer and where you could start a session.
+
+A [linked computer](runners.md#what-a-session-can-reach-on-the-computer) checks this list for its file requests. **This server** saves and shows the same list but does not change what its sessions can read or write. Extra folders do not change the working folder, load project settings, or copy files between computers.
+
 ## AGENTS.md: rules for a project, or for all sessions
 
 Pi Pocket loads context files as Pi does:
@@ -101,7 +107,7 @@ Other models keep the general values. With no `compaction.reserveTokens` in Pi's
 
 ## Project model defaults for new sessions
 
-Menu → **Default model** sets the owner's model and thinking level for the whole app. This always wins. To use project defaults, open that menu and choose **Clear owner default: use project defaults, then last picked**.
+Menu → **Default model** sets the owner's model and thinking level for the whole app. This always wins. To use project defaults, open that menu and choose **Clear owner default**.
 
 In the session folder's `.pi/settings.json`, set both `defaultProvider` and `defaultModel`. You can also set `defaultThinkingLevel`; without it, the level is `off`. For example:
 

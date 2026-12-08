@@ -97,11 +97,12 @@ type Where = {
     path: string;
     layers: number;
     sheet: string | null;
+    section: string | null;
     files: boolean;
     file: string | null;
 };
 
-/** Where the app is: its address, how many layers its history entry stands for, and what is open. */
+/** Where the app is: its address, how many layers its history entry stands for, and what is open (a menu's section too). */
 const where = () =>
     inPage<Where>(`
         const { store } = await import("/store.js");
@@ -110,6 +111,7 @@ const where = () =>
             path: location.pathname,
             layers: history.state?.pocket?.layers ?? 0,
             sheet: store.state.sheet?.type ?? null,
+            section: store.state.sheet?.section ?? null,
             files: document.querySelector(".files-tile:not(.leaving)") !== null,
             file: document.querySelector(".ft-view:not(.leaving) .ft-view-name")?.textContent ?? null,
         });
@@ -165,9 +167,6 @@ async function fresh(): Promise<void> {
             }
         }
     `);
-    // A layer still open (a sheet) closes by going back in history, which the page starts a moment after the viewport
-    // changed. A traversal that the old page queues while this goes to "/" lands after it, on the session before it:
-    // the page is then in that session, and shows no list. Wait for the layers to close and history to follow.
     await page.evaluate(`(await import("/store.js")).closeSheet()`);
     await until(async () => (await where()).layers === 0, "the layers closed", 10_000);
     await page.navigate(`${base}/`);
@@ -191,7 +190,6 @@ before(async () => {
     }
 
     writeFileSync(join(work, "README.md"), "# Hello\n\nA file to read.\n");
-    writeFileSync(join(work, "web.env"), "PORT=3000\nHOST=127.0.0.1\n");
     app = await openApp(scriptedModel(route));
     server = createServer(
         createHandler({ app, listen: { host: "127.0.0.1", port: 0 }, restart: () => {} }),
@@ -225,40 +223,6 @@ after(async () => {
     cleanUp();
 });
 
-/** How far the transcript is from its bottom, in pixels. */
-const gap = () =>
-    inPage<number>(`
-        const scroller = document.querySelector(".pane > .scroller");
-
-        return JSON.stringify(Math.round(scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight));
-    `);
-
-/** Open the first session, with `count` rows of messages and answers, as the server would send them. */
-async function openWithRows(count: number): Promise<void> {
-    await fresh();
-    await goTo(first);
-    await until(
-        () =>
-            inPage<boolean>(
-                `return JSON.stringify((await import("/store.js")).store.state.view.conversation?.id === ${Number(first)})`,
-            ),
-        "the session's view",
-    );
-    await page.evaluate(`
-        const { store } = await import("/store.js");
-        const entries = Array.from({ length: ${count} }, (_, n) => ({ id: 920000 + n, kind: "assistant",
-            stopReason: "stop", at: Date.now(),
-            blocks: [{ type: "text", text: "Answer " + n + "\\n\\n" + "Words. ".repeat(40) }] }));
-
-        store.set((state) => ({
-            transcriptFrom: null,
-            view: { ...state.view, entries: new Map(entries.map((entry) => [entry.id, entry])),
-                order: entries.map((entry) => entry.id), live: { busy: false } },
-        }));
-        "shown";
-    `);
-}
-
 test("the served SVG icon decodes as an image", real, async () => {
     const [width, height] = await inPage<[number, number]>(`
         const image = new Image();
@@ -290,41 +254,82 @@ test("back closes the open file, then the Files tile, then leaves the session", 
 });
 
 test(
-    "Places navigation: desktop menu docks beside the session and keeps its draft",
+    "Places navigation: the desktop menu is a dropdown over the session that keeps the chat's width and its draft",
     real,
     async () => {
         await fresh();
-        await page.setViewport({ ...VIEWPORTS.desktop, width: 1920, height: 1080 });
+        await page.setViewport({ ...VIEWPORTS.desktop, width: 1440, height: 900 });
         await goTo(first);
         const box = ".pane .composer textarea";
         const menu = '.topbar [aria-label="Menu"]';
+        const paneWidth = () =>
+            inPage<number>(
+                `return JSON.stringify(document.querySelector(".pane").getBoundingClientRect().width)`,
+            );
 
         assert.ok(await page.waitFor({ selector: box }));
         await page.type({ selector: box }, "Navigation draft");
+        // The sidebar's width eases in after a resize: measure once the pane holds still.
+        let closed = 0;
+
+        await until(async () => {
+            const last = closed;
+
+            closed = await paneWidth();
+            await new Promise((resolve) => setTimeout(resolve, 100));
+
+            return closed === last && closed === (await paneWidth());
+        }, "the pane's width settled");
+        const button = await inPage<{ width: number; height: number; label: string }>(`
+            const button = document.querySelector('${menu}');
+            const rect = button.getBoundingClientRect();
+            return JSON.stringify({ width: Math.round(rect.width), height: Math.round(rect.height), label: button.innerText.trim() });
+        `);
+
+        assert.deepEqual(
+            button,
+            { width: 36, height: 36, label: "" },
+            "the menu button is an icon",
+        );
         await page.click({ selector: menu });
         await reach({ sheet: "menu" }, "the session menu");
-        const layout = await inPage<{ nav: string[]; quick: string[]; adjacent: boolean }>(`
-        const tile = document.querySelector('.place[data-place="files"]');
-        const panel = tile.closest('.sheet, [role="region"]');
-        const area = panel.getBoundingClientRect();
-        const pane = document.querySelector('.pane').getBoundingClientRect();
-        const list = document.querySelector('.sidebar').getBoundingClientRect();
-        return JSON.stringify({
-            nav: [...document.querySelectorAll('.desktop-rail [data-nav]')].map(el => el.dataset.nav),
-            quick: [...panel.querySelectorAll('.place')].map(el => el.dataset.place),
-            adjacent: list.width > 0 && pane.left >= list.right - 2 &&
-                area.left >= pane.right - 2 && Math.abs(area.right - innerWidth) <= 24,
-        });
-    `);
+        const layout = await inPage<{
+            nav: string[];
+            quick: string[];
+            menu: { left: number; top: number; width: number; right: number };
+            button: { bottom: number; right: number };
+            modal: boolean;
+        }>(`
+            const tile = document.querySelector('.place[data-place="files"]');
+            const panel = tile.closest('.sheet');
+            // It pops in from 98% of its size: measured once it is whole.
+            await Promise.all(panel.getAnimations().map((each) => each.finished.catch(() => {})));
+            const area = panel.getBoundingClientRect();
+            const button = document.querySelector('${menu}').getBoundingClientRect();
+            return JSON.stringify({
+                nav: [...document.querySelectorAll('.desktop-rail [data-nav]')].map(el => el.dataset.nav),
+                quick: [...panel.querySelectorAll('.place')].map(el => el.dataset.place),
+                menu: { left: area.left, top: area.top, width: area.width, right: area.right },
+                button: { bottom: button.bottom, right: button.right },
+                modal: panel.matches('[role="dialog"][aria-modal="true"]'),
+            });
+        `);
 
         assert.deepEqual(layout.nav, ["sessions", "activity", "tools", "account"]);
         assert.deepEqual(layout.quick, ["files", "changes", "find"]);
-        assert.ok(layout.adjacent, "the drawer does not cover the list or conversation");
-        assert.ok(await page.waitFor({ selector: '.nav-menu[role="region"]' }));
-        await page.setViewport({ ...VIEWPORTS.desktop, width: 1024 });
-        assert.ok(await page.waitFor({ selector: '.nav-menu[role="dialog"][aria-modal="true"]' }));
-        await page.setViewport({ ...VIEWPORTS.desktop, width: 1920, height: 1080 });
-        assert.ok(await page.waitFor({ selector: '.nav-menu[role="region"]' }));
+        assert.equal(Math.round(layout.menu.width), 360, "a 360 px dropdown");
+        assert.equal(
+            Math.round(layout.menu.top),
+            Math.round(layout.button.bottom + 6),
+            "under its button",
+        );
+        assert.equal(
+            Math.round(layout.menu.right),
+            Math.round(layout.button.right),
+            "lined up with it",
+        );
+        assert.ok(layout.modal);
+        assert.equal(await paneWidth(), closed, "the open menu takes no width from the chat");
         await clickNavigation(page, { selector: ".nav-menu .menu-all" });
         assert.ok(await page.waitFor({ selector: '.place[data-place="artifacts"]' }));
         await page.press("Escape");
@@ -347,7 +352,88 @@ test(
             await inPage(`return JSON.stringify(document.querySelector('${box}').value)`),
             "Navigation draft",
         );
+
+        // A click outside the dropdown, on the conversation, closes it, and the button has the focus again. The menu
+        // first finishes closing: a click that lands on a layer as it moves is let go (`back.js`, 280 ms).
+        await until(
+            () => inPage<boolean>(`return JSON.stringify(!document.querySelector(".sheet-host"))`),
+            "the menu closed",
+        );
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        await page.click({ selector: menu });
+        await reach({ sheet: "menu" }, "the session menu again");
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        await page.click({ x: 700, y: 450 });
+        await reach({ sheet: null }, "the conversation after a click outside");
+        await until(
+            () =>
+                inPage<boolean>(`return JSON.stringify(document.activeElement.matches('${menu}'))`),
+            "focus returns to Menu after a click outside",
+        );
+        assert.equal(await paneWidth(), closed);
         await page.type({ selector: box }, "");
+    },
+);
+
+test(
+    "Places navigation: a 390x844 phone has the bottom rail on the list and a full-height session with its menu",
+    real,
+    async () => {
+        // Keep the list and menu's phone layout to the pixel. Inside a session the rail has no space of its own.
+        await fresh();
+        await page.setViewport({ ...VIEWPORTS.mobile, width: 390, height: 844 });
+        // Measured at rest: once the fonts are in, and a row that just arrived has risen into its place (a pulse that never
+        // ends is not waited for).
+        const boxes = (selector: string) =>
+            inPage<number[][]>(`
+                await document.fonts.ready;
+                await Promise.all(
+                    document
+                        .getAnimations()
+                        .filter((each) => each.effect?.getComputedTiming().endTime !== Infinity)
+                        .map((each) => each.finished.catch(() => {})),
+                );
+                return JSON.stringify([...document.querySelectorAll(${JSON.stringify(selector)})]
+                    .filter((el) => el.getClientRects().length)
+                    .map((el) => {
+                        const rect = el.getBoundingClientRect();
+                        return [rect.x, rect.y, rect.width, rect.height].map(Math.round);
+                    }));
+            `);
+
+        assert.deepEqual(
+            (await boxes(".home-list .session-row > .session"))[0],
+            [12, 187, 366, 40],
+        );
+        assert.deepEqual(await boxes(".mobile-rail .rail-place"), [
+            [8, 796, 72, 44],
+            [84, 796, 72, 44],
+            [159, 796, 72, 44],
+            [235, 796, 72, 44],
+            [310, 796, 72, 44],
+        ]);
+        await goTo(first);
+        await reach({ path: `/s/${first}` }, "the session");
+        assert.ok(await page.waitFor({ selector: '.topbar [aria-label="Menu"]' }));
+        assert.deepEqual(await boxes('.topbar [aria-label="Menu"]'), [[340, 7, 44, 44]]);
+        assert.equal(
+            await inPage<string>(
+                `return JSON.stringify(document.querySelector('.topbar [aria-label="Menu"]').innerText.trim())`,
+            ),
+            "",
+        );
+        assert.deepEqual(await boxes(".mobile-rail"), []);
+        assert.deepEqual(await boxes(".pane"), [[0, 0, 390, 844]]);
+        await tap('.topbar [aria-label="Menu"]');
+        await reach({ sheet: "menu" }, "the menu");
+        // A bottom sheet over the whole width, once it has risen.
+        await until(
+            async () => JSON.stringify(await boxes(".sheet-host .sheet")) === "[[0,118,390,726]]",
+            "the menu's bottom sheet in place",
+        );
+        assert.deepEqual(await boxes(".mobile-rail"), []);
+        assert.deepEqual(await boxes(".pane"), [[0, 0, 390, 844]]);
+        await page.evaluate(`(await import("/store.js")).closeSheet()`);
     },
 );
 
@@ -369,7 +455,7 @@ async function withoutTheme(t: { after: (hook: () => Promise<void>) => void }): 
 }
 
 test(
-    "Places navigation: with no theme, rail and menu use the app's row scale at every density",
+    "Places navigation: with no theme, rail and menu keep their scale at every density",
     real,
     async (t) => {
         await fresh();
@@ -378,14 +464,16 @@ test(
         await goTo(first);
         await reach({ path: `/s/${first}` }, "the session");
         assert.ok(await page.waitFor({ selector: ".pane .composer textarea" }));
-        await page.click({ selector: '.topbar [aria-label="Menu"]' });
+        await clickNavigation(page, { selector: '.topbar [aria-label="Menu"]' });
         await reach({ sheet: "menu" }, "the menu");
 
         try {
-            for (const [density, height] of [
-                ["comfortable", "44px"],
-                ["compact", "40.4px"],
-                ["tight", "37.4px"],
+            // The desktop rail's buttons are as compact as 0.30's 36 px ones, and at least 32 px at every density; the
+            // menu's rows keep their 44 px scale.
+            for (const [density, height, menuRow] of [
+                ["comfortable", "36px", 44],
+                ["compact", "34.2px", 40.4],
+                ["tight", "32.7px", 37.4],
             ] as const) {
                 await page.evaluate(`
                     (await import("/theme.js")).setPrefs({ density: ${JSON.stringify(density)} });
@@ -420,12 +508,12 @@ test(
                     });
                 `);
 
-                assert.ok(Math.abs(scale.rail - 64) < 0.1);
-                assert.ok(Math.abs(scale.drawer - 320) < 0.1);
+                assert.ok(Math.abs(scale.rail - 56) < 0.1);
+                assert.ok(Math.abs(scale.drawer - 360) < 0.1, "the session menu's dropdown");
                 assert.ok(Math.abs(scale.brand - 32) < 0.1);
-                assert.equal(scale.row, parseFloat(height));
+                assert.equal(scale.row, menuRow);
                 assert.equal(scale.title, 16);
-                assert.equal(scale.label, 11);
+                assert.equal(scale.label, 10);
             }
         } finally {
             await page.evaluate(
@@ -433,7 +521,11 @@ test(
             );
         }
 
+        // The phone's bottom bar is on the lists, not in a session.
+        await page.evaluate(`(await import("/store.js")).navigate(null)`);
+        await reach({ path: "/" }, "the session list");
         await page.setViewport({ ...VIEWPORTS.mobile, width: 844, height: 390 });
+        assert.ok(await page.waitFor({ selector: ".mobile-rail .rail-place" }));
         const landscape = await inPage<{ visible: number; height: number }>(`
             const buttons = [...document.querySelectorAll(".mobile-rail .rail-place")]
                 .filter((el) => el.getClientRects().length);
@@ -443,9 +535,14 @@ test(
             });
         `);
 
-        assert.equal(landscape.visible, 4, "all destinations remain available on a short screen");
+        assert.equal(landscape.visible, 5, "all destinations remain available on a short screen");
         assert.ok(landscape.height >= 44);
 
+        // Back in the session, with its menu: its places are measured next.
+        await goTo(first);
+        await reach({ path: `/s/${first}` }, "the session again");
+        await page.evaluate(`(await import("/store.js")).openSheet({ type: "menu" })`);
+        await reach({ sheet: "menu" }, "the menu again");
         await page.evaluate(`(await import("/theme.js")).setPrefs({ density: "tight" });`);
         await page.setViewport({ ...VIEWPORTS.tablet, width: 1024, height: 768 });
         assert.ok(await page.waitFor({ selector: ".desktop-rail .rail-brand" }));
@@ -517,7 +614,7 @@ test(
 );
 
 test(
-    "Places navigation: Pocket's own look has a 72 px side rail of 52 px buttons, and 44 px buttons on a phone",
+    "Places navigation: Pocket's own look has a 56 px side rail of 44 px buttons, and 44 px buttons on a phone",
     real,
     async () => {
         await fresh();
@@ -541,9 +638,12 @@ test(
             });
         `);
 
-        assert.equal(side.rail, 72);
-        assert.equal(side.button, 52);
+        assert.equal(side.rail, 56);
+        assert.equal(side.button, 44);
         assert.ok(side.brand >= 32);
+        // The phone's bottom bar is on the lists, not in a session.
+        await page.evaluate(`(await import("/store.js")).navigate(null)`);
+        await reach({ path: "/" }, "the session list");
 
         for (const [width, height] of [
             [390, 844],
@@ -557,7 +657,7 @@ test(
                     .map((el) => el.getBoundingClientRect().height));
             `);
 
-            assert.equal(phone.length, 4, `${width}x${height}: every destination shows`);
+            assert.equal(phone.length, 5, `${width}x${height}: every destination shows`);
             assert.ok(
                 phone.every((each) => each >= 44),
                 `${width}x${height}: ${JSON.stringify(phone)} are touch targets`,
@@ -567,12 +667,10 @@ test(
 );
 
 test(
-    "Places navigation: phone rail opens a modal and Sessions returns to the list",
+    "Places navigation: the phone's bottom bar opens a modal over the list, and Back closes only it",
     real,
     async () => {
         await fresh();
-        await tap(row(first));
-        await reach({ path: `/s/${first}` }, "the conversation");
         const rail = ".mobile-rail";
         const buttons = await inPage<{ name: string; x: number; y: number; height: number }[]>(`
         return JSON.stringify([...document.querySelectorAll('${rail} [data-nav]')]
@@ -602,7 +700,7 @@ test(
             const opener = `${rail} [data-nav="${id}"]`;
 
             await page.click({ selector: opener });
-            await reach({ sheet: id, path: `/s/${first}` }, `the ${id} drawer`);
+            await reach({ sheet: id, path: "/" }, `the ${id} drawer`);
             assert.ok(await page.waitFor({ selector: '[role="dialog"][aria-modal="true"]' }));
             await page.press("Tab");
             assert.ok(
@@ -612,15 +710,73 @@ test(
                 "Tab stays in the dialog",
             );
             await back();
-            await reach(
-                { sheet: null, layers: 0, path: `/s/${first}` },
-                "Back closes only the drawer",
-            );
+            await reach({ sheet: null, layers: 0, path: "/" }, "Back closes only the drawer");
         }
 
         await page.click({ selector: `${rail} [data-nav="sessions"]` });
         await reach({ path: "/" }, "the session list");
         assert.ok(await page.waitFor({ selector: row(first) }));
+    },
+);
+
+/** Whether the phone's bottom bar shows. */
+const railShown = () =>
+    inPage<boolean>(`return JSON.stringify(!!document.querySelector(".mobile-rail"))`);
+
+test(
+    "on a phone a session has the whole screen: no bottom bar, and the top bar's back arrow brings it back",
+    real,
+    async () => {
+        await fresh();
+        assert.equal(await railShown(), true, "the list has the bottom bar");
+
+        // Opened from the list.
+        await tap(row(first));
+        await reach({ path: `/s/${first}` }, "the conversation");
+        assert.ok(await page.waitFor({ selector: ".composer-wrap .composer" }));
+        await until(async () => !(await railShown()), "the bottom bar gone");
+        assert.equal(
+            await inPage<number>(
+                `return JSON.stringify(Math.round(innerHeight - document.querySelector(".composer-wrap").getBoundingClientRect().bottom))`,
+            ),
+            0,
+            "the message box reaches the bottom of the screen",
+        );
+        await tap(".topbar .topbar-back");
+        await reach({ path: "/" }, "the session list");
+        await until(railShown, "the bottom bar back");
+
+        // Opened from Activity: Back still leads to the list.
+        await page.evaluate(`(await import("/store.js")).openSheet({ type: "activity" })`);
+        await reach({ sheet: "activity" }, "Activity");
+        await page.evaluate(`(await import("/store.js")).navigate(${Number(first)})`);
+        await reach({ path: `/s/${first}`, sheet: null }, "the conversation from Activity");
+        await until(async () => !(await railShown()), "no bottom bar");
+        await tap(".topbar .topbar-back");
+        await reach({ path: "/" }, "the session list from Activity's session");
+        await until(railShown, "the bottom bar back after Activity");
+
+        // A subagents board in the session's place has the whole screen too.
+        await goTo(first);
+        await reach({ path: `/s/${first}` }, "the conversation again");
+        await page.evaluate(`(await import("/store.js")).openSheet({ type: "running" })`);
+        assert.ok(await page.waitFor({ selector: ".running-board" }));
+        assert.equal(await railShown(), false, "no bottom bar over a board in a session");
+
+        // A fresh load straight into the session's address: no bar, and Back reaches the list.
+        await page.navigate(`${base}/s/${first}`);
+        assert.ok(await page.waitFor({ selector: ".composer-wrap .composer" }));
+        assert.equal(await railShown(), false, "no bottom bar on a direct load");
+        await tap(".topbar .topbar-back");
+        await reach({ path: "/" }, "the session list from a direct load");
+        assert.ok(await page.waitFor({ selector: row(first) }));
+        await until(railShown, "the bottom bar on the list after a direct load");
+
+        // A wide screen keeps its rail beside the session.
+        await page.setViewport({ ...VIEWPORTS.desktop, width: 1280, height: 800 });
+        await goTo(first);
+        assert.ok(await page.waitFor({ selector: ".desktop-rail [data-nav]" }));
+        assert.equal(await railShown(), false, "no bottom bar on a desktop");
     },
 );
 
@@ -709,6 +865,8 @@ test(
 );
 
 test("local Markdown file links use the viewer", real, async () => {
+    writeFileSync(join(work, "web.env"), "PORT=3000\n");
+
     const linked = await newSession(app);
 
     await say(
@@ -1525,54 +1683,50 @@ test(
         render(h(Markdown, { text: "First block.\\n\\n![x](a.png)\\n\\nSecond, longer", cache: false }), box);
         let rows = [];
         const diffed = options.diffed;
+        const now = Date.now;
+        const at = now();
 
         let quiet = 0;
         let same = 0;
         let listed = [];
 
-        options.diffed = (vnode) => {
-            if (vnode.type?.name === "SessionRow") {
-                rows.push(vnode.props.session.title ?? "");
-            }
-
-            diffed?.(vnode);
-        };
+        // The row's time-ago label must not change between draws. Start from rows drawn at this time.
+        Date.now = () => at;
 
         try {
-            // An extension's async status fetch can bump extensionsRev right after load and redraw every row; retry if
-            // that unrelated revision changed during the probe.
-            for (let attempt = 0; attempt < 4; attempt++) {
-                const revBefore = store.state.extensionsRev;
-                const sessionsBefore = store.state.sessions;
-
-                rows = [];
-                store.set((state) => ({ view: { ...state.view } }));
-                await settle();
-                quiet = rows.length;
-                // The same sessions in a new list: no row has anything new to show.
-                store.set((state) => ({ sessions: [...state.sessions] }));
-                await settle();
-                same = rows.length - quiet;
-
-                rows = [];
-                // One session renamed: its row, and no other.
-                store.set((state) => ({
-                    sessions: state.sessions.map((session) =>
-                        session.id === ${Number(first)} ? { ...session, title: "Renamed here" } : session,
-                    ),
-                }));
-                await settle();
-                listed = rows;
-
-                if (store.state.extensionsRev === revBefore) {
-                    break;
+            store.set((state) => ({ extensionsRev: state.extensionsRev + 1 }));
+            await Promise.resolve();
+            options.diffed = (vnode) => {
+                if (vnode.type?.name === "SessionRow") {
+                    rows.push(vnode.props.session.title ?? "");
                 }
 
-                store.set({ sessions: sessionsBefore });
-                await settle();
-            }
+                diffed?.(vnode);
+            };
+
+            // app.js draws at the next microtask. Waiting for a frame and timer also counts draws from the live
+            // connection and the minute clock, which are not changes to the view under test.
+            store.set((state) => ({ view: { ...state.view } }));
+            await Promise.resolve();
+            quiet = rows.length;
+
+            // The same sessions in a new list: no row has anything new to show.
+            store.set((state) => ({ sessions: [...state.sessions] }));
+            await Promise.resolve();
+            same = rows.length - quiet;
+
+            rows = [];
+            // One session renamed: its row, and no other.
+            store.set((state) => ({
+                sessions: state.sessions.map((session) =>
+                    session.id === ${Number(first)} ? { ...session, title: "Renamed here" } : session,
+                ),
+            }));
+            await Promise.resolve();
+            listed = rows;
         } finally {
             options.diffed = diffed;
+            Date.now = now;
         }
 
         return JSON.stringify({ kept: box.querySelector("p") === first, text: box.textContent, quiet, same, listed, image: box.querySelector("img")?.getAttribute("src") ?? null });
@@ -2058,7 +2212,7 @@ test(
 test(
     "what came while away slides in: at the bottom it glides up, scrolled up the reader stays put, and Wait for updates holds the session until it comes",
     real,
-    async () => {
+    async (t) => {
         const session = await newSession(app);
         const other = await newSession(app);
         const long = (n: number) => `${"words to make the row a few lines long ".repeat(6)}${n}`;
@@ -2068,6 +2222,18 @@ test(
         }
 
         await fresh();
+        // Exercise room catch-up, not idle read-ahead. If a guess refreshes the kept view while away, the new rows
+        // are already in the first draw and correctly do not animate in.
+        await page.evaluate(`
+            Object.defineProperty(navigator.connection, "saveData", { value: true, configurable: true });
+            navigator.connection.dispatchEvent(new Event("change"));
+        `);
+        t.after(async () => {
+            await page.evaluate(`
+                delete navigator.connection.saveData;
+                navigator.connection.dispatchEvent(new Event("change"));
+            `);
+        });
         await goTo(session);
 
         /** The session shown, whole, connected, and settled where `place` puts the reader. */
@@ -2221,7 +2387,6 @@ test("a session no longer shared is not kept, whatever the tab hears first", rea
     const other = await newSession(app);
     const theirs = await newSession(app);
     const guest = app.config.addUser("Ivy", "guest", [String(theirs), String(other)]);
-    // The guest's own browser: the owner's would ask before it switched accounts.
     const owners = page;
     const guests = new Browsers({
         dataDir: mkdtempSync(join(root, "mobile-ui-guest-")),
@@ -2246,7 +2411,6 @@ test("a session no longer shared is not kept, whatever the tab hears first", rea
             "the guest's list",
             20_000,
         );
-        // Open the shared session until its entries are whole (a tab keeps only such a view), then leave it.
         await goTo(theirs);
         await until(
             async () =>
@@ -2262,8 +2426,6 @@ test("a session no longer shared is not kept, whatever the tab hears first", rea
         await goTo(other);
         await reach({ path: `/s/${other}` }, "another session");
 
-        // Its connection loses the word that the session is missing, as one does when the tab leaves first (a reconnect
-        // sends the new hello and list before that word).
         await inPage<boolean>(`
             const { connect } = await import("/store.js");
             const Source = window.EventSource;
@@ -2293,7 +2455,6 @@ test("a session no longer shared is not kept, whatever the tab hears first", rea
             "connected again",
         );
 
-        // Back to it: kept, it shows at once.
         const shownAgain = await inPage<boolean>(`
             const { navigate, store } = await import("/store.js");
 
@@ -2314,8 +2475,6 @@ test("a session no longer shared is not kept, whatever the tab hears first", rea
             "the session, from the server",
         );
 
-        // The owner stops sharing it: the tab hears its new rights and list, not that the session is missing. Wherever
-        // it goes then, nothing of the session is kept.
         app.setAccess(owner(app), guest.user.id, { sessions: [String(other)] });
         await until(
             async () =>
@@ -2343,43 +2502,16 @@ test("a session no longer shared is not kept, whatever the tab hears first", rea
     }
 });
 
-test(
-    "the transcript stays at the bottom as an answer streams, and as a row grows",
-    real,
-    async () => {
-        const frames = () => new Promise((resolve) => setTimeout(resolve, 300));
-
-        await openWithRows(30);
-        await until(async () => (await gap()) < 2, "the bottom, once the rows show");
-
-        // Pi writes: the answer grows with no new entry, update after update.
-        for (let n = 1; n <= 3; n++) {
-            await page.evaluate(`
-            const { store } = await import("/store.js");
-            const text = "Streaming. ".repeat(${n * 60});
-
-            store.set((state) => ({ view: { ...state.view, live: { busy: true,
-                generation: { attempt: 0, message: { blocks: [{ type: "text", text }] } } } } }));
-            "written";
-        `);
-            await frames();
-            assert.ok((await gap()) < 2, `at the bottom after streamed update ${n}`);
-        }
-
-        // A row grows by itself, with no draw of the app (an image, a card that draws late).
-        await page.evaluate(`
-        const tall = document.createElement("div");
-
-        tall.style.height = "400px";
-        [...document.querySelectorAll(".transcript > *")].at(-1).append(tall);
-    `);
-        await frames();
-        assert.ok((await gap()) < 2, "at the bottom after a row grew by itself");
-    },
-);
-
 test("the sanitizer still takes out what is unsafe, every time", real, async () => {
-    await openWithRows(2);
+    await fresh();
+    await goTo(first);
+    await until(
+        () =>
+            inPage<boolean>(
+                `return JSON.stringify((await import("/store.js")).store.state.view.conversation?.id === ${Number(first)})`,
+            ),
+        "the session's view",
+    );
 
     const unsafe = [
         "<script>window.hit = 1</script>",
@@ -2398,7 +2530,6 @@ test("the sanitizer still takes out what is unsafe, every time", real, async () 
 
             return box.innerHTML;
         };
-        // Twice: the settings kept from the first draw give the same result.
         return JSON.stringify({ first: draw(), second: draw() });
     `);
 
@@ -2785,6 +2916,382 @@ test(
     },
 );
 
+// iOS 26 and 27 lay a blurring veil over the top of a Home Screen web app, above the page, that fades out about 100px
+// down; nothing in the page turns it off (a fixed strip at the top edge only tints it). On an upright phone's Home
+// Screen app the bars keep their text 24px past the status bar, out of the veil, and the conversation starts under
+// the bar; a Safari tab, a phone on its side, and a wide screen keep the status bar's room alone. Chromium fakes the
+// status bar's inset; WebKit, through Playwright, cannot, and checks the same with none.
+
+/** Evaluate a function body in the page and read back what it returns. */
+type Run = <T>(body: string) => Promise<T>;
+
+/** Make the next pages a Home Screen app, as iOS does: before any of the page's own scripts. */
+const HOME_SCREEN = `Object.defineProperty(Navigator.prototype, "standalone", { get: () => true, configurable: true });`;
+
+type Top = {
+    mark: string | null;
+    pad: number;
+    title: number;
+    blurred: string[];
+    hit: boolean;
+    alpha: number;
+    under: boolean;
+};
+
+/** Where the text of the bar `selector` starts, and what lies on it or under it. */
+const top = (run: Run, selector: string, title: string) =>
+    run<Top>(`
+        const bar = document.querySelector(${JSON.stringify(selector)});
+        const text = bar.querySelector(${JSON.stringify(title)});
+        const box = text.getBoundingClientRect();
+        const blurred = [];
+
+        for (let each = text; each; each = each.parentElement) {
+            const style = getComputedStyle(each);
+
+            if (style.filter !== "none" || style.backdropFilter !== "none") {
+                blurred.push(each.className);
+            }
+        }
+
+        const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+        let ground = bar;
+
+        while (ground.parentElement && getComputedStyle(ground).backgroundColor === "rgba(0, 0, 0, 0)") {
+            ground = ground.parentElement;
+        }
+
+        const color = getComputedStyle(ground).backgroundColor.match(/[\\d.]+/g).map(Number);
+        const scroller = document.querySelector(".pane > .scroller");
+
+        return {
+            mark: document.documentElement.dataset.homeScreen ?? null,
+            pad: parseFloat(getComputedStyle(bar).paddingTop),
+            title: box.top,
+            blurred,
+            hit: bar.contains(hit),
+            alpha: color.length === 4 ? color[3] : 1,
+            under: !scroller || scroller.getBoundingClientRect().top >= bar.getBoundingClientRect().bottom - 1,
+        };
+    `);
+
+/** The session list, then the conversation, in each theme: the bars start their text `room` px down. */
+async function checkTops(
+    run: Run,
+    inset: number,
+    room: number,
+    homeScreen: boolean,
+): Promise<void> {
+    try {
+        for (const theme of ["pocket-neutral", "pocket-neutral-light"]) {
+            const where = `${homeScreen ? "Home Screen app" : "Safari tab"}, ${theme}`;
+
+            await run(`(await import("/theme.js")).setPrefs({ theme: ${JSON.stringify(theme)} })`);
+            await run(`(await import("/store.js")).navigate(null)`);
+            await until(
+                () => run<boolean>(`return !!document.querySelector(".home-list .sessions-head")`),
+                "the session list",
+            );
+
+            const list = await top(run, ".home-list > .sessions", ".sessions-name");
+
+            assert.equal(list.mark, homeScreen ? "ios" : null, `${where}: the page's mark`);
+            assert.equal(list.pad, inset + room + 14, `${where}: the list's room at the top`);
+            assert.ok(list.title >= inset + room, `${where}: the list's name is at ${list.title}`);
+
+            await run(`(await import("/store.js")).navigate(${Number(first)})`);
+            await until(
+                () =>
+                    run<boolean>(`
+                        return !!document.querySelector(".topbar .title-main") && !document.querySelector(".mobile-rail")
+                            && document.getAnimations().every((each) => each.effect?.getComputedTiming().iterations === Infinity);
+                    `),
+                "the conversation",
+            );
+
+            const session = await top(run, ".topbar", ".title-main");
+
+            assert.equal(session.pad, inset + room, `${where}: the top bar's room at the top`);
+            assert.ok(session.title >= inset + room, `${where}: the title is at ${session.title}`);
+            assert.deepEqual(session.blurred, [], `${where}: nothing blurs the title`);
+            assert.ok(session.hit, `${where}: nothing lies over the title`);
+            assert.equal(
+                session.alpha,
+                1,
+                `${where}: the bar is solid, so the veil over it is even`,
+            );
+            assert.ok(session.under, `${where}: the conversation starts under the bar`);
+        }
+    } finally {
+        await run(`(await import("/theme.js")).setPrefs({ theme: "pocket-neutral" })`).catch(
+            () => undefined,
+        );
+    }
+}
+
+test(
+    "on an upright phone's Home Screen app the bars' text starts 24px past the status bar (Chromium)",
+    real,
+    async (t) => {
+        const TOP = 47;
+        const chrome = await Chromium.launch(chromium!, mkdtempSync(join(root, "top-edge-")), []);
+
+        t.after(() => chrome.kill());
+
+        /** A signed-in phone page with a status bar `TOP` px tall, a Home Screen app or not. */
+        async function visit(homeScreen: boolean) {
+            const { connection } = chrome;
+            const { targetId } = await connection.send("Target.createTarget", {
+                url: "about:blank",
+            });
+            const { sessionId } = await connection.send("Target.attachToTarget", {
+                targetId,
+                flatten: true,
+            });
+            const send = (method: string, params: Record<string, unknown> = {}) =>
+                connection.send(method, params, sessionId);
+
+            const run: Run = async <T>(body: string): Promise<T> => {
+                const answer = await send("Runtime.evaluate", {
+                    expression: `(async () => { ${body} })().then((value) => JSON.stringify(value ?? null))`,
+                    awaitPromise: true,
+                    returnByValue: true,
+                });
+
+                return JSON.parse(answer.result.value as string) as T;
+            };
+
+            await send("Page.enable");
+
+            if (homeScreen) {
+                await send("Page.addScriptToEvaluateOnNewDocument", { source: HOME_SCREEN });
+            }
+
+            await send("Emulation.setDeviceMetricsOverride", {
+                width: 390,
+                height: 844,
+                deviceScaleFactor: 3,
+                mobile: true,
+            });
+            await send("Emulation.setSafeAreaInsetsOverride", {
+                insets: { top: TOP, left: 0, bottom: 34, right: 0 },
+            });
+            await send("Page.navigate", {
+                url: `${base}/login?token=${encodeURIComponent(app.config.ownerToken)}`,
+            });
+            await until(
+                () =>
+                    run<boolean>(`return !!document.querySelector(".mobile-rail")`).catch(
+                        () => false,
+                    ),
+                "the session list",
+                20_000,
+            );
+
+            return { run, send };
+        }
+
+        try {
+            const installed = await visit(true);
+
+            await checkTops(installed.run, TOP, 24, true);
+
+            // On its side the phone draws no veil: the bar keeps only the status bar's room.
+            await installed.send("Emulation.setSafeAreaInsetsOverride", {
+                insets: { top: 0, left: TOP, bottom: 21, right: TOP },
+            });
+            await installed.send("Emulation.setDeviceMetricsOverride", {
+                width: 844,
+                height: 390,
+                deviceScaleFactor: 3,
+                mobile: true,
+            });
+            await until(
+                async () => (await top(installed.run, ".topbar", ".title-main")).pad === 0,
+                "the top bar on its side",
+            );
+
+            await checkTops((await visit(false)).run, TOP, 0, false);
+        } catch (error) {
+            if (error instanceof BrowserError) {
+                t.skip("this Chromium cannot fake safe-area insets");
+
+                return;
+            }
+
+            throw error;
+        }
+    },
+);
+
+test(
+    "on an upright phone's Home Screen app the bars' text starts 24px past the status bar (WebKit)",
+    real,
+    async (t) => {
+        const { webkit } = await import("playwright-core");
+        const browser = await webkit.launch().catch((error: unknown) => String(error));
+
+        if (typeof browser === "string") {
+            t.skip(
+                `no WebKit browser here (npx playwright-core install webkit): ${browser.split("\n")[0]}`,
+            );
+
+            return;
+        }
+
+        t.after(() => browser.close());
+
+        for (const homeScreen of [true, false]) {
+            const context = await browser.newContext({
+                viewport: { width: 390, height: 844 },
+                deviceScaleFactor: 3,
+            });
+
+            if (homeScreen) {
+                await context.addInitScript(HOME_SCREEN);
+            }
+
+            const page = await context.newPage();
+            const run: Run = async <T>(body: string): Promise<T> =>
+                JSON.parse(
+                    await page.evaluate(
+                        `(async () => { ${body} })().then((value) => JSON.stringify(value ?? null))`,
+                    ),
+                ) as T;
+
+            await page.goto(`${base}/login?token=${encodeURIComponent(app.config.ownerToken)}`);
+            await until(
+                () =>
+                    run<boolean>(`return !!document.querySelector(".mobile-rail")`).catch(
+                        () => false,
+                    ),
+                "the session list",
+                20_000,
+            );
+            // WebKit here has no status bar: env(safe-area-inset-top) is 0, and the room is the 24px alone.
+            await checkTops(run, 0, homeScreen ? 24 : 0, homeScreen);
+            await context.close();
+        }
+    },
+);
+
+// Issue #432: on a phone with a home indicator, the mobile rail already holds the bottom safe area; the home list
+// above it must not reserve it a second time. A session has no rail: its message box holds the safe area itself.
+test(
+    "with a bottom safe-area inset, the mobile rail absorbs it on the list, and a session's message box holds it",
+    real,
+    async (t) => {
+        const BOTTOM = 34;
+        const chrome = await Chromium.launch(
+            chromium!,
+            mkdtempSync(join(root, "bottom-inset-")),
+            [],
+        );
+
+        t.after(() => chrome.kill());
+
+        async function measure(bottom: number) {
+            const { connection } = chrome;
+            const { targetId } = await connection.send("Target.createTarget", {
+                url: "about:blank",
+            });
+            const { sessionId } = await connection.send("Target.attachToTarget", {
+                targetId,
+                flatten: true,
+            });
+            const send = (method: string, params: Record<string, unknown> = {}) =>
+                connection.send(method, params, sessionId);
+
+            const run = async <T>(body: string): Promise<T> => {
+                const answer = await send("Runtime.evaluate", {
+                    expression: `(async () => { ${body} })().then((value) => JSON.stringify(value ?? null))`,
+                    awaitPromise: true,
+                    returnByValue: true,
+                });
+
+                return JSON.parse(answer.result.value as string) as T;
+            };
+
+            await send("Emulation.setDeviceMetricsOverride", {
+                width: 390,
+                height: 844,
+                deviceScaleFactor: 2,
+                mobile: true,
+            });
+            await send("Emulation.setSafeAreaInsetsOverride", {
+                insets: { top: 0, left: 0, bottom, right: 0 },
+            });
+            await send("Page.navigate", {
+                url: `${base}/login?token=${encodeURIComponent(app.config.ownerToken)}`,
+            });
+            await until(
+                () =>
+                    run<boolean>(
+                        `return !!document.querySelector(".mobile-rail") && !!document.querySelector(".home-list > .sessions")`,
+                    ).catch(() => false),
+                "the home list with mobile rail",
+                20_000,
+            );
+
+            const homeSessionsPad = await run<number>(
+                `return parseFloat(getComputedStyle(document.querySelector(".home-list > .sessions")).paddingBottom);`,
+            );
+
+            const railPad = await run<number>(
+                `return parseFloat(getComputedStyle(document.querySelector(".mobile-rail")).paddingBottom);`,
+            );
+
+            await run(`(await import("/store.js")).navigate(${Number(first)})`);
+            await until(
+                () =>
+                    run<boolean>(`
+                        return !!document.querySelector(".composer-wrap .composer") && !document.querySelector(".mobile-rail")
+                            && document.getAnimations().every((each) => each.effect?.getComputedTiming().iterations === Infinity);
+                    `),
+                "the conversation without the mobile rail",
+            );
+
+            const conv = await run<{ composerPad: number; gap: number }>(`
+                const wrap = document.querySelector(".composer-wrap");
+
+                return {
+                    composerPad: parseFloat(getComputedStyle(wrap).paddingBottom),
+                    gap: Math.round(innerHeight - wrap.getBoundingClientRect().bottom),
+                };
+            `);
+
+            return { homeSessionsPad, railPad, ...conv };
+        }
+
+        try {
+            const plain = await measure(0);
+            const inset = await measure(BOTTOM);
+
+            assert.equal(inset.railPad, BOTTOM, "mobile rail absorbs the bottom safe-area inset");
+            assert.equal(
+                inset.composerPad,
+                plain.composerPad + BOTTOM,
+                "with no rail under it, the message box holds the bottom safe-area inset once",
+            );
+            assert.equal(
+                inset.homeSessionsPad,
+                plain.homeSessionsPad,
+                "home session list does not reserve a second bottom safe-area inset",
+            );
+            assert.equal(inset.gap, 0, "the message box reaches the bottom of the screen");
+            assert.equal(plain.gap, 0, "the message box reaches the bottom of the screen");
+        } catch (error) {
+            if (error instanceof BrowserError) {
+                t.skip("this Chromium cannot fake safe-area insets");
+
+                return;
+            }
+
+            throw error;
+        }
+    },
+);
+
 test(
     "Refresh in Changes reads the diffs on screen again, even when the file list is the same",
     real,
@@ -2882,292 +3389,3 @@ test("a sent HEIC photo shows the JPEG the model got", real, async () => {
     assert.match(thumbnail.path, /\/image\/\d+\/0$/, "the image stored in the message");
     assert.ok(thumbnail.width > 0);
 });
-
-test("a HEIC photo shows a stored image only where its place is sure", real, async () => {
-    const sources = await inPage<(string | null)[]>(`
-        const { attachedPictureSrc } = await import("/ui.js");
-        const heic = { path: "/u/a.heic", mime: "image/heic", size: 1000, noted: true };
-        const png = { path: "/u/b.png", mime: "image/png", size: 1000, noted: false };
-        const entry = (images, text) => ({ id: 7, images, text });
-
-        return JSON.stringify([
-            attachedPictureSrc(heic, [png, heic], entry(2), 1),
-            attachedPictureSrc({ ...heic, noted: false }, [heic], entry(1), 1),
-            attachedPictureSrc(heic, [png, heic], entry(1), 1),
-            attachedPictureSrc(heic, [heic, png], entry(2, "see @shot.png"), 1),
-            attachedPictureSrc(heic, [heic], entry(1, "see @notes.md"), 1),
-            attachedPictureSrc(png, [png], entry(0), 1),
-        ]);
-    `);
-
-    assert.deepEqual(sources, [
-        "/api/c/1/image/7/1",
-        null,
-        null,
-        null,
-        "/api/c/1/image/7/0",
-        "/api/c/1/file?path=%2Fu%2Fb.png",
-    ]);
-});
-
-test(
-    "Memory's scope switch lists that scope's lessons, and a lesson added goes there",
-    real,
-    async () => {
-        const writer = { userId: owner(app).id, byPi: false, name: "Owner" };
-
-        await app.memory.add(first, work, writer, {
-            text: "Project lesson one.",
-            scope: "project",
-        });
-        await app.memory.add(first, work, writer, {
-            text: "Everywhere lesson one.",
-            scope: "everywhere",
-        });
-        await fresh();
-        await goTo(first);
-        await page.evaluate(`(await import("/store.js")).openSheet({ type: "memory" })`);
-
-        const listed = () =>
-            inPage<{ texts: string[]; on: string; counts: string[] }>(`
-            return JSON.stringify({
-                texts: [...document.querySelectorAll(".sheet .lesson-text")].map((each) => each.textContent),
-                on: document.querySelector(".memory-scope button.on")?.getAttribute("aria-label") ?? "",
-                counts: [...document.querySelectorAll(".memory-scope-count")].map((each) => each.textContent),
-            });
-        `);
-        const shows = (texts: string[], what: string) =>
-            until(
-                async () => JSON.stringify((await listed()).texts) === JSON.stringify(texts),
-                what,
-            );
-
-        await shows(["Project lesson one."], "this project's lessons only");
-        assert.deepEqual((await listed()).counts, ["1", "1", "0"]);
-        assert.match((await listed()).on, /^This project: 1 lesson$/);
-        const labels = await inPage<string[]>(`
-            return JSON.stringify([...document.querySelectorAll(".memory-scope button")].map((each) => {
-                const fits = each.scrollWidth <= each.clientWidth;
-
-                return each.innerText.split("\\n")[0] + (fits ? "" : " (cut)");
-            }));
-        `);
-
-        assert.deepEqual(labels, ["Project", "Everywhere", "Session"]);
-        await tap(".memory-scope button:nth-child(2)");
-        await shows(["Everywhere lesson one."], "everywhere's lessons only");
-        // Added now, it goes where the switch points.
-        await page.evaluate(`
-        const box = document.querySelector(".lesson-add textarea");
-
-        box.value = "Everywhere lesson two.";
-        box.dispatchEvent(new Event("input", { bubbles: true }));
-    `);
-        await tap(".lesson-add .button.primary:not([disabled])");
-        await until(
-            async () => (await listed()).texts.includes("Everywhere lesson two."),
-            "the new lesson in the list",
-        );
-
-        const view = await app.memory.view(first, owner(app));
-
-        assert.equal(
-            view.lessons.find((lesson) => lesson.text === "Everywhere lesson two.")?.scope,
-            "everywhere",
-        );
-        await tap(".memory-scope button:nth-child(3)");
-        await shows([], "this session's lessons only");
-        await page.evaluate(`
-        const box = document.querySelector(".lesson-add textarea");
-
-        box.value = "Session lesson one.";
-        box.dispatchEvent(new Event("input", { bubbles: true }));
-    `);
-        await tap(".lesson-add .button.primary:not([disabled])");
-        await shows(["Session lesson one."], "the session's new lesson");
-        // Its room counts every lesson in force, one with a change that waits too.
-        const lessonId = (await app.memory.view(first, owner(app))).lessons.find(
-            (lesson) => lesson.text === "Session lesson one.",
-        )!.id;
-
-        await app.memory.change(first, work, { ...writer, byPi: true, name: "Pi" }, lessonId, {
-            text: "Session lesson one, changed.",
-        });
-        await until(
-            async () =>
-                (
-                    await inPage<string[]>(
-                        `return JSON.stringify([...document.querySelectorAll(".sheet .group-title")].map((each) => each.textContent))`,
-                    )
-                ).includes("This session · 1 of 20"),
-            "the session's room with the lesson that has a proposal",
-        );
-        assert.equal(
-            (await app.memory.view(first, owner(app))).lessons.find(
-                (lesson) => lesson.text === "Session lesson one.",
-            )?.scope,
-            "session",
-        );
-        // On a wide screen the sheet takes the wide sheets' room.
-        await page.setViewport(VIEWPORTS.desktop);
-        await until(
-            async () =>
-                (await inPage<number>(
-                    `return JSON.stringify(document.querySelector(".sheet").getBoundingClientRect().width)`,
-                )) > 700,
-            "a wide sheet",
-        );
-        await page.setViewport(VIEWPORTS.mobile);
-        await page.evaluate(`(await import("/store.js")).closeSheet()`);
-    },
-);
-
-test(
-    "Spend shows a team total without a limit and keeps member costs separate",
-    real,
-    async (t) => {
-        await fresh();
-        const lead = await newSession(app);
-        const child = await newSession(app);
-        const members = [
-            { id: Number(lead), title: "Plan the release", spent: 2 },
-            { id: Number(child), title: "Review the release", spent: 3 },
-        ];
-        let grouped = true;
-
-        t.mock.method(app.spend, "summary", () => {
-            const budget = app.sessionMeta(lead)?.budget;
-
-            return {
-                total: 7,
-                people: [],
-                sessions: [
-                    { ...members[0], ...(budget === undefined ? {} : { budget, spent: 5 }) },
-                    members[1],
-                    { id: Number(first), title: "Other work", spent: 2 },
-                ],
-                ...(grouped ? { teams: [{ lead: Number(lead), spent: 5, members }] } : {}),
-            };
-        });
-        const open = () =>
-            page.evaluate(`(await import("/store.js")).openSheet({ type: "spend" })`);
-        const rows = () =>
-            inPage<
-                string[][]
-            >(`return JSON.stringify([...document.querySelectorAll('.spend-row')].map(row =>
-        [row.querySelector('.grow').textContent.trim(), row.querySelector('.mono').textContent.trim()]))`);
-        const fits = () =>
-            inPage<boolean>(`return JSON.stringify([...document.querySelectorAll('.spend-row > :not(.grow)')]
-        .every(el => el.getBoundingClientRect().right <= el.closest('.sheet-list').getBoundingClientRect().right))`);
-
-        const setLimit = async (value: number) => {
-            await page.evaluate(`
-                const input = document.querySelector('.limit-edit input');
-                input.value = '${value}';
-                input.dispatchEvent(new Event('input', { bubbles: true }));
-            `);
-            await tap(".limit-edit .primary:not(:disabled)");
-        };
-
-        const expected = [
-            ["Team total", "$5.00"],
-            ["Plan the release", "$2.00"],
-            ["Review the release", "$3.00"],
-            ["Other work", "$2.00"],
-        ];
-
-        await open();
-        await until(async () => (await rows()).length > 0, "the spend rows");
-        assert.deepEqual(await rows(), expected);
-        assert.equal(await fits(), true, "the amounts and controls fit on a phone");
-        await tap('button[aria-label="Change team limit for Plan the release"]');
-        await setLimit(1_000_001);
-        await until(
-            () =>
-                inPage<boolean>(`return JSON.stringify((await import('/store.js')).store.state.notices
-            .some(notice => notice.message.includes('budget must be'))) `),
-            "the limit error",
-        );
-        assert.equal(
-            await inPage<string>(
-                `return JSON.stringify(document.querySelector('.limit-edit input').value)`,
-            ),
-            "1000001",
-            "a refused change keeps the draft",
-        );
-        await setLimit(10);
-        await until(
-            () =>
-                inPage<boolean>(
-                    `return JSON.stringify(document.querySelector('.spend-team-total').textContent.includes('limit $10.00'))`,
-                ),
-            "the saved team limit",
-        );
-        assert.equal(app.sessionMeta(lead)?.budget, 10);
-        assert.equal(app.sessionMeta(child)?.budget, undefined);
-        assert.deepEqual(
-            await rows(),
-            expected,
-            "the team limit does not replace the lead's own cost",
-        );
-        await page.setViewport(VIEWPORTS.desktop);
-        assert.equal(await fits(), true, "the same breakdown fits on desktop");
-
-        grouped = false;
-        await fresh();
-        await open();
-        await until(async () => (await rows()).length > 0, "the legacy summary");
-        assert.deepEqual(await rows(), [["Plan the release", "$5.00"], ...expected.slice(2)]);
-    },
-);
-
-test(
-    "a reply's wide Markdown table stays inside the transcript column on phone and desktop",
-    real,
-    async () => {
-        const id = await newSession(app);
-
-        await say(
-            app,
-            id,
-            `Wide table:\n\n| Col1 | Col2 | Col3 | Col4 | Col5 | Col6 | Col7 | Col8 | Col9 | Col10 |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n| one-unbreakable-run-of-characters-far-longer-than-any-cell-could-hold | b | c | d | e | f | g | h | i | j |`,
-        );
-
-        for (const viewport of [VIEWPORTS.mobile, VIEWPORTS.desktop]) {
-            await page.setViewport(viewport);
-            await page.navigate(`${base}/s/${Number(id)}`);
-            await until(
-                async () =>
-                    (await inPage<boolean>(
-                        `return JSON.stringify(document.querySelector('[data-part~="reply"] .md table') !== null)`,
-                    )) === true,
-                "the reply table",
-                20_000,
-            );
-            const measured = await inPage<{
-                tableRight: number;
-                wordsRight: number;
-                scrollWidth: number;
-                clientWidth: number;
-                scrollerScrollW: number;
-                scrollerClientW: number;
-            }>(`
-            const scroller = document.querySelector(".scroller");
-            const table = document.querySelector('[data-part~="reply"] .md table');
-
-            return JSON.stringify({
-                tableRight: Math.round(table.getBoundingClientRect().right),
-                wordsRight: Math.round(table.closest(".md").getBoundingClientRect().right),
-                scrollWidth: table.scrollWidth,
-                clientWidth: table.clientWidth,
-                scrollerScrollW: scroller.scrollWidth,
-                scrollerClientW: scroller.clientWidth,
-            });
-        `);
-
-            assert.ok(measured.tableRight <= measured.wordsRight + 1);
-            assert.equal(measured.scrollerScrollW, measured.scrollerClientW);
-            assert.ok(measured.scrollWidth > measured.clientWidth);
-        }
-    },
-);

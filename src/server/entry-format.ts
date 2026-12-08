@@ -41,12 +41,15 @@ const HEADING = /\n\nAttached files \((?:saved on the server|copied to [^()\n]*)
  */
 export function splitAttachments(
     text: string,
+    last = false,
 ): [written: string, files: string | undefined, heading: string | undefined] {
     const whole =
         HEADING.test(`\n\n${text}`) && /^Attached files \(/.test(text) ? `\n\n${text}` : text;
-    const match = HEADING.exec(whole);
+    const match = last
+        ? [...whole.matchAll(new RegExp(HEADING.source, "g"))].at(-1)
+        : HEADING.exec(whole);
 
-    return match === null
+    return match == null
         ? [whole, undefined, undefined]
         : [whole.slice(0, match.index), whole.slice(match.index + match[0].length), match[0]];
 }

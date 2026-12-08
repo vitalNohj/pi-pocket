@@ -876,10 +876,10 @@ test("viewers read and chat but never steer; people invited to one session see o
         );
         await assert.rejects(app.commands.createSession(scoped, { cwd: work }), /one session/);
         // Nor move it elsewhere: what they may read is its folder.
-        await assert.rejects(
-            app.commands.configure(id, scoped, { cwd: "/etc" }),
-            /cannot move it to another folder/,
-        );
+        await assert.rejects(app.commands.configure(id, scoped, { cwd: "/etc" }), {
+            status: 403,
+            message: "You were invited to one session and cannot change its folders.",
+        });
         assert.equal(app.cwdOf(id), work);
         const tab = fakeTab(other, scoped);
 
@@ -1023,7 +1023,11 @@ test("the queue is sent only when it changes, with full drafts only for the send
         await app.attach(older.client);
         assert.deepEqual(queue(late), queue());
 
-        const previews = queue().map(({ draft: _draft, ...row }) => row);
+        // Only the sender's tab gets the key it gave its message, which hands its own card over to the row.
+        assert.equal(typeof (paste as { request?: unknown }).request, "string");
+        const previews = queue().map(
+            ({ draft: _draft, request: _request, ...row }: Row & { request?: string }) => row,
+        );
 
         assert.deepEqual(queue(reader), previews);
         assert.deepEqual(queue(older), previews);

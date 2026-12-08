@@ -5677,9 +5677,25 @@ test(
                 await search("");
                 await until(async () => await says("All folders"), "All folders to come back");
 
+                // Select Val as soon as People is drawn. An older request for Bea must not undo this click.
+                const person = await inPage<string>(`
+                    const people = [...document.querySelectorAll(".ac-views [role=tab]")]
+                        .find((button) => button.textContent.trim() === "People");
+
+                    people.click();
+                    await Promise.resolve();
+                    const val = [...document.querySelectorAll(".view-person .pages-item")]
+                        .find((button) => button.querySelector(".pages-item-title")?.textContent === "Val");
+
+                    val.click();
+                    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+
+                    return JSON.stringify(document.querySelector(".sheet-page-title")?.textContent.trim() ?? null);
+                `);
+
+                assert.equal(person, "Val");
+
                 // A viewer is given folders to read: her menu has no Start sessions.
-                await view("People");
-                await show("Val");
                 await jump("Val");
                 await press("Open All folders of This server");
                 await until(

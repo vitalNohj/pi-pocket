@@ -316,8 +316,7 @@ export function createDocks(env) {
                 ${
                     !canEdit &&
                     html`<p class="muted small dsn-note">
-                        You can read the comments here. Only people who can steer the session add
-                        them.
+                        Read-only. Only people who can steer can add comments.
                     </p>`
                 }
                 ${
@@ -334,7 +333,7 @@ export function createDocks(env) {
                     open.length === 0 &&
                     !draft &&
                     html`<p class="muted small dsn-empty">
-                        ${canEdit ? "No open comments. Turn on Comment, then tap an element." : "No open comments."}
+                        ${canEdit ? "No open comments. Tap an element to comment." : "No open comments."}
                     </p>`
                 }
                 <ul class="dsn-comments">
@@ -413,7 +412,7 @@ export function createDocks(env) {
                 ${
                     edits.length === 0 &&
                     html`<p class="muted small dsn-empty">
-                        ${canEdit ? "Tap text on the canvas, change it, and tap away. Each change lands here." : "Nobody has edited text here."}
+                        ${canEdit ? "Tap text on the canvas to edit it." : "Nobody has edited text here."}
                     </p>`
                 }
                 <ul class="dsn-edits">
@@ -556,8 +555,7 @@ export function createDocks(env) {
                     knobs.length === 0 &&
                     html`<div class="dsn-empty">
                         <p class="muted small">
-                            This design has no tweaks. Tweaks are knobs for colors, spacing, type,
-                            and more that change the page live, without a new version.
+                            ${"No tweaks on this design. Tweaks are live controls for colors, spacing, and type."}
                         </p>
                         ${
                             canEdit &&
@@ -601,8 +599,7 @@ export function createDocks(env) {
                                 />`,
                         )}
                         <p class="muted small dsn-note">
-                            Only you see your tweaks. They stay with you for this design. “Keep
-                            these” asks Pi to write them in.
+                            Private to you until you click “Keep these”.
                         </p>
                     </div>`
                 }

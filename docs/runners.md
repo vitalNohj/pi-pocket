@@ -110,7 +110,11 @@ Work under way runs to its end, with its subagents and linked sessions; an ended
 
 Each request from the server names its session and that session's folder. The runner refuses a request that names none, except the folder picker's listings. Each path in a request must be in the session's folder or below it, or in the session's own folders for its attached files, background task logs, browser downloads, and git worktrees (named by its permission id), or in the temporary folders the session made. Pi can also read, not change, its context files (`AGENTS.md`, `CLAUDE.md`) in the folders above, and the skills in `.agents/skills/` there and in your home folder. Commands run in the session's folder.
 
-This is not a sandbox. A command still runs as you, and it can read and change files outside its folder. The runner's check catches a mistake on the server, not a server that was broken into.
+**Extra folders.** Each scoped request also carries the session's saved extra folders, including after reconnecting. A file request can use an extra folder on that computer. **Read only** adds no write access. A write, create, delete, or rename needs write access; a rename is checked at both ends. The runner resolves links before it checks each path. It does not change where commands may start. A runner that does not support extra folders must be updated before those grants can be used. See [Extra folders for one session](customizing.md#extra-folders-for-one-session).
+
+**Extra files.** An extension with the owner's permission can grant an exact file when it starts a linked session. The runner checks the real path on each file request and matches only that file. The grant does not let the session list the parent folder or reach its other files. A read-only file adds no write access. A read-write file can be changed, removed, or put back at the same path. A rename still needs write access at both ends. The saved grants come back with the session after reconnecting. An older runner must be updated before it can use them. See [Extra folders and files for linked sessions](extensions/linked-sessions.md#extra-folders-and-files).
+
+This is not a sandbox. A command still runs as you, and it can read and change files outside its folder. The runner's check catches a mistake on the server, not a server that was broken into. Sessions on **This server** have no runner file check.
 
 ## Continue a Pi session
 

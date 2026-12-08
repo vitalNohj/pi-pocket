@@ -54,7 +54,6 @@ export function ExtensionsSheet(props) {
     return html`<${Sheet}
         title="Extensions"
         onClose=${closeSheet}
-        wide=${true}
         className="extension-library-sheet"
         eyebrow="Pi Pocket / Settings"
     >

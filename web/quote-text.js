@@ -58,20 +58,29 @@ const FENCE_CLOSE = /^```[ \t]*$/;
 /**
  * Each quote in `text`: a run of lines that start with ">", outside code fences, as `{ start, end, text }`. `start` is
  * its first character, `end` the end of its last line (before that line's break), `text` its lines as written. A fence
- * is code only once it is closed, as a person's message shows it (transcript.js): one left open is text.
+ * is normally code only once it is closed, as a person's message shows it (transcript.js). A card preview may have
+ * been cut before a closing fence, so it can keep an open fence as code through the end of its text.
  */
-export function quoteBlocks(text) {
+export function quoteBlocks(text, { openFenceToEnd = false } = {}) {
     const blocks = [];
     const lines = text.split("\n");
     let at = 0;
     let closes = -1;
+    let nextClose = 0;
     let open = null;
 
     for (const [index, line] of lines.entries()) {
         const end = at + line.length;
 
         if (closes === -1 && FENCE_OPEN.test(line)) {
-            closes = lines.findIndex((each, later) => later > index && FENCE_CLOSE.test(each));
+            // Only scan forward: Show more can bring back a long message with many fences.
+            nextClose = Math.max(nextClose, index + 1);
+
+            while (nextClose < lines.length && !FENCE_CLOSE.test(lines[nextClose])) {
+                nextClose += 1;
+            }
+
+            closes = nextClose < lines.length || openFenceToEnd ? nextClose : -1;
         }
 
         if (closes !== -1) {
@@ -95,6 +104,126 @@ export function quoteBlocks(text) {
     }
 
     return blocks.map((block) => ({ ...block, text: text.slice(block.start, block.end) }));
+}
+
+/** The source above a returned quote, as Reply wrote it (`quoteBlock`). */
+function quoteSource(line) {
+    const file = /^From @(".*"|\S+):$/.exec(line)?.[1];
+    const artifact = /^From the artifact ("(?:\\.|[^"\\])*")(?: \(.*\))?:$/.exec(line)?.[1];
+
+    if (file) {
+        return { line, label: file.replace(/^"|"$/g, "").split("/").at(-1) };
+    }
+
+    if (artifact) {
+        try {
+            return { line, label: JSON.parse(artifact.replaceAll("\\@", "@")) };
+        } catch {
+            // A source typed by hand may not use the same escaping as Reply.
+            return { line, label: artifact.slice(1, -1) };
+        }
+    }
+}
+
+/** Each Reply block as written (`piece`) and as a passage for a strip (`quote`), with its source if any. */
+export function replyBlocks(text, options) {
+    return quoteBlocks(text, options).map((block) => {
+        const lineEnd = block.start - 1;
+        const lineStart = text.lastIndexOf("\n", lineEnd - 1) + 1;
+        const source = lineEnd >= 0 ? quoteSource(text.slice(lineStart, lineEnd)) : undefined;
+        const piece = source
+            ? { start: lineStart, end: block.end, text: text.slice(lineStart, block.end) }
+            : block;
+
+        return { piece, quote: { text: passageOf(block.text), source } };
+    });
+}
+
+/**
+ * Put a returned message before the draft. Only the returned text is read as quotes, not what was typed in the draft.
+ * In Separate, a strip keeps its original Markdown and its place between the words so it can go back unchanged.
+ * For a failed send card (`preserveText`), leave the returned text plain if quote formatting would change the resend.
+ */
+export function restoreBack(text, draft, separate, preserveText = false) {
+    const original = text;
+    const pieces = [];
+    const strips = [];
+    const words = [];
+    let end = 0;
+    let length = 0;
+
+    const addWords = (until) => {
+        const part = text.slice(end, until).replace(/^\n+|\n+$/g, "");
+
+        if (part) {
+            length += part.length + (words.length === 0 ? 0 : 2);
+            words.push(part);
+        }
+    };
+
+    for (const { piece, quote } of replyBlocks(text)) {
+        if (separate) {
+            addWords(piece.start);
+            strips.push({ ...quote, at: length, block: piece.text });
+            end = piece.end;
+        } else {
+            pieces.push(piece);
+        }
+    }
+
+    if (strips.length > 0) {
+        addWords(text.length);
+        text = words.join("\n\n");
+
+        // Keep a middle quote in the gap, not at the end of a line someone may still type on.
+        for (const strip of strips) {
+            if (strip.at > 0 && strip.at < text.length) {
+                strip.at += 1;
+            }
+        }
+    }
+
+    if (preserveText && messageText(text, pieces, undefined, strips) !== original) {
+        text = original;
+        pieces.length = 0;
+        strips.length = 0;
+    }
+
+    const tail = draft.text.trim() === "" ? "" : draft.text;
+    const head = tail === "" || (text === "" && strips.length > 0) ? text : `${text}\n`;
+    const value = head + tail;
+
+    return {
+        text: value,
+        at: text.length,
+        pieces: [
+            ...pieces,
+            ...piecesIn(draft.text, draft.pieces).map((piece) => shift(piece, head.length)),
+        ],
+        strips: [
+            ...strips,
+            ...draft.strips.map((strip) =>
+                strip.at === undefined
+                    ? strip
+                    : { ...strip, at: head.length + (tail ? strip.at : 0) },
+            ),
+        ],
+    };
+}
+
+/** A strip cut from a returned message stays at the same place between the words as they are edited. */
+export function moveStrips(before, after, caret, strips) {
+    if (before === after || !strips.some((strip) => strip.at !== undefined)) {
+        return strips;
+    }
+
+    const { from, to } = changedRange(before, after, caret);
+
+    return strips.map((strip) =>
+        strip.at === undefined || strip.at <= from
+            ? strip
+            : { ...strip, at: strip.at < to ? from : strip.at + after.length - before.length },
+    );
 }
 
 /**
@@ -187,8 +316,20 @@ export function piecesIn(text, pieces) {
  * The message the box sends: its words, each paste placeholder in them expanded (`expand`), and its quotes `blocks`
  * (Reply's) as written, each a paragraph of its own, a blank line around it, as Markdown needs (a line right under a
  * quote would be part of it). A passage's words are never expanded: a placeholder in one is the passage's own text.
+ * Strips restored from a message go back at their original positions, as zero-width pieces.
  */
-export function messageText(text, blocks, expand = (words) => words) {
+export function messageText(text, blocks, expand = (words) => words, restored = []) {
+    if (restored.length > 0) {
+        const placed = restored.map((strip) => {
+            const at = Math.min(strip.at, text.length);
+            const start = blocks.find((block) => block.start < at && at < block.end)?.end ?? at;
+
+            return { start, end: start, text: strip.block };
+        });
+
+        blocks = [...placed, ...blocks].sort((a, b) => a.start - b.start);
+    }
+
     if (blocks.length === 0) {
         return expand(text);
     }

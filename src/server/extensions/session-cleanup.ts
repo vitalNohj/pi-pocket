@@ -77,7 +77,13 @@ export default function createSessionCleanup(host: PocketHost, web?: ExtensionWe
     }));
 
     web.route("POST", "remove", async (request) => {
-        if (request.body.async === true && typeof cleanup.startRemove === "function") {
+        // The background job and its status are the owner's (one job for the server); a computer manager's remove
+        // runs in the request.
+        if (
+            request.body.async === true &&
+            isOwner(request.user) &&
+            typeof cleanup.startRemove === "function"
+        ) {
             return { job: cleanup.startRemove(request.user.id, named(request)) };
         }
 

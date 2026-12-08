@@ -155,6 +155,7 @@ export async function testBridge({
     await waitForSettings(3);
     await gui(windows ? "press" : "click-button", settings, "Notifications");
     await shot(settings, "notifications-settings");
+
     const toggle = async (label) => {
         const { stderr } = await gui("toggle-check", settings, label);
 
@@ -163,6 +164,7 @@ export async function testBridge({
             console.log(stderr.trim());
         }
     };
+
     const check = (key, value) =>
         until(
             `Notifications saved ${key} = ${value}`,

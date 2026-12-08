@@ -17,10 +17,12 @@ import type {
 import type { PocketApp } from "./app.ts";
 import { AuthorsDoc } from "./docs.ts";
 import { describe } from "./errors.ts";
-import { requestPerson } from "./requests.ts";
+import { ownKey, requestPerson } from "./requests.ts";
 import type { Room } from "./room.ts";
 
 const context = BACKGROUND_CONTEXT;
+/** How many messages that left the queue each conversation remembers for their senders' tabs (`takenBy`). */
+const TAKEN_KEPT = 16;
 
 /** A message whose person its conversation's authors document misses. */
 export type Missing = { entry: EntryId; userId: string; wrote: boolean };
@@ -53,6 +55,16 @@ export class Attribution {
     readonly #lastAuthorEntry = new Map<ConversationId, number>();
     /** Who sent each submission, for queued messages. Filled from commits, or looked up once when missing. */
     readonly #submitters = new Map<number, string>();
+    /**
+     * The key the sender's browser gave each person's own submission (`ownKey`): its card for the message on its way
+     * gives way to the server's when the view brings this key back to it.
+     */
+    readonly #keys = new Map<number, string>();
+    /**
+     * In each conversation, the newest people's own messages that left the queue or never waited in it (placed or
+     * settled), with their senders' keys: a card on its way whose message the view no longer queues gives way to it.
+     */
+    readonly #taken = new Map<ConversationId, { userId: string; key: string }[]>();
     /** The submissions whose sender was looked up already, found or not. */
     readonly #lookups = new Set<number>();
 
@@ -196,7 +208,25 @@ export class Attribution {
         const person = requestPerson(record.requestId);
 
         if (person?.wrote === true) {
-            this.#submitters.set(record.id as unknown as number, person.userId);
+            this.#noteSubmitter(record.id as unknown as number, person.userId, record.requestId);
+
+            const key = ownKey(record.requestId);
+
+            // Only a queued row shows the key; its sender's tab finds the others in `takenBy`.
+            if (record.status !== "queued") {
+                this.#keys.delete(record.id as unknown as number);
+            }
+
+            if (record.status !== "queued" && key !== undefined) {
+                const taken = this.#taken.get(record.conversationId) ?? [];
+
+                if (!taken.some((each) => each.key === key)) {
+                    this.#taken.set(record.conversationId, [
+                        ...taken.slice(1 - TAKEN_KEPT),
+                        { userId: person.userId, key },
+                    ]);
+                }
+            }
         }
 
         // A message's submission changes as it is placed and answered; its author is noted once, when it enters.
@@ -234,15 +264,37 @@ export class Attribution {
             submissionId as unknown as SubmissionId,
             context,
         );
-        const person = requestPerson((await submission?.status(context))?.requestId);
+        const requestId = (await submission?.status(context))?.requestId;
+        const person = requestPerson(requestId);
 
         if (person?.wrote !== true) {
             return undefined;
         }
 
-        this.#submitters.set(submissionId, person.userId);
+        this.#noteSubmitter(submissionId, person.userId, requestId);
 
         return person.userId;
+    }
+
+    #noteSubmitter(submissionId: number, userId: string, requestId: string | undefined): void {
+        this.#submitters.set(submissionId, userId);
+        const key = ownKey(requestId);
+
+        if (key !== undefined) {
+            this.#keys.set(submissionId, key);
+        }
+    }
+
+    /** The keys of `userId`'s newest messages in a conversation that are no longer queued (`#taken`). */
+    takenBy(id: ConversationId, userId: string): string[] {
+        return (this.#taken.get(id) ?? [])
+            .filter((each) => each.userId === userId)
+            .map((each) => each.key);
+    }
+
+    /** The key the sender's browser gave a person's own submission, when known (`#keys`). */
+    keyOf(submissionId: number): string | undefined {
+        return this.#keys.get(submissionId);
     }
 
     /** Who queued a message: `{ by }` when known. Unknown ones (from before a restart) are looked up once. */
@@ -262,7 +314,7 @@ export class Attribution {
                     const person = requestPerson(record?.requestId);
 
                     if (person?.wrote === true) {
-                        this.#submitters.set(submissionId, person.userId);
+                        this.#noteSubmitter(submissionId, person.userId, record?.requestId);
                         room.schedule();
                     }
                 })
