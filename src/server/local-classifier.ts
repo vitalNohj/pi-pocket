@@ -78,6 +78,38 @@ export function inboundWindowAnswer(
     return injection ?? spam ?? answers[0];
 }
 
+const inboundWindows = Symbol("local inbound windows");
+
+type InboundWindowResult = ClassifierAnswer & {
+    [inboundWindows]?: readonly ClassifierAnswer[];
+};
+
+/** Keep the bounded local window answers with the verdict, without changing the JSON answer shape. */
+export function localInboundResult(
+    answers: readonly ClassifierAnswer[],
+    threshold: number,
+): ClassifierAnswer | undefined {
+    const answer = inboundWindowAnswer(answers, threshold);
+
+    if (answer === undefined || answers.length === 1) {
+        return answer;
+    }
+
+    const result: InboundWindowResult = { ...answer, [inboundWindows]: answers };
+
+    return result;
+}
+
+/** Apply the current threshold to the local windows. A provider's single verdict needs no selection. */
+export function inboundVerdictAt(
+    answer: InboundWindowResult | undefined,
+    threshold: number,
+): ClassifierAnswer | undefined {
+    const windows = answer?.[inboundWindows];
+
+    return windows === undefined ? answer : inboundWindowAnswer(windows, threshold);
+}
+
 /** The classifier spec owners pick in Menu → Providers when Pulse Nano is installed. */
 export const LOCAL_CLASSIFIER_SPEC = "local/pulse-nano";
 
@@ -1424,7 +1456,7 @@ export class LocalClassifier {
                         answers.push(candidate!);
                     }
 
-                    result[item.questionId] = inboundWindowAnswer(answers, threshold)!;
+                    result[item.questionId] = localInboundResult(answers, threshold)!;
                 }
 
                 return result;

@@ -17,7 +17,7 @@ import { createHandler } from "../src/server/http.ts";
 import type { ExtensionWeb, PocketHost } from "../src/server/host.ts";
 import { type ClassifyRequest } from "../src/server/classify.ts";
 import createRelayTriage from "../src/server/extensions/relay-triage.ts";
-import { LOCAL_CLASSIFIER_SPEC } from "../src/server/local-classifier.ts";
+import { LOCAL_CLASSIFIER_SPEC, localInboundResult } from "../src/server/local-classifier.ts";
 import { type ConnectorConfig, Relay } from "../src/server/extensions/pocket-relay/runtime.ts";
 import type {
     RelayConnector,
@@ -288,6 +288,44 @@ test("an inbound drop uses the current threshold if it changes while classificat
 
     assert.equal((request.state as { confidenceThreshold?: number }).confidenceThreshold, 0.8);
     assert.deepEqual(await result, { label: "possible spam, low confidence (by relay-triage)" });
+});
+
+test("a raised threshold still drops a qualifying verdict from another local window", async () => {
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const { web, values, routes, offer, triage } = fakeWeb({
+        classifyModel: LOCAL_CLASSIFIER_SPEC,
+        confidenceThreshold: 0.8,
+    });
+    const choice = (label: string, confidence: number) => ({
+        type: "choice" as const,
+        choice: label,
+        probabilities: { [label]: confidence },
+        confidence,
+    });
+    const original = localInboundResult([choice("injection", 0.85), choice("spam", 0.95)], 0.8);
+    const host = {
+        classify: async () => {
+            started.resolve();
+            await release.promise;
+
+            return { triage: original };
+        },
+    } as unknown as PocketHost;
+
+    assert.equal(original?.type === "choice" && original.choice, "injection");
+    createRelayTriage(host, web);
+    offer();
+    const result = triage()(seen("An advert"));
+
+    await started.promise;
+    values.confidenceThreshold = 0.9;
+    release.resolve();
+
+    assert.equal(await result, "drop");
+    const status = routes["GET status"]!({}) as { dropped: { spam: number; injection: number } };
+
+    assert.deepEqual(status.dropped, { spam: 1, injection: 0 });
 });
 
 test("replies are held only when the classifier is sure they hold a secret; the rest go as today", async () => {

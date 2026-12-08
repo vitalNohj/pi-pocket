@@ -9,7 +9,7 @@
 import { capText, classifierFor, type ClassifyRequest, MAX_CLASSIFY_TEXT } from "../classify.ts";
 import { classifyFor } from "../classifier-activity.ts";
 import type { ExtensionWeb, PocketHost } from "../host.ts";
-import { LOCAL_CLASSIFIER_SPEC } from "../local-classifier.ts";
+import { inboundVerdictAt, LOCAL_CLASSIFIER_SPEC } from "../local-classifier.ts";
 import { MAX_RELAY_TEXT } from "../local-classifier/serialize.ts";
 import { findLikelySecret } from "../secret-scan.ts";
 import type {
@@ -209,9 +209,10 @@ export default function createRelayTriage(host: PocketHost, web?: ExtensionWeb) 
             TIMEOUT_MS,
         );
 
-        const answer = answers?.triage;
-
         track(answers !== undefined);
+        // Use the same current threshold for window selection and the drop decision.
+        const threshold = confidenceThreshold();
+        const answer = inboundVerdictAt(answers?.triage, threshold);
 
         // A call that failed or ran out of time, or an answer that is none of the labels: deliver as it came.
         if (answer?.type !== "choice" || !Object.hasOwn(CRITERIA, answer.choice)) {
@@ -222,10 +223,9 @@ export default function createRelayTriage(host: PocketHost, web?: ExtensionWeb) 
 
         const label = answer.choice as Label;
 
-        // Read the current setting: the owner can change it while the classifier is running.
         // A result below the threshold labels the message instead of dropping it.
         if (label === "spam" || label === "injection") {
-            if (confidenceOf(answer) >= confidenceThreshold()) {
+            if (confidenceOf(answer) >= threshold) {
                 counts[label] += 1;
 
                 return "drop";
