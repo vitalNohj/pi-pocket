@@ -723,66 +723,65 @@ test("worktree per-repo gate keeps setup git reads exclusive with discard mutati
         assert.equal(existsSync(seed3.worktree.path), false);
 
         // 3. Git adds update shared metadata one at a time; stash applies still run in parallel.
-        let releaseParallel!: () => void;
-        let bothInStashApply!: () => void;
-        const bothInStashApplyPromise = new Promise<void>((resolve) => {
-            bothInStashApply = resolve;
-        });
-        const parallelGate = new Promise<void>((resolve) => {
-            releaseParallel = resolve;
-        });
-        let activeAdds = 0;
-        let maxConcurrentAdds = 0;
+        const addStarted = Promise.withResolvers<void>();
+        const finishAdd = Promise.withResolvers<void>();
+        const bothInStashApply = Promise.withResolvers<void>();
+        const finishStashApplies = Promise.withResolvers<void>();
+        let addActive = false;
         let activeStashApplies = 0;
-        let maxConcurrentStashApplies = 0;
 
         setWorktreeGitForTest(async (cwd, args, options) => {
             if (args[0] === "worktree" && args[1] === "add") {
-                activeAdds++;
-                maxConcurrentAdds = Math.max(maxConcurrentAdds, activeAdds);
+                assert.equal(
+                    addActive,
+                    false,
+                    "one Git add must finish writing metadata before another starts",
+                );
+                addActive = true;
+                addStarted.resolve();
 
                 try {
+                    await finishAdd.promise;
+
                     return await runGit(cwd, args, options);
                 } finally {
-                    activeAdds--;
+                    addActive = false;
                 }
             }
 
             if (args[0] === "stash" && args[1] === "apply") {
                 activeStashApplies++;
-                maxConcurrentStashApplies = Math.max(maxConcurrentStashApplies, activeStashApplies);
 
                 if (activeStashApplies === 2) {
-                    bothInStashApply();
+                    bothInStashApply.resolve();
                 }
 
-                await parallelGate;
-
-                try {
-                    return await runGit(cwd, args, options);
-                } finally {
-                    activeStashApplies--;
-                }
+                await finishStashApplies.promise;
             }
 
             return await runGit(cwd, args, options);
         });
 
-        const parallelCreates = Promise.all([
+        const creates = [
             createWorktree(subDir, outDir, "par-a"),
             createWorktree(subDir, outDir, "par-b"),
-        ]);
+        ];
+        const parallelCreates = Promise.all(creates);
 
-        await bothInStashApplyPromise;
-        assert.equal(maxConcurrentStashApplies, 2, "parallel worktree setups must not serialize");
-        releaseParallel();
+        try {
+            await Promise.race([addStarted.promise, parallelCreates]);
+            // Both calls share a source snapshot. Let its continuations run before releasing the add.
+            await new Promise<void>((resolve) => setImmediate(resolve));
+            finishAdd.resolve();
+            await Promise.race([bothInStashApply.promise, parallelCreates]);
+            assert.equal(activeStashApplies, 2, "parallel worktree setups must not serialize");
+        } finally {
+            finishAdd.resolve();
+            finishStashApplies.resolve();
+            await Promise.allSettled(creates);
+        }
+
         const parallelMade = await parallelCreates;
-
-        assert.equal(
-            maxConcurrentAdds,
-            1,
-            "one Git add must finish writing metadata before another starts",
-        );
 
         // 4. `stash apply` failure (even matching LOCK_RACE) does not double-create or deadlock during cleanup.
         let worktreeAddCalls = 0;

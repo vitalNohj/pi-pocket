@@ -43,8 +43,10 @@ export function useArtifactHistory(sheet, frame, { conversationId, version, them
     const refresh = () => redraw((n) => n + 1);
     const location = current(history);
 
+    // Open, or minimized to its preview (`minimizeViewer`): the same frame, so a page that moves on its own is heard.
     const active = () =>
-        store.state.sheet === sheet && store.state.conversationId === conversationId;
+        (store.state.sheet === sheet || store.state.viewerMini?.sheet === sheet) &&
+        store.state.conversationId === conversationId;
     const matches = (element) =>
         active() &&
         element === frame.current &&
