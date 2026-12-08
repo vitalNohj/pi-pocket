@@ -696,7 +696,10 @@ export function attachBridge(ref, settings = {}) {
                 if (
                     store.state.conversationId === conversationId &&
                     !frame.closest(".pip-panel") &&
-                    (report.type === "pocket-viewer-away" || budget.hear(report))
+                    // A visit confirmation and a departure must not be lost to the scroll report budget.
+                    (report.type === "pocket-viewer-arrived" ||
+                        report.type === "pocket-viewer-away" ||
+                        budget.hear(report))
                 ) {
                     settings.onNavigation?.(report, frame);
                 }

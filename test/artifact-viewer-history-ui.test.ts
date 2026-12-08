@@ -282,6 +282,34 @@ addEventListener('hashchange', reportDraft);
             },
             "fifth",
         );
+        await publish(
+            {
+                id: "scripted-fragment",
+                content:
+                    fixture(
+                        report,
+                        "scripted-fragment",
+                        '<a href="#one">First</a><a href="#two">Second</a><button id="state">State</button><button id="replace">Replace</button><button id="push">Push</button><button id="hash">Hash</button>',
+                    ) +
+                    `<script>
+for (const id of ['state', 'replace', 'push', 'hash']) {
+    document.getElementById(id).addEventListener('click', () => {
+        // Simulate an asynchronous router, after the click has finished bubbling.
+        setTimeout(() => {
+            const next = new URL(location.href);
+            next.hash = '#script';
+            if (id === 'state') history.replaceState({ value: id }, '');
+            if (id === 'replace') history.replaceState(null, '', next.href);
+            if (id === 'push') history.pushState(null, '', next.href);
+            if (id === 'hash') location.hash = next.hash;
+            update(id);
+        }, 0);
+    });
+}
+</script>`,
+            },
+            "sixth",
+        );
         server = createServer(
             createHandler({ app, listen: { host: "127.0.0.1", port: 0 }, restart: () => {} }),
         );
@@ -552,6 +580,96 @@ addEventListener('hashchange', reportDraft);
                             .end('<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>');
                     }
                 }
+            },
+        );
+
+        await t.test(
+            "scripted fragment changes stop tracking without moving the cursor",
+            async () => {
+                const name = "scripted-fragment";
+
+                await open(1, name);
+                await showing(name);
+                await tap(0);
+                await showing(name, "#one");
+                await tap(1);
+                await showing(name, "#two");
+                await page.click({ selector: back });
+                await showing(name, "#one");
+                await availability(true, true);
+                await tap(2); // a router can write state without changing location
+                await until(() => reports.at(-1)?.event === "state", "the state-only write", SLOW);
+                await availability(true, true);
+
+                for (const [index, method] of ["replace", "push", "hash"].entries()) {
+                    const since = reports.length;
+
+                    await tap(3 + index);
+                    await until(
+                        () =>
+                            reports
+                                .slice(since)
+                                .some((row) => row.event === method && row.hash === "#script"),
+                        `the script to change its fragment with ${method}`,
+                        SLOW,
+                    );
+                    await until(
+                        async () => (await buttons()).length === 0,
+                        `the viewer to hide its controls after ${method}`,
+                        SLOW,
+                    );
+                    const reloading = reports.length;
+
+                    await page.click({ selector: '.viewer-head button[title="Reload"]' });
+                    await showing(name, "#one", undefined, reloading);
+                    await availability(true, true);
+                }
+
+                // Hold one app-to-frame command so the router can move before the frame receives Back.
+                await page.evaluate(`
+const post = MessagePort.prototype.postMessage;
+const hold = {
+    send: null,
+    release() {
+        MessagePort.prototype.postMessage = post;
+        hold.send?.();
+        delete window.heldViewerVisit;
+    }
+};
+window.heldViewerVisit = hold;
+MessagePort.prototype.postMessage = function (message, ...transfer) {
+    if (message?.type === 'pocket-viewer-visit') {
+        MessagePort.prototype.postMessage = post;
+        hold.send = () => post.call(this, message, ...transfer);
+        return;
+    }
+    return post.call(this, message, ...transfer);
+};`);
+
+                try {
+                    await page.click({ selector: back });
+                    assert.equal(
+                        await inPage<boolean>(`Boolean(window.heldViewerVisit?.send)`),
+                        true,
+                    );
+                    await tap(3);
+                    await until(
+                        async () => (await buttons()).length === 0,
+                        "the router to leave before the held visit arrives",
+                        SLOW,
+                    );
+                } finally {
+                    await page.evaluate(`window.heldViewerVisit?.release();`);
+                }
+
+                const reloading = reports.length;
+
+                await page.click({ selector: '.viewer-head button[title="Reload"]' });
+                await showing(name, "#one", undefined, reloading);
+                await availability(true, true);
+                await page.click({ selector: forward });
+                await showing(name, "#two");
+                await availability(true, false);
             },
         );
 

@@ -15,6 +15,8 @@ const mount = (location) => ({
     started: false,
     blocked: false,
     loads: 0,
+    visits: 0,
+    pending: null,
 });
 
 function historyOf(sheet, conversationId, version) {
@@ -55,45 +57,54 @@ export function useArtifactHistory(sheet, frame, { conversationId, version, them
     const block = () => {
         if (!display.mount.blocked) {
             display.mount.blocked = true;
+            display.mount.pending = null;
             refresh();
         }
     };
 
-    const show = (before, next, send) => {
-        // The first document's line can navigate before load. It restores scroll when the page is ready.
-        if (
-            display.mount.started &&
-            !display.mount.blocked &&
-            sameDocument(before, next) &&
-            send({ type: "pocket-viewer-visit", hash: next.hash, scroll: next.scroll })
-        ) {
-            refresh();
-        } else {
-            remount();
+    const show = (next, send, commit) => {
+        const mounted = display.mount;
+
+        if (mounted.pending) {
+            return;
         }
+
+        // Keep the last location until the frame confirms it took the step. A script may have moved it since we asked.
+        if (mounted.started && !mounted.blocked && sameDocument(current(history), next)) {
+            const { hash, scroll } = next;
+            const visit = ++mounted.visits;
+
+            if (send({ type: "pocket-viewer-visit", hash, scroll, visit })) {
+                mounted.pending = { hash, visit, commit };
+
+                return;
+            }
+        }
+
+        commit();
+        remount();
     };
 
     const push = (next, send) => {
-        const before = current(history);
+        show(next, send, () => {
+            const before = current(history);
 
-        if (!sameDocument(before, next) || before.hash !== next.hash) {
-            history.locations = [...history.locations.slice(0, history.index + 1), next].slice(
-                -HISTORY_LIMIT,
-            );
-            history.index = history.locations.length - 1;
-        }
-
-        show(before, next, send);
+            if (!sameDocument(before, next) || before.hash !== next.hash) {
+                history.locations = [...history.locations.slice(0, history.index + 1), next].slice(
+                    -HISTORY_LIMIT,
+                );
+                history.index = history.locations.length - 1;
+            }
+        });
     };
 
     const step = (delta, send) => {
         const index = history.index + delta;
 
         if (active() && !display.mount.blocked && history.locations[index]) {
-            const before = current(history);
-
-            history.index = index;
-            show(before, current(history), send);
+            show(history.locations[index], send, () => {
+                history.index = index;
+            });
         }
     };
 
@@ -144,6 +155,14 @@ export function useArtifactHistory(sheet, frame, { conversationId, version, them
 
             if (message.type === "pocket-viewer-away") {
                 block();
+            } else if (message.type === "pocket-viewer-arrived") {
+                const { pending } = display.mount;
+
+                if (pending?.visit === message.visit && pending.hash === message.hash) {
+                    display.mount.pending = null;
+                    pending.commit();
+                    refresh();
+                }
             } else if (message.type === "pocket-viewer-position" && message.hash === before.hash) {
                 before.scroll = message.scroll;
             } else if (message.type === "pocket-viewer-link" && message.from === before.hash) {

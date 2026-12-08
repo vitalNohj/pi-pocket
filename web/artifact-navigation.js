@@ -5,6 +5,7 @@ const validHash = (value) =>
     /^(?:#[\x21-\x7e]+)?$/.test(value) &&
     !value.includes(":~:");
 
+const validVisit = (value) => Number.isSafeInteger(value) && value > 0;
 const validOffset = (n) => Number.isFinite(n) && Math.abs(n) <= 1e7;
 const validScroll = (value) =>
     Array.isArray(value) && value.length === 2 && validOffset(value[0]) && validOffset(value[1]);
@@ -19,11 +20,14 @@ const validAsset = (value) =>
             .every((part) => /^[a-z0-9._-]+$/i.test(part) && part !== "." && part !== ".."));
 
 export function viewerReport(data) {
-    const { type, hash, scroll, from, asset } = data;
+    const { type, hash, scroll, from, asset, visit } = data;
 
     switch (type) {
         case "pocket-viewer-away":
             return { type };
+
+        case "pocket-viewer-arrived":
+            return validHash(hash) && validVisit(visit) ? { type, hash, visit } : null;
 
         case "pocket-viewer-position":
             return validHash(hash) && validScroll(scroll) ? { type, hash, scroll } : null;
@@ -39,9 +43,11 @@ export function viewerReport(data) {
 }
 
 export function viewerVisit(data) {
-    const { type, hash, scroll } = data;
+    const { type, hash, scroll, visit } = data;
 
-    return validHash(hash) && (scroll === null || validScroll(scroll))
-        ? { type, hash, scroll }
+    return validHash(hash) &&
+        (scroll === null || validScroll(scroll)) &&
+        (visit === undefined || validVisit(visit))
+        ? { type, hash, scroll, visit }
         : null;
 }

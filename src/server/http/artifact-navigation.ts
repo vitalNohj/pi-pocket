@@ -36,6 +36,8 @@ export const ARTIFACT_NAVIGATION = String.raw`(send, listen, { root, pages, asse
     const baseURI = Object.getOwnPropertyDescriptor(Node.prototype, "baseURI").get.bind(document);
     const path = Function.call.bind(Object.getOwnPropertyDescriptor(HTMLAnchorElement.prototype, "href").get);
     const decode = decodeURIComponent;
+    const apply = Reflect.apply;
+    const ownHistory = history;
     let expected;
     let active = false;
     let departed = false;
@@ -51,8 +53,29 @@ export const ARTIFACT_NAVIGATION = String.raw`(send, listen, { root, pages, asse
         }
     };
 
+    const checkDeparture = () => {
+        if (active && hash() !== expected) {
+            away();
+        }
+    };
+
+    // History API writes do not fire hashchange. Observe native calls in this document, without running or tracking them
+    // on the app's behalf. In an opaque sandbox, Navigation API entries and events are unavailable.
+    for (const method of ["pushState", "replaceState"]) {
+        History.prototype[method] = new Proxy(History.prototype[method], {
+            apply(change, receiver, args) {
+                const result = apply(change, receiver, args);
+                if (receiver === ownHistory) {
+                    checkDeparture();
+                }
+                return result;
+            },
+        });
+    }
+
     const position = () => {
-        if (active && hash() === expected && !drawPending) {
+        checkDeparture();
+        if (active && !drawPending) {
             send({ type: "pocket-viewer-position", hash: expected, scroll: scroll() });
         }
     };
@@ -89,12 +112,16 @@ export const ARTIFACT_NAVIGATION = String.raw`(send, listen, { root, pages, asse
             }, 75);
         }
     }, { passive: true });
-    listen("hashchange", (event) => {
-        if (active && event.isTrusted && hash() !== expected) {
-            away();
-        } else {
-            restored();
+    listen("popstate", (event) => {
+        if (event.isTrusted) {
+            checkDeparture();
         }
+    });
+    listen("hashchange", (event) => {
+        if (event.isTrusted) {
+            checkDeparture();
+        }
+        restored();
     });
     listen("pagehide", (event) => {
         if (event.isTrusted) {
@@ -209,14 +236,25 @@ export const ARTIFACT_NAVIGATION = String.raw`(send, listen, { root, pages, asse
         } else if (active && hash() === expected) {
             expected = message.hash;
             // Replace this subframe's fragment entry, not the app's history. Keep this document and its form state.
-            replace(here + (expected || "#"));
+            try {
+                replace(here + (expected || "#"));
+            } catch {
+                away();
+                return true;
+            }
+            checkDeparture();
         } else {
             away();
-            return true;
         }
 
-        restore = message.scroll;
-        restored();
+        if (active) {
+            // Confirm the cursor step now, even if scroll restoration must wait for load.
+            if (message.visit !== undefined) {
+                send({ type: "pocket-viewer-arrived", hash: expected, visit: message.visit });
+            }
+            restore = message.scroll;
+            restored();
+        }
         return true;
     };
 }`;
