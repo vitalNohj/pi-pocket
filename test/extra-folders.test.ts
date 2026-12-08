@@ -21,6 +21,7 @@ import { after, before, test } from "node:test";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import { THIS_SERVER } from "../src/server/access.ts";
 import { EXTRA_FOLDERS_PERMISSION } from "../src/server/extension-settings.ts";
+import { watchStarted } from "./directory-watch.ts";
 import type { PocketHost } from "../src/server/host.ts";
 import { createHandler } from "../src/server/http.ts";
 
@@ -373,12 +374,23 @@ test("only the accepted module version can use the saved switch after reload or 
         /May give extra folders/,
     );
     app.loader.watch();
-    unlinkSync(join(dropIns, file));
-    await assert.rejects(
-        beforeRemoval.start(source, folderRequest, "removed"),
-        /May give extra folders/,
-    );
-    await until(() => app.webs.describe(file) === undefined, "the removed module is uninstalled");
+    // On macOS a removal made before the watch is live is never heard (`watchStarted`).
+    const stopProbe = await watchStarted(dropIns);
+
+    try {
+        unlinkSync(join(dropIns, file));
+        await assert.rejects(
+            beforeRemoval.start(source, folderRequest, "removed"),
+            /May give extra folders/,
+        );
+        await until(
+            () => app.webs.describe(file) === undefined,
+            "the removed module is uninstalled",
+        );
+    } finally {
+        stopProbe();
+    }
+
     app.loader.stopWatching();
     assert.equal(await listed(file), undefined);
     assert.deepEqual(app.config.extensionSettings("ungranted"), savedPermission);

@@ -1,6 +1,6 @@
 // The open sheet: which component shows it. The sheets themselves are in web/sheets/, and a few beside their features
 // (chat.js, share.js).
-import { useRef } from "preact/hooks";
+import { useLayoutEffect, useRef } from "preact/hooks";
 import { isOwner } from "./roles.js";
 import { ChatSheet } from "./chat.js";
 import { ComposerMoreSheet } from "./composer-more.js";
@@ -50,7 +50,8 @@ import { PiSessionSheet, PiSessionsSheet, piSessionsAvailable } from "./sheets/p
 import { WorktreeSheet } from "./sheets/worktree.js";
 import { TrustSheet } from "./trust.js";
 import { addLayer, goBack, removeLayer } from "./back.js";
-import { actions, openSheet, store } from "./store.js";
+import { actions, openSheet, restoreViewer, store } from "./store.js";
+import { viewerMiniGone, viewerSheet } from "./panel-state.js";
 import { Boundary, html, SheetBack, SheetInfo, usePresence } from "./ui.js";
 
 // ─── Back ─────────────────────────────────────────────────────────────────────────
@@ -231,8 +232,9 @@ export function SidebarNavigation() {
  * replacing another swaps at once.
  */
 export function Sheets({ sidebarOpen = false }) {
-    const activeSheet =
-        sidebarOpen && isRailNavigation(store.state.sheet) ? null : store.state.sheet;
+    const open = store.state.sheet;
+    // The artifact viewer has a host of its own (`ViewerHost`), which keeps it when it is minimized.
+    const activeSheet = (sidebarOpen && isRailNavigation(open)) || viewerSheet(open) ? null : open;
     const [sheet, leaving] = usePresence(activeSheet, 200);
     const lastNavSide = useRef(undefined);
     const auth = store.state.auth && sheet?.type !== "providers" ? html`<${AuthDialog} />` : null;
@@ -285,6 +287,126 @@ export function Sheets({ sidebarOpen = false }) {
     ${auth}`;
 }
 
+/** How wide the minimized viewer's preview is: on a phone, and on a wider screen. */
+const MINI_WIDTH = { narrow: 120, wide: 200 };
+const MINI_RATIO = 1.25;
+
+/**
+ * The artifact viewer, open (its sheet, `type: "viewer"`) or minimized (`viewerMini`, `minimizeViewer`). One host for
+ * both, so minimizing keeps the same viewer and frame: it shrinks, as it is, to a small picture in the corner under the
+ * top bar, with the conversation and its message box free around it. The picture is one button that shows it again; the
+ * viewer under it takes no tap, key, or focus (`inert`). Its version, and the page in its frame (scroll, a place in it),
+ * stay as they were, and so does its Back and Forward history, which belongs to its sheet. A viewer for another artifact
+ * takes its place, and a link to this one starts again at the version it names (a new sheet); leaving the session drops
+ * it.
+ */
+export function ViewerHost() {
+    const state = store.state;
+    const { sheet, view } = state;
+    const open = viewerSheet(sheet);
+    const mini = !open && !viewerMiniGone(state) ? (state.viewerMini?.sheet ?? null) : null;
+    const [shown, leaving] = usePresence(open ?? mini, 200);
+    const host = useRef(null);
+    const wasMini = useRef(false);
+
+    if (!leaving) {
+        wasMini.current = mini !== null;
+    }
+
+    const minimized = leaving ? wasMini.current : mini !== null;
+
+    // Its size full screen, and what the preview shows of it: the page's top, the head left out. The viewer keeps that
+    // size while it is small, so the page in its frame lays out as it did. Measured again when the window gets wider
+    // or narrower, not when only its height changes (a phone's keyboard comes up for the message box).
+    useLayoutEffect(() => {
+        const element = host.current;
+
+        if (!minimized || !element) {
+            return undefined;
+        }
+
+        const root = document.documentElement;
+        let measured = -1;
+
+        const measure = () => {
+            const width = root.clientWidth;
+
+            if (width === measured) {
+                return;
+            }
+
+            measured = width;
+
+            const height = root.clientHeight;
+            // Everything above the page: its head, and Back and Forward under it when it has them.
+            const page = element.querySelector(".viewer > iframe, .viewer-gone");
+            const head =
+                page?.offsetTop ?? element.querySelector(".viewer-head")?.offsetHeight ?? 0;
+            const box = width < 700 ? MINI_WIDTH.narrow : MINI_WIDTH.wide;
+            const scale = box / width;
+            const tall = Math.round(Math.min((height - head) * scale, box * MINI_RATIO));
+
+            for (const [name, value] of [
+                ["--mini-w", `${box}px`],
+                ["--mini-h", `${Math.max(48, tall)}px`],
+                ["--mini-s", String(scale)],
+                ["--mini-vw", `${width}px`],
+                ["--mini-vh", `${height}px`],
+                ["--mini-head", `${head}px`],
+            ]) {
+                element.style.setProperty(name, value);
+            }
+        };
+
+        measure();
+        addEventListener("resize", measure);
+
+        return () => removeEventListener("resize", measure);
+    }, [minimized]);
+
+    if (!shown || !view.conversation || (leaving && minimized)) {
+        return null;
+    }
+
+    const title = view.artifacts.find((each) => each.id === shown.id)?.title ?? shown.id;
+
+    // Keys go on to the message box where a keyboard is at hand; on a touch screen, nowhere, so none pops up. Either way
+    // the viewer's sheet does not take the preview's button for what to focus when it closes.
+    const show = () => {
+        const box = document.querySelector('[data-part="composer"] textarea');
+
+        if (box && !matchMedia("(pointer: coarse)").matches) {
+            box.focus({ preventScroll: true });
+        } else {
+            document.activeElement?.blur?.();
+        }
+
+        restoreViewer();
+    };
+
+    return html`<div
+        class=${`sheet-host viewer-host ${minimized ? "minimized" : ""} ${leaving ? "leaving" : ""}`}
+        data-part="viewer-host"
+        inert=${leaving}
+        ref=${host}
+    >
+        <${Boundary} key=${`viewer:${view.conversation.id}:${shown.id}`} reset=${shown}>
+            <${ArtifactViewer} sheet=${shown} mini=${minimized} />
+        <//>
+        ${
+            minimized &&
+            html`<button
+                type="button"
+                class="viewer-mini"
+                data-part="viewer-mini"
+                aria-label=${`Show “${title}” again`}
+                title=${title}
+                onClick=${show}
+            ></button>`
+        }
+    </div>`;
+}
+
 function sheetBody(sheet) {
     const { view } = store.state;
     let body = null;
@@ -316,9 +438,6 @@ function sheetBody(sheet) {
             break;
         case "artifacts":
             body = html`<${ArtifactsSheet} />`;
-            break;
-        case "viewer":
-            body = view.conversation ? html`<${ArtifactViewer} sheet=${sheet} />` : null;
             break;
         case "artifact-share":
             body = view.conversation
