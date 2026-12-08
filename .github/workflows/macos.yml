@@ -76,6 +76,12 @@ jobs:
                       echo "AGENT=$HOME/Library/LaunchAgents/io.github.tannermidd.pi-pocket.plist"
                   } >> "$GITHUB_ENV"
 
+            - name: Test native recovery addresses
+              run: |
+                  swiftc -swift-version 5 -o "$RUNNER_TEMP/recovery-target-tests" \
+                      packaging/macos/app/desktop/PageRecoveryTarget.swift test/desktop/PageRecoveryTargetTests.swift
+                  "$RUNNER_TEMP/recovery-target-tests"
+
             - name: Build the package
               run: |
                   packaging/macos/build.sh "$VERSION" "$RUNNER_TEMP/pkg" --test-status-menu
