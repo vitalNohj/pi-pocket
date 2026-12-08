@@ -673,9 +673,34 @@ case "dictation-menu":
     prepareInput()
     key(109, flags: [.maskControl, .maskShift]) // Ctrl+Shift+F10 in the isolated fixture profile.
     Thread.sleep(forTimeInterval: 0.6)
-    try capture(args[4])
-    pointAt(CGPoint(x: rect.midX, y: rect.maxY - 45), click: true) // A click outside ends mouse tracking.
-    Thread.sleep(forTimeInterval: 2.0) // Let the menu's fixture-only dismissal finish before Quit.
+    let proof = args[4]
+    try capture(proof)
+    if args.count > 5 {
+        guard AXIsProcessTrusted() else { fail("The dictation menu driver needs Accessibility permission.") }
+        let label = args[5]
+        let app = AXUIElementCreateApplication(pid)
+        func shownMenus(_ bar: AXUIElement?) -> [AXUIElement] {
+            let items = bar.flatMap { attribute($0, kAXChildrenAttribute) as? [AXUIElement] } ?? []
+            return items.compactMap { elementAttribute($0, "AXShownMenuUIElement") }
+        }
+        let item = waitForElement("the '\(label)' item in the open π menu", timeout: 5) {
+            let bar = elementAttribute(app, "AXExtrasMenuBar")
+            let focused = elementAttribute(app, kAXFocusedUIElementAttribute)
+            let roots = shownMenus(bar) + [bar, focused, app].compactMap { $0 }
+            return named(roots, label, role: kAXMenuItemRole)
+        }
+        let clicked = AXUIElementPerformAction(item, kAXPressAction as CFString) != .success
+        if clicked { clickCenter(item) }
+        if args.count > 6 {
+            Thread.sleep(forTimeInterval: 1)
+            try capture(args[6]) // AXPress can keep the menu open after it runs the action.
+        }
+        if clicked, !shownMenus(elementAttribute(app, "AXExtrasMenuBar")).isEmpty {
+            fail("The π menu stayed open after clicking Copy Last Dictation.")
+        }
+    } else {
+        pointAt(CGPoint(x: rect.midX, y: rect.maxY - 45), click: true) // End mouse tracking.
+    }
 case "click":
     prepareInput()
     // Points are in the page. Seamless draws the page from the window's top edge and a System title bar puts it
@@ -779,6 +804,9 @@ case "escape":
 case "tab":
     prepareInput()
     key(48) // Leaves a field, so the page commits its change.
+case "page-down":
+    prepareInput()
+    key(121) // Page Down.
 case "selectAll":
     prepareInput()
     key(0, flags: .maskCommand) // Cmd+A

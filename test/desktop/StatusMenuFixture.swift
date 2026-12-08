@@ -31,10 +31,46 @@ final class StatusMenuFixture: NSObject {
         evidence = folder.appendingPathComponent("status-menu-model.json")
     }
 
-    static func start(for app: AppDelegate) {
+    private static var enabled: Bool {
         let environment = ProcessInfo.processInfo.environment
-        guard environment["PI_POCKET_TEST_STATUS_MENU"] == "1",
-            environment["PI_POCKET_DESKTOP_STATE"]?.hasPrefix("/") == true else { return }
+        return environment["PI_POCKET_TEST_STATUS_MENU"] == "1" &&
+            environment["PI_POCKET_DESKTOP_STATE"]?.hasPrefix("/") == true
+    }
+
+    private static func isFixturePage(_ app: AppDelegate) -> Bool {
+        guard let page = app.page else { return false }
+        return !page.local && page.address.scheme == "http" && page.address.host == "127.0.0.1" &&
+            page.address.path == "/pocket"
+    }
+
+    static func acknowledge(_ id: String, for app: AppDelegate) {
+        guard id == "dictation.copyLast", enabled, isFixturePage(app) else { return }
+        let marker = app.stateFolder.appendingPathComponent("dictation-copy-last-action.txt")
+        let time = ISO8601DateFormatter().string(from: Date())
+        try? "\(id)\t\(time)\n".write(to: marker, atomically: true, encoding: .utf8)
+    }
+
+    static func acknowledgeAnswer(_ id: String, _ answer: Result<Any, Error>, for app: AppDelegate) {
+        guard id == "dictation.copyLast", enabled, isFixturePage(app) else { return }
+        let marker = app.stateFolder.appendingPathComponent("dictation-copy-last-action.txt")
+        guard let receipt = try? String(contentsOf: marker, encoding: .utf8), receipt.hasPrefix("\(id)\t") else { return }
+        let outcome: String
+        switch answer {
+        case .success: outcome = "ok"
+        case .failure(let error):
+            // Record only fixed controller and clipboard errors, never request data.
+            let known = ["There is no recent dictation to copy.", "Could not copy the dictation.",
+                "The app did not complete this action in time.", "This action is not available yet.",
+                "Check the values and try again.", "The desktop controller is not available.",
+                "The desktop controller stopped.", "The desktop request is too large."]
+            let message = error.localizedDescription
+            outcome = "error\t\(known.contains(message) ? message : "The action did not finish.")"
+        }
+        try? "\(receipt)\(id)\t\(outcome)\n".write(to: marker, atomically: true, encoding: .utf8)
+    }
+
+    static func start(for app: AppDelegate) {
+        guard enabled else { return }
         let probe = StatusMenuFixture(app: app, folder: app.stateFolder)
         // The default run-loop mode does not run this timer during user menu tracking.
         _ = Timer.scheduledTimer(timeInterval: 0.2, target: probe, selector: #selector(StatusMenuFixture.poll(_:)),
@@ -45,9 +81,7 @@ final class StatusMenuFixture: NSObject {
         guard let app = app, !app.quitting else { timer.invalidate(); return }
         let offlineDictation = app.page == nil &&
             ProcessInfo.processInfo.environment["PI_POCKET_DICTATION_ANYWHERE_PCM"]?.hasPrefix("/") == true
-        let loopback = app.page.map { !$0.local && $0.address.scheme == "http" &&
-            $0.address.host == "127.0.0.1" && $0.address.path == "/pocket" } ?? false
-        guard offlineDictation || loopback, let item = app.statusItem, item.menu != nil, let button = item.button else { return }
+        guard offlineDictation || Self.isFixturePage(app), let item = app.statusItem, item.menu != nil, let button = item.button else { return }
 
         // Build real NSMenuItems with the status menu builder, without touching a live menu.
         let menu = NSMenu()

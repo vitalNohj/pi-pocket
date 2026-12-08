@@ -72,7 +72,7 @@ namespace PiPocket
         {
             if (anywhere == null) { return null; }
             if (op == "event") { anywhere.Event(data); }
-            else if (op == "copy") { anywhere.Copy(ShellWire.Text(data, "text")); }
+            else if (op == "copy") { anywhere.Copy(RecentDictationText(data, true)); }
             else if (op == "cancel") { anywhere.Cancel(); }
             else if (op == "systemSettings") { anywhere.OpenSettings(); }
             return null;
@@ -108,8 +108,6 @@ namespace PiPocket
 
         async Task<object> DictationOperation(string op, object data)
         {
-            PocketWindow target = Form.ActiveForm as PocketWindow ?? lastDictationView ?? window;
-
             if (op == "toggle")
             {
                 if (CanDictateAnywhere)
@@ -118,6 +116,7 @@ namespace PiPocket
                     if (anywhere.Active || focused == null || !focused.SendDictationKey("toggle")) { anywhere.Key("toggle", fromMenu: true); }
                     return null;
                 }
+                PocketWindow target = Form.ActiveForm as PocketWindow ?? lastDictationView ?? window;
                 if (target == null || target.IsDisposed || !target.Visible || !target.HasDictation)
                 {
                     throw new InvalidOperationException("Focus an editable Pi Pocket composer first.");
@@ -127,20 +126,28 @@ namespace PiPocket
             }
             else if (op == "copy")
             {
-                target = FindDictationView(data);
-                string text = ShellWire.Text(data, "text");
-                if (target == null || String.IsNullOrEmpty(text) || text.Length > 6000)
-                {
-                    throw new InvalidOperationException("There is no dictation to copy for this server.");
-                }
-                Clipboard.SetText(text, TextDataFormat.UnicodeText);
+                Clipboard.SetText(RecentDictationText(data, false), TextDataFormat.UnicodeText);
             }
             else
             {
-                target = FindDictationView(data);
+                PocketWindow target = FindDictationView(data);
                 if (target != null) { await target.DictationResult(data); }
             }
             return null;
+        }
+
+        string RecentDictationText(object data, bool fromAnywhere)
+        {
+            // Copy belongs to the active connection, whether or not a Pocket window is open.
+            object active = ShellWire.Get(ShellWire.Get(snapshot, "home"), "active");
+            object generation = ShellWire.Get(data, "generation");
+            string text = ShellWire.Text(data, "text");
+            if (!(generation is int) || (int)generation != ShellWire.Number(active, "generation") ||
+                (fromAnywhere ? !AnywhereEnabled : (int)generation <= 0) || String.IsNullOrEmpty(text) || text.Length > 6000)
+            {
+                throw new InvalidOperationException("There is no recent dictation to copy.");
+            }
+            return text;
         }
 
         PocketWindow FindDictationView(object data)
@@ -314,7 +321,7 @@ namespace PiPocket
                     string problem = error is InvalidOperationException ? error.Message :
                         "Could not use the microphone. Check Windows microphone privacy settings and the selected device.";
                     SendSpeech("error", scope, id, message: problem);
-                    CancelDictation(false);
+                    CancelDictation(notify: false, failed: true);
                 }
             }
             finally { session.End.Dispose(); }
@@ -344,7 +351,7 @@ namespace PiPocket
             if (dictationIndicator != null) { dictationIndicator.Visible = show; dictationIndicator.BringToFront(); }
         }
 
-        internal void CancelDictation(bool notify = true)
+        internal void CancelDictation(bool notify = true, bool failed = false)
         {
             pendingDictationKey = null;
             var session = speech;
@@ -354,7 +361,7 @@ namespace PiPocket
             try { session.End.Cancel(); }
             catch (ObjectDisposedException) { }
             ShowDictationIndicator(false);
-            host.Report("dictation.cancel", new { generation = generation, scope = session.Scope, id = session.Id });
+            host.Report(failed ? "dictation.fail" : "dictation.cancel", new { generation = generation, scope = session.Scope, id = session.Id });
             if (notify) { SendSpeech("cancel", session.Scope, session.Id); }
         }
 
