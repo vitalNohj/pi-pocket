@@ -186,6 +186,14 @@ test(
         );
         assert.ok(groups.includes("Preferences"));
         await page.evaluate(`(await import("/store.js")).closeSheet()`);
+        // Finish closing the settings sheet before simulating the host's next open event.
+        await until(
+            () =>
+                inPage<boolean>(`
+                    return JSON.stringify(!document.querySelector(".sheet") && history.state?.pocket?.layers === 0);
+                `),
+            "App settings and its history layer to close",
+        );
         assert.equal(
             await inPage(`return JSON.stringify(embedderTest.pinned.at(-1)[0].state)`),
             "seen",
