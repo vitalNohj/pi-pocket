@@ -219,7 +219,7 @@ after(async () => {
     cleanUp();
 });
 
-async function ready(): Promise<void> {
+async function ready({ reloading = false } = {}): Promise<void> {
     const owner = app.config.users[0]!.id;
 
     await until(
@@ -228,7 +228,18 @@ async function ready(): Promise<void> {
                 const state = globalThis.openProbe?.state();
 
                 return JSON.stringify(state?.me?.id === ${JSON.stringify(owner)} && state.sessionsLoaded && state.connection === "open");
-            })()`),
+            })()`).catch((error) => {
+                // A read can land while the account-change reload replaces the document.
+                if (
+                    reloading &&
+                    error instanceof Error &&
+                    error.message === "Inspected target navigated or closed"
+                ) {
+                    return false;
+                }
+
+                throw error;
+            }),
         "the owner signed in and connected",
         20_000,
     );
@@ -2107,7 +2118,7 @@ for (const changed of [false, true]) {
             }
 
             if (changed) {
-                await ready();
+                await ready({ reloading: true });
             }
 
             await leave();
