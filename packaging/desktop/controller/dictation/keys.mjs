@@ -25,13 +25,21 @@ export function dictationKeyProblem(value, platform) {
         return unsupported;
     }
 
+    const windows = platform === "windows";
     const parts = value.split("+");
     const last = parts.at(-1);
     const key = modifiers.includes(last) ? null : parts.pop();
-    const windows = platform === "windows";
     const fn = key && /^F([1-9]|1[0-9]|2[0-4])$/.test(key);
     const families = [...new Set(parts.map(family))];
     const chord = families.join("+");
+
+    if (key === "ContextMenu") {
+        if (!windows) {
+            return "The Menu (Apps) key is only supported on Windows.";
+        }
+
+        return parts.length ? "Use the Menu (Apps) key without modifiers." : null;
+    }
 
     if (
         (key !== null && !(fn || /^(Key[A-Z]|Digit[0-9]|Space)$/.test(key))) ||
@@ -45,7 +53,10 @@ export function dictationKeyProblem(value, platform) {
     }
 
     if (windows && parts.includes("AltRight")) {
-        return "Right Alt can be AltGr. Choose a different modifier.";
+        // Settings only learns this on layouts that deliver Right Alt as Alt, not AltGr.
+        return value === "AltRight"
+            ? null
+            : "Use Right Alt on its own. For combinations, use Left Alt.";
     }
 
     if (chord === "Alt" && key === "KeyV") {

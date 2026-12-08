@@ -1,13 +1,15 @@
 using System;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Windows.Forms;
 
 namespace PiPocket
 {
-    // Do not consume or keep input. Match one binding in an eligible view or with the global opt-in.
+    // Match one binding in an eligible view or with the global opt-in. Never keep typing.
     sealed class DictationKey : IDisposable
     {
         const int TapMs = 300;
+        const int AppsKey = 0x5D;
         // Bit order matches the saved key format in controller/dictation/keys.mjs.
         static readonly int[] ModifierKeys = { 0xA2, 0xA3, 0xA4, 0xA5, 0x5B, 0x5C, 0xA0, 0xA1 };
         static readonly string[] ModifierNames = { "ControlLeft", "ControlRight", "AltLeft", "AltRight",
@@ -22,11 +24,11 @@ namespace PiPocket
         readonly IntPtr hook;
         readonly Timer hold = new Timer { Interval = TapMs };
         object target;
-        IntPtr foreground;
+        IntPtr foreground, checkedLayout;
         string scope, keySetting, mode;
         int key, modifiers, activeModifiers;
         uint pressedAt;
-        bool held, legacy;
+        bool held, legacy, appsDown, layoutUsesAltGr;
 
         public DictationKey(Func<object> front, Func<string[]> preference, Action<object, string> send, Func<bool> fixture)
         {
@@ -39,7 +41,7 @@ namespace PiPocket
                 hold.Stop();
                 if (target == null || !SameTarget(front())) { Reset(); return; }
                 var prefs = preference();
-                if (keySetting == prefs[0] && mode == prefs[1])
+                if (keySetting == prefs[0] && mode == prefs[1] && (keySetting != "AltRight" || !UsesAltGr(foreground)))
                 {
                     held = true;
                     send(target, "hold");
@@ -90,6 +92,7 @@ namespace PiPocket
                 int function;
                 if (slot >= 0) { modifiers |= 1 << slot; }
                 else if (part == "Space") { key = 0x20; }
+                else if (part == "ContextMenu") { key = AppsKey; }
                 else if (part.Length == 4 && part.StartsWith("Key", StringComparison.Ordinal)) { key = part[3]; }
                 else if (part.Length == 6 && part.StartsWith("Digit", StringComparison.Ordinal)) { key = part[5]; }
                 else if (part.StartsWith("F", StringComparison.Ordinal) && int.TryParse(part.Substring(1), out function) && function >= 1 && function <= 24) { key = 0x6F + function; }
@@ -97,48 +100,87 @@ namespace PiPocket
             }
         }
 
+        bool UsesAltGr(IntPtr window)
+        {
+            uint thread = GetWindowThreadProcessId(window, IntPtr.Zero);
+            if (thread == 0) { return true; }
+            IntPtr layout = GetKeyboardLayout(thread);
+            if (layout == IntPtr.Zero) { return true; }
+            if (layout != checkedLayout)
+            {
+                checkedLayout = layout;
+                // Ctrl+Alt selects AltGr characters on Windows layouts that use Right Alt to type.
+                // Check the layout, not the person's keystrokes. Flag 4 leaves dead-key state unchanged.
+                layoutUsesAltGr = false;
+                var state = new byte[256];
+                var text = new StringBuilder(8);
+                state[0x11] = state[0x12] = 0x80;
+                for (int shift = 0; shift <= 1 && !layoutUsesAltGr; shift++)
+                {
+                    state[0x10] = shift == 1 ? (byte)0x80 : (byte)0;
+                    for (uint vk = 0x20; vk < 0xFF; vk++)
+                    {
+                        if (ToUnicodeEx(vk, 0, state, text, text.Capacity, 4, layout) != 0 &&
+                            text.Length > 0 && !char.IsControl(text[0]))
+                        {
+                            layoutUsesAltGr = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            return layoutUsesAltGr;
+        }
+
         IntPtr OnKey(int code, IntPtr message, IntPtr data)
         {
             if (code >= 0)
             {
-                try { Update(message.ToInt32(), data); }
+                try { if (Update(message.ToInt32(), data)) { return new IntPtr(1); } }
                 catch (InvalidOperationException) { Reset(); }
             }
             return CallNextHookEx(hook, code, message, data);
         }
 
-        void Update(int message, IntPtr data)
+        bool Update(int message, IntPtr data)
         {
-            object route = front();
-            if (route == null) { Interrupt(); return; }
             bool press = message == 0x100 || message == 0x104;
             bool release = message == 0x101 || message == 0x105;
-            if (!press && !release) { return; }
+            if (!press && !release) { return false; }
+            object route = front();
             var page = route as PocketWindow;
-            if ((Marshal.ReadInt32(data, 8) & 0x10) != 0 && !(page == null ? fixture() : page.DictationUsesFixture))
+            int flags = Marshal.ReadInt32(data, 8);
+            if ((flags & 0x10) != 0 && !(page == null ? fixture() : page.DictationUsesFixture))
             {
                 // An injected event must not turn a pending real press into a dictation.
                 Interrupt();
-                return;
+                return false;
             }
 
             int vk = Marshal.ReadInt32(data);
+            bool captured = vk == AppsKey && appsDown;
+            if (captured && release) { appsDown = false; }
+            if (route == null) { Interrupt(); return captured; }
+
+            // The extended flag distinguishes right Ctrl and Alt if Windows gives a family VK.
+            if (vk == 0x11) { vk = (flags & 1) != 0 ? 0xA3 : 0xA2; }
+            if (vk == 0x12) { vk = (flags & 1) != 0 ? 0xA5 : 0xA4; }
             if (release && vk == 0x1B && !Pressed(0x10) && !Pressed(0x11) && !Pressed(0x12) && !Pressed(0x5B) && !Pressed(0x5C))
             {
                 send(route, "escape");
                 Reset();
-                return;
+                return false;
             }
             uint at = unchecked((uint)Marshal.ReadInt32(data, 12));
             var prefs = preference();
             if (target != null && (!SameTarget(route) || keySetting != prefs[0] || mode != prefs[1])) { Interrupt(); }
             if (keySetting != prefs[0]) { SetBinding(prefs[0]); }
-            if (key == 0 && modifiers == 0) { return; }
+            if (key == 0 && modifiers == 0) { return captured; }
 
             int slot = Array.IndexOf(ModifierKeys, vk);
             int bit = slot < 0 ? 0 : 1 << slot;
             // A low-level hook runs before Windows changes the key's asynchronous state.
-            bool newPress = press && !Pressed(vk);
+            bool newPress = press && !captured && !Pressed(vk);
 
             if (target != null)
             {
@@ -146,28 +188,36 @@ namespace PiPocket
                 else if (release && ((key != 0 && vk == key) || (activeModifiers & bit) != 0))
                 {
                     if (held) { send(target, "release"); }
-                    else if (mode == "tap" || (mode == "both" && unchecked(at - pressedAt) < TapMs)) { send(target, "toggle"); }
+                    else if ((mode == "tap" || (mode == "both" && unchecked(at - pressedAt) < TapMs)) &&
+                        (keySetting != "AltRight" || !UsesAltGr(foreground))) { send(target, "toggle"); }
                     Reset();
                 }
-                return;
+                return captured;
             }
 
-            if (!newPress || (key != 0 ? vk != key : (modifiers & bit) == 0)) { return; }
+            if (!newPress || (key != 0 ? vk != key : (modifiers & bit) == 0)) { return captured; }
             int actual = bit;
             for (int i = 0; i < ModifierKeys.Length; i++) { if (Pressed(ModifierKeys[i])) { actual |= 1 << i; } }
-            // Right Alt is never a binding on Windows. Its modifier event disqualifies a Ctrl tap on AltGr layouts.
             bool match = legacy ? (actual & ~(Ctrl | Shift)) == 0 && (actual & Ctrl) != 0 && (actual & Shift) != 0
                 : actual == modifiers;
-            if (!match || AnotherKeyDown(vk)) { return; }
+            if (!match || AnotherKeyDown(vk)) { return captured; }
+            IntPtr window = DictationTarget.Foreground;
+            if (keySetting == "AltRight" && UsesAltGr(window)) { return false; }
 
             target = route;
             scope = Scope(route);
-            foreground = DictationTarget.Foreground;
+            foreground = window;
             if (page != null) { page.Deactivate += LostFocus; }
             activeModifiers = actual;
             pressedAt = at;
             mode = prefs[1];
             if (mode != "tap") { hold.Start(); }
+
+            // Only take the selected Apps key. Otherwise Windows opens the target's context menu on release.
+            // Keep its repeat and release paired even if the window or the binding changes while it is down.
+            if (vk != AppsKey) { return false; }
+            appsDown = true;
+            return true;
         }
 
         void LostFocus(object sender, EventArgs args) { Interrupt(); }
@@ -201,6 +251,10 @@ namespace PiPocket
         [DllImport("user32.dll")] static extern bool UnhookWindowsHookEx(IntPtr hook);
         [DllImport("user32.dll")] static extern IntPtr CallNextHookEx(IntPtr hook, int code, IntPtr message, IntPtr data);
         [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
+        [DllImport("user32.dll")] static extern IntPtr GetKeyboardLayout(uint thread);
+        [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, IntPtr ignored);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        static extern int ToUnicodeEx(uint key, uint scan, byte[] state, StringBuilder text, int capacity, uint flags, IntPtr layout);
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern IntPtr GetModuleHandle(string name);
     }
 
