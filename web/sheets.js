@@ -386,7 +386,7 @@ export function ViewerHost() {
         inert=${leaving}
         ref=${host}
     >
-        <${Boundary} key=${`viewer:${shown.id}`} reset=${shown}>
+        <${Boundary} key=${`viewer:${view.conversation.id}:${shown.id}`} reset=${shown}>
             <${ArtifactViewer}
                 id=${shown.id}
                 version=${shown.version}

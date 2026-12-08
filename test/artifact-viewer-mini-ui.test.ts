@@ -209,6 +209,8 @@ before(async () => {
     await publish(session, "plan", "Launch plan", "html", tallPage("Plan version 2"));
     await publish(session, "scratch", "Scratch page", "html", tallPage("Scratch"));
     await publish(other, "elsewhere", "Another session's page", "html", tallPage("Elsewhere"));
+    // The same id in another session: a viewer for it there is another viewer.
+    await publish(other, "plan", "Their plan", "html", tallPage("Their plan"));
 
     server = createServer(
         createHandler({ app, listen: { host: "127.0.0.1", port: 0 }, restart: () => {} }),
@@ -479,6 +481,50 @@ test("another session, or the artifact deleted, drops the preview", real, async 
         `return JSON.stringify(!document.querySelector(".viewer"))`,
     );
     assert.deepEqual(await state(), { sheet: null, mini: null });
+});
+
+test("the same artifact id in another session gets a viewer of its own", real, async () => {
+    await closeAll();
+    // Seen once, so the tab has its view at hand and shows it at once, with no empty step between.
+    await evaluate(`(await import("/store.js")).navigate(${other}); return "null";`);
+    await waitFor(
+        "the other session",
+        `const { store } = await import("/store.js"); return JSON.stringify(store.state.view.conversation?.id === ${other} && store.state.view.artifacts.length === 2)`,
+    );
+    await evaluate(`(await import("/store.js")).navigate(${session}); return "null";`);
+    await waitFor(
+        "the first session",
+        `const { store } = await import("/store.js"); return JSON.stringify(store.state.view.conversation?.id === ${session} && store.state.view.artifacts.some((each) => each.id === "plan"))`,
+    );
+    await openViewer("plan");
+    await evaluate(`document.querySelector(".viewer").dataset.mark = "here"; return "null";`);
+    // As `pocket.openConversation(id, { artifact })` does: another session, with its viewer open.
+    await evaluate(`
+        const { navigate } = await import("/store.js");
+        navigate(${other}, { sheet: { type: "viewer", id: "plan" } });
+        return "null";
+    `);
+    await waitFor(
+        "their plan",
+        `const { store } = await import("/store.js");
+        return JSON.stringify(store.state.view.conversation?.id === ${other} && document.querySelector(".viewer-title strong")?.textContent === "Their plan")`,
+    );
+
+    const there = await evaluate<{ mark: string | null; src: string | null }>(`
+        return JSON.stringify({
+            mark: document.querySelector(".viewer")?.dataset.mark ?? null,
+            src: document.querySelector(".viewer iframe")?.getAttribute("src") ?? null,
+        });
+    `);
+
+    assert.equal(there.mark, null, "a new viewer, with a bridge for this session");
+    assert.match(there.src ?? "", new RegExp(`^/a/${other}/plan/`));
+    await closeAll();
+    await evaluate(`(await import("/store.js")).navigate(${session}); return "null";`);
+    await waitFor(
+        "the first session",
+        `const { store } = await import("/store.js"); return JSON.stringify(store.state.view.conversation?.id === ${session} && store.state.view.artifacts.length >= 1)`,
+    );
 });
 
 test(
