@@ -364,11 +364,12 @@ test("a mirror pin can be revoked after the owner returns to the official index"
     const state = (await gallery.installed()).items.find((each) => each.name === name);
 
     assert.equal(state?.revoked, reason);
-    assert.ok(
-        notice.mock.calls.some(
+    const warnings = () =>
+        notice.mock.calls.filter(
             ({ arguments: [level, message] }) => level === "warning" && message.includes(reason),
-        ),
-    );
+        ).length;
+
+    assert.equal(warnings(), 1);
     const listing = await gallery.listing(false);
 
     assert.equal(listing.installed.find((each) => each.name === name)?.revoked, reason);
@@ -386,6 +387,10 @@ test("a mirror pin can be revoked after the owner returns to the official index"
     const offlineMirror = new Gallery(existing);
 
     offlineMirror.fetch = gallery.fetch;
+    await offlineMirror.check();
+    assert.equal(warnings(), 2);
+    await offlineMirror.check();
+    assert.equal(warnings(), 2);
     const offline = await offlineMirror.listing(true);
 
     assert.match(offline.error ?? "", /^Revocation check: .* answered 404/);
@@ -393,6 +398,45 @@ test("a mirror pin can be revoked after the owner returns to the official index"
     assert.deepEqual(
         offline.entries.map((each) => each.source.commit),
         [original.source.commit],
+    );
+});
+
+test("a failed cache write does not hide a newly read revocation", async (t) => {
+    const dir = join(root, "gallery-cache-unwritable");
+    const existing = await openGallery(dir);
+    const { gallery } = existing;
+    const notice = t.mock.method(existing, "ownerNotice");
+    const name = "uncached-clock";
+    const file = `${name}.ts`;
+    const original = entry(name, { [file]: clock }, "1".repeat(40));
+
+    t.after(() => existing.close());
+    serveIndex(INDEX, original);
+    const initial = await gallery.listing(true);
+
+    await gallery.install(name, initial.entries[0]?.pin);
+    await existing.setExtensionEnabled(owner(existing), file, true);
+
+    // A file in place of the cache folder makes writes fail on every platform.
+    const cache = join(dir, "gallery");
+
+    renameSync(cache, join(dir, "gallery-backup"));
+    writeFileSync(cache, "not a directory");
+    const reason = "This version is no longer supported.";
+
+    serveIndex(INDEX, { ...original, revoked: [{ commit: original.source.commit, reason }] });
+    const listing = await gallery.listing(true);
+
+    assert.equal(listing.installed.find((each) => each.name === name)?.revoked, reason);
+    assert.match(listing.error ?? "", /^Could not save the index cache:/);
+    assert.equal(
+        (await gallery.installed()).items.find((each) => each.name === name)?.revoked,
+        reason,
+    );
+    assert.ok(
+        notice.mock.calls.some(
+            ({ arguments: [level, message] }) => level === "warning" && message.includes(reason),
+        ),
     );
 });
 

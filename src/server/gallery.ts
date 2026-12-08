@@ -16,7 +16,7 @@
  * the data folder's `themes/` (`gallery/themes.ts`) with the same pinned files, checked as every theme folder is before
  * it is in place, and the person chooses it in Appearance: installing it applies nothing.
  */
-import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import type { PocketApp } from "./app.ts";
 import { describe, HttpError } from "./errors.ts";
@@ -107,7 +107,7 @@ interface Read {
     address: string;
     fetchedAt: number;
     index: Index;
-    /** Why reading it again failed, when this is an older read. */
+    /** Why reading it again or saving its cache failed. */
     error?: string;
 }
 
@@ -475,6 +475,9 @@ export class Gallery {
                 throw error;
             }
 
+            // An unavailable index can still provide a cached revocation warning.
+            await this.#warnRevoked(last);
+
             return { ...last, error: describe(error) };
         }
     }
@@ -500,13 +503,22 @@ export class Gallery {
         }
 
         const read: Read = { address, fetchedAt: Date.now(), index };
+        const file = this.#cacheFile(address);
+        const temporary = `${file}.tmp`;
 
-        // Keep each index separately so its last read survives a switch or a restart.
-        await mkdir(this.#folder(), { recursive: true });
-        await writeFile(
-            this.#cacheFile(address),
-            `${JSON.stringify({ address, fetchedAt: read.fetchedAt, text })}\n`,
-        );
+        // Keep each index separately, and leave the old copy intact if saving the new one fails.
+        try {
+            await mkdir(this.#folder(), { recursive: true });
+            await writeFile(
+                temporary,
+                `${JSON.stringify({ address, fetchedAt: read.fetchedAt, text })}\n`,
+            );
+            await rename(temporary, file);
+        } catch (error) {
+            read.error = `Could not save the index cache: ${describe(error)}`;
+            await rm(temporary, { force: true }).catch(() => {});
+        }
+
         await this.#warnRevoked(read);
 
         return read;
