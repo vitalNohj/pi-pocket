@@ -343,7 +343,7 @@ async function modifiedSession(links) {
         const fullScreenAt = events.length;
 
         await gui("full-screen", appTitle);
-        const enlarged = await until("Full Screen enlarged the active extra view", () =>
+        let enlarged = await until("Full Screen enlarged the active extra view", () =>
             events
                 .slice(fullScreenAt)
                 .find(
@@ -362,6 +362,8 @@ async function modifiedSession(links) {
                 Number(settled.height) > Number(zoomed.height),
                 "the active view stayed enlarged",
             );
+            // The first resize can be an intermediate size that the view returns to after leaving Full Screen.
+            enlarged = settled;
         }
 
         await shot("app-active-full-screen", appTitle, second);
