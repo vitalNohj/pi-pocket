@@ -218,6 +218,14 @@ test(
 
         const heldImages = new Set<ServerResponse>();
 
+        const releaseImages = () => {
+            for (const response of heldImages) {
+                response
+                    .writeHead(200, { "content-type": "image/svg+xml" })
+                    .end('<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>');
+            }
+        };
+
         reportServer = createServer((request, response) => {
             const url = new URL(request.url ?? "/", "http://localhost");
 
@@ -270,7 +278,20 @@ addEventListener('load', () => {
         await publish(
             {
                 content: fixture(report, "v2", menu),
-                assets: [{ name: "sub/page.html", content: fixture(report, "detail2", "") }],
+                assets: [
+                    {
+                        name: "sub/page.html",
+                        content:
+                            fixture(report, "detail2", "") +
+                            `<img src="${report}/held-image" alt="" width="1" height="1">
+<script>
+requestAnimationFrame(() => update('before-load'));
+addEventListener('load', () => {
+    requestAnimationFrame(() => requestAnimationFrame(() => update('after-load')));
+}, { once: true });
+</script>`,
+                    },
+                ],
             },
             "second",
         );
@@ -404,7 +425,7 @@ document.getElementById('far').addEventListener('click', () => scrollTo(0, scrol
         });
 
         server = createServer((request, response) => {
-            if (request.url?.includes("/guide/1/sub/page.html?")) {
+            if (/\/guide\/[12]\/sub\/page\.html\?/.test(request.url ?? "")) {
                 // Reproduce a skipped load-time fragment scroll without changing in-page fragment visits.
                 response.setHeader("document-policy", "force-load-at-top");
             }
@@ -688,14 +709,44 @@ document.getElementById('far').addEventListener('click', () => scrollTo(0, scrol
                     assert.equal(await mountKey(), opening, "Back keeps the frame while it loads");
                     await draftAt("", beforeBack);
                 } finally {
-                    for (const response of heldImages) {
-                        response
-                            .writeHead(200, { "content-type": "image/svg+xml" })
-                            .end('<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>');
-                    }
+                    releaseImages();
                 }
             },
         );
+
+        await t.test("the initial bundle anchor does not undo scroll before load", async () => {
+            await open(2);
+            await showing("v2");
+            const since = reports.length;
+
+            try {
+                await tap(2);
+                await until(() => heldImages.size > 0, "the bundle image request to wait", SLOW);
+                await showing("detail2", "#one", 0, since);
+                await page.scroll(undefined, 400);
+                await until(
+                    () => {
+                        const last = reports.at(-1);
+
+                        return last?.name === "detail2" && last.y > 0;
+                    },
+                    "the bundle page to scroll down before load",
+                    SLOW,
+                );
+                await page.scroll(undefined, -800);
+                await showing("detail2", "#one", 0, since);
+            } finally {
+                releaseImages();
+            }
+
+            const afterLoad = () =>
+                reports
+                    .slice(since)
+                    .find((row) => row.name === "detail2" && row.event === "after-load");
+
+            await until(() => afterLoad() !== undefined, "the bundle layout after load", SLOW);
+            assert.equal(afterLoad()!.y, 0);
+        });
 
         await t.test(
             "scripted fragment changes stop tracking without moving the cursor",

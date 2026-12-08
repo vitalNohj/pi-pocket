@@ -49,6 +49,7 @@ export const ARTIFACT_NAVIGATION = String.raw`(send, listen, { root, pages, asse
     let timer = 0;
     let restore = null;
     let initialAnchor = false;
+    let viewportScrolled = false;
     let drawPending = false;
 
     const away = () => {
@@ -100,7 +101,7 @@ export const ARTIFACT_NAVIGATION = String.raw`(send, listen, { root, pages, asse
                 return;
             }
 
-            const retryAnchor = initialAnchor;
+            const retryAnchor = initialAnchor && !viewportScrolled;
             initialAnchor = false;
 
             if (restore !== null) {
@@ -121,7 +122,9 @@ export const ARTIFACT_NAVIGATION = String.raw`(send, listen, { root, pages, asse
     };
 
     listen("load", restored);
-    listen("scroll", () => {
+    listen("scroll", (event) => {
+        // The reader can return to the top before a slow resource lets the page finish loading.
+        viewportScrolled ||= event.isTrusted;
         if (active && !timer) {
             timer = later(() => {
                 timer = 0;
