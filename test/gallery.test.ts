@@ -1,6 +1,6 @@
 // The extension gallery: what comes from its index is untrusted, and what it installs never runs on its own.
 import { cleanUp, openApp, owner, root, scriptedModel } from "./helpers.ts";
-import type { Installed } from "../src/server/gallery.ts";
+import { Gallery, type Installed } from "../src/server/gallery.ts";
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import {
@@ -9,6 +9,7 @@ import {
     readdirSync,
     readFileSync,
     renameSync,
+    rmSync,
     symlinkSync,
     writeFileSync,
 } from "node:fs";
@@ -17,7 +18,12 @@ import { after, before, test } from "node:test";
 
 const dataDir = join(root, "gallery-data");
 const dropIns = join(dataDir, "extensions");
-const INDEX = "https://raw.githubusercontent.com/TannerMidd/pi-pocket-extensions/HEAD/index.json";
+const FORK = "vitalNohj/pi-pocket-extensions";
+const INDEX = "https://raw.githubusercontent.com/vitalNohj/pi-pocket-extensions/main/index.json";
+const OFFICIAL = "TannerMidd/pi-pocket-extensions";
+const OFFICIAL_URL =
+    "https://raw.githubusercontent.com/TannerMidd/pi-pocket-extensions/HEAD/index.json";
+const CUSTOM = "https://gallery.example/index.json";
 
 const clock = `/** A clock tool, for the gallery's tests. */
 import { Type } from "@earendil-works/pi-ai";
@@ -73,9 +79,14 @@ function entry(name: string, files: Record<string, string>, commit: string, extr
     };
 }
 
-/** Serve an index of these entries, and have the gallery read it. */
+/** Serve an index of these entries. */
+function serveIndex(url: string, ...entries: unknown[]) {
+    served.set(url, JSON.stringify({ format: 1, extensions: entries }));
+}
+
+/** Serve the default index, and have the gallery read it again. */
 async function index(...entries: unknown[]) {
-    served.set(INDEX, JSON.stringify({ format: 1, extensions: entries }));
+    serveIndex(INDEX, ...entries);
 
     return app.gallery.listing(true);
 }
@@ -84,11 +95,19 @@ async function index(...entries: unknown[]) {
 const pin = async (name: string) =>
     (await app.gallery.listing(false)).entries.find((each) => each.name === name)?.pin;
 
-/** Open the app on the gallery's data folder (again, for a restart), with the stand-in for the network. */
-async function open() {
-    app = await openApp(scriptedModel(), dataDir);
-    app.gallery.fetch = async (url) =>
+/** Open the app with the stand-in for the network. */
+async function openGallery(dir: string) {
+    const opened = await openApp(scriptedModel(), dir);
+
+    opened.gallery.fetch = async (url) =>
         served.has(url) ? new Response(served.get(url)) : new Response("", { status: 404 });
+
+    return opened;
+}
+
+/** Open the shared gallery data folder (again, for a restart). */
+async function open() {
+    app = await openGallery(dataDir);
 }
 
 before(open);
@@ -96,6 +115,113 @@ before(open);
 after(async () => {
     await app?.close();
     cleanUp();
+});
+
+test("a new profile reads the fork's published index by default", async () => {
+    const listing = await index(entry("fork-only", { "fork-only.ts": clock }, "1".repeat(40)));
+
+    assert.deepEqual(await app.gallery.settings(), { index: FORK, default: FORK });
+    assert.equal(listing.repoUrl, `https://github.com/${FORK}`);
+    assert.deepEqual(
+        listing.entries.map((each) => each.name),
+        ["fork-only"],
+    );
+    assert.equal(existsSync(join(dataDir, "gallery", "settings.json")), false);
+});
+
+test("a saved choice survives a new default, even when it names the old default", async (t) => {
+    for (const [number, address] of [OFFICIAL, OFFICIAL_URL, CUSTOM].entries()) {
+        const dir = join(root, `gallery-saved-${number}`);
+        const folder = join(dir, "gallery");
+        const settings = join(folder, "settings.json");
+
+        mkdirSync(folder, { recursive: true });
+        writeFileSync(settings, JSON.stringify({ index: address }));
+        const existing = await openGallery(dir);
+
+        t.after(() => existing.close());
+        assert.deepEqual(await existing.gallery.settings(), { index: address, default: FORK });
+        assert.deepEqual(JSON.parse(readFileSync(settings, "utf8")), { index: address });
+
+        await existing.gallery.setIndex("");
+        assert.equal(JSON.parse(readFileSync(settings, "utf8")).index, undefined);
+        assert.deepEqual(await new Gallery(existing).settings(), { index: FORK, default: FORK });
+    }
+});
+
+test("an existing profile without a saved choice gets mirrored updates and revocations", async (t) => {
+    const dir = join(root, "gallery-previous-default");
+    const first = "1".repeat(40);
+    const second = "2".repeat(40);
+    const mirrored = entry("mirrored", { "mirrored.ts": clock }, first);
+    const missing = entry("upstream-only", { "upstream-only.ts": clock }, first);
+    const custom = entry("custom-clock", { "custom-clock.ts": clock }, first);
+    const previous = await openGallery(dir);
+
+    try {
+        serveIndex(OFFICIAL_URL, mirrored, missing);
+        await previous.gallery.setIndex(OFFICIAL);
+        const official = await previous.gallery.listing(false);
+
+        for (const each of official.entries) {
+            await previous.gallery.install(each.name, each.pin);
+        }
+
+        await previous.setExtensionEnabled(owner(previous), "upstream-only.ts", true);
+        serveIndex(CUSTOM, custom);
+        await previous.gallery.setIndex(CUSTOM);
+        await previous.gallery.install(
+            custom.name,
+            (await previous.gallery.listing(false)).entries[0]?.pin,
+        );
+        // The old profile had the official index in its cache but no explicit choice in settings.
+        await previous.gallery.setIndex(OFFICIAL);
+        await previous.gallery.listing(true);
+    } finally {
+        await previous.close();
+    }
+
+    rmSync(join(dir, "gallery", "settings.json"));
+    const changed = clock.replace("now", "later");
+
+    serveIndex(
+        INDEX,
+        entry("mirrored", { "mirrored.ts": changed }, second, {
+            version: "1.1.0",
+            revoked: [{ commit: first, reason: "Use the fixed version." }],
+        }),
+        entry("custom-clock", { "custom-clock.ts": changed }, second),
+    );
+    const existing = await openGallery(dir);
+
+    t.after(() => existing.close());
+    const listing = await existing.gallery.listing(false);
+
+    assert.equal(listing.address, FORK);
+    const fromOfficial = listing.installed.find((each) => each.name === mirrored.name);
+    const noMirror = listing.installed.find((each) => each.name === missing.name);
+    const fromCustom = listing.installed.find((each) => each.name === custom.name);
+
+    assert.equal(fromOfficial?.index, OFFICIAL);
+    assert.equal(fromOfficial.listed, true);
+    assert.equal(fromOfficial.revoked, "Use the fixed version.");
+    assert.equal(fromOfficial.update?.commit, second);
+    assert.equal(noMirror?.unlisted, "the index no longer lists it");
+    assert.equal(noMirror.update, null);
+    assert.equal(noMirror.revoked, null);
+    assert.equal(existing.loader.enabled("upstream-only.ts"), true);
+    assert.equal(fromCustom?.listed, false);
+    assert.equal(fromCustom.update, null);
+    await assert.rejects(existing.gallery.updatePreview(custom.name), { status: 409 });
+
+    const preview = await existing.gallery.updatePreview(mirrored.name);
+
+    assert.equal(preview.to.pin, fromOfficial.update.pin);
+    const updated = await existing.gallery.update(mirrored.name, preview.to.pin, false);
+
+    assert.equal(updated.index, FORK);
+    assert.equal(updated.commit, second);
+    assert.equal(readFileSync(join(dir, "extensions", "mirrored.ts"), "utf8"), changed);
 });
 
 test("an entry whose file would leave the extensions folder is not listed, and writes nothing", async () => {

@@ -76,8 +76,10 @@ import {
 } from "./gallery/themes.ts";
 import { pocketPackage, pocketVersion } from "./versions.ts";
 
-/** The index Pi Pocket reads unless the owner picks another: the curated one. */
-export const DEFAULT_INDEX = "TannerMidd/pi-pocket-extensions";
+/** The index Pi Pocket reads unless the owner picks another: our mirror with entries of its own. */
+export const DEFAULT_INDEX = "vitalNohj/pi-pocket-extensions";
+const DEFAULT_INDEX_URL = `https://raw.githubusercontent.com/${DEFAULT_INDEX}/main/index.json`;
+const OFFICIAL_INDEX = "TannerMidd/pi-pocket-extensions";
 /** How long an index read counts as current. */
 const FRESH_MS = 60 * 60 * 1000;
 /** The provenance file's ending: `<name>.gallery.json`, beside the module. */
@@ -125,7 +127,7 @@ export interface Installed {
     update: { version: string; commit: string; pin: string } | null;
     /** Why the index revoked the installed version, or null. */
     revoked: string | null;
-    /** Whether the index read now lists it: false too when it came from another index. */
+    /** Whether the index read now lists this install and can offer updates for it. */
     listed: boolean;
     /** Why the index read now does not list it, in words, or null when it does. */
     unlisted: string | null;
@@ -179,9 +181,32 @@ function addressProblem(address: string): string | undefined {
     return "Give the index as a GitHub repository (owner/name), or the https address of its index.json";
 }
 
-/** Where an index address's index.json is: a repository's, as its default branch has it, or the address itself. */
-const indexUrl = (address: string) =>
-    isRepo(address) ? `https://raw.githubusercontent.com/${address}/HEAD/index.json` : address;
+/** Where an index address's index.json is: our published mirror, another repository's default branch, or the URL. */
+function indexUrl(address: string): string {
+    if (address === DEFAULT_INDEX) {
+        return DEFAULT_INDEX_URL;
+    }
+
+    return isRepo(address)
+        ? `https://raw.githubusercontent.com/${address}/HEAD/index.json`
+        : address;
+}
+
+/** The fork mirrors the official gallery, so it can also update and revoke its installs. No other index can. */
+function tracksIndex(address: string, installedFrom: string): boolean {
+    if (address === installedFrom) {
+        return true;
+    }
+
+    const from = indexUrl(installedFrom);
+
+    return (
+        indexUrl(address) === DEFAULT_INDEX_URL &&
+        (from === DEFAULT_INDEX_URL ||
+            from === indexUrl(OFFICIAL_INDEX) ||
+            from === `https://raw.githubusercontent.com/${OFFICIAL_INDEX}/main/index.json`)
+    );
+}
 
 /** The index's repository page, where entries are submitted: from its address, or what the index says. */
 function repoUrlOf(address: string, index: Index | undefined): string | null {
@@ -197,7 +222,7 @@ const revocation = (entry: Entry | ThemeEntry, commit: string) =>
 
 /** Why the index read revoked a commit of an extension or theme, whatever else its entry says (`Index.revoked`). */
 const revokedIn = (read: Read, provenance: Provenance | ThemeProvenance) =>
-    read.address === provenance.index
+    tracksIndex(read.address, provenance.index)
         ? read.index.revoked
               .get(provenance.entry.name)
               ?.find((each) => each.commit === provenance.entry.source.commit)?.reason
@@ -278,15 +303,20 @@ export class Gallery {
             throw new HttpError(400, "index must be text");
         }
 
-        const index = address.trim() === "" ? DEFAULT_INDEX : address.trim();
+        const selected = address.trim();
+        const index = selected === "" ? DEFAULT_INDEX : selected;
         const problem = addressProblem(index);
 
         if (problem !== undefined) {
             throw new HttpError(400, problem);
         }
 
+        // Following the default is not a saved choice for this particular address.
         await mkdir(this.#folder(), { recursive: true });
-        await writeFile(join(this.#folder(), "settings.json"), `${JSON.stringify({ index })}\n`);
+        await writeFile(
+            join(this.#folder(), "settings.json"),
+            `${JSON.stringify(selected === "" ? {} : { index })}\n`,
+        );
         this.#settings = { index };
 
         return this.settings();
@@ -526,10 +556,10 @@ export class Gallery {
     /** How an installed extension stands against the index read now. */
     async #state(provenance: Provenance, read: Read | undefined): Promise<Installed> {
         const { entry } = provenance;
-        const listed =
-            read?.address === provenance.index
-                ? read.index.entries.find((each) => each.name === entry.name)
-                : undefined;
+        const sameIndex = read !== undefined && tracksIndex(read.address, provenance.index);
+        const listed = sameIndex
+            ? read.index.entries.find((each) => each.name === entry.name)
+            : undefined;
         const changed: string[] = [];
 
         for (const file of entry.files) {
@@ -547,7 +577,7 @@ export class Gallery {
         const unlisted =
             read === undefined
                 ? "the index could not be read"
-                : read.address !== provenance.index
+                : !sameIndex
                   ? `it came from another index, ${provenance.index}`
                   : listed !== undefined
                     ? null
@@ -887,7 +917,7 @@ export class Gallery {
 
         const { entry, read } = await this.#listed(name);
 
-        if (read.address !== provenance.index) {
+        if (!tracksIndex(read.address, provenance.index)) {
             throw new HttpError(409, `${entry.title} came from another index: ${provenance.index}`);
         }
 
@@ -1416,10 +1446,10 @@ export class Gallery {
         read: Read | undefined,
     ): Promise<InstalledTheme> {
         const { entry } = provenance;
-        const listed =
-            read?.address === provenance.index
-                ? read.index.themes.find((each) => each.name === entry.name)
-                : undefined;
+        const sameIndex = read !== undefined && tracksIndex(read.address, provenance.index);
+        const listed = sameIndex
+            ? read.index.themes.find((each) => each.name === entry.name)
+            : undefined;
         const revoked = read === undefined ? undefined : revokedIn(read, provenance);
 
         return {
@@ -1443,7 +1473,7 @@ export class Gallery {
             unlisted:
                 read === undefined
                     ? "the index could not be read"
-                    : read.address !== provenance.index
+                    : !sameIndex
                       ? `it came from another index, ${provenance.index}`
                       : listed !== undefined
                         ? null
@@ -1518,7 +1548,7 @@ export class Gallery {
             throw new HttpError(404, `The gallery's index does not list ${title}`);
         }
 
-        if (read.address !== provenance.index) {
+        if (!tracksIndex(read.address, provenance.index)) {
             throw new HttpError(409, `${title} came from another index: ${provenance.index}`);
         }
 

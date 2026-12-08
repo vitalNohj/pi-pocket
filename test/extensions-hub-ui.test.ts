@@ -12,7 +12,7 @@ import { VIEWPORTS } from "../src/server/browser/viewport.ts";
 import { parseEntry, parseThemeEntry, pinOf } from "../src/server/gallery/entry.ts";
 import { createHandler } from "../src/server/http.ts";
 
-const INDEX = "https://raw.githubusercontent.com/TannerMidd/pi-pocket-extensions/HEAD/index.json";
+const INDEX = "https://raw.githubusercontent.com/vitalNohj/pi-pocket-extensions/main/index.json";
 const NAME = "hub-clock";
 const FILE = `${NAME}.ts`;
 const served = new Map<string, string>([[INDEX, JSON.stringify({ format: 1, extensions: [] })]]);
