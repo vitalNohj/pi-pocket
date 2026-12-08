@@ -12,7 +12,7 @@ Use ordinary links for **Back** and **Forward** in the viewer:
 
 - A same-frame link like `<a href="#details">` goes to that anchor in the current HTML or Markdown page, even in a bundle. Use an explicit `id` on the target. A link to `#` goes to the top.
 - A same-frame link like `<a href="chapters/details.html#summary">` can open another `.html` or `.htm` file in the same version's bundle. The viewer checks the file against that version's manifest. It opens the file in the same sandbox. The file can use ordinary links but cannot request a follow-up or saved state.
-- Back and Forward keep the exact version, file, anchor, and the page's last reported scroll position. They also track version changes in the viewer. Reload returns to the current tracked location without adding an entry. A new tracked location after Back replaces the forward steps.
+- Back and Forward keep the exact version, file, anchor, and the page's last usable scroll position. They also track version changes in the viewer. Reload returns to the current tracked location without adding an entry. A new tracked location after Back replaces the forward steps.
 
 Let the click bubble to Window to use viewer history. This also works for links in open shadow roots. A control inside a link keeps its own behavior. The viewer leaves a click alone when a page handler cancels it. If a handler stops propagation before the viewer sees the click but does not cancel it, the browser follows the link without tracking it. Links hidden in closed shadow roots are not tracked. In a bundle, an untracked bare fragment can resolve against the bundle directory instead of the current page.
 

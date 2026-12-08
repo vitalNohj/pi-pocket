@@ -6,9 +6,13 @@ const validHash = (value) =>
     !value.includes(":~:");
 
 const validVisit = (value) => Number.isSafeInteger(value) && value > 0;
-const validOffset = (n) => Number.isFinite(n) && Math.abs(n) <= 1e7;
-const validScroll = (value) =>
-    Array.isArray(value) && value.length === 2 && validOffset(value[0]) && validOffset(value[1]);
+const scrollPair = (value) =>
+    Array.isArray(value) &&
+    value.length === 2 &&
+    Number.isFinite(value[0]) &&
+    Number.isFinite(value[1]);
+const inRange = ([x, y]) => Math.abs(x) <= 1e7 && Math.abs(y) <= 1e7;
+const validScroll = (value) => scrollPair(value) && inRange(value);
 
 const validAsset = (value) =>
     value === null ||
@@ -33,8 +37,9 @@ export function viewerReport(data) {
             return validHash(hash) && validScroll(scroll) ? { type, hash, scroll } : null;
 
         case "pocket-viewer-link":
-            return validAsset(asset) && validHash(from) && validHash(hash) && validScroll(scroll)
-                ? { type, asset, hash, from, scroll }
+            // A link can still be followed at an offset that is too large to save.
+            return validAsset(asset) && validHash(from) && validHash(hash) && scrollPair(scroll)
+                ? { type, asset, hash, from, scroll: inRange(scroll) ? scroll : null }
                 : null;
 
         default:

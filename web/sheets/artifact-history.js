@@ -181,7 +181,9 @@ export function useArtifactHistory(sheet, frame, { conversationId, version, them
             } else if (message.type === "pocket-viewer-position" && message.hash === before.hash) {
                 before.scroll = message.scroll;
             } else if (message.type === "pocket-viewer-link" && message.from === before.hash) {
-                before.scroll = message.scroll;
+                if (message.scroll !== null) {
+                    before.scroll = message.scroll;
+                }
 
                 if (mounted.links.length < HISTORY_LIMIT) {
                     mounted.links.push({ asset: message.asset, hash: message.hash });

@@ -104,10 +104,10 @@ async function open(version: number, id = "guide") {
     );
 }
 
-async function tap(which: number) {
+async function tap(which: number, top = 20) {
     const xy = await inPage<{ x: number; y: number }>(`(() => {
         const box = document.querySelector('.viewer iframe').getBoundingClientRect();
-        return { x: Math.round(box.x) + 35 + ${which} * 72, y: Math.round(box.y) + 20 };
+        return { x: Math.round(box.x) + 35 + ${which} * 72, y: Math.round(box.y) + ${top} };
     })()`);
 
     await page.click(xy);
@@ -360,19 +360,39 @@ for (const id of ['state', 'replace', 'push', 'hash']) {
                     fixture(
                         report,
                         "shadow-links",
-                        '<span id="links"><input id="choice" type="checkbox" aria-label="Choice"></span>',
+                        `<span id="links"><input id="choice" type="checkbox" aria-label="Choice">
+<details id="disclosure" slot="disclosure" open style="width:72px">
+    <summary style="height:21px">More</summary><span style="display:block;height:21px">Read</span>
+</details></span>`,
                     ) +
                     `<script>
 const links = document.getElementById('links').attachShadow({ mode: 'open' });
 links.innerHTML = '<style>a{display:inline-grid;place-items:center;width:72px;height:42px;vertical-align:top}</style>' +
     '<a href="#one"><span>First</span></a><a href="page.html#two"><span>Details</span></a>' +
-    '<a href="page.html#one"><slot></slot></a>';
+    '<a href="page.html#one"><slot></slot></a><a href="page.html#one"><slot name="disclosure"></slot></a>';
 const choice = document.getElementById('choice');
 choice.addEventListener('change', () => update(choice.checked ? 'checked' : 'unchecked'));
+const disclosure = document.getElementById('disclosure');
+disclosure.addEventListener('toggle', () => update(disclosure.open ? 'expanded' : 'collapsed'));
 </script>`,
                 assets: [{ name: "page.html", content: fixture(report, "shadow-detail", "") }],
             },
             "seventh",
+        );
+        await publish(
+            {
+                id: "long-page",
+                content:
+                    fixture(
+                        report,
+                        "long-page",
+                        '<a href="#one">First</a><button id="far">Scroll</button>',
+                    ) +
+                    `<div style="height:12000000px"></div><script>
+document.getElementById('far').addEventListener('click', () => scrollTo(0, scrollY === 0 ? 800 : 11000000));
+</script>`,
+            },
+            "eighth",
         );
         server = createServer(
             createHandler({ app, listen: { host: "127.0.0.1", port: 0 }, restart: () => {} }),
@@ -783,6 +803,68 @@ choice.addEventListener('change', () => update(choice.checked ? 'checked' : 'unc
             );
             await showing("shadow-links", "", 0, since);
             await availability(false, false);
+        });
+
+        await t.test(
+            "a details summary keeps its action, but its contents can follow a link",
+            async () => {
+                const name = "shadow-links";
+
+                await open(1, name);
+                await showing(name);
+                const since = reports.length;
+
+                await tap(3, 10);
+                await until(
+                    () =>
+                        reports
+                            .slice(since)
+                            .some((row) => row.name === name && row.event === "collapsed"),
+                    "the summary to close the disclosure without following its link",
+                    SLOW,
+                );
+                await availability(false, false);
+                const reopening = reports.length;
+
+                await tap(3, 10);
+                await until(
+                    () =>
+                        reports
+                            .slice(reopening)
+                            .some((row) => row.name === name && row.event === "expanded"),
+                    "the summary to open the disclosure",
+                    SLOW,
+                );
+                await tap(3, 32);
+                await showing("shadow-detail", "#one");
+                await availability(true, false);
+                await page.click({ selector: back });
+                await showing(name);
+                await availability(false, true);
+            },
+        );
+
+        await t.test("an out-of-range scroll sample does not discard a link", async () => {
+            const name = "long-page";
+
+            await open(1, name);
+            await showing(name);
+            await tap(1);
+            await showing(name, "", 800);
+            await tap(0);
+            await showing(name, "#one", 1300);
+            await availability(true, false);
+            await page.click({ selector: back });
+            await showing(name, "", 800);
+
+            await tap(1);
+            await showing(name, "", 11000000);
+            await tap(0);
+            await showing(name, "#one", 1300);
+            await availability(true, false);
+            await page.click({ selector: back });
+            await showing(name, "", 800);
+            await availability(false, true);
         });
 
         await t.test("links clicked before a fragment arrives run in order", async () => {

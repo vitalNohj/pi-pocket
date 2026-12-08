@@ -33,7 +33,7 @@ export const ARTIFACT_NAVIGATION = String.raw`(send, listen, { root, pages, asse
     const eventPath = Function.call.bind(Event.prototype.composedPath);
     const find = Function.call.bind(Array.prototype.find);
     const matches = Function.call.bind(Element.prototype.matches);
-    const interactive = "a[href], area[href], audio[controls], button, details, embed, iframe, " +
+    const interactive = "a[href], area[href], audio[controls], button, embed, iframe, " +
         "img[usemap], input, label, select, summary, textarea, video[controls], " +
         "[contenteditable]:not([contenteditable='false' i])";
     const attribute = Function.call.bind(Element.prototype.getAttribute);
