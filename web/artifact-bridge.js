@@ -9,6 +9,7 @@
 // reports come down the line from the app's script in the frame, not through the page's `parent.postMessage`. The app
 // checks their shape and length (`checkPageMessage`) before it hands them on as data.
 import { useLayoutEffect, useRef } from "preact/hooks";
+import { viewerReport, viewerVisit } from "./artifact-navigation.js";
 import { QUOTE_MAX } from "./quote-text.js";
 import {
     api,
@@ -461,10 +462,11 @@ function queue(frame, message) {
  * for the line to open (the frame has not loaded a page yet); false when it is refused or nobody can hear it.
  */
 export function sendToFrame(frame, message, { wait = true } = {}) {
-    const { message: clean } = checkAppMessage(message);
     const hook = frame && hookOf(frame);
+    const visit = message?.type === "pocket-viewer-visit";
+    const clean = visit ? viewerVisit(message) : checkAppMessage(message).message;
 
-    if (!clean || !hook || hook.selectionOnly) {
+    if (!clean || !hook || (visit ? !hook.navigation : hook.selectionOnly || hook.navigationOnly)) {
         return false;
     }
 
@@ -572,7 +574,8 @@ export function messageBudget() {
 
 /**
  * Hear the first page of the frame `ref`: follow-ups always, saved state only for an artifact (`artifact`, its id).
- * `source` names the page in the box ("the artifact “Plan”"). `selectionOnly` hears only selections (Markdown).
+ * `source` names the page in the box ("the artifact “Plan”"). `selectionOnly` limits the ordinary bridge to
+ * selections (Markdown). `navigationOnly` accepts no ordinary bridge messages (a viewer-opened bundle page).
  * The page asks with `parent.postMessage`, as a page does, but the frame page it starts with (`ARTIFACT_BRIDGE`)
  * takes the call, checks that a person tapped the page (a real tap, which the page cannot make), and sends it down the
  * line. A follow-up so reaches us only after a tap; a frame inside PiP's panel adds nothing to the session's box.
@@ -581,12 +584,19 @@ export function messageBudget() {
  * - `onMessage(message, frame)`: a checked selection or Design mode report (`checkPageMessage`). Not for a viewer's
  *   frame in PiP's panel, nor once the session is another.
  * - `onReady(frame)`: the frame's page opened its line. Its page has just started: say the modes again.
+ * - `onNavigation(message, frame)`: opt into the viewer's checked location reports, only on this same line.
  *
  * Returns `{ send(message), ready(), detach() }`. `send` is `sendToFrame` for this frame (see there); `ready` is true
  * once the page opened its line. Use it in a component with `useArtifactBridge`.
  */
 export function attachBridge(ref, settings = {}) {
-    const { artifact = null, source = "the page", selectionOnly = false } = settings;
+    const {
+        artifact = null,
+        source = "the page",
+        selectionOnly = false,
+        navigationOnly = false,
+    } = settings;
+    const navigation = typeof settings.onNavigation === "function";
     const conversationId = store.state.conversationId;
     let lastFollowUp = 0;
     const budget = messageBudget();
@@ -696,8 +706,27 @@ export function attachBridge(ref, settings = {}) {
     const hook = {
         ref,
         selectionOnly,
+        navigationOnly,
+        navigation,
         handle: (frame, data) => {
-            if (selectionOnly && data.type !== "pocket-selection") {
+            const report = navigation ? viewerReport(data) : null;
+
+            if (report) {
+                if (
+                    store.state.conversationId === conversationId &&
+                    !frame.closest(".pip-panel") &&
+                    // A visit confirmation and a departure must not be lost to the scroll report budget.
+                    (report.type === "pocket-viewer-arrived" ||
+                        report.type === "pocket-viewer-away" ||
+                        budget.hear(report))
+                ) {
+                    settings.onNavigation?.(report, frame);
+                }
+
+                return;
+            }
+
+            if (navigationOnly || (selectionOnly && data.type !== "pocket-selection")) {
                 return;
             }
 
@@ -747,7 +776,14 @@ export function useArtifactBridge(ref, settings) {
         };
     }
 
-    const { artifact = null, source, enabled = true, selectionOnly = false } = settings;
+    const {
+        artifact = null,
+        source,
+        enabled = true,
+        selectionOnly = false,
+        navigationOnly = false,
+    } = settings;
+    const navigation = typeof settings.onNavigation === "function";
 
     useLayoutEffect(() => {
         if (!enabled) {
@@ -759,6 +795,10 @@ export function useArtifactBridge(ref, settings) {
             artifact,
             source,
             selectionOnly,
+            navigationOnly,
+            get onNavigation() {
+                return navigation ? live.current.onNavigation : undefined;
+            },
             get onMessage() {
                 return live.current.onMessage;
             },
@@ -773,7 +813,7 @@ export function useArtifactBridge(ref, settings) {
             control.current.attached.current = null;
             bridge.detach();
         };
-    }, [artifact, source, enabled, selectionOnly]);
+    }, [artifact, source, enabled, selectionOnly, navigationOnly, navigation]);
 
     return control.current.api;
 }

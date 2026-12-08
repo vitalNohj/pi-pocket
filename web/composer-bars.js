@@ -4,6 +4,7 @@ import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Avatar } from "./avatar.js";
 import { useBack } from "./back.js";
 import { planAvailable } from "./commands.js";
+import { WaitingQuoteText } from "./quote-box.js";
 import { actions, attempt, canSteer, navigateUp, store } from "./store.js";
 import { says } from "./turns.js";
 import { html, Icon } from "./ui.js";
@@ -264,7 +265,7 @@ export function DriverBar() {
  * What a Stop held out of the queue: it waits until someone sends it. Send sends them all, in their order; Show lists
  * them, each with Edit (its sender's) and a × to withdraw it.
  */
-export function HeldBar({ blocked, onEdit }) {
+export function HeldBar({ blocked, onEdit, quoteStyle }) {
     const { view, me, users } = store.state;
     const held = view.held ?? [];
     const [open, setOpen] = useState(false);
@@ -308,7 +309,12 @@ export function HeldBar({ blocked, onEdit }) {
                             ${item.mode === "steer" ? "Steer" : "Queue"}
                             <span class="muted">${heldBy(item)}</span>
                         </span>
-                        <span class="queued-text">${(item.text ?? "").replace(FROM, "")}</span>
+                        <span class="queued-text">
+                            <${WaitingQuoteText}
+                                text=${(item.text ?? "").replace(FROM, "")}
+                                quoteStyle=${quoteStyle}
+                            />
+                        </span>
                         ${
                             steer &&
                             !blocked &&

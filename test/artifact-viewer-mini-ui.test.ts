@@ -166,6 +166,12 @@ async function restore() {
     );
 }
 
+/** The viewer's Back and Forward bar: which of its buttons work, or `none` when it is not there. */
+const navigation = () =>
+    evaluate<string>(
+        `return JSON.stringify(Array.from(document.querySelectorAll(".viewer-history button"), (button) => !button.disabled).join() || "none")`,
+    );
+
 async function closeAll() {
     await evaluate(`
         const { store } = await import("/store.js");
@@ -358,15 +364,17 @@ test(
         await closeAll();
         await openViewer("plan", 1);
         await minimize();
-        // A link to the same artifact and version, from the transcript: the same viewer, shown again.
+        // A link to the same artifact, from the transcript: a new opening, with a history of its own (`artifact-history.js`),
+        // in place of the preview: one viewer and one frame, full screen.
         await evaluate(
             `(await import("/store.js")).openSheet({ type: "viewer", id: "plan", version: 1 }); return "null";`,
         );
         await waitFor(
             "shown",
-            `return JSON.stringify(Boolean(document.querySelector(".viewer:not(.mini)")))`,
+            `return JSON.stringify(Boolean(document.querySelector(".viewer:not(.mini)")) && !document.querySelector(".viewer-mini"))`,
         );
-        assert.equal((await viewer()).mark, "first");
+        assert.match((await viewer()).src ?? "", /\/plan\/1$/);
+        assert.equal((await viewer()).frames, 1);
         await minimize();
         await evaluate(
             `(await import("/store.js")).openSheet({ type: "viewer", id: "scratch" }); return "null";`,
@@ -404,11 +412,15 @@ test(
         await evaluate(
             `document.querySelector(".viewer iframe").dataset.mark = "v2"; return "null";`,
         );
+        const before = await navigation();
+
         await minimize();
         // The preview's own button: still v2, the same frame.
         await restore();
         assert.match((await viewer()).src ?? "", /\/plan\/2$/);
         assert.equal((await viewer()).mark, "v2");
+        // Its Back and Forward bar came back as it was: the history belongs to the sheet, which the preview kept.
+        assert.equal(await navigation(), before);
         await minimize();
         // A link to v1 (a card's Open): v1, not the v2 picked before.
         await evaluate(
@@ -420,19 +432,7 @@ test(
         );
         assert.equal((await viewer()).version, "html · version 1 · latest is v2");
         assert.equal((await viewer()).frames, 1);
-        await evaluate(
-            `document.querySelector(".viewer iframe").dataset.mark = "v1"; return "null";`,
-        );
-        // A link to the version already shown keeps its frame.
         await minimize();
-        await evaluate(
-            `(await import("/store.js")).openSheet({ type: "viewer", id: "plan", version: 1 }); return "null";`,
-        );
-        await waitFor(
-            "shown",
-            `return JSON.stringify(Boolean(document.querySelector(".viewer:not(.mini)")))`,
-        );
-        assert.equal((await viewer()).mark, "v1");
         // A link with no version: the newest.
         await evaluate(
             `(await import("/store.js")).openSheet({ type: "viewer", id: "plan" }); return "null";`,

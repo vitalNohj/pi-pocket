@@ -296,8 +296,9 @@ const MINI_RATIO = 1.25;
  * both, so minimizing keeps the same viewer and frame: it shrinks, as it is, to a small picture in the corner under the
  * top bar, with the conversation and its message box free around it. The picture is one button that shows it again; the
  * viewer under it takes no tap, key, or focus (`inert`). Its version, and the page in its frame (scroll, a place in it),
- * stay as they were. A viewer for another artifact takes its place; a link to this one shows the version it names, in
- * the same frame when that version is the one shown (`request` in `ArtifactViewer`); leaving the session drops it.
+ * stay as they were, and so does its Back and Forward history, which belongs to its sheet. A viewer for another artifact
+ * takes its place, and a link to this one starts again at the version it names (a new sheet); leaving the session drops
+ * it.
  */
 export function ViewerHost() {
     const state = store.state;
@@ -337,7 +338,10 @@ export function ViewerHost() {
             measured = width;
 
             const height = root.clientHeight;
-            const head = element.querySelector(".viewer-head")?.offsetHeight ?? 0;
+            // Everything above the page: its head, and Back and Forward under it when it has them.
+            const page = element.querySelector(".viewer > iframe, .viewer-gone");
+            const head =
+                page?.offsetTop ?? element.querySelector(".viewer-head")?.offsetHeight ?? 0;
             const box = width < 700 ? MINI_WIDTH.narrow : MINI_WIDTH.wide;
             const scale = box / width;
             const tall = Math.round(Math.min((height - head) * scale, box * MINI_RATIO));
@@ -387,12 +391,7 @@ export function ViewerHost() {
         ref=${host}
     >
         <${Boundary} key=${`viewer:${view.conversation.id}:${shown.id}`} reset=${shown}>
-            <${ArtifactViewer}
-                id=${shown.id}
-                version=${shown.version}
-                request=${shown}
-                mini=${minimized}
-            />
+            <${ArtifactViewer} sheet=${shown} mini=${minimized} />
         <//>
         ${
             minimized &&

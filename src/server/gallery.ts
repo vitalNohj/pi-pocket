@@ -74,10 +74,12 @@ import {
     themeProvenance,
     themeProvenances,
 } from "./gallery/themes.ts";
-import { pocketPackage, pocketVersion } from "./versions.ts";
+import { compareReleases, pocketPackage, pocketVersion } from "./versions.ts";
 
-/** The index Pi Pocket reads unless the owner picks another: the curated one. */
-export const DEFAULT_INDEX = "TannerMidd/pi-pocket-extensions";
+/** The index Pi Pocket reads unless the owner picks another: our mirror with entries of its own. */
+export const DEFAULT_INDEX = "vitalNohj/pi-pocket-extensions";
+const DEFAULT_INDEX_URL = `https://raw.githubusercontent.com/${DEFAULT_INDEX}/main/index.json`;
+const OFFICIAL_INDEX = "TannerMidd/pi-pocket-extensions";
 /** How long an index read counts as current. */
 const FRESH_MS = 60 * 60 * 1000;
 /** The provenance file's ending: `<name>.gallery.json`, beside the module. */
@@ -91,9 +93,11 @@ const BIDI = /[\u202a-\u202e\u2066-\u2069]/;
 /** This Pi Pocket, as the index's entries are checked against it. */
 const HERE = { api: POCKET_API, version: pocketVersion() };
 
-/** Where an installed extension came from: the index, and its entry as installed. */
+/** The index the extension was first installed from, and the entry for the version installed now. */
 interface Provenance {
     index: string;
+    /** The index that gave the installed pin, when it is not `index`. */
+    pinIndex?: string;
     installedAt: number;
     entry: Entry;
 }
@@ -117,7 +121,7 @@ export interface Installed {
     commit: string;
     repo: string;
     sourceUrl: string;
-    /** The index it was installed from. */
+    /** The index it was first installed from, even after an update from the mirror. */
     index: string;
     installedAt: number;
     enabled: boolean;
@@ -125,7 +129,7 @@ export interface Installed {
     update: { version: string; commit: string; pin: string } | null;
     /** Why the index revoked the installed version, or null. */
     revoked: string | null;
-    /** Whether the index read now lists it: false too when it came from another index. */
+    /** Whether the index read now lists this install and can offer updates for it. */
     listed: boolean;
     /** Why the index read now does not list it, in words, or null when it does. */
     unlisted: string | null;
@@ -156,6 +160,12 @@ export interface InstalledTheme {
 
 type Fetched = { name: string; bytes: Uint8Array };
 
+/** The index in use, and whether the owner follows the default instead of saving an address. */
+interface IndexChoice {
+    index: string;
+    usingDefault: boolean;
+}
+
 /** Why an index address cannot be used, or undefined: `owner/name` on GitHub, or an https address. */
 function addressProblem(address: string): string | undefined {
     if (address.length > 300) {
@@ -179,9 +189,36 @@ function addressProblem(address: string): string | undefined {
     return "Give the index as a GitHub repository (owner/name), or the https address of its index.json";
 }
 
-/** Where an index address's index.json is: a repository's, as its default branch has it, or the address itself. */
-const indexUrl = (address: string) =>
-    isRepo(address) ? `https://raw.githubusercontent.com/${address}/HEAD/index.json` : address;
+/** Where an index address's index.json is: our published mirror, another repository's default branch, or the URL. */
+function indexUrl(address: string): string {
+    if (address === DEFAULT_INDEX) {
+        return DEFAULT_INDEX_URL;
+    }
+
+    return isRepo(address)
+        ? `https://raw.githubusercontent.com/${address}/HEAD/index.json`
+        : address;
+}
+
+/** GitHub ignores case in owner and repository names, not the branch or file. */
+function indexRepo(address: string): string | undefined {
+    const rawIndex =
+        /^https:\/\/raw\.githubusercontent\.com\/([^/]+\/[^/]+)\/(?:HEAD|main)\/index\.json$/;
+
+    return rawIndex.exec(indexUrl(address))?.[1]?.toLowerCase();
+}
+
+const isMirror = (address: string) => indexRepo(address) === DEFAULT_INDEX.toLowerCase();
+const isOfficial = (address: string) => indexRepo(address) === OFFICIAL_INDEX.toLowerCase();
+
+/** The mirror can update and revoke official installs. The official index cannot take over mirror installs. */
+function tracksIndex(address: string, installedFrom: string): boolean {
+    return (
+        address === installedFrom ||
+        (isMirror(address) && (isMirror(installedFrom) || isOfficial(installedFrom))) ||
+        (isOfficial(address) && isOfficial(installedFrom))
+    );
+}
 
 /** The index's repository page, where entries are submitted: from its address, or what the index says. */
 function repoUrlOf(address: string, index: Index | undefined): string | null {
@@ -197,17 +234,88 @@ const revocation = (entry: Entry | ThemeEntry, commit: string) =>
 
 /** Why the index read revoked a commit of an extension or theme, whatever else its entry says (`Index.revoked`). */
 const revokedIn = (read: Read, provenance: Provenance | ThemeProvenance) =>
-    read.address === provenance.index
+    tracksIndex(read.address, provenance.index)
         ? read.index.revoked
               .get(provenance.entry.name)
               ?.find((each) => each.commit === provenance.entry.source.commit)?.reason
         : undefined;
 
+/** A gallery label to compare, including `v1.2.3` and short versions such as `1.2`. */
+function releaseLabel(version: string): string {
+    return version
+        .replace(/^v(?=\d)/i, "")
+        .replace(
+            /^(\d+)(?:\.(\d+))?(?=[+-]|$)/,
+            (_, major: string, minor?: string) => `${major}.${minor ?? "0"}.0`,
+        );
+}
+
+/** Why the index's entry is not an update, both when listing it and before downloading it. */
+function updateProblem(
+    address: string,
+    provenance: Provenance | ThemeProvenance,
+    entry: Entry | ThemeEntry,
+): string | undefined {
+    if (!tracksIndex(address, provenance.index)) {
+        return `${entry.title} came from another index: ${provenance.index}`;
+    }
+
+    if (entry.source.commit === provenance.entry.source.commit) {
+        return `${entry.title} is up to date`;
+    }
+
+    const fromMirror = isMirror(provenance.pinIndex ?? provenance.index);
+    const toMirror = isMirror(address);
+
+    // The indexes can publish at different times. A same-version correction is safe to offer from the same index.
+    if (isOfficial(provenance.index) && (fromMirror || toMirror)) {
+        const order = compareReleases(
+            releaseLabel(entry.version),
+            releaseLabel(provenance.entry.version),
+        );
+
+        if (order === undefined || order < 0 || (order === 0 && fromMirror !== toMirror)) {
+            return `The index does not list a newer version of ${entry.title}`;
+        }
+    }
+
+    const revoked = revocation(entry, entry.source.commit);
+
+    return revoked === undefined
+        ? undefined
+        : `The new version of ${entry.title} is revoked: ${revoked}`;
+}
+
+function offerOf(
+    read: Read | undefined,
+    provenance: Provenance | ThemeProvenance,
+    entry: Entry | ThemeEntry | undefined,
+): Installed["update"] {
+    if (
+        read === undefined ||
+        entry === undefined ||
+        updateProblem(read.address, provenance, entry) !== undefined
+    ) {
+        return null;
+    }
+
+    return { version: entry.version, commit: entry.source.commit, pin: pinOf(entry) };
+}
+
+function provenanceFor<T extends Entry | ThemeEntry>(entry: T, index: string, pinIndex = index) {
+    return {
+        index,
+        ...(pinIndex === index ? {} : { pinIndex }),
+        installedAt: Date.now(),
+        entry,
+    };
+}
+
 export class Gallery {
     /** How the gallery reaches other sites: tests and local copies stand in for it. */
     fetch: Fetcher = (url, init) => fetch(url, init);
     readonly #app: PocketApp;
-    #settings: { index: string } | undefined;
+    #settings: IndexChoice | undefined;
     #read: Read | undefined;
     /** The last read of the index that failed, since the last that did not: the read before counts until it is old. */
     #failed: { address: string; at: number; error: string } | undefined;
@@ -246,9 +354,9 @@ export class Gallery {
 
     // ─── The setting ───────────────────────────────────────────────────────────────
 
-    async #setting(): Promise<{ index: string }> {
+    async #setting(): Promise<IndexChoice> {
         if (this.#settings === undefined) {
-            let index = DEFAULT_INDEX;
+            let selected: string | undefined;
 
             try {
                 const saved = JSON.parse(
@@ -256,38 +364,47 @@ export class Gallery {
                 ) as { index?: unknown };
 
                 if (typeof saved.index === "string" && addressProblem(saved.index) === undefined) {
-                    index = saved.index;
+                    selected = saved.index;
                 }
             } catch {
                 // None saved: the default.
             }
 
-            this.#settings = { index };
+            this.#settings = {
+                index: selected ?? DEFAULT_INDEX,
+                usingDefault: selected === undefined,
+            };
         }
 
         return this.#settings;
     }
 
-    async settings(): Promise<{ index: string; default: string }> {
-        return { index: (await this.#setting()).index, default: DEFAULT_INDEX };
+    async settings(): Promise<IndexChoice & { default: string }> {
+        return { ...(await this.#setting()), default: DEFAULT_INDEX };
     }
 
     /** Read extensions from another index, or the default one again (empty). */
-    async setIndex(address: unknown): Promise<{ index: string; default: string }> {
+    async setIndex(address: unknown) {
         if (typeof address !== "string") {
             throw new HttpError(400, "index must be text");
         }
 
-        const index = address.trim() === "" ? DEFAULT_INDEX : address.trim();
+        const selected = address.trim();
+        const usingDefault = selected === "";
+        const index = usingDefault ? DEFAULT_INDEX : selected;
         const problem = addressProblem(index);
 
         if (problem !== undefined) {
             throw new HttpError(400, problem);
         }
 
+        // Following the default is not a saved choice for this particular address.
         await mkdir(this.#folder(), { recursive: true });
-        await writeFile(join(this.#folder(), "settings.json"), `${JSON.stringify({ index })}\n`);
-        this.#settings = { index };
+        await writeFile(
+            join(this.#folder(), "settings.json"),
+            `${JSON.stringify(usingDefault ? {} : { index })}\n`,
+        );
+        this.#settings = { index, usingDefault };
 
         return this.settings();
     }
@@ -478,16 +595,18 @@ export class Gallery {
         try {
             const value = JSON.parse(text) as Record<string, unknown>;
             const entry = parseEntry(value.entry);
+            const { index, pinIndex, installedAt } = value;
 
             if (
                 entry.name !== name ||
-                typeof value.index !== "string" ||
-                typeof value.installedAt !== "number"
+                typeof index !== "string" ||
+                (pinIndex !== undefined && typeof pinIndex !== "string") ||
+                typeof installedAt !== "number"
             ) {
                 throw new EntryError("it is not one the gallery wrote");
             }
 
-            return { index: value.index, installedAt: value.installedAt, entry };
+            return { index, ...(pinIndex === undefined ? {} : { pinIndex }), installedAt, entry };
         } catch (error) {
             throw new HttpError(
                 409,
@@ -526,10 +645,10 @@ export class Gallery {
     /** How an installed extension stands against the index read now. */
     async #state(provenance: Provenance, read: Read | undefined): Promise<Installed> {
         const { entry } = provenance;
-        const listed =
-            read?.address === provenance.index
-                ? read.index.entries.find((each) => each.name === entry.name)
-                : undefined;
+        const sameIndex = read !== undefined && tracksIndex(read.address, provenance.index);
+        const listed = sameIndex
+            ? read.index.entries.find((each) => each.name === entry.name)
+            : undefined;
         const changed: string[] = [];
 
         for (const file of entry.files) {
@@ -542,12 +661,11 @@ export class Gallery {
             }
         }
 
-        const next = listed?.source.commit;
         const revoked = read === undefined ? undefined : revokedIn(read, provenance);
         const unlisted =
             read === undefined
                 ? "the index could not be read"
-                : read.address !== provenance.index
+                : !sameIndex
                   ? `it came from another index, ${provenance.index}`
                   : listed !== undefined
                     ? null
@@ -566,12 +684,7 @@ export class Gallery {
             index: provenance.index,
             installedAt: provenance.installedAt,
             enabled: this.#app.loader.enabled(`${entry.name}.ts`),
-            update:
-                listed !== undefined &&
-                next !== entry.source.commit &&
-                revocation(listed, listed.source.commit) === undefined
-                    ? { version: listed.version, commit: listed.source.commit, pin: pinOf(listed) }
-                    : null,
+            update: offerOf(read, provenance, listed),
             revoked: revoked ?? null,
             listed: listed !== undefined,
             unlisted,
@@ -848,7 +961,7 @@ export class Gallery {
             // Off before its files appear, so the loader never loads it on its own.
             this.#app.config.setExtensionEnabled(`${name}.ts`, false);
 
-            const provenance = { index: read.address, installedAt: Date.now(), entry };
+            const provenance = provenanceFor(entry, read.address);
 
             await this.#place(name, files, [], provenance);
 
@@ -886,19 +999,10 @@ export class Gallery {
         }
 
         const { entry, read } = await this.#listed(name);
+        const problem = updateProblem(read.address, provenance, entry);
 
-        if (read.address !== provenance.index) {
-            throw new HttpError(409, `${entry.title} came from another index: ${provenance.index}`);
-        }
-
-        if (entry.source.commit === provenance.entry.source.commit) {
-            throw new HttpError(409, `${entry.title} is up to date`);
-        }
-
-        const revoked = revocation(entry, entry.source.commit);
-
-        if (revoked !== undefined) {
-            throw new HttpError(409, `The new version of ${entry.title} is revoked: ${revoked}`);
+        if (problem !== undefined) {
+            throw new HttpError(409, problem);
         }
 
         if (pin !== undefined && pin !== pinOf(entry)) {
@@ -1075,7 +1179,7 @@ export class Gallery {
                     file.name.includes("/") &&
                     before.find((each) => each.name === file.name)?.sha256 !== sha256(file.bytes),
             );
-            const next = { index: read.address, installedAt: Date.now(), entry };
+            const next = provenanceFor(entry, provenance.index, read.address);
 
             await this.#place(
                 name,
@@ -1416,10 +1520,10 @@ export class Gallery {
         read: Read | undefined,
     ): Promise<InstalledTheme> {
         const { entry } = provenance;
-        const listed =
-            read?.address === provenance.index
-                ? read.index.themes.find((each) => each.name === entry.name)
-                : undefined;
+        const sameIndex = read !== undefined && tracksIndex(read.address, provenance.index);
+        const listed = sameIndex
+            ? read.index.themes.find((each) => each.name === entry.name)
+            : undefined;
         const revoked = read === undefined ? undefined : revokedIn(read, provenance);
 
         return {
@@ -1432,18 +1536,13 @@ export class Gallery {
             sourceUrl: sourcePage(entry),
             index: provenance.index,
             installedAt: provenance.installedAt,
-            update:
-                listed !== undefined &&
-                listed.source.commit !== entry.source.commit &&
-                revocation(listed, listed.source.commit) === undefined
-                    ? { version: listed.version, commit: listed.source.commit, pin: pinOf(listed) }
-                    : null,
+            update: offerOf(read, provenance, listed),
             revoked: revoked ?? null,
             listed: listed !== undefined,
             unlisted:
                 read === undefined
                     ? "the index could not be read"
-                    : read.address !== provenance.index
+                    : !sameIndex
                       ? `it came from another index, ${provenance.index}`
                       : listed !== undefined
                         ? null
@@ -1493,7 +1592,7 @@ export class Gallery {
         }
 
         const files = await this.#fetchFiles(entry, signal);
-        const provenance = { index: read.address, installedAt: Date.now(), entry };
+        const provenance = provenanceFor(entry, read.address);
 
         await placeTheme(this.#themes(), files, provenance, {
             replace: false,
@@ -1518,18 +1617,10 @@ export class Gallery {
             throw new HttpError(404, `The gallery's index does not list ${title}`);
         }
 
-        if (read.address !== provenance.index) {
-            throw new HttpError(409, `${title} came from another index: ${provenance.index}`);
-        }
+        const problem = updateProblem(read.address, provenance, entry);
 
-        if (entry.source.commit === provenance.entry.source.commit) {
-            throw new HttpError(409, `${title} is up to date`);
-        }
-
-        const revoked = revocation(entry, entry.source.commit);
-
-        if (revoked !== undefined) {
-            throw new HttpError(409, `The new version of ${title} is revoked: ${revoked}`);
+        if (problem !== undefined) {
+            throw new HttpError(409, problem);
         }
 
         if (pin !== undefined && pin !== pinOf(entry)) {
@@ -1622,7 +1713,7 @@ export class Gallery {
         }
 
         const { entry, read, files } = await this.#themeOffered(provenance, signal, pin);
-        const next = { index: read.address, installedAt: Date.now(), entry };
+        const next = provenanceFor(entry, provenance.index, read.address);
 
         await placeTheme(this.#themes(), files, next, {
             replace: true,
