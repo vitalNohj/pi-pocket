@@ -119,16 +119,24 @@ async function holdVisit() {
 const post = MessagePort.prototype.postMessage;
 const hold = {
     send: null,
+    port: null,
+    link: null,
     release() {
         MessagePort.prototype.postMessage = post;
+        hold.port?.removeEventListener('message', sawLink);
         hold.send?.();
         delete window.heldViewerVisit;
     }
+};
+const sawLink = (event) => {
+    if (event.data?.type === 'pocket-viewer-link') hold.link = event.data.hash;
 };
 window.heldViewerVisit = hold;
 MessagePort.prototype.postMessage = function (message, ...transfer) {
     if (message?.type === 'pocket-viewer-visit') {
         MessagePort.prototype.postMessage = post;
+        hold.port = this;
+        this.addEventListener('message', sawLink);
         hold.send = () => post.call(this, message, ...transfer);
         return;
     }
@@ -137,6 +145,8 @@ MessagePort.prototype.postMessage = function (message, ...transfer) {
 
     return {
         held: () => inPage<boolean>(`Boolean(window.heldViewerVisit?.send)`),
+        sawLink: (hash: string) =>
+            inPage<boolean>(`window.heldViewerVisit?.link === ${JSON.stringify(hash)}`),
         release: () => page.evaluate(`window.heldViewerVisit?.release();`),
     };
 }
@@ -342,6 +352,20 @@ for (const id of ['state', 'replace', 'push', 'hash']) {
 </script>`,
             },
             "sixth",
+        );
+        await publish(
+            {
+                id: "shadow-links",
+                content:
+                    fixture(report, "shadow-links", '<span id="links"></span>') +
+                    `<script>
+const links = document.getElementById('links').attachShadow({ mode: 'open' });
+links.innerHTML = '<style>a{display:inline-grid;place-items:center;width:72px;height:42px}</style>' +
+    '<a href="#one"><span>First</span></a><a href="page.html#two"><span>Details</span></a>';
+</script>`,
+                assets: [{ name: "page.html", content: fixture(report, "shadow-detail", "") }],
+            },
+            "seventh",
         );
         server = createServer(
             createHandler({ app, listen: { host: "127.0.0.1", port: 0 }, restart: () => {} }),
@@ -699,6 +723,8 @@ for (const id of ['state', 'replace', 'push', 'hash']) {
                 try {
                     await page.click({ selector: back });
                     assert.equal(await visit.held(), true);
+                    await tap(2);
+                    await until(() => visit.sawLink("#one"), "the bundle link to be queued", SLOW);
                     await page.select(
                         { selector: '.viewer-head select[aria-label="Version"]' },
                         "2",
@@ -714,6 +740,54 @@ for (const id of ['state', 'replace', 'push', 'hash']) {
                 await availability(true, true);
             },
         );
+
+        await t.test(
+            "anchor and bundle links in an open shadow root use viewer history",
+            async () => {
+                await open(1, "shadow-links");
+                await showing("shadow-links");
+                await tap(0);
+                await showing("shadow-links", "#one");
+                await availability(true, false);
+                await tap(1);
+                await showing("shadow-detail", "#two");
+                await page.click({ selector: back });
+                await showing("shadow-links", "#one");
+                await availability(true, true);
+                await page.click({ selector: forward });
+                await showing("shadow-detail", "#two");
+                await availability(true, false);
+            },
+        );
+
+        await t.test("links clicked before a fragment arrives run in order", async () => {
+            await open(1);
+            await showing("v1");
+            const visit = await holdVisit();
+
+            try {
+                await tap(0);
+                await until(visit.held, "the first fragment command to be held", SLOW);
+                await tap(1);
+                await until(() => visit.sawLink("#two"), "the second link to be reported", SLOW);
+                await tap(2);
+                await until(() => visit.sawLink("#one"), "the bundle link to be reported", SLOW);
+                await availability(false, false);
+            } finally {
+                await visit.release();
+            }
+
+            await showing("detail1", "#one");
+            await page.click({ selector: back });
+            await showing("v1", "#two");
+            await availability(true, true);
+            await page.click({ selector: back });
+            await showing("v1", "#one");
+            await availability(true, true);
+            await page.click({ selector: back });
+            await showing("v1", "");
+            await availability(false, true);
+        });
 
         await t.test("a click that does not bubble keeps native navigation", async () => {
             await open(1, "handled-links");

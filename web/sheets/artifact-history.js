@@ -17,6 +17,7 @@ const mount = (location) => ({
     loads: 0,
     visits: 0,
     pending: null,
+    links: [],
 });
 
 function historyOf(sheet, conversationId, version) {
@@ -58,6 +59,7 @@ export function useArtifactHistory(sheet, frame, { conversationId, version, them
         if (!display.mount.blocked) {
             display.mount.blocked = true;
             display.mount.pending = null;
+            display.mount.links.length = 0;
             refresh();
         }
     };
@@ -96,7 +98,16 @@ export function useArtifactHistory(sheet, frame, { conversationId, version, them
         }
     };
 
-    const push = (next, send) => show(next, send, () => record(next));
+    const followNextLink = (mounted, send) => {
+        // Wait for the fragment visit. A new mount starts its own queue, so old clicks cannot reach it.
+        const link = mounted.pending ? undefined : mounted.links.shift();
+
+        if (link) {
+            const next = { ...current(history), ...link, scroll: null };
+
+            show(next, send, () => record(next));
+        }
+    };
 
     const step = (delta, send) => {
         const index = history.index + delta;
@@ -154,22 +165,29 @@ export function useArtifactHistory(sheet, frame, { conversationId, version, them
             }
 
             const before = current(history);
+            const mounted = display.mount;
 
             if (message.type === "pocket-viewer-away") {
                 block();
             } else if (message.type === "pocket-viewer-arrived") {
-                const { pending } = display.mount;
+                const { pending } = mounted;
 
                 if (pending?.visit === message.visit && pending.hash === message.hash) {
-                    display.mount.pending = null;
+                    mounted.pending = null;
                     pending.commit();
+                    followNextLink(mounted, send);
                     refresh();
                 }
             } else if (message.type === "pocket-viewer-position" && message.hash === before.hash) {
                 before.scroll = message.scroll;
             } else if (message.type === "pocket-viewer-link" && message.from === before.hash) {
                 before.scroll = message.scroll;
-                push({ ...before, asset: message.asset, hash: message.hash, scroll: null }, send);
+
+                if (mounted.links.length < HISTORY_LIMIT) {
+                    mounted.links.push({ asset: message.asset, hash: message.hash });
+                }
+
+                followNextLink(mounted, send);
             }
         },
     };

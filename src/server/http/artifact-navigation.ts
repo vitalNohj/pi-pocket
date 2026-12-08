@@ -30,7 +30,9 @@ export const ARTIFACT_NAVIGATION = String.raw`(send, listen, { root, pages, asse
     const forgetInDocument = document.removeEventListener.bind(document);
     const forgetInWindow = window.removeEventListener.bind(window);
     const cancelClick = Function.call.bind(Event.prototype.preventDefault);
-    const closest = Function.call.bind(Element.prototype.closest);
+    const eventPath = Function.call.bind(Event.prototype.composedPath);
+    const find = Function.call.bind(Array.prototype.find);
+    const matches = Function.call.bind(Element.prototype.matches);
     const attribute = Function.call.bind(Element.prototype.getAttribute);
     const baseTarget = document.querySelector.bind(document, "base[target]");
     const baseURI = Object.getOwnPropertyDescriptor(Node.prototype, "baseURI").get.bind(document);
@@ -140,7 +142,8 @@ export const ARTIFACT_NAVIGATION = String.raw`(send, listen, { root, pages, asse
             return;
         }
 
-        const link = closest(event.target, "a[href]");
+        // At Window, a click that came from a shadow root can have its host as the target.
+        const link = find(eventPath(event), (node) => node instanceof Element && matches(node, "a[href]"));
         if (!(link instanceof HTMLAnchorElement) || attribute(link, "download") !== null ||
             attribute(link, "ping") !== null) {
             return;
@@ -184,10 +187,16 @@ export const ARTIFACT_NAVIGATION = String.raw`(send, listen, { root, pages, asse
 
         // The page did not cancel this link. Suppress the native action, then report after dispatch has ended.
         cancelClick(event);
-        const visit = { type: "pocket-viewer-link", asset: name, hash: fragment, from: expected, scroll: scroll() };
+        const from = expected;
+        const point = scroll();
         later(() => {
-            if (active && expected === visit.from && hash() === visit.from) {
-                send(visit);
+            checkDeparture();
+            if (active) {
+                // A visit can arrive before this timer. Report from that location, not from the old fragment.
+                send({
+                    type: "pocket-viewer-link", asset: name, hash: fragment, from: expected,
+                    scroll: expected === from ? point : (restore ?? scroll()),
+                });
             }
         }, 0);
     };
