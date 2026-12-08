@@ -9,7 +9,8 @@
 import { capText, classifierFor, type ClassifyRequest, MAX_CLASSIFY_TEXT } from "../classify.ts";
 import { classifyFor } from "../classifier-activity.ts";
 import type { ExtensionWeb, PocketHost } from "../host.ts";
-import { inboundVerdictAt, LOCAL_CLASSIFIER_SPEC } from "../local-classifier.ts";
+import { LOCAL_CLASSIFIER_SPEC } from "../local-classifier.ts";
+import { inboundVerdictAt } from "../local-classifier/relay-inbound.ts";
 import { MAX_RELAY_TEXT } from "../local-classifier/serialize.ts";
 import { findLikelySecret } from "../secret-scan.ts";
 import type {

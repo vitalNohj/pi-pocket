@@ -5,10 +5,11 @@
 // `host.classify` and the app's model runtime, a question arrives with its label, a less sure spam arrives named, and
 // a failed classifier delivers as before. No network: the classifier is scripted.
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, mkdirSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
+import { pathToFileURL } from "node:url";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createProvider, type ClassifierResult } from "@earendil-works/pi-ai";
 import { type ConversationId } from "@earendil-works/pi-durable";
@@ -17,7 +18,8 @@ import { createHandler } from "../src/server/http.ts";
 import type { ExtensionWeb, PocketHost } from "../src/server/host.ts";
 import { type ClassifyRequest } from "../src/server/classify.ts";
 import createRelayTriage from "../src/server/extensions/relay-triage.ts";
-import { LOCAL_CLASSIFIER_SPEC, localInboundResult } from "../src/server/local-classifier.ts";
+import { LOCAL_CLASSIFIER_SPEC } from "../src/server/local-classifier.ts";
+import { localInboundResult } from "../src/server/local-classifier/relay-inbound.ts";
 import { type ConnectorConfig, Relay } from "../src/server/extensions/pocket-relay/runtime.ts";
 import type {
     RelayConnector,
@@ -288,6 +290,40 @@ test("an inbound drop uses the current threshold if it changes while classificat
 
     assert.equal((request.state as { confidenceThreshold?: number }).confidenceThreshold, 0.8);
     assert.deepEqual(await result, { label: "possible spam, low confidence (by relay-triage)" });
+});
+
+test("Relay Triage reloads while the server still has the old local classifier", async () => {
+    const dir = join(root, "relay-triage-reload");
+    const relayFile = join(dir, "extensions", "relay-triage.ts");
+    const classifierFile = join(dir, "local-classifier.ts");
+
+    mkdirSync(join(dir, "extensions"), { recursive: true });
+    copyFileSync(new URL("../src/server/extensions/relay-triage.ts", import.meta.url), relayFile);
+    cpSync(
+        new URL("../src/server/local-classifier/", import.meta.url),
+        join(dir, "local-classifier"),
+        {
+            recursive: true,
+        },
+    );
+
+    for (const file of ["classify.ts", "classifier-activity.ts", "secret-scan.ts"]) {
+        copyFileSync(new URL(`../src/server/${file}`, import.meta.url), join(dir, file));
+    }
+
+    // Only the extension entry point gets a fresh URL. Its server dependencies remain cached.
+    writeFileSync(classifierFile, 'export const LOCAL_CLASSIFIER_SPEC = "local/pulse-nano";');
+    await import(pathToFileURL(classifierFile).href);
+    writeFileSync(classifierFile, 'throw new Error("The classifier must stay cached");');
+    const loaded = (await import(`${pathToFileURL(relayFile).href}?reload=1`)) as {
+        default: typeof createRelayTriage;
+    };
+    const { host } = fakeHost(() => false);
+    const { web, offer, triage } = fakeWeb({ classifyModel: LOCAL_CLASSIFIER_SPEC });
+
+    loaded.default(host, web);
+    offer();
+    assert.equal(await triage()(seen("BUY now")), "drop");
 });
 
 test("a raised threshold still drops a qualifying verdict from another local window", async () => {

@@ -18,6 +18,7 @@ import {
     evaluateLocalHead,
     validateLocalHeadsIndex,
 } from "../src/server/local-classifier/heads.ts";
+import { inboundWindowAnswer } from "../src/server/local-classifier/relay-inbound.ts";
 import {
     cpLen,
     cpSlice,
@@ -32,7 +33,6 @@ import {
 import {
     buildTokenWindows,
     DEFAULT_PULSE_NANO_URL,
-    inboundWindowAnswer,
     LOCAL_CLASSIFIER_SPEC,
     LocalClassifier,
     pulseNanoPlatformUnsupportedReason,
