@@ -123,7 +123,8 @@ export const ARTIFACT_NAVIGATION = String.raw`(send, listen, { root, pages, asse
 
     listen("load", restored);
     listen("scroll", (event) => {
-        // The reader can return to the top before a slow resource lets the page finish loading.
+        // Keep the reader's or page script's scroll, even if it returns to the top.
+        // The native fragment jump also yields to an explicit scroll while the page loads.
         viewportScrolled ||= event.isTrusted;
         if (active && !timer) {
             timer = later(() => {
