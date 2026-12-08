@@ -106,6 +106,8 @@ const CHECK_LIMIT = 16;
 /** What only reads a file opened with `open`. */
 const READING = new Set(["pread", "fstat", "scanLines", "close"]);
 const METADATA = new Set(["lstat", "realpath", "opendir", "readdir"]);
+/** Activity only: these requests still go through the same authorization checks as before. */
+const NO_ACTIVITY = new Set(["hello", ...METADATA, "fstat", "listFiles", "close", "watch"]);
 const FILE_WRITES = new Set([
     "write",
     "writeChunk",
@@ -267,7 +269,7 @@ export type GateOptions = {
     name: () => string;
     /** Only the built-in daemon shares its filesystem with the runner. */
     readSnapshot?: boolean;
-    /** A request of a session in `folder` reaches the daemon; the result is called when it ended (`activity.ts`). */
+    /** Work starts for a session in `folder`; call the returned function when it ends (`activity.ts`). */
     working?: (folder: string) => () => void;
     /** Request path resolver; tests can delay or count path checks. */
     resolvePath?: typeof canonical;
@@ -567,7 +569,7 @@ export class RequestGate {
         return { scope: request.scope, paths: await this.#paths(json, request.op) };
     }
 
-    /** Check live authorization; on success, count this work for the session until its result (`activity.ts`). */
+    /** Check live authorization, then track any work for the session until its result (`activity.ts`). */
     async #authorize({ request, json }: Queued, prepared: Prepared): Promise<void> {
         if ("listing" in prepared) {
             if (prepared.path !== undefined) {
@@ -707,7 +709,7 @@ export class RequestGate {
             request.path = real;
         }
 
-        if (!request.stop.signal.aborted && request.op !== "watch") {
+        if (!request.stop.signal.aborted && !NO_ACTIVITY.has(request.op)) {
             request.finish = this.#options.working?.(folder);
         }
     }
