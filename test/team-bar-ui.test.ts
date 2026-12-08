@@ -418,6 +418,44 @@ test(
     },
 );
 
+test("the work bar uses each worker's own approval permission", real, async () => {
+    const lead = await newSession(app);
+
+    await say(app, lead, "Review work approvals");
+    await page.navigate(`${base}/s/${lead}`);
+    await see(
+        `return JSON.stringify(document.querySelector(".composer textarea") !== null)`,
+        "the lead",
+    );
+    await inPage(`
+        const { store } = await import("/store.js");
+        const now = Date.now();
+        const worker = (id, runner) => ({
+            id, title: runner, runner, cwd: "/w", waiting: true, busy: true,
+            linkedFrom: { id: ${Number(lead)} }, updatedAt: now, createdAt: now,
+            approval: { id: "approval-" + id, conversationId: id, tool: "bash", subject: "echo report", at: now, count: 1, requestedBy: "person" },
+        });
+        store.set({
+            teamOpen: ${Number(lead)},
+            me: { ...store.state.me, id: "person", owner: false, prompts: true, rights: { allows: ["runner-one"], steers: ["runner-one", "runner-two"] } },
+            server: { ...store.state.server, approvalRule: "others" },
+            sessions: [...store.state.sessions, worker(989001, "runner-one"), worker(989002, "runner-two")],
+        });
+        return "null";
+    `);
+    await see(
+        `return JSON.stringify(document.querySelectorAll(".team-row.waiting").length === 2)`,
+        "both workers waiting",
+    );
+    const buttons = (id: number) =>
+        inPage<string[]>(`
+        return JSON.stringify([...document.querySelectorAll('.team-row[data-peek="${id}"] .team-acts button')].map((button) => button.textContent.trim()));
+    `);
+
+    assert.deepEqual(await buttons(989001), ["Deny", "Allow"]);
+    assert.deepEqual(await buttons(989002), ["Deny"]);
+});
+
 test(
     "one bar holds workers and subagents: one list by state, finished work in one line",
     real,

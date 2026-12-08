@@ -83,6 +83,7 @@ const MAX_FILE_BYTES = 512 * 1024 ** 2;
 /** A dictation that sends nothing for this long is closed. */
 const STREAM_IDLE_MS = 30_000;
 const MAX_STREAMS = 8;
+const MAX_STREAMS_PER_PERSON = 2;
 /** Pieces of one dictation that may wait for the engine at once. */
 const MAX_WAITING = 4;
 /** The most audio one request carries: 4 seconds of 16 kHz 16-bit mono, in base64. */
@@ -354,6 +355,9 @@ export default function createHush(host: PocketHost, web?: ExtensionWeb) {
         }
     >();
 
+    // Count streams until the engine closes them, not just until their ids stop accepting audio.
+    const streamsByPerson = new Map<string, number>();
+
     const rest = () => {
         clearTimeout(idle);
         idle = streams.size === 0 ? setTimeout(() => engine.quit(), DEFAULT_IDLE_MS) : undefined;
@@ -376,6 +380,14 @@ export default function createHush(host: PocketHost, web?: ExtensionWeb) {
         void closed
             .finally(() => {
                 closing--;
+                const remaining = (streamsByPerson.get(stream.user) ?? 1) - 1;
+
+                if (remaining === 0) {
+                    streamsByPerson.delete(stream.user);
+                } else {
+                    streamsByPerson.set(stream.user, remaining);
+                }
+
                 swapWhenIdle();
             })
             .catch(() => {});
@@ -510,6 +522,12 @@ export default function createHush(host: PocketHost, web?: ExtensionWeb) {
             }
 
             if (id === undefined) {
+                const personStreams = streamsByPerson.get(user.id) ?? 0;
+
+                if (personStreams >= MAX_STREAMS_PER_PERSON) {
+                    throw web.error(429, "You have too many dictations open. End one first.");
+                }
+
                 if (streams.size + closing >= MAX_STREAMS) {
                     throw web.error(503, "Too many people dictate at once. Try again in a moment.");
                 }
@@ -529,6 +547,7 @@ export default function createHush(host: PocketHost, web?: ExtensionWeb) {
                     waiting: 0,
                     timer: setTimeout(() => {}, 0),
                 });
+                streamsByPerson.set(user.id, personStreams + 1);
                 rest();
             }
 

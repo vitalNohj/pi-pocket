@@ -189,6 +189,13 @@ test("expandFamilyRows starts collapsed, draws nested connectors when expanded, 
         [2],
     );
     assert.deepEqual(rExpanded.shortcuts, []);
+
+    const groupClosed = recentRows(sessions, index, [], 2, new Set([1]), () => false);
+
+    assert.deepEqual(
+        groupClosed.shortcuts.map((session: { id: number }) => session.id),
+        [2],
+    );
 });
 
 test("recent shortcuts past the limit are overflow, counted once, and say where +N more goes", () => {

@@ -1,6 +1,7 @@
 // A theme's CSS reaches only its own folder: the page's content security policy keeps every load on this server, and
 // these checks keep a theme from any other address on it (`url(/login?token=…)`, an API route), however it is written.
-import { cleanUp, root } from "./helpers.ts";
+import { cleanUp, openApp, root, scriptedModel } from "./helpers.ts";
+import { themeDefaultStillHere } from "../src/server/app/owner-settings.ts";
 import assert from "node:assert/strict";
 import { mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -82,6 +83,27 @@ test("an owner's theme loads when the data folder is reached through a link", as
         themes.list().map((each) => [each.id, each.usable]),
         [["mine", true]],
     );
+});
+
+test("the owner's newer theme selection survives an in-flight cleanup", async (t) => {
+    const app = await openApp(scriptedModel());
+    const colors = Promise.withResolvers<boolean>();
+    const refreshClients = t.mock.fn(async () => {});
+
+    try {
+        app.config.themeDefault = { look: "old-look", colors: "old-colors" };
+        t.mock.method(app.themes, "hasColors", () => colors.promise);
+        const cleanup = themeDefaultStillHere(app, { refreshClients, log: assert.fail });
+        const selection = { look: "pocket", colors: "desktop" };
+
+        app.config.themeDefault = selection;
+        colors.resolve(false);
+        await cleanup;
+        assert.deepEqual(app.config.themeDefault, selection);
+        assert.equal(refreshClients.mock.callCount(), 0);
+    } finally {
+        await app.close();
+    }
 });
 
 test("a theme that names the app's fonts gets their files preloaded, with its own", async () => {

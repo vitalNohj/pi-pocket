@@ -301,7 +301,7 @@ export const LinkedSessionCallsDoc = defineDoc<{
             by?: string;
             at: number;
             /**
-             * For an interrupting send, the run key snapshotted before aborting (`null` when idle), so a replay after
+             * For an interrupting send, the task key saved before aborting (`null` when idle), so a replay after
              * a crash never cancels newer work or the replacement order itself.
              */
             interruptRun?: string | null;
