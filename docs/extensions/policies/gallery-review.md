@@ -1,6 +1,6 @@
 # Gallery entries and their review
 
-The gallery lists drop-ins that other people wrote. Each entry in the index, [TannerMidd/pi-pocket-extensions](https://github.com/TannerMidd/pi-pocket-extensions), points to the files of one drop-in at one commit of a GitHub repository. Three checks stand between an author and an owner:
+The gallery lists drop-ins that other people wrote. Each entry in the index, [vitalNohj/pi-pocket-extensions](https://github.com/vitalNohj/pi-pocket-extensions), points to the files of one drop-in at one commit of a GitHub repository. Three checks stand between an author and an owner:
 
 1. **The index's checks (CI)** check the entry, the files, and that the module loads and declares the truth.
 2. **A maintainer** reads all the code at the pinned commit.
@@ -8,9 +8,9 @@ The gallery lists drop-ins that other people wrote. Each entry in the index, [Ta
 
 None of them replaces the owner's own read. SECURITY.md says so too ("The extension gallery").
 
-This page is for the default index. An owner can read another index, with its own rules.
+This page is for the default index. It mirrors the official gallery and publishes entries of its own. An owner can read another index, with its own rules.
 
-Sources: the index's [README](https://github.com/TannerMidd/pi-pocket-extensions#readme), [CONTRIBUTING](https://github.com/TannerMidd/pi-pocket-extensions/blob/main/CONTRIBUTING.md), `schema/`, and `scripts/validate.ts`; Pi Pocket's `src/server/gallery/entry.ts`. Where they do not agree, `entry.ts` is correct.
+Sources: the index's [README](https://github.com/vitalNohj/pi-pocket-extensions#readme), [CONTRIBUTING](https://github.com/vitalNohj/pi-pocket-extensions/blob/main/CONTRIBUTING.md), `schema/`, and `scripts/validate.ts`; Pi Pocket's `src/server/gallery/entry.ts`. Where they do not agree, `entry.ts` is correct.
 
 ## The entry
 

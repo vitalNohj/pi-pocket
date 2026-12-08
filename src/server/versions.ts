@@ -102,7 +102,15 @@ export function compareReleases(a: string, b: string): number | undefined {
         const otherNumber = /^\d+$/.test(other);
 
         if (oneNumber && otherNumber) {
-            return Number(one) - Number(other);
+            // Prerelease numbers need not fit in a JavaScript number.
+            const oneDigits = one.replace(/^0+/, "");
+            const otherDigits = other.replace(/^0+/, "");
+
+            if (oneDigits !== otherDigits) {
+                return oneDigits.length - otherDigits.length || (oneDigits < otherDigits ? -1 : 1);
+            }
+
+            continue;
         }
 
         if (oneNumber !== otherNumber) {

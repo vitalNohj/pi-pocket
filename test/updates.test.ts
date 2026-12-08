@@ -1010,6 +1010,15 @@ test("updates order pre-releases, and the API version compare keeps treating the
     assert.equal(atLeast("0.27.0", "0.27.0-beta.1"), true);
 });
 
+test("release comparison orders large numeric prerelease identifiers exactly", () => {
+    const older = "1.2.3-9007199254740992";
+    const newer = "1.2.3-9007199254740993";
+
+    assert.equal(compareReleases(older, newer), -1);
+    assert.equal(compareReleases(newer, older), 1);
+    assert.equal(compareReleases(newer, newer), 0);
+});
+
 test("the beta channel reads GitHub's list, version tags, and npm's dist-tags", () => {
     const repository = { owner: "o", name: "r" };
     const entry = (tag_name: string, extra: Record<string, unknown> = {}) => ({
