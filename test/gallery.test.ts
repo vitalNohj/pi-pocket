@@ -190,7 +190,7 @@ test("an existing profile without a saved choice gets mirrored updates and revoc
             revoked,
         }),
     ];
-    const original = mirrorEntries(first, "1.1.0");
+    const original = mirrorEntries(first, "v1.1.0");
     const oldAddress = OFFICIAL.toLowerCase();
     const oldUrl = OFFICIAL_URL.replace(OFFICIAL, oldAddress);
     const missing = entry("upstream-only", { "upstream-only.ts": clock }, first);
@@ -224,7 +224,7 @@ test("an existing profile without a saved choice gets mirrored updates and revoc
     rmSync(join(dir, "gallery", "settings.json"));
     const revoked = [{ commit: first, reason: "Do not use this commit." }];
 
-    serveIndex(INDEX, ...mirrorEntries("0".repeat(40), "1.0.0", revoked));
+    serveIndex(INDEX, ...mirrorEntries("0".repeat(40), "1.0", revoked));
     const existing = await openGallery(dir);
 
     t.after(() => existing.close());
@@ -232,21 +232,28 @@ test("an existing profile without a saved choice gets mirrored updates and revoc
 
     assert.equal(behind.address, FORK);
 
-    for (const { name } of original) {
-        const state = behind.installed.find((each) => each.name === name);
-        const shown = behind.entries.find((each) => each.name === name);
+    async function refusesUpdate(listing: Awaited<ReturnType<Gallery["listing"]>>, reason: string) {
+        for (const { name } of original) {
+            const state = listing.installed.find((each) => each.name === name);
+            const shown = listing.entries.find((each) => each.name === name);
 
-        assert.ok(shown);
-        assert.equal(state?.listed, true);
-        assert.equal(state.revoked, "Do not use this commit.");
-        assert.equal(state.update, null);
-        await assert.rejects(existing.gallery.updatePreview(name), { status: 409 });
-        await assert.rejects(existing.gallery.update(name, shown.pin, false), { status: 409 });
+            assert.ok(shown);
+            assert.equal(state?.listed, true);
+            assert.equal(state.revoked, reason);
+            assert.equal(state.update, null);
+            await assert.rejects(existing.gallery.updatePreview(name), { status: 409 });
+            await assert.rejects(existing.gallery.update(name, shown.pin, false), { status: 409 });
+        }
     }
+
+    await refusesUpdate(behind, "Do not use this commit.");
+    // Some valid gallery labels have no release order. Do not offer them across indexes.
+    serveIndex(INDEX, ...mirrorEntries("0".repeat(40), "candidate", revoked));
+    await refusesUpdate(await existing.gallery.listing(true), "Do not use this commit.");
 
     serveIndex(
         INDEX,
-        ...mirrorEntries(second, "1.2.0", revoked),
+        ...mirrorEntries(second, "1.2", revoked),
         entry("custom-clock", { "custom-clock.ts": clock }, second),
     );
     const listing = await existing.gallery.listing(true);
@@ -269,10 +276,7 @@ test("an existing profile without a saved choice gets mirrored updates and revoc
         assert.equal(updated.commit, second);
     }
 
-    assert.equal(
-        readFileSync(join(dir, "extensions", "mirrored.ts"), "utf8"),
-        `${clock}// 1.2.0\n`,
-    );
+    assert.equal(readFileSync(join(dir, "extensions", "mirrored.ts"), "utf8"), `${clock}// 1.2\n`);
     assert.equal(noMirror?.unlisted, "the index no longer lists it");
     assert.equal(noMirror.update, null);
     assert.equal(noMirror.revoked, null);
@@ -282,12 +286,14 @@ test("an existing profile without a saved choice gets mirrored updates and revoc
     await assert.rejects(existing.gallery.updatePreview(custom.name), { status: 409 });
 
     const third = "3".repeat(40);
+    const officialRevoked = [{ commit: second, reason: "Use the official fix." }];
 
-    serveIndex(
-        OFFICIAL_URL,
-        ...mirrorEntries(third, "1.3.0", [{ commit: second, reason: "Use the official fix." }]),
-    );
+    // A mirror update keeps the official channel, but it must not roll back to an old official release.
+    serveIndex(OFFICIAL_URL, ...mirrorEntries(first, "v1.1.0", officialRevoked));
     await existing.gallery.setIndex(OFFICIAL_URL);
+    await refusesUpdate(await existing.gallery.listing(true), "Use the official fix.");
+
+    serveIndex(OFFICIAL_URL, ...mirrorEntries(third, "1.3.0", officialRevoked));
     const backOnOfficial = await existing.gallery.listing(true);
 
     for (const { name } of original) {

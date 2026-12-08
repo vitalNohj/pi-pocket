@@ -96,6 +96,8 @@ const HERE = { api: POCKET_API, version: pocketVersion() };
 /** The index the extension was first installed from, and the entry for the version installed now. */
 interface Provenance {
     index: string;
+    /** The index that gave the installed pin, when it is not `index`. */
+    pinIndex?: string;
     installedAt: number;
     entry: Entry;
 }
@@ -238,6 +240,16 @@ const revokedIn = (read: Read, provenance: Provenance | ThemeProvenance) =>
               ?.find((each) => each.commit === provenance.entry.source.commit)?.reason
         : undefined;
 
+/** A gallery label to compare, including `v1.2.3` and short versions such as `1.2`. */
+function releaseLabel(version: string): string {
+    return version
+        .replace(/^v(?=\d)/i, "")
+        .replace(
+            /^(\d+)(?:\.(\d+))?(?=[+-]|$)/,
+            (_, major: string, minor?: string) => `${major}.${minor ?? "0"}.0`,
+        );
+}
+
 /** Why the index's entry is not an update, both when listing it and before downloading it. */
 function updateProblem(
     address: string,
@@ -252,13 +264,19 @@ function updateProblem(
         return `${entry.title} is up to date`;
     }
 
-    // A mirror that has not synced yet must not replace a newer official release with an older one.
+    // The two indexes can publish at different times. Keep the installed version unless the offer is newer.
     if (
-        isMirror(address) &&
         isOfficial(provenance.index) &&
-        (compareReleases(entry.version, provenance.entry.version) ?? 0) < 0
+        (isMirror(address) || isMirror(provenance.pinIndex ?? provenance.index))
     ) {
-        return `The mirror lists an older version of ${entry.title}`;
+        const order = compareReleases(
+            releaseLabel(entry.version),
+            releaseLabel(provenance.entry.version),
+        );
+
+        if (order === undefined || order <= 0) {
+            return `The index does not list a newer version of ${entry.title}`;
+        }
     }
 
     const revoked = revocation(entry, entry.source.commit);
@@ -282,6 +300,15 @@ function offerOf(
     }
 
     return { version: entry.version, commit: entry.source.commit, pin: pinOf(entry) };
+}
+
+function provenanceFor<T extends Entry | ThemeEntry>(entry: T, index: string, pinIndex = index) {
+    return {
+        index,
+        ...(pinIndex === index ? {} : { pinIndex }),
+        installedAt: Date.now(),
+        entry,
+    };
 }
 
 export class Gallery {
@@ -568,16 +595,18 @@ export class Gallery {
         try {
             const value = JSON.parse(text) as Record<string, unknown>;
             const entry = parseEntry(value.entry);
+            const { index, pinIndex, installedAt } = value;
 
             if (
                 entry.name !== name ||
-                typeof value.index !== "string" ||
-                typeof value.installedAt !== "number"
+                typeof index !== "string" ||
+                (pinIndex !== undefined && typeof pinIndex !== "string") ||
+                typeof installedAt !== "number"
             ) {
                 throw new EntryError("it is not one the gallery wrote");
             }
 
-            return { index: value.index, installedAt: value.installedAt, entry };
+            return { index, ...(pinIndex === undefined ? {} : { pinIndex }), installedAt, entry };
         } catch (error) {
             throw new HttpError(
                 409,
@@ -932,7 +961,7 @@ export class Gallery {
             // Off before its files appear, so the loader never loads it on its own.
             this.#app.config.setExtensionEnabled(`${name}.ts`, false);
 
-            const provenance = { index: read.address, installedAt: Date.now(), entry };
+            const provenance = provenanceFor(entry, read.address);
 
             await this.#place(name, files, [], provenance);
 
@@ -1150,7 +1179,7 @@ export class Gallery {
                     file.name.includes("/") &&
                     before.find((each) => each.name === file.name)?.sha256 !== sha256(file.bytes),
             );
-            const next = { index: provenance.index, installedAt: Date.now(), entry };
+            const next = provenanceFor(entry, provenance.index, read.address);
 
             await this.#place(
                 name,
@@ -1563,7 +1592,7 @@ export class Gallery {
         }
 
         const files = await this.#fetchFiles(entry, signal);
-        const provenance = { index: read.address, installedAt: Date.now(), entry };
+        const provenance = provenanceFor(entry, read.address);
 
         await placeTheme(this.#themes(), files, provenance, {
             replace: false,
@@ -1684,7 +1713,7 @@ export class Gallery {
         }
 
         const { entry, read, files } = await this.#themeOffered(provenance, signal, pin);
-        const next = { index: provenance.index, installedAt: Date.now(), entry };
+        const next = provenanceFor(entry, provenance.index, read.address);
 
         await placeTheme(this.#themes(), files, next, {
             replace: true,
