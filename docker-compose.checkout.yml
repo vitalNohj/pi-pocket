@@ -8,6 +8,12 @@ services:
               target: /app/node_modules
               volume:
                   nocopy: true
+            - type: volume
+              source: pi-pocket-checkout-runner-modules
+              target: /app/packages/runner/node_modules
+              volume:
+                  nocopy: true
 
 volumes:
     pi-pocket-checkout-modules:
+    pi-pocket-checkout-runner-modules:

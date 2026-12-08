@@ -2254,6 +2254,133 @@ test("send with interrupt stops a busy worker without a stop report and delivers
     }
 });
 
+test("an idle linked interrupt removes a queued report batch before submitting the new work", async () => {
+    const local = await openApp(scriptedModel(), join(root, "send-interrupt-report-batch"));
+
+    try {
+        const origin = await newSession(local);
+
+        await say(local, origin, "hello");
+        const { session, address } = await local.linkedSessions.start(
+            origin,
+            { message: "Work" },
+            "start",
+        );
+
+        await until(
+            () => local.endedAt(session) !== undefined && !local.isBusy(session),
+            "the worker is idle",
+        );
+        const requestId = "subagent-report-batch";
+        const batch = await local.harness.commit(async (tx) => {
+            const inbox = await tx.doc(InboxDoc, session);
+            const subagents = await tx.doc(SubagentsDoc, session);
+            const record = await tx.createSubmission({
+                type: "input",
+                conversationId: session,
+                requestId,
+                status: "queued",
+            });
+
+            subagents.sending = {
+                request: requestId,
+                reports: [{ name: "worker", text: "stale report" }],
+            };
+            inbox.items.push({ id: record.id, mode: "followUp", content: "stale report" });
+
+            return record.id;
+        }, context);
+
+        await local.linkedSessions.send(
+            origin,
+            { to: address, message: "New order", interrupt: true },
+            "send",
+        );
+        const record = await local.harness.commit((tx) => tx.submission(batch), context);
+
+        assert.equal(record?.status, "unanswered");
+        assert.equal(record?.reason, "aborted");
+        assert.equal(
+            (await local.harness.snapshot(SubagentsDoc, session, context))?.sending?.discarded,
+            true,
+        );
+    } finally {
+        await local.close();
+    }
+});
+
+test("retrying a linked interrupt still stops its task after the first transcript entry appears", async (t) => {
+    let signal: AbortSignal | undefined;
+    const model = scriptedModel((request, options) => {
+        if (lastText(request as never).text.includes("OLD_WORK")) {
+            signal = options!.signal!;
+            signal.throwIfAborted();
+
+            return new Promise<never>((_, reject) => {
+                signal!.addEventListener("abort", () => reject(signal!.reason), { once: true });
+            });
+        }
+
+        return fauxAssistantMessage([fauxText("Done")]);
+    });
+    const local = await openApp(model, join(root, "send-interrupt-first-entry"));
+
+    try {
+        const origin = await newSession(local);
+
+        await say(local, origin, "hello");
+        const { session, address } = await local.linkedSessions.start(
+            origin,
+            { message: "OLD_WORK" },
+            "start",
+        );
+
+        await until(() => signal !== undefined, "the first run is active");
+        // Model the first handoff committing before the run records its first entry. The task does not change.
+        const first = await local.harness.commit(async (tx) => {
+            const run = (await tx.doc(LiveDoc, session)).run!;
+            const entry = run.first;
+
+            delete run.first;
+
+            return entry;
+        }, context);
+
+        assert.notEqual(first, undefined);
+        const abort = local.commands.abort.bind(local.commands);
+        let interrupted = false;
+
+        t.mock.method(local.commands, "abort", async (...args: Parameters<typeof abort>) => {
+            if (!interrupted) {
+                interrupted = true;
+                await local.harness.commit(async (tx) => {
+                    (await tx.doc(LiveDoc, session)).run!.first = first!;
+                }, context);
+
+                throw new Error("lost the reply before stopping the worker");
+            }
+
+            return abort(...args);
+        });
+        const sendOrder = () =>
+            local.linkedSessions.send(
+                origin,
+                { to: address, message: "New order", interrupt: true },
+                "send",
+            );
+
+        await assert.rejects(sendOrder(), /lost the reply/);
+        await sendOrder();
+        assert.equal(
+            signal?.aborted,
+            true,
+            "the retry stopped the task it observed before the entry",
+        );
+    } finally {
+        await local.close();
+    }
+});
+
 test("a linked interrupt leaves a newer run alone if the intended run has ended", async (t) => {
     const { promise: oldDone, resolve: finishOld } = Promise.withResolvers<void>();
     const { promise: newDone, resolve: finishNew } = Promise.withResolvers<void>();

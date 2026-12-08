@@ -37,6 +37,7 @@ import {
     writePending,
 } from "./update-state.ts";
 import { atLeast, compareReleases } from "./versions.ts";
+import { isMountPoint } from "./mount-points.ts";
 
 /** A release: its tag (`v0.23.0`), version, and notes (undefined when only the tag was found). */
 export type Release = {
@@ -114,6 +115,8 @@ export interface UpdatesOptions {
     closeOwnWatchers?: (closed: boolean) => void;
     /** Tests say how this copy was installed, rather than asking npm (`npmInstallKind`). */
     installKind?: (appRoot: string) => Promise<InstallKind>;
+    /** Tests substitute a separate dependency mount without needing a container. */
+    isMountPoint?: typeof isMountPoint;
     /** Tests stage the new package themselves (an offline tarball), rather than npm's registry. */
     stage?: (appRoot: string, version: string) => Promise<void>;
     /** How many sessions Pi works in now. */
@@ -874,6 +877,17 @@ export class Updates {
                     }
 
                     packages = await this.#packagesDiffer(local.commit, target.commit);
+
+                    if (
+                        packages &&
+                        (this.#options.isMountPoint ?? isMountPoint)(
+                            join(this.#root, "node_modules"),
+                        )
+                    ) {
+                        blockers.push(
+                            "This host checkout has a separate dependency mount. Update it with git on the host, then restart the container to install the packages.",
+                        );
+                    }
 
                     const inTheWay = await this.#inTheWay(
                         (

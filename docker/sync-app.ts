@@ -13,11 +13,12 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+    accessSync,
+    constants,
     cpSync,
     existsSync,
     mkdirSync,
     readdirSync,
-    realpathSync,
     readFileSync,
     renameSync,
     rmSync,
@@ -25,6 +26,7 @@ import {
 } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { isMountPoint } from "../src/server/mount-points.ts";
 import { restoreMissingNpmPackage, updatePaths } from "../src/server/update-state.ts";
 
 const IMAGE_STAMP = ".pocket-image.json";
@@ -39,6 +41,7 @@ export interface SyncAppOptions {
     log?: (line: string) => void;
     installModules?: (appDir: string) => void;
     isMountPoint?: (path: string) => boolean;
+    isWritable?: (path: string) => boolean;
 }
 
 function readJson(path: string): Record<string, unknown> | undefined {
@@ -152,25 +155,11 @@ function defaultInstallModules(appDir: string): void {
     }
 }
 
-/** A separate Linux mount, including a bind mount or a volume from the same device as /app. */
-export function listedMountPoint(mounts: string, path: string): boolean {
-    return mounts.split("\n").some((line) => {
-        const mount = line
-            .split(" ")[4]
-            ?.replace(/\\([0-7]{3})/g, (_match, octal: string) =>
-                String.fromCharCode(Number.parseInt(octal, 8)),
-            );
-
-        return mount === path;
-    });
-}
-
-function isMountPoint(path: string): boolean {
+function isWritable(path: string): boolean {
     try {
-        return (
-            realpathSync(path) === path &&
-            listedMountPoint(readFileSync("/proc/self/mountinfo", "utf8"), path)
-        );
+        accessSync(path, constants.W_OK | constants.X_OK);
+
+        return true;
     } catch {
         return false;
     }
@@ -183,11 +172,33 @@ function prepareCheckout(
 ): void {
     const modules = join(appDir, "node_modules");
 
-    // npm ci clears this directory. Never let it open the host checkout's own node_modules.
-    if (!(options.isMountPoint ?? isMountPoint)(modules)) {
+    const workspaces = readJson(join(appDir, "package.json"))?.workspaces;
+
+    // npm ci clears node_modules in the root and every workspace. Refuse unfamiliar layouts until they get mounts.
+    if (
+        workspaces !== undefined &&
+        (!Array.isArray(workspaces) || workspaces.some((each) => each !== "packages/runner"))
+    ) {
         throw new Error(
-            "Mount a separate volume at /app/node_modules for a host checkout (use docker-compose.checkout.yml).",
+            "The host checkout has workspaces not covered by docker-compose.checkout.yml.",
         );
+    }
+
+    for (const dir of [
+        modules,
+        ...(workspaces?.length ? [join(appDir, "packages", "runner", "node_modules")] : []),
+    ]) {
+        if (!(options.isMountPoint ?? isMountPoint)(dir)) {
+            throw new Error(
+                `Mount a separate volume at ${dir} for a host checkout (use docker-compose.checkout.yml).`,
+            );
+        }
+
+        if (!(options.isWritable ?? isWritable)(dir)) {
+            throw new Error(
+                `The checkout dependency volume at ${dir} is not writable; see the non-root checkout setup in docs/docker.md.`,
+            );
+        }
     }
 
     const stamp = join(modules, ".pocket-checkout-deps");

@@ -240,7 +240,8 @@ export class RunQueue {
 
     /**
      * Take the queue's messages out of it into `HeldDoc`, in one commit, so the stop that follows cannot withdraw them.
-     * Writes stay queued, and a batch of subagents' reports goes back to its courier. With `agentsOut`, only people's
+     * Writes stay queued, and a batch of subagents' reports goes back to its courier unless this commit discards it.
+     * With `agentsOut`, only people's
      * own messages are held, and those that agents queued are withdrawn. How many were held, and withdrawn that way.
      */
     async #hold(
@@ -271,7 +272,16 @@ export class RunQueue {
             let withdrawn = 0;
 
             for (const item of items) {
-                if (item.mode === "write" || item.id === batch?.id) {
+                if (item.mode === "write") {
+                    continue;
+                }
+
+                if (item.id === batch?.id) {
+                    if (stop !== undefined) {
+                        taken.add(item.id);
+                        withdrawn++;
+                    }
+
                     continue;
                 }
 

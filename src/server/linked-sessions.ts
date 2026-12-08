@@ -55,21 +55,17 @@ const context = BACKGROUND_CONTEXT;
 type StartRequest = Parameters<LinkedSessionsApi["start"]>[1];
 type StartSettings = { cwd: string; model: ModelRef; thinkingLevel: ModelThinkingLevel };
 
-/** Stable key identifying one active run, or `null` when idle. */
-function runKey(run: LiveRun | undefined): string | null {
+/** Earlier handoffs may have stored a transcript or submission key instead of the stable task key. */
+function matchesInterrupt(run: LiveRun | undefined, key: string | null): boolean {
     if (run === undefined) {
-        return null;
+        return key === null;
     }
 
-    if (run.first !== undefined) {
-        return `e:${run.first}`;
-    }
-
-    if (run.inputs[0] !== undefined) {
-        return `s:${run.inputs[0]}`;
-    }
-
-    return `t:${run.taskId}`;
+    return (
+        key === `t:${run.taskId}` ||
+        (run.first !== undefined && key === `e:${run.first}`) ||
+        (run.inputs[0] !== undefined && key === `s:${run.inputs[0]}`)
+    );
 }
 
 /** A start that a repeat already made: the worktree made for it is discarded (`SessionCommands.inPlace`). */
@@ -2372,7 +2368,7 @@ export class LinkedSessions implements LinkedSessionsApi {
 
                     const live = await tx.doc(LiveDoc, id);
                     const currentTask = live.run?.taskId ?? null;
-                    const currentRun = runKey(live.run);
+                    const currentRun = currentTask === null ? null : `t:${currentTask}`;
                     const inbox = (await tx.doc(InboxDoc, id)).items.some(
                         (item) => item.mode !== "write",
                     );
@@ -2385,7 +2381,7 @@ export class LinkedSessions implements LinkedSessionsApi {
                         alreadySent: false as const,
                         targetRun: record.interruptRun,
                         currentTask,
-                        matches: record.interruptRun === currentRun,
+                        matches: matchesInterrupt(live.run, record.interruptRun),
                         inbox,
                     };
                 }, context);

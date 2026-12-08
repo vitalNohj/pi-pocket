@@ -4,7 +4,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { compareVersions, listedMountPoint, syncAppVolume } from "../docker/sync-app.ts";
+import { compareVersions, syncAppVolume } from "../docker/sync-app.ts";
+import { listedMountPoint } from "../src/server/mount-points.ts";
 import { npmInstallKind, npmWritable } from "../src/server/npm-install.ts";
 import { updatePaths, writePending } from "../src/server/update-state.ts";
 
@@ -179,6 +180,18 @@ test("syncAppVolume only installs checkout dependencies on a separate mount and 
         mkdirSync(join(appDir, ".git"), { recursive: true });
 
         const modules = join(appDir, "node_modules");
+        const runnerModules = join(appDir, "packages", "runner", "node_modules");
+
+        mkdirSync(runnerModules, { recursive: true });
+        const packagePath = join(appDir, "package.json");
+
+        writeFileSync(
+            packagePath,
+            JSON.stringify({
+                ...JSON.parse(readFileSync(packagePath, "utf8")),
+                workspaces: ["packages/runner"],
+            }),
+        );
         const lockfile = join(appDir, "package-lock.json");
         const options = {
             imageDir,
@@ -194,7 +207,21 @@ test("syncAppVolume only installs checkout dependencies on a separate mount and 
         assert.throws(() => syncAppVolume(options), /mount .*node_modules/i);
         assert.equal(installs, 0);
 
-        const separate = { ...options, isMountPoint: (path: string) => path === modules };
+        assert.throws(
+            () => syncAppVolume({ ...options, isMountPoint: (path) => path === modules }),
+            /packages[/\\]runner[/\\]node_modules/,
+        );
+        assert.equal(installs, 0, "npm cannot remove the host workspace dependencies");
+        const separate = {
+            ...options,
+            isMountPoint: (path: string) => path === modules || path === runnerModules,
+        };
+
+        assert.throws(
+            () => syncAppVolume({ ...separate, isWritable: (path: string) => path !== modules }),
+            /not writable/,
+        );
+        assert.equal(installs, 0, "permissions are checked before npm runs");
         const entry = syncAppVolume(separate);
 
         assert.equal(entry, join(appDir, "bin", "pi-pocket.js"));
