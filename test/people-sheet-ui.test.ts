@@ -2412,12 +2412,21 @@ test("a viewer's own page shows only their account essentials on a phone", real,
             assert.deepEqual([detail.width, detail.height], [390, 844]);
             assert.deepEqual(detail.wider, [], "nothing on the page is wider than the phone");
 
+            // The cookie ends before sign-out reloads the page. Finish that navigation before signing in again.
+            const signedInAt = await inPage<number>(
+                `return JSON.stringify(performance.timeOrigin)`,
+            );
+
             await tap("Sign out");
             await until(
                 () =>
-                    inPage<boolean>(
-                        `return JSON.stringify((await fetch("/api/me")).status === 401)`,
-                    ).catch(() => false),
+                    inPage<boolean>(`
+                        return JSON.stringify(
+                            performance.timeOrigin !== ${signedInAt} &&
+                                document.querySelector('[data-part="sign-in"]') !== null &&
+                                (await fetch("/api/me")).status === 401,
+                        );
+                    `).catch(() => false),
                 `${user.name} signed out`,
             );
         }
