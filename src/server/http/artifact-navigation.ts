@@ -33,6 +33,9 @@ export const ARTIFACT_NAVIGATION = String.raw`(send, listen, { root, pages, asse
     const eventPath = Function.call.bind(Event.prototype.composedPath);
     const find = Function.call.bind(Array.prototype.find);
     const matches = Function.call.bind(Element.prototype.matches);
+    const interactive = "a[href], area[href], audio[controls], button, details, embed, iframe, " +
+        "img[usemap], input, label, select, summary, textarea, video[controls], " +
+        "[contenteditable]:not([contenteditable='false' i])";
     const attribute = Function.call.bind(Element.prototype.getAttribute);
     const baseTarget = document.querySelector.bind(document, "base[target]");
     const baseURI = Object.getOwnPropertyDescriptor(Node.prototype, "baseURI").get.bind(document);
@@ -142,8 +145,8 @@ export const ARTIFACT_NAVIGATION = String.raw`(send, listen, { root, pages, asse
             return;
         }
 
-        // At Window, a click that came from a shadow root can have its host as the target.
-        const link = find(eventPath(event), (node) => node instanceof Element && matches(node, "a[href]"));
+        // The path can show a shadow-root anchor hidden by retargeting. Do not look past a nearer control.
+        const link = find(eventPath(event), (node) => node instanceof Element && matches(node, interactive));
         if (!(link instanceof HTMLAnchorElement) || attribute(link, "download") !== null ||
             attribute(link, "ping") !== null) {
             return;

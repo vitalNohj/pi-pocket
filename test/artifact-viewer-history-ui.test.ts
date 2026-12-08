@@ -357,11 +357,18 @@ for (const id of ['state', 'replace', 'push', 'hash']) {
             {
                 id: "shadow-links",
                 content:
-                    fixture(report, "shadow-links", '<span id="links"></span>') +
+                    fixture(
+                        report,
+                        "shadow-links",
+                        '<span id="links"><input id="choice" type="checkbox" aria-label="Choice"></span>',
+                    ) +
                     `<script>
 const links = document.getElementById('links').attachShadow({ mode: 'open' });
-links.innerHTML = '<style>a{display:inline-grid;place-items:center;width:72px;height:42px}</style>' +
-    '<a href="#one"><span>First</span></a><a href="page.html#two"><span>Details</span></a>';
+links.innerHTML = '<style>a{display:inline-grid;place-items:center;width:72px;height:42px;vertical-align:top}</style>' +
+    '<a href="#one"><span>First</span></a><a href="page.html#two"><span>Details</span></a>' +
+    '<a href="page.html#one"><slot></slot></a>';
+const choice = document.getElementById('choice');
+choice.addEventListener('change', () => update(choice.checked ? 'checked' : 'unchecked'));
 </script>`,
                 assets: [{ name: "page.html", content: fixture(report, "shadow-detail", "") }],
             },
@@ -759,6 +766,24 @@ links.innerHTML = '<style>a{display:inline-grid;place-items:center;width:72px;he
                 await availability(true, false);
             },
         );
+
+        await t.test("a checkbox slotted into a shadow link still toggles", async () => {
+            await open(1, "shadow-links");
+            await showing("shadow-links");
+            const since = reports.length;
+
+            await tap(2);
+            await until(
+                () =>
+                    reports
+                        .slice(since)
+                        .some((row) => row.name === "shadow-links" && row.event === "checked"),
+                "the checkbox to toggle without following its enclosing link",
+                SLOW,
+            );
+            await showing("shadow-links", "", 0, since);
+            await availability(false, false);
+        });
 
         await t.test("links clicked before a fragment arrives run in order", async () => {
             await open(1);
