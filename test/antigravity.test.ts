@@ -1086,6 +1086,14 @@ test("steer queues an update for a running pi-worker run, and only for one", { s
     );
 
     const worker = (await runs(id)).find((run) => run.status === "running")!;
+
+    // The task can be running before the worker prints the init event that makes steering available.
+    await until(async () => {
+        const head = await app.background.head(id, worker.id);
+
+        return head !== undefined && conversationOf(head.text) !== undefined;
+    }, "the pi-worker conversation id to reach the run log");
+
     const inbox = readFileSync(inboxEnvFile, "utf8");
 
     assert.match(inbox, /antigravity\/inbox$/, "agy gets the inbox folder");
