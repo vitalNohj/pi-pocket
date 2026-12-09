@@ -30,9 +30,9 @@ const real = { skip: chromium === undefined ? "no Chromium-based browser on this
 const box = ".composer textarea";
 const card = ".inbox .queued:first-child";
 const mode = `${card} .queued-mode`;
-const edit = `${card} .queued-actions button:nth-child(1)`;
-const move = `${card} .queued-actions button:nth-child(2)`;
-const interrupt = `${card} .queued-actions button:nth-child(3)`;
+const edit = `${card} .queued-actions :nth-child(1 of .button)`;
+const move = `${card} .queued-actions :nth-child(2 of .button)`;
+const interrupt = `${card} .queued-actions :nth-child(3 of .button)`;
 const withdraw = `${card} .queued-remove`;
 const errorNotice = ".notice.error .notice-text";
 const staleError = "That message has already gone to Pi.";
@@ -775,6 +775,99 @@ test(
     },
 );
 
+test("waiting cards draw all Reply quotes in the chosen Appearance style", real, async (t) => {
+    const passages = ["The first <em>passage</em>.", "The second passage."];
+    const source = { label: "meeting notes.txt", line: 'From @"notes/meeting notes.txt":' };
+    const words = "Check these details.\n\n```text\n> This is code.\n```";
+    const message = `${source.line}\n> ${passages[0]}\n\n> ${passages[1]}\n\n${words}`;
+    const setStyle = (style: string) =>
+        page.evaluate(
+            `(await import('/theme.js')).setPrefs({ quoteStyle: ${JSON.stringify(style)} })`,
+        );
+
+    t.after(async () => {
+        await setStyle("fade");
+    });
+    await setStyle("fade");
+    await startQueued(t, "Queue", async () => {
+        for (const [index, passage] of passages.entries()) {
+            const from = index === 0 ? JSON.stringify(source) : "undefined";
+
+            await page.evaluate(
+                `(await import('/store.js')).quoteReply(${JSON.stringify(passage)}, ${from})`,
+            );
+            await until(async () => (await boxText()).includes(passage), "the Reply in the box");
+        }
+
+        await page.type(undefined, words, { append: true });
+        await page.press("Control+Enter");
+    });
+
+    for (const style of ["fade", "tint", "ghost", "separate"]) {
+        await setStyle(style);
+
+        const drawn = JSON.parse(
+            await page.evaluate(`return JSON.stringify((() => {
+                const body = document.querySelector('${card} .queued-text');
+                const quotes = [...body.querySelectorAll('[data-part="quote-block"], [data-part="quote-strip"]')];
+                return {
+                    parts: quotes.map((quote) => quote.dataset.part),
+                    passages: quotes.map((quote) => quote.textContent),
+                    label: quotes[0]?.querySelector('strong')?.textContent,
+                    background: quotes.map((quote) => getComputedStyle(quote).backgroundImage),
+                    fill: quotes.map((quote) => getComputedStyle(quote).backgroundColor),
+                    text: body.textContent,
+                    html: !!body.querySelector('em'),
+                };
+            })())`),
+        );
+        const separate = style === "separate";
+        const part = separate ? "quote-strip" : "quote-block";
+
+        assert.deepEqual(drawn.parts, [part, part], `${style} draws both excerpts, not the code`);
+        assert.ok(drawn.passages[0].includes(passages[0]));
+        assert.ok(drawn.passages[1].includes(passages[1]));
+        assert.ok(drawn.passages.every((passage: string) => !passage.includes(words)));
+        assert.ok(drawn.text.includes(words), "the new text and fenced code are literal");
+        assert.equal(drawn.html, false, "a quote's markup-like text is literal");
+
+        if (separate) {
+            assert.equal(drawn.label, source.label);
+        } else {
+            assert.ok(drawn.passages[0].startsWith(source.line));
+            assert.equal(drawn.background[0].startsWith("linear-gradient"), style === "fade");
+            assert.equal(drawn.fill[0] !== "rgba(0, 0, 0, 0)", style === "tint");
+        }
+    }
+
+    assert.equal(
+        await page.evaluate(`(await import('/store.js')).store.state.view.inbox[0].draft.text`),
+        message,
+        "the server's original draft is unchanged",
+    );
+});
+
+test("a sending draft keeps its quote styling if the send fails", real, async (t) => {
+    const { id } = await startQueued(t);
+    const passage = "> The first section is ready.";
+    const message = `${passage}\n\nCheck the next section.`;
+    const sending = ".sending-card";
+    const drawn = `${sending} [data-part="quote-block"]`;
+    const submit = holdReply(t, id, "submit", { error: "Synthetic refusal." });
+
+    await send(message);
+    await until(submit.ready, "the pending send");
+    assert.equal(await textOf(drawn), passage, "the local card is styled while it waits");
+    submit.release();
+    await until(
+        async () => (await textOf(`${sending}.failed .queued-note`)) === "Not sent",
+        "the failed card",
+    );
+    assert.equal(await textOf(drawn), passage, "the failed card keeps that same styling");
+    await click(`${sending}.failed button:last-child`);
+    await until(async () => (await boxText()) === message, "the exact draft after Edit");
+});
+
 test(
     "Edit restores a queued Reply quote as a piece and sends it again unchanged",
     real,
@@ -879,6 +972,10 @@ test(
             await page.evaluate(`(await import('/theme.js')).setPrefs({ quoteStyle: 'fade' })`);
         });
         await click(".held-bar button[aria-expanded]");
+        const heldQuote = '.held-list [data-part="quote-strip"]';
+
+        assert.equal(await textOf(`${heldQuote} strong`), source.label);
+        assert.ok((await textOf(heldQuote)).endsWith(passage));
         await click(".held-list button.link");
         await until(
             async () => (await textOf(".quote-strip-text strong")) === source.label,

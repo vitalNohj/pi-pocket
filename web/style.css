@@ -4331,6 +4331,12 @@ pre.diff .del {
     border-radius: 0 0 var(--r-control) var(--r-control);
 }
 
+/* Show less shares the sticky row so the actions cannot cover it. */
+.queued-actions > .queued-more {
+    min-height: 26px;
+    margin-inline-end: auto;
+}
+
 .queued-actions .button.small {
     min-height: 26px;
     padding: 0 9px;
@@ -4369,6 +4375,15 @@ pre.diff .del {
         content: "";
         position: absolute;
         inset: -8px -4px;
+    }
+
+    /* Keep the extended tap areas separate, even when the buttons wrap. */
+    .queued:is([data-cut], [data-long]) > .queued-actions {
+        row-gap: 14px;
+    }
+
+    .queued-actions > .queued-more::after {
+        inset-inline: 0;
     }
 
     .queued-actions .button {
@@ -12788,6 +12803,64 @@ div.group-head {
 }
 
 /*
+ * Minimized (`ViewerHost`): the same viewer, at the size it had full screen so its page lays out as it did, shrunk to a
+ * small picture in the corner under the top bar, its head left out. Over the conversation and its panels, under PiP,
+ * sheets, and the launcher. The picture is one button (`.viewer-mini`) laid over it; the viewer itself takes nothing.
+ */
+.viewer-host.minimized {
+    --mini-top: calc(var(--topbar-h, var(--inset-t)) + 8px);
+    --mini-right: calc(12px + env(safe-area-inset-right));
+}
+
+.viewer-host.minimized .viewer {
+    inset: var(--mini-top) var(--mini-right) auto auto;
+    z-index: 17;
+    width: var(--mini-vw);
+    height: var(--mini-vh);
+    transform-origin: top right;
+    transform: scale(var(--mini-s)) translateY(calc(-1 * var(--mini-head)));
+    clip-path: inset(
+        var(--mini-head) 0 calc(var(--mini-vh) - var(--mini-head) - var(--mini-h) / var(--mini-s)) 0
+            round calc(var(--r-card) / var(--mini-s))
+    );
+    pointer-events: none;
+    animation: none;
+}
+
+/* Hidden, not taken out, so the page keeps its place; the picture shows none of the viewer's controls. */
+.viewer-host.minimized .viewer-history {
+    visibility: hidden;
+}
+
+.viewer-mini {
+    position: fixed;
+    top: var(--mini-top);
+    right: var(--mini-right);
+    z-index: 17;
+    width: var(--mini-w);
+    height: var(--mini-h);
+    padding: 0;
+    border: 1px solid var(--hair-2);
+    border-radius: var(--r-card);
+    background: transparent;
+    box-shadow: var(--pop);
+    cursor: pointer;
+    app-region: no-drag;
+    transform-origin: top right;
+    animation: pip-in 0.32s var(--ease-out);
+    transition: transform var(--t-hover) var(--ease-out);
+}
+
+.viewer-mini:active {
+    transform: scale(0.96);
+}
+
+.viewer-mini:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+}
+
+/*
  * The head: the artifact picker at the start, the title in the middle of the viewer, and the viewer's buttons at the
  * end. `ArtifactViewer` measures the parts (`useHeadLayout`): the side columns are as wide as it takes for the title to be
  * centered (`--viewer-start`, `--viewer-end`), and where the buttons leave the title too little room (`data-layout`
@@ -13439,6 +13512,19 @@ button.choice-row:active {
     border: 0;
     width: 100%;
     background: #fff;
+}
+
+.viewer-history {
+    display: flex;
+    flex: none;
+    gap: 8px;
+    padding: 4px 10px;
+    border-bottom: 1px solid var(--hair);
+}
+
+.viewer-history > button {
+    min-width: 64px;
+    min-height: 40px;
 }
 
 /* ─── Images ───────────────────────────────────────────────── */
@@ -26951,12 +27037,14 @@ pre.gallery-code {
     display: block;
 }
 
-[data-quote-style="fade"] .quote-block,
-[data-quote-style="tint"] .quote-block {
+:is([data-quote-style="fade"], [data-quote-style="tint"]) .quote-block {
+    --quote-fill: color-mix(in srgb, var(--accent) 20%, transparent);
+}
+
+:is([data-quote-style="fade"], [data-quote-style="tint"]) .quote-box-drawing .quote-block {
     /* Out to the left by as much as it goes in: the words stay where the box has them. */
     margin-left: -6px;
     padding-left: 6px;
-    --quote-fill: color-mix(in srgb, var(--accent) 20%, transparent);
 }
 
 [data-quote-style="fade"] .quote-block {
@@ -26997,6 +27085,36 @@ pre.gallery-code {
    so the words stay where the box's caret has them. */
 .quote-line + .quote-line .quote-line-mark {
     color: transparent;
+}
+
+/* The same looks in the queue, inside its text area instead of under a textarea. */
+.waiting-quote-text:is([data-quote-style="fade"], [data-quote-style="tint"]) .quote-block {
+    padding-inline: 4px;
+}
+
+.waiting-quote-text .quote-strip {
+    margin: 0;
+}
+
+.queued-text.open .waiting-quote-text :is(.quote-block, .quote-strip) {
+    margin-block-end: 4px;
+}
+
+.waiting-quote-text .quote-strip-text {
+    display: block;
+    overflow: visible;
+    white-space: inherit;
+}
+
+/* A closed row remains one line and uses the card's usual ellipsis, even when it has several quote lines. */
+.queued-text:not(.open)
+    .waiting-quote-text
+    :is(.quote-block, .quote-box-line, .quote-strip, .quote-strip-text) {
+    display: inline;
+}
+
+.queued-text:not(.open) .waiting-quote-text .quote-strip {
+    padding-block: 0;
 }
 
 .quote-remove {

@@ -209,6 +209,11 @@ export function sheetChange(sheet, state) {
         return { sheet: null, ...branchesChange(sheet.query, state) };
     }
 
+    // One artifact viewer at a time: opening one ends a minimized one (or shows it again, when it is the same artifact).
+    if (viewerSheet(sheet)) {
+        return { sheet, viewerMini: null };
+    }
+
     if (sheet?.type !== "chat" || !PEOPLE_DOCK.matches) {
         return { sheet };
     }
@@ -293,6 +298,66 @@ export function discuss(entryId, text) {
 export function closeSheet() {
     store.set({ sheet: null });
 }
+
+// ─── The artifact viewer, minimized ────────────────────────────────────────────────
+
+/** The artifact viewer's sheet (`web/sheets/viewers.js`), when that is the open sheet: a sheet's type, not a role. */
+export function viewerSheet(sheet) {
+    return sheet?.type === "viewer" ? sheet : null;
+}
+
+/**
+ * Shrink the open artifact viewer to its preview in the corner (`ViewerHost` in `sheets.js`), so the conversation and its
+ * message box are free: its sheet is no longer open, and back no longer closes it. The same viewer stays mounted, its
+ * frame with it, so `restoreViewer` shows it again as it was.
+ */
+export function minimizeViewer() {
+    store.set((state) =>
+        viewerSheet(state.sheet)
+            ? {
+                  sheet: null,
+                  viewerMini: { sheet: state.sheet, conversationId: state.conversationId },
+              }
+            : {},
+    );
+}
+
+/** The minimized viewer as it was, full screen again. */
+export function restoreViewer() {
+    store.set((state) =>
+        state.viewerMini ? { sheet: state.viewerMini.sheet, viewerMini: null, drawer: false } : {},
+    );
+}
+
+/**
+ * Whether the minimized viewer must go: its session is no longer the one shown (another one, home, or no longer
+ * reachable), or its artifact was deleted.
+ */
+export function viewerMiniGone(state) {
+    const mini = state.viewerMini;
+
+    if (!mini) {
+        return false;
+    }
+
+    const { view } = state;
+    const id = mini.sheet.id;
+
+    return (
+        mini.conversationId !== state.conversationId ||
+        Boolean(state.missing) ||
+        (view.conversation?.id === mini.conversationId &&
+            Object.hasOwn(view.artifactsEnded ?? {}, id) &&
+            !view.artifacts.some((each) => each.id === id))
+    );
+}
+
+// After the change that made it go, so every listener first hears that change as it was.
+store.subscribe((state) => {
+    if (viewerMiniGone(state)) {
+        queueMicrotask(() => viewerMiniGone(store.state) && store.set({ viewerMini: null }));
+    }
+});
 
 function branchesChange(query, state) {
     return {

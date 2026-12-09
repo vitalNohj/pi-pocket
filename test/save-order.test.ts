@@ -218,7 +218,7 @@ test("8. Only the helpers, new session initializers, and read-only checks take r
         ["pip.ts", [1, 0]],
         ["linked-sessions.ts", [0, 3]],
         ["extension-request.ts", [0, 1]],
-        ["extensions/subagents.ts", [0, 1]], // Reads the source wheel before admitting a model override.
+        ["extensions/subagents.ts", [0, 2]], // Reads the source and child wheels before admitting a model override.
         ["resend.ts", [1, 0]], // A Pi runtime task checks the fork's recorded upload grants in its transaction.
     ]);
 

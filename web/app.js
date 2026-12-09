@@ -60,7 +60,7 @@ import "./rich.js";
 import { takeShare } from "./share.js";
 import { QuoteReplyButton } from "./quote-reply.js";
 import { PinnedRailShortcuts } from "./rail-pins.js";
-import { isRailNavigation, Sheets, SidebarNavigation } from "./sheets.js";
+import { isRailNavigation, Sheets, SidebarNavigation, ViewerHost } from "./sheets.js";
 import { defineItem, slotItems } from "./slots.js";
 import { BranchBoard, headLabel, prefetchBranches, workAvailable } from "./branch-board.js";
 import { SignIn } from "./signin.js";
@@ -703,6 +703,7 @@ function App() {
         }
         <${Drawer} />
         <${PipHost} />
+        <${ViewerHost} />
         <${Sheets} sidebarOpen=${sidebar && !rail} />
         <${QuoteReplyButton} />
         <${LauncherHost} />

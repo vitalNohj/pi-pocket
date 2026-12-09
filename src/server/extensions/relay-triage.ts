@@ -10,6 +10,7 @@ import { capText, classifierFor, type ClassifyRequest, MAX_CLASSIFY_TEXT } from 
 import { classifyFor } from "../classifier-activity.ts";
 import type { ExtensionWeb, PocketHost } from "../host.ts";
 import { LOCAL_CLASSIFIER_SPEC } from "../local-classifier.ts";
+import { inboundVerdictAt } from "../local-classifier/relay-inbound.ts";
 import { MAX_RELAY_TEXT } from "../local-classifier/serialize.ts";
 import { findLikelySecret } from "../secret-scan.ts";
 import type {
@@ -165,15 +166,12 @@ export default function createRelayTriage(host: PocketHost, web?: ExtensionWeb) 
     };
 
     /** How sure the classifier must be before it drops or holds; the setting, or its default. */
-    const sureEnough = (confidence: number): boolean => {
+    const confidenceThreshold = (): number => {
         const value = web.setting("confidenceThreshold");
 
-        const threshold =
-            typeof value === "number" && Number.isFinite(value)
-                ? Math.min(1, Math.max(0, value))
-                : DEFAULT_CONFIDENCE;
-
-        return confidence >= threshold;
+        return typeof value === "number" && Number.isFinite(value)
+            ? Math.min(1, Math.max(0, value))
+            : DEFAULT_CONFIDENCE;
     };
 
     const hook: RelayTriage = async (event) => {
@@ -199,6 +197,9 @@ export default function createRelayTriage(host: PocketHost, web?: ExtensionWeb) 
                     fromId: event.author.id,
                     ...(event.channel === undefined ? {} : { channel: event.channel }),
                     attachments: event.files.map((file) => `${file.name} (${file.type})`),
+                    ...(chosen === LOCAL_CLASSIFIER_SPEC
+                        ? { confidenceThreshold: confidenceThreshold() }
+                        : {}),
                     message: capText(
                         event.text,
                         chosen === LOCAL_CLASSIFIER_SPEC ? MAX_RELAY_TEXT : MAX_CLASSIFY_TEXT,
@@ -209,9 +210,10 @@ export default function createRelayTriage(host: PocketHost, web?: ExtensionWeb) 
             TIMEOUT_MS,
         );
 
-        const answer = answers?.triage;
-
         track(answers !== undefined);
+        // Use the same current threshold for window selection and the drop decision.
+        const threshold = confidenceThreshold();
+        const answer = inboundVerdictAt(answers?.triage, threshold);
 
         // A call that failed or ran out of time, or an answer that is none of the labels: deliver as it came.
         if (answer?.type !== "choice" || !Object.hasOwn(CRITERIA, answer.choice)) {
@@ -222,10 +224,9 @@ export default function createRelayTriage(host: PocketHost, web?: ExtensionWeb) 
 
         const label = answer.choice as Label;
 
-        // Spam and injection are dropped only when the classifier is sure enough; a less sure call names what it
-        // might be, and the message goes on, so a wrong drop never costs a person their words.
+        // A result below the threshold labels the message instead of dropping it.
         if (label === "spam" || label === "injection") {
-            if (sureEnough(confidenceOf(answer))) {
+            if (confidenceOf(answer) >= threshold) {
                 counts[label] += 1;
 
                 return "drop";
@@ -307,7 +308,7 @@ export default function createRelayTriage(host: PocketHost, web?: ExtensionWeb) 
             return "send";
         }
 
-        if (!sureEnough(confidenceOf(answer))) {
+        if (confidenceOf(answer) < confidenceThreshold()) {
             return "send";
         }
 

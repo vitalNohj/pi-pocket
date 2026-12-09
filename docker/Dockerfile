@@ -104,9 +104,9 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
 
 # tini reaps Chromium's children and forwards signals to the launcher. The entrypoint clears
 # Chromium's stale profile locks and syncs `/opt/pi-pocket` into `/app` before starting.
-COPY docker/sync-app.ts /usr/local/lib/pi-pocket-sync.ts
+COPY docker/sync-app.ts /opt/pi-pocket/docker/sync-app.ts
 COPY docker/entrypoint.sh /usr/local/bin/pi-pocket-entrypoint
-RUN chmod 0644 /usr/local/lib/pi-pocket-sync.ts \
+RUN chmod 0644 /opt/pi-pocket/docker/sync-app.ts \
     && chmod 0755 /usr/local/bin/pi-pocket-entrypoint
 
 # No arguments by default: an --access argument would override PI_POCKET_ACCESS, and

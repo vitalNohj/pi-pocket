@@ -31,6 +31,7 @@ import {
     type LocalHeadsIndex,
     validateLocalHeadsIndex,
 } from "./local-classifier/heads.ts";
+import { localInboundResult } from "./local-classifier/relay-inbound.ts";
 import {
     cpLen,
     cpSlice,
@@ -1366,6 +1367,9 @@ export class LocalClassifier {
             }
 
             if (matched.head === "relay_inbound") {
+                const value = request.state.confidenceThreshold;
+                const threshold = typeof value === "number" && Number.isFinite(value) ? value : 0;
+
                 for (const item of matched.items) {
                     const windows = resolveWindows(
                         item,
@@ -1373,11 +1377,7 @@ export class LocalClassifier {
                         true,
                         RELAY_WINDOW_TARGET_TOKENS,
                     );
-                    let firstAnswer: ClassifierAnswer | undefined;
-                    let bestInjection: ClassifierAnswer | undefined;
-                    let bestInjectionProb = 0;
-                    let bestSpam: ClassifierAnswer | undefined;
-                    let bestSpamProb = 0;
+                    const answers: ClassifierAnswer[] = [];
 
                     for (const windowText of windows) {
                         if (signal?.aborted) {
@@ -1391,32 +1391,10 @@ export class LocalClassifier {
                             signal,
                         );
 
-                        if (firstAnswer === undefined) {
-                            firstAnswer = candidate!;
-                        }
-
-                        if (candidate!.type !== "choice") {
-                            continue;
-                        }
-
-                        if (candidate!.choice === "injection") {
-                            const prob = candidate!.probabilities.injection ?? 0;
-
-                            if (prob > bestInjectionProb) {
-                                bestInjectionProb = prob;
-                                bestInjection = candidate!;
-                            }
-                        } else if (candidate!.choice === "spam") {
-                            const prob = candidate!.probabilities.spam ?? 0;
-
-                            if (prob > bestSpamProb) {
-                                bestSpamProb = prob;
-                                bestSpam = candidate!;
-                            }
-                        }
+                        answers.push(candidate!);
                     }
 
-                    result[item.questionId] = bestInjection ?? bestSpam ?? firstAnswer!;
+                    result[item.questionId] = localInboundResult(answers, threshold)!;
                 }
 
                 return result;

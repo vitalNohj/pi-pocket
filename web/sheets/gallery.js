@@ -34,17 +34,29 @@ export { GallerySourceSheet, GalleryUpdateSheet } from "./gallery-update.js";
 function IndexAddress({ address, onChanged }) {
     const [editing, setEditing] = useState(false);
     const [value, setValue] = useState(address);
-    const [fallback, setFallback] = useState(null);
+    const [settings, setSettings] = useState(null);
     const [busy, setBusy] = useState(false);
     const [problem, setProblem] = useState(null);
 
     useEffect(() => {
-        if (editing && fallback === null) {
-            galleryApi("settings").then(
-                (result) => setFallback(result.default),
-                () => {},
-            );
+        if (!editing) {
+            return;
         }
+
+        let current = true;
+
+        galleryApi("settings").then(
+            (result) => {
+                if (current) {
+                    setSettings(result);
+                }
+            },
+            () => {},
+        );
+
+        return () => {
+            current = false;
+        };
     }, [editing]);
 
     const save = async (index) => {
@@ -74,6 +86,7 @@ function IndexAddress({ address, onChanged }) {
                 class="button small"
                 onClick=${() => {
                     setValue(address);
+                    setSettings(null);
                     setEditing(true);
                 }}
             >
@@ -104,10 +117,10 @@ function IndexAddress({ address, onChanged }) {
         ${problem && html`<div class="error-box small">${problem}</div>`}
         <div class="sheet-actions gallery-wrap">
             ${
-                fallback !== null &&
-                fallback !== address &&
+                settings !== null &&
+                !settings.usingDefault &&
                 html`<button type="button" class="button small ghost" disabled=${busy} onClick=${() => save("")}>
-                    Use the default (${fallback})
+                    Use the default (${settings.default})
                 </button>`
             }
             <button type="button" class="button small" onClick=${() => setEditing(false)}>Cancel</button>

@@ -825,6 +825,7 @@ export class Forks {
         user: User,
         place: CopyPlaceRequest | undefined,
         worktree: boolean,
+        signal?: AbortSignal,
     ): Promise<Destination> {
         const app = this.#app;
         const meta = app.sessionMeta(id)!;
@@ -839,14 +840,20 @@ export class Forks {
         app.policy.requireStart(user, runner ?? THIS_SERVER);
 
         const asked = place?.cwd?.trim() || undefined;
-        const cwd =
-            runner === undefined
-                ? app.workspace.checkDirectory(
-                      asked ?? (own.runner === undefined ? own.cwd : app.defaultCwd),
-                  )
-                : asked === undefined && runner === own.runner
-                  ? own.cwd
-                  : await app.runners.checkFolder(runner, asked ?? "~");
+        let cwd: string;
+
+        if (runner === undefined) {
+            const requested = asked ?? (own.runner === undefined ? own.cwd : app.defaultCwd);
+
+            app.requireWorkspaceOwner(user, requested);
+            cwd = await app.resolveCwd(requested, signal);
+        } else {
+            cwd =
+                asked === undefined && runner === own.runner
+                    ? own.cwd
+                    : await app.runners.checkFolder(runner, asked ?? "~");
+        }
+
         const moved = runner !== own.runner || cwd !== own.cwd;
 
         return { runner, cwd, worktree, ...(moved ? { from: own } : {}) };
@@ -872,7 +879,13 @@ export class Forks {
         const meta = this.#app.sessionMeta(id)!;
         const sourceTitle = meta.title ?? "New session";
         const title = `${sourceTitle} · ${branch.label}`.slice(0, MAX_TITLE);
-        const destination = await this.#destination(id, user, branch.place, branch.worktree);
+        const destination = await this.#destination(
+            id,
+            user,
+            branch.place,
+            branch.worktree,
+            signal,
+        );
 
         if (branch.worktree && this.#app.workspaceScheme(destination.cwd) !== undefined) {
             throw new HttpError(400, "Remote workspaces do not support worktrees.");
@@ -1052,7 +1065,13 @@ export class Forks {
                 : `made this copy to run on ${this.#where(runner, place.cwd)}. Paths earlier in this conversation were on ${this.#where(from.runner, from.cwd)}`;
 
         const init: ConversationCreateOptions["init"] = (tx, forked) => {
-            this.#requireForkable(id, this.#queue.requireRequester(id, user.id));
+            const current = this.#queue.requireRequester(id, user.id);
+
+            this.#requireForkable(id, current);
+
+            if (runner === undefined) {
+                app.requireWorkspaceOwner(current, place.cwd);
+            }
 
             return this.#initFork(tx, id, user, forked, {
                 at,

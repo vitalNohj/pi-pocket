@@ -101,6 +101,9 @@ export default function (_host, web) {
 			},
 		});
 	});
+	web.route("GET", "document", () => new Response("<p>Extension document</p>", {
+		headers: { "content-type": "text/html", "content-security-policy": "default-src 'self'" },
+	}));
 	web.route("GET", "stream-redirect", () => new Response(null, {
 		status: 302,
 		headers: { location: "https://evil.example/login" },
@@ -999,11 +1002,17 @@ test("human starts recheck the allowed model after model checks", async (t) => {
     assert.equal(answer.status, 403);
 });
 
-test("streamed Response routes filter headers, refuse 3xx redirects, close cleanly on mid-stream error, and keep JSON routes unchanged", async () => {
+test("streamed Response routes sandbox documents, filter headers, refuse redirects, and close on errors", async () => {
     writeFileSync(join(dropIns, "panel.ts"), panel(3));
     await app.setExtensionEnabled(owner(app), "panel.ts", true);
 
     try {
+        const document = await call("owner", "/api/x/panel/document");
+
+        assert.equal(document.status, 200);
+        assert.equal(document.data, "<p>Extension document</p>");
+        assert.equal(document.headers.get("content-security-policy"), "sandbox");
+
         // Header allowlist: only content-type, content-disposition, cache-control, and x-* (preserving nosniff) pass.
         const streamed = await call("owner", "/api/x/panel/stream-headers");
 

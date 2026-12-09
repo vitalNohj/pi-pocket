@@ -30,6 +30,7 @@ import type { FauxResponseStep } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { SubagentsDoc } from "../src/server/docs.ts";
 import { git as runGit, GitError } from "../src/server/git.ts";
+import { copyWorktreeFile } from "../src/server/runner-worktree-copy.ts";
 import {
     checkWorktreeDestination,
     createWorktree,
@@ -335,7 +336,7 @@ test("parallel worktree creation serializes per repo without index.lock races, h
 
 test("worktree singleflight snapshots stay fresh across waves, interleave safely with discard, and verify multi-commit and subdir merges", async () => {
     const waveRepo = join(root, "wave-repo");
-    const subDir = join(waveRepo, "sub");
+    const subDir = join(waveRepo, " sub");
     const outDir = join(root, "wave-worktrees");
 
     mkdirSync(subDir, { recursive: true });
@@ -366,7 +367,8 @@ test("worktree singleflight snapshots stay fresh across waves, interleave safely
             readFileSync(join(entry.worktree.path, "untracked.txt"), "utf8").trim(),
             "fresh-file",
         );
-        assert.equal(entry.cwd, join(entry.worktree.path, "sub"));
+        assert.equal(entry.cwd, join(entry.worktree.path, " sub"));
+        assert.ok(existsSync(join(entry.cwd, "nested.txt")));
     }
 
     // Wave 2 after Wave 1 settles: modifying the source repo must NOT see a stale Wave 1 snapshot,
@@ -523,6 +525,16 @@ test("worktree destination confinement policy allows confined missing leaves and
     } else {
         assert.deepEqual(backslashResult, { dest: join(base, "a\\b.txt"), missingFrom: -1 });
     }
+});
+
+test("a new worktree file gone before it is copied can be skipped", async () => {
+    const source = join(root, "copy-source");
+    const destination = join(root, "copy-destination");
+
+    mkdirSync(source, { recursive: true });
+    mkdirSync(destination, { recursive: true });
+    assert.equal(await copyWorktreeFile(source, destination, "gone.txt", 100), "skip");
+    assert.equal(await copyWorktreeFile(source, destination, "missing/gone.txt", 100), "skip");
 });
 
 test(".worktreeinclude bootstraps nested files and directories while leaving tracked user files untouched", async () => {
@@ -710,47 +722,65 @@ test("worktree per-repo gate keeps setup git reads exclusive with discard mutati
         assert.equal(existsSync(seed2.worktree.path), false);
         assert.equal(existsSync(seed3.worktree.path), false);
 
-        // 3. Concurrent `createWorktree` calls still overlap `worktree add` + `stash apply` in parallel.
-        let releaseParallel!: () => void;
-        let bothInStashApply!: () => void;
-        const bothInStashApplyPromise = new Promise<void>((resolve) => {
-            bothInStashApply = resolve;
-        });
-        const parallelGate = new Promise<void>((resolve) => {
-            releaseParallel = resolve;
-        });
+        // 3. Git adds update shared metadata one at a time; stash applies still run in parallel.
+        const addStarted = Promise.withResolvers<void>();
+        const finishAdd = Promise.withResolvers<void>();
+        const bothInStashApply = Promise.withResolvers<void>();
+        const finishStashApplies = Promise.withResolvers<void>();
+        let addActive = false;
         let activeStashApplies = 0;
-        let maxConcurrentStashApplies = 0;
 
         setWorktreeGitForTest(async (cwd, args, options) => {
-            if (args[0] === "stash" && args[1] === "apply") {
-                activeStashApplies++;
-                maxConcurrentStashApplies = Math.max(maxConcurrentStashApplies, activeStashApplies);
-
-                if (activeStashApplies === 2) {
-                    bothInStashApply();
-                }
-
-                await parallelGate;
+            if (args[0] === "worktree" && args[1] === "add") {
+                assert.equal(
+                    addActive,
+                    false,
+                    "one Git add must finish writing metadata before another starts",
+                );
+                addActive = true;
+                addStarted.resolve();
 
                 try {
+                    await finishAdd.promise;
+
                     return await runGit(cwd, args, options);
                 } finally {
-                    activeStashApplies--;
+                    addActive = false;
                 }
+            }
+
+            if (args[0] === "stash" && args[1] === "apply") {
+                activeStashApplies++;
+
+                if (activeStashApplies === 2) {
+                    bothInStashApply.resolve();
+                }
+
+                await finishStashApplies.promise;
             }
 
             return await runGit(cwd, args, options);
         });
 
-        const parallelCreates = Promise.all([
+        const creates = [
             createWorktree(subDir, outDir, "par-a"),
             createWorktree(subDir, outDir, "par-b"),
-        ]);
+        ];
+        const parallelCreates = Promise.all(creates);
 
-        await bothInStashApplyPromise;
-        assert.equal(maxConcurrentStashApplies, 2, "parallel worktree setups must not serialize");
-        releaseParallel();
+        try {
+            await Promise.race([addStarted.promise, parallelCreates]);
+            // Both calls share a source snapshot. Let its continuations run before releasing the add.
+            await new Promise<void>((resolve) => setImmediate(resolve));
+            finishAdd.resolve();
+            await Promise.race([bothInStashApply.promise, parallelCreates]);
+            assert.equal(activeStashApplies, 2, "parallel worktree setups must not serialize");
+        } finally {
+            finishAdd.resolve();
+            finishStashApplies.resolve();
+            await Promise.allSettled(creates);
+        }
+
         const parallelMade = await parallelCreates;
 
         // 4. `stash apply` failure (even matching LOCK_RACE) does not double-create or deadlock during cleanup.

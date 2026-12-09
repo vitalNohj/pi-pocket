@@ -180,9 +180,9 @@ Each is a `data-part` attribute. Some elements have two (`data-part="composer-bu
 | `dock`                                    | What sits above the message box: the queue and the bars                                                                                   |
 | `subagents-bar`                           | The work bar above the message box: linked sessions and subagents (since 0.33.0; before, subagents only)                                  |
 | `message-box`                             | The box you type in, with its buttons                                                                                                     |
-| `quote-strip`                             | Above a box: a passage quoted (Ask PiP's, or Reply's in Separate), with a button to remove it (since 0.27.0)                              |
+| `quote-strip`                             | A quote strip (since 0.27.0). Above a box it has a remove button; Separate also uses it in waiting cards                                  |
 | `quote-count`                             | Above the session's box: how many quotes Reply put in it, with Clear quotes (since 0.29.0)                                                |
-| `quote-block`                             | In the session's box: one quote Reply put in it, as drawn under the text. Colours and fills only (since 0.29.0)                           |
+| `quote-block`                             | One inline Reply quote (since 0.29.0), drawn under the box's text or on a waiting card. In the box, colours and fills only                |
 | `composer-tools`                          | The row of buttons in it                                                                                                                  |
 | `composer-button`                         | Each of its own buttons: Places, Attach, Plan, the mic, Steer and Queue, Stop, and an extension's button (since 0.19.0)                   |
 | `plan-chip`, `mode-switch`, `stop-button` | Plan, Steer and Queue, and Stop, each also a `composer-button`                                                                            |

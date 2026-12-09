@@ -51,8 +51,8 @@ const MAX_COPIED_BYTES = 50 * 1024 * 1024;
 const MAX_INCLUDE_BYTES = 64 * 1024;
 /** Bound the walk even when the included directories contain many empty files. */
 const MAX_INCLUDE_ENTRIES = 10_000;
-/** Maximum parallel `git worktree add` commands per repository. */
-const MAX_CONCURRENT_WORKTREE_ADDS = 8;
+/** Maximum parallel read/setup operations per repository. */
+const MAX_REPO_READERS = 8;
 
 type RepoGate = {
     readers: number;
@@ -60,7 +60,7 @@ type RepoGate = {
     waiters: { kind: "read" | "write"; run: () => void }[];
 };
 
-/** Per-repository read/write gate: concurrent `worktree add`s run bounded in parallel while `remove`/`branch -D` hold exclusive access. */
+/** Per-repository read/write gate: setup can overlap, but `remove` and `branch -D` hold exclusive access. */
 const repoGates = new Map<string, RepoGate>();
 
 function gateOf(key: string): RepoGate {
@@ -89,7 +89,7 @@ function drainGate(key: string, gate: RepoGate): void {
             break;
         }
 
-        if (gate.writer || gate.readers >= MAX_CONCURRENT_WORKTREE_ADDS) {
+        if (gate.writer || gate.readers >= MAX_REPO_READERS) {
             break;
         }
 
@@ -106,7 +106,7 @@ function drainGate(key: string, gate: RepoGate): void {
 async function withRepoRead<T>(key: string, fn: () => Promise<T>): Promise<T> {
     const gate = gateOf(key);
 
-    if (!gate.writer && gate.waiters.length === 0 && gate.readers < MAX_CONCURRENT_WORKTREE_ADDS) {
+    if (!gate.writer && gate.waiters.length === 0 && gate.readers < MAX_REPO_READERS) {
         gate.readers++;
     } else {
         await new Promise<void>((resolveWait) => {
@@ -138,6 +138,24 @@ async function withRepoLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
     } finally {
         gate.writer = false;
         drainGate(key, gate);
+    }
+}
+
+/** Git scans linked worktrees during add. Keep the next add from reading a partly written `commondir`. */
+const worktreeAdds = new Map<string, Promise<string>>();
+
+async function addWorktree(gitDir: string, root: string, args: string[]): Promise<void> {
+    const previous = worktreeAdds.get(gitDir) ?? Promise.resolve();
+    const add = previous.catch(() => undefined).then(() => git(root, args));
+
+    worktreeAdds.set(gitDir, add);
+
+    try {
+        await add;
+    } finally {
+        if (worktreeAdds.get(gitDir) === add) {
+            worktreeAdds.delete(gitDir);
+        }
     }
 }
 
@@ -256,28 +274,7 @@ function findGitCommonDirSync(dir: string): string | undefined {
                     return real(dotGit);
                 }
 
-                if (stats.isFile()) {
-                    const content = readFileSync(dotGit, "utf8").trim();
-                    const match = /^gitdir:\s*(.+)$/.exec(content);
-
-                    if (match === null) {
-                        return undefined;
-                    }
-
-                    const worktreeGitDir = resolve(current, match[1]!.trim());
-                    const commonFile = join(worktreeGitDir, "commondir");
-
-                    if (existsSync(commonFile)) {
-                        const common = readFileSync(commonFile, "utf8").trim();
-
-                        if (common !== "") {
-                            return real(resolve(worktreeGitDir, common));
-                        }
-                    }
-
-                    return real(worktreeGitDir);
-                }
-
+                // Git pointer files (including commondir) are resolved by the timed Git subprocess.
                 return undefined;
             }
 
@@ -471,7 +468,7 @@ async function inspectRepo(
         if (lines.length >= 4 && lines[0]!.trim() !== "" && lines[3]!.trim() !== "") {
             return {
                 root: lines[0]!.trim(),
-                within: lines[1]!.trim(),
+                within: lines[1]!,
                 gitDir: real(resolve(cwd, lines[2]!.trim())),
                 head: lines[3]!.trim(),
             };
@@ -819,13 +816,13 @@ export async function createWorktree(
 
     // Run `worktree add` (and any dirty `stash apply`) inside the per-repo read gate so concurrent
     // exclusive mutations (`worktree remove`, `branch -D` rewriting `.git/config`) cannot interleave.
-    // Retry exclusively only if `worktree add` itself hits a transient lock race before creating.
+    // Adds run one at a time; each checkout can apply its stash in parallel. Retry an add lock race exclusively.
     const addArgs = ["worktree", "add", "-b", worktree.branch, worktree.path, head];
     let added = false;
     let created = false;
 
     const addAndApply = async (): Promise<void> => {
-        await git(root, addArgs);
+        await addWorktree(gitDir, root, addArgs);
         added = true;
         guard?.created(worktree);
         created = true;

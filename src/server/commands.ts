@@ -44,7 +44,7 @@ import { type CanSteer, type Interrupt, interruptTask, resendTask } from "./rese
 import { Automations } from "./commands/automations.ts";
 import { checkModel, Forks } from "./commands/fork.ts";
 import { attachmentLine, MessagePrep } from "./commands/message-prep.ts";
-import { RunQueue } from "./commands/queue.ts";
+import { RunQueue, type StopCause } from "./commands/queue.ts";
 import { type Place, SessionCommands } from "./commands/sessions.ts";
 import {
     type Dismissal,
@@ -1418,7 +1418,7 @@ export class Commands {
     abort(
         id: ConversationId,
         user: User,
-        cause?: { by: "lead" | "deadline"; note?: string; task?: TaskId },
+        cause?: StopCause,
     ): Promise<{ withdrawn: number; stale?: true }> {
         return this.#queue.abort(id, user, cause);
     }
