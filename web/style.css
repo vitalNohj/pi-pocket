@@ -19930,12 +19930,15 @@ textarea.notes {
 }
 
 .browser-bar {
+    container: browser-bar / inline-size;
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: 4px;
+    align-content: center;
+    gap: 0.2rem 4px;
     min-height: 58px;
     flex: none;
-    padding: var(--inset-t) 8px 0 10px;
+    padding: var(--inset-t) 8px 0.2rem 10px;
     border-bottom: 1px solid var(--hair);
     background: var(--bg);
 }
@@ -19968,6 +19971,45 @@ textarea.notes {
 .browser-bar .icon-button.on {
     color: var(--accent);
     background: var(--accent-soft);
+}
+
+.browser-viewport,
+.browser-devices {
+    display: flex;
+    flex: none;
+    align-items: center;
+}
+
+.browser-viewport {
+    gap: 4px;
+}
+
+.browser-devices {
+    border-radius: var(--r-row);
+    background: var(--card);
+    box-shadow: inset 0 0 0 1px var(--hair);
+}
+
+.browser-fit {
+    box-shadow: inset 0 0 0 1px var(--line);
+}
+
+/* The same hint that title gives on hover, also available from the keyboard. */
+.browser-viewport button:focus-visible::after {
+    content: attr(title);
+    position: absolute;
+    z-index: 2;
+    top: calc(100% + 5px);
+    left: 50%;
+    transform: translateX(-50%);
+    padding: 3px 7px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-control);
+    color: var(--text);
+    background: var(--raised);
+    font-size: 12px;
+    white-space: nowrap;
+    pointer-events: none;
 }
 
 .browser-address {
@@ -21220,16 +21262,24 @@ textarea.notes {
 }
 
 /*
- * Phones: the Browser panel's bar as an in-app browser's. Close and the address on the first row, the page's tools
- * spread a thumb apart on the second.
+ * Phones and touch screens: close and the address on the first row, page tools spread a thumb apart below.
  */
-@media (max-width: 700px) {
+@media (max-width: 700px), (pointer: coarse) {
     .browser-bar {
-        flex-wrap: wrap;
         justify-content: space-between;
-        row-gap: 0.2rem;
-        padding-bottom: 0.2rem;
     }
+    .browser-bar > .browser-close {
+        order: -2;
+    }
+    .browser-bar > .browser-address {
+        order: -1;
+        flex: 1 1 calc(100% - 52px);
+        margin-right: 0;
+    }
+}
+
+/* The bar's content width also excludes the space an embedder reserves for window controls. */
+@container browser-bar (max-width: 430px) {
     .browser-bar > .browser-close {
         order: -2;
     }
