@@ -208,16 +208,35 @@ import {
 } from "./app/artifact-reads.ts";
 import { createPocketHost } from "./app/host-factory.ts";
 import {
+    allowSubagentModel,
+    classifierModels,
+    extensionExtraFolders,
+    extensions,
+    extensionSettings,
     GUARD_FILE,
     guardStatus,
+    localClassifierStatus,
     type OwnerSettingsAccess,
+    reloadExtension,
+    removeLocalClassifier,
+    setApprovalRule,
+    setClassifierModel,
+    setDefaultModel,
+    setExtensionEnabled,
+    setExtensionExtraFolders,
+    setExtensionSettings,
+    setLimitWaitHours,
+    setPipCompactAt,
+    setSubagentModels,
+    setThemeDefault,
+    setupGuardModel,
+    setupLocalClassifier,
     themeDefaultStillHere,
 } from "./app/owner-settings.ts";
 import { SkillsContext } from "./app/skills-context.ts";
 import { lstat, realpath } from "node:fs/promises";
 import type { Context } from "@earendil-works/chord/context";
 import type { Draft } from "@earendil-works/chord/delta";
-import { clampThinkingLevel, type ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { type CommitOptions, configure as configureAgent } from "@earendil-works/pi-durable";
 import { withRunnerEdit, withRunnerRead } from "./runner-read.ts";
 import { ApprovalMethods, Authenticators } from "./approval-methods.ts";
@@ -243,12 +262,9 @@ import {
 } from "./docs.ts";
 import { withReveal } from "./local-browser.ts";
 import type { RoleSaid } from "./roles.ts";
-import { isThinkingLevel, THINKING_LEVELS } from "./models.ts";
 import { expandHome } from "./paths.ts";
 import { PinnedSessions } from "./pinned-sessions.ts";
-import { PIP_COMPACT_CHOICES } from "./pip-compact.ts";
 import { loadPromptTemplates } from "./prompts.ts";
-import { THEME_ID } from "./themes/format.ts";
 import { idleFiles } from "./keep-warm-store.ts";
 import {
     type ExtraPath,
@@ -257,7 +273,6 @@ import {
     type RunnerTools,
 } from "./runner-link/protocol.ts";
 import { ServerTools } from "./server-tools.ts";
-import { changeSettings, EXTRA_FOLDERS_PERMISSION, shownSettings } from "./extension-settings.ts";
 import {
     projectDistrusted,
     folderTrust,
@@ -310,15 +325,6 @@ export type AccessInfo = {
     url?: string;
 };
 
-// New 0.31 modules keep upstream's owner-only controls, even on servers with delegated managers.
-const OWNER_MANAGED_EXTENSIONS = new Set([
-    "classifier-hub",
-    "gondolin",
-    "relay-triage",
-    "run-outcomes",
-    "surfaces",
-]);
-
 /** How long the server waits, when it stops, for extension modules' cleanups that wait. */
 const CLEANUP_LIMIT_MS = 3000;
 
@@ -327,11 +333,6 @@ const CLEANUP_LIMIT_MS = 3000;
  * saves its files), before the modules' cleanups. With CLEANUP_LIMIT_MS, it stays inside main.ts's 10 s limit.
  */
 const WORKSPACE_CLOSE_LIMIT_MS = 5000;
-const BROWSER_FILE = "browser.ts";
-const PIP_FILE = "pip.ts";
-const SUBAGENTS_FILE = "subagents.ts";
-const LIMIT_WAIT_CHOICES = [0, 1, 6, 12, 24];
-const MAX_SUBAGENT_MODELS = 50;
 const BROWSER_EXTENSION = "pocket-browser";
 
 /**
@@ -1725,7 +1726,7 @@ export class PocketApp {
                 hostFor: (file, mayGiveExtraPaths) => ({
                     ...host,
                     linkedSessions: this.linkedSessions.forExtension(
-                        () => mayGiveExtraPaths() && this.#extensionExtraFolders(file),
+                        () => mayGiveExtraPaths() && extensionExtraFolders(this, file),
                     ),
                 }),
                 // What a module's load says can name the server's folders, or quote a provider: the owner's to read.
@@ -8390,243 +8391,32 @@ export class PocketApp {
         return guardStatus(this);
     }
 
-    #managesExtension(user: User, name: string): boolean {
-        return OWNER_MANAGED_EXTENSIONS.has(name.replace(/\.ts$/, ""))
-            ? this.policy.isOwner(user)
-            : this.policy.managesServer(user);
-    }
-
-    #requireManagesExtension(user: User, name: string): void {
-        this.policy.requireManagesServer(user);
-
-        if (!this.#managesExtension(user, name)) {
-            throw new HttpError(403, "Only the owner can change this extension.");
-        }
-    }
-
-    #extensionExtraFolders(file: string): boolean {
-        return (
-            this.config.extensionSettings(file.replace(/\.ts$/, ""))[
-                EXTRA_FOLDERS_PERMISSION.key
-            ] === true
-        );
-    }
-
-    /** Only the owner can authorize a module to give folder grants. */
     setExtensionExtraFolders(user: User, file: string, enabled: unknown): void {
-        if (!this.policy.isOwner(user)) {
-            throw new HttpError(
-                403,
-                "Only the owner can allow an extension to give extra folders.",
-            );
-        }
-
-        if (typeof enabled !== "boolean") {
-            throw new HttpError(400, "enabled must be true or false");
-        }
-
-        const entry = this.loader.list().find((module) => module.file === file);
-
-        if (entry === undefined) {
-            throw new HttpError(404, `There is no extension module ${file}`);
-        }
-
-        if (enabled && !entry.declaresExtraPaths) {
-            throw new HttpError(403, "This extension does not declare @pocketExtraPaths.");
-        }
-
-        const module = file.replace(/\.ts$/, "");
-        const settings = this.config.extensionSettings(module);
-
-        if (enabled) {
-            settings[EXTRA_FOLDERS_PERMISSION.key] = true;
-        } else {
-            delete settings[EXTRA_FOLDERS_PERMISSION.key];
-        }
-
-        this.config.setExtensionSettings(module, settings);
+        setExtensionExtraFolders(this, user, file, enabled);
     }
 
-    /** The extension modules, as this person may see them: only server managers see where the files are. */
-    async extensions(user: User): Promise<{
+    extensions(user: User): Promise<{
         modules: (ExtensionInfo & { canManage: boolean; extraFolders?: boolean })[];
         guard: GuardStatus;
         dropIns?: string;
     }> {
-        const managesServer = this.policy.managesServer(user);
-        // A load error can name the server's folders too.
-        // Only server managers see modules' routes; others see only whose tabs load a browser module.
-        const modules = this.loader
-            .list()
-            .map(({ path, error, web, declaresExtraPaths, ...module }) =>
-                managesServer
-                    ? {
-                          ...module,
-                          canManage: this.#managesExtension(user, module.file),
-                          ...(declaresExtraPaths && this.policy.isOwner(user)
-                              ? { extraFolders: this.#extensionExtraFolders(module.file) }
-                              : {}),
-                          ...(path === undefined ? {} : { path }),
-                          ...(web === undefined ? {} : { web }),
-                          ...(error === undefined ? {} : { error }),
-                      }
-                    : {
-                          ...module,
-                          canManage: false,
-                          ...(web?.client === undefined ||
-                          !this.webs.mayUseClient(module.file.replace(/\.ts$/, ""), user)
-                              ? {}
-                              : { web: { routes: [], client: web.client } }),
-                          ...(error === undefined ? {} : { error: "It failed to load." }),
-                      },
-            );
-
-        // The guard row shows Pi's own setting, so the owner can tell "off here" from "off everywhere".
-        return {
-            modules,
-            guard: await this.guard.status({ verifyClassifier: this.guardOn() }),
-            ...(managesServer ? { dropIns: join(this.dataDir, "extensions") } : {}),
-        };
+        return extensions(this, user);
     }
 
-    /** Turn an extension module on or off for every session, now and after restarts. */
-    async setExtensionEnabled(user: User, file: string, enabled: boolean): Promise<void> {
-        this.#requireManagesExtension(user, file);
-        const module = this.loader.list().find((each) => each.file === file);
-
-        if (module === undefined) {
-            throw new HttpError(404, `There is no extension module ${file}`);
-        }
-
-        if (module.required && !enabled) {
-            throw new HttpError(400, `${module.title} is required and cannot be turned off`);
-        }
-
-        if (module.enabled === enabled) {
-            return;
-        }
-
-        this.config.setExtensionEnabled(file, enabled);
-
-        try {
-            await this.loader.apply(file);
-        } catch (error) {
-            throw new HttpError(
-                500,
-                `${module.title} is on but failed to load: ${describe(error)}`,
-            );
-        } finally {
-            // A module that came or went changes which of its stored values are secret.
-            this.secrets.sync();
-            await this.#refreshClients();
-        }
-
-        if (file === GUARD_FILE && enabled) {
-            void this.guard.warm().catch(() => {});
-        }
-
-        if (file === BROWSER_FILE && !enabled) {
-            await this.browsers.closeAll();
-        }
-
-        if (file === PIP_FILE && !enabled) {
-            await this.pip.stopAll();
-        }
-
-        this.notice(
-            enabled ? "info" : "warning",
-            `${user.name} turned ${module.title} ${enabled ? "on" : "off"}.`,
-        );
+    setExtensionEnabled(user: User, file: string, enabled: boolean): Promise<void> {
+        return setExtensionEnabled(this, this.#owner, user, file, enabled);
     }
 
-    async reloadExtension(user: User, file: string): Promise<void> {
-        this.#requireManagesExtension(user, file);
-        const module = this.loader.list().find((each) => each.file === file);
-
-        if (module === undefined) {
-            throw new HttpError(404, `There is no extension module ${file}`);
-        }
-
-        if (!module.enabled) {
-            throw new HttpError(409, `${module.title} is off`);
-        }
-
-        try {
-            await this.loader.reload(file);
-        } catch (error) {
-            throw new HttpError(500, `${module.title} failed to load: ${describe(error)}`);
-        } finally {
-            await this.#refreshClients();
-        }
+    reloadExtension(user: User, file: string): Promise<void> {
+        return reloadExtension(this, this.#owner, user, file);
     }
 
-    /**
-     * Start the on-demand LANCET Guard setup (installing `specpi-lancet-guard` if missing and downloading the pinned
-     * LANCET Nano model). It runs in the background; every tab hears each step in the guard's status, and everyone in
-     * the app is told how it ended.
-     */
-    async setupGuardModel(user: User): Promise<void> {
-        this.policy.requireManagesServer(user);
-
-        // The existing model download remains delegated. Installing the package is new and owner-only.
-        if (this.guard.directory === undefined && !this.policy.isOwner(user)) {
-            throw new HttpError(403, "Only the owner can install LANCET Guard.");
-        }
-
-        const current = await this.guard.model();
-
-        if (current === undefined || current.state === "unavailable") {
-            throw new HttpError(400, current?.detail ?? "specpi-lancet-guard is not available");
-        }
-
-        if (current.state === "ready" || current.state === "downloading") {
-            return;
-        }
-
-        const needsInstall = this.guard.directory === undefined;
-        const refresh = () => void this.#refreshClients().catch(() => {});
-        const run = this.guard.setupModel(refresh);
-
-        this.notice(
-            "info",
-            needsInstall
-                ? `${user.name} started setting up LANCET Guard.`
-                : `${user.name} started the LANCET model download.`,
-        );
-        refresh();
-        run.then(
-            () => {
-                this.notice("info", "LANCET Guard is installed and ready.");
-
-                if (this.guardOn()) {
-                    void this.guard.warm().catch(() => {});
-                }
-            },
-            (error: unknown) =>
-                this.notice("warning", `LANCET Guard setup failed: ${describe(error)}`),
-        ).finally(refresh);
+    setupGuardModel(user: User): Promise<void> {
+        return setupGuardModel(this, this.#owner, user);
     }
 
-    /** Change who may allow risky calls. */
-    async setApprovalRule(user: User, rule: unknown): Promise<void> {
-        this.policy.requireManagesServer(user);
-
-        if (rule !== "anyone" && rule !== "others") {
-            throw new HttpError(400, "approvalRule must be anyone or others");
-        }
-
-        if (rule === this.config.approvalRule) {
-            return;
-        }
-
-        this.config.approvalRule = rule;
-        await this.#refreshClients();
-        this.notice(
-            "info",
-            rule === "others"
-                ? `${user.name} made approvals need someone other than who asked.`
-                : `${user.name} let anyone who can steer allow risky calls.`,
-        );
+    setApprovalRule(user: User, rule: unknown): Promise<void> {
+        return setApprovalRule(this, this.#owner, user, rule);
     }
 
     /** Keep warm's settings changed: tabs hear the new time limit, and open views show each session's state. */
@@ -8636,202 +8426,32 @@ export class PocketApp {
         await this.#refreshClients();
     }
 
-    /**
-     * Set the maximum hours a run waits for a provider's limit to clear; 0 turns waiting off, and
-     * runs that wait now go on at once.
-     */
-    async setLimitWaitHours(user: User, hours: unknown): Promise<void> {
-        this.policy.requireManagesServer(user);
-
-        if (typeof hours !== "number" || !LIMIT_WAIT_CHOICES.includes(hours)) {
-            throw new HttpError(
-                400,
-                `limitWaitHours must be one of ${LIMIT_WAIT_CHOICES.join(", ")}`,
-            );
-        }
-
-        if (hours === this.config.limitWaitHours) {
-            return;
-        }
-
-        this.config.limitWaitHours = hours;
-
-        // Off: the runs that wait go on at once. Another time: each wait is cut to the new longest.
-        if (hours === 0) {
-            this.limits.releaseAll();
-        } else {
-            this.limits.reconsider();
-        }
-
-        await this.#refreshClients();
+    setLimitWaitHours(user: User, hours: unknown): Promise<void> {
+        return setLimitWaitHours(this, this.#owner, user, hours);
     }
 
-    /**
-     * Server managers and users of a module's browser code can see its settings, but not secret values.
-     * Return 404 for anyone else, and for a module that is off or has no settings.
-     */
     extensionSettings(user: User, module: string) {
-        const fields = this.webs.settingsOf(module);
-
-        if (
-            fields === undefined ||
-            (!this.#managesExtension(user, module) &&
-                (OWNER_MANAGED_EXTENSIONS.has(module) || !this.webs.mayUseClient(module, user)))
-        ) {
-            throw new HttpError(404, "That module has no settings here.");
-        }
-
-        return shownSettings(fields, this.config.extensionSettings(module), false);
+        return extensionSettings(this, user, module);
     }
 
-    /** Change a module's settings; the module hears it (`web.onSettings`). */
     setExtensionSettings(user: User, module: string, change: unknown) {
-        this.#requireManagesExtension(user, module);
-
-        const fields = this.webs.settingsOf(module);
-
-        if (fields === undefined) {
-            throw new HttpError(404, "That module has no settings here.");
-        }
-
-        let next: Record<string, string | number | boolean>;
-
-        try {
-            next = changeSettings(fields, this.config.extensionSettings(module), change);
-        } catch (error) {
-            throw new HttpError(400, describe(error));
-        }
-
-        this.config.setExtensionSettings(module, next);
-        // Hidden at once in every session: the new value, and the old one too.
-        this.secrets.sync();
-        this.webs.settingsChanged(module);
-
-        return shownSettings(fields, next, false);
+        return setExtensionSettings(this, user, module, change);
     }
 
-    /** Set when PiP compacts itself: above so many tokens of context once idle, or (0) as sessions do. */
-    async setPipCompactAt(user: User, tokens: unknown): Promise<void> {
-        this.policy.requireManagesServer(user);
-
-        if (typeof tokens !== "number" || !PIP_COMPACT_CHOICES.includes(tokens)) {
-            throw new HttpError(
-                400,
-                `pipCompactAt must be one of ${PIP_COMPACT_CHOICES.join(", ")}`,
-            );
-        }
-
-        if (tokens === this.pipCompaction.compactAt) {
-            return;
-        }
-
-        this.config.pipCompactAt = tokens;
-        await this.#refreshClients();
+    setPipCompactAt(user: User, tokens: unknown): Promise<void> {
+        return setPipCompactAt(this, this.#owner, user, tokens);
     }
 
-    /**
-     * Set the theme and colors browsers start with until their person chooses (`config.themeDefault`),
-     * or `null` for the app's own. Everyone's tabs hear it in `hello`.
-     */
-    async setThemeDefault(user: User, choice: unknown): Promise<void> {
-        this.policy.requireManagesServer(user);
-
-        if (choice === null) {
-            this.config.themeDefault = undefined;
-        } else {
-            const { look, colors } = (choice ?? {}) as { look?: unknown; colors?: unknown };
-
-            if (
-                typeof look !== "string" ||
-                typeof colors !== "string" ||
-                !THEME_ID.test(look) ||
-                !THEME_ID.test(colors.replace(/@(dark|light)$/, ""))
-            ) {
-                throw new HttpError(
-                    400,
-                    "The default is { look, colors }: a theme's id and colors' id, or null",
-                );
-            }
-
-            if (!this.themes.list().some((each) => each.id === look && each.usable)) {
-                throw new HttpError(404, "No such theme");
-            }
-
-            // Colors that are not here (the desktop's, on a machine without Omarchy) would leave new browsers on none.
-            if (!(await this.themes.hasColors(colors))) {
-                throw new HttpError(404, "No such colors here");
-            }
-
-            this.config.themeDefault = { look, colors };
-        }
-
-        await this.#refreshClients();
+    setThemeDefault(user: User, choice: unknown): Promise<void> {
+        return setThemeDefault(this, this.#owner, user, choice);
     }
 
     #themeDefaultStillHere(): Promise<void> {
         return themeDefaultStillHere(this, this.#owner);
     }
 
-    /**
-     * Set the model and thinking level new sessions start with: a signed-in model, its level kept to one it
-     * has. Null leaves it to the last model picked, as before there was a choice.
-     */
-    async setDefaultModel(user: User, choice: unknown): Promise<void> {
-        this.policy.requireManagesServer(user);
-
-        if (choice === null) {
-            if (this.config.defaultModel !== undefined) {
-                this.config.defaultModel = undefined;
-                await this.#refreshClients();
-            }
-
-            return;
-        }
-
-        const asked = (typeof choice === "object" ? choice : {}) as {
-            provider?: unknown;
-            modelId?: unknown;
-            thinkingLevel?: unknown;
-        };
-
-        if (
-            typeof asked.provider !== "string" ||
-            typeof asked.modelId !== "string" ||
-            (asked.thinkingLevel !== undefined && !isThinkingLevel(asked.thinkingLevel))
-        ) {
-            throw new HttpError(
-                400,
-                `defaultModel must be null, or { provider, modelId, thinkingLevel? } with thinkingLevel one of ${THINKING_LEVELS.join(", ")}`,
-            );
-        }
-
-        const model = this.models
-            .getAvailableSnapshot()
-            .find((each) => each.provider === asked.provider && each.id === asked.modelId);
-
-        if (model === undefined) {
-            throw new HttpError(
-                400,
-                `Model ${asked.provider}/${asked.modelId} is not available: sign in to its provider first.`,
-            );
-        }
-
-        const thinkingLevel = clampThinkingLevel(
-            model,
-            (asked.thinkingLevel ?? "off") as ModelThinkingLevel,
-        );
-        const before = this.config.defaultModel;
-
-        if (
-            before?.provider === model.provider &&
-            before.modelId === model.id &&
-            before.thinkingLevel === thinkingLevel
-        ) {
-            return;
-        }
-
-        this.config.defaultModel = { provider: model.provider, modelId: model.id, thinkingLevel };
-        await this.#refreshClients();
+    setDefaultModel(user: User, choice: unknown): Promise<void> {
+        return setDefaultModel(this, this.#owner, user, choice);
     }
 
     /**
@@ -8841,303 +8461,35 @@ export class PocketApp {
     readonly signInNeeded = (provider: string): boolean =>
         this.providers.needsSignIn(provider) !== undefined;
 
-    /**
-     * The owner picks the models Pi may start subagents on (`provider/modelId`, models Pi
-     * knows). Empty, the default: none, and the subagent tool offers Pi no choice of model at all. The tool is rebuilt
-     * to match, so its description and parameters say what Pi may do. This replaces the whole list; the Providers sheet
-     * changes one model at a time (`allowSubagentModel`).
-     */
-    async setSubagentModels(user: User, models: unknown): Promise<void> {
-        this.policy.requireManagesServer(user);
-
-        if (
-            !Array.isArray(models) ||
-            models.length > MAX_SUBAGENT_MODELS ||
-            models.some((each) => typeof each !== "string")
-        ) {
-            throw new HttpError(
-                400,
-                `subagentModels must be a list of at most ${String(MAX_SUBAGENT_MODELS)} models, each provider/modelId`,
-            );
-        }
-
-        const chosen: string[] = [];
-
-        for (const spec of models as string[]) {
-            const slash = spec.indexOf("/");
-            const model =
-                slash > 0
-                    ? this.models.getModel(spec.slice(0, slash), spec.slice(slash + 1))
-                    : undefined;
-
-            if (model === undefined) {
-                throw new HttpError(400, `${spec} is not a model Pi knows (provider/modelId).`);
-            }
-
-            const key = `${model.provider}/${model.id}`;
-
-            if (!chosen.includes(key)) {
-                chosen.push(key);
-            }
-        }
-
-        await this.#saveSubagentModels(chosen);
+    setSubagentModels(user: User, models: unknown): Promise<void> {
+        return setSubagentModels(this, this.#owner, user, models);
     }
 
-    /** Status of the optional local Pulse Nano classifier bundle and ONNX runtime. */
     localClassifierStatus(user: User): LocalClassifierStatus {
-        this.policy.requireManagesServer(user);
-
-        return this.localClassifier.status();
+        return localClassifierStatus(this, user);
     }
 
-    /**
-     * The owner starts the on-demand Pulse Nano local classifier download. Runs in the background;
-     * owner tabs hear each step via `hello.server.localClassifier`, and completion triggers a notice.
-     */
-    async setupLocalClassifier(user: User): Promise<LocalClassifierStatus> {
-        this.policy.requireManagesServer(user);
-
-        const current = this.localClassifier.status();
-
-        if (!current.runtimeAvailable) {
-            throw new HttpError(400, current.detail);
-        }
-
-        if (
-            current.state === "downloading" ||
-            (current.state === "ready" && current.updateAvailable !== true)
-        ) {
-            return current;
-        }
-
-        const updating = current.state === "ready" && current.updateAvailable === true;
-        const refresh = () => void this.#refreshClients().catch(() => {});
-        const run = this.localClassifier.setupModel(refresh);
-
-        this.ownerNotice(
-            "info",
-            updating
-                ? `${user.name} started updating Pulse Nano to v${current.latestVersion ?? "latest"}.`
-                : `${user.name} started the Pulse Nano local classifier download.`,
-        );
-        refresh();
-        run.then(
-            () => {
-                this.ownerNotice(
-                    "info",
-                    updating
-                        ? "Pulse Nano local classifier is updated and ready."
-                        : "Pulse Nano local classifier is installed and ready.",
-                );
-
-                if (this.config.classifierModel === LOCAL_CLASSIFIER_SPEC) {
-                    void this.localClassifier.warm().catch(() => {});
-                }
-            },
-            (error: unknown) =>
-                this.ownerNotice("warning", `The Pulse Nano download failed: ${describe(error)}`),
-        ).finally(refresh);
-
-        return this.localClassifier.status();
+    setupLocalClassifier(user: User): Promise<LocalClassifierStatus> {
+        return setupLocalClassifier(this, this.#owner, user);
     }
 
-    /** Remove the downloaded Pulse Nano weights and clear `classifierModel` if it pointed to them. */
-    async removeLocalClassifier(user: User): Promise<LocalClassifierStatus> {
-        this.policy.requireManagesServer(user);
-
-        await this.localClassifier.removeModel();
-
-        if (this.config.classifierModel === LOCAL_CLASSIFIER_SPEC) {
-            this.config.classifierModel = undefined;
-        }
-
-        await this.#refreshClients();
-
-        return this.localClassifier.status();
+    removeLocalClassifier(user: User): Promise<LocalClassifierStatus> {
+        return removeLocalClassifier(this, this.#owner, user);
     }
 
-    /**
-     * The classifier models the owner may choose: those of providers with a stored sign-in or key,
-     * plus the optional local Pulse Nano model once downloaded, as `{ spec, name, provider }`.
-     * Pi Pocket names none itself.
-     */
     classifierModels(user: User): { spec: string; name: string; provider: string }[] {
-        this.policy.requireManagesServer(user);
-
-        const remote = this.models
-            .getModelsOfType("classifier")
-            .filter((model) => this.models.hasConfiguredAuth(model.provider))
-            .map((model) => ({
-                spec: `${model.provider}/${model.id}`,
-                name: model.name,
-                provider: model.provider,
-            }));
-
-        if (this.localClassifier.isReady()) {
-            return [
-                {
-                    spec: LOCAL_CLASSIFIER_SPEC,
-                    name: "Pulse Nano (Local CPU, Experimental)",
-                    provider: "local",
-                },
-                ...remote,
-            ];
-        }
-
-        return remote;
+        return classifierModels(this, user);
     }
 
-    /**
-     * The owner chooses the classifier model modules use when their own setting is empty (`provider/modelId`), or null
-     * for none. It must be either the installed local Pulse Nano bundle or a classifier of a provider the owner signed in to.
-     */
-    async setClassifierModel(user: User, spec: unknown): Promise<void> {
-        this.policy.requireManagesServer(user);
-
-        if (spec === null || spec === "") {
-            if (this.config.classifierModel !== undefined) {
-                this.config.classifierModel = undefined;
-                await this.#refreshClients();
-            }
-
-            return;
-        }
-
-        if (spec === LOCAL_CLASSIFIER_SPEC) {
-            if (!this.localClassifier.isReady()) {
-                throw new HttpError(
-                    400,
-                    `Download Pulse Nano first: ${this.localClassifier.status().detail}`,
-                );
-            }
-
-            if (this.config.classifierModel !== LOCAL_CLASSIFIER_SPEC) {
-                this.config.classifierModel = LOCAL_CLASSIFIER_SPEC;
-                await this.#refreshClients();
-            }
-
-            void this.localClassifier.warm().catch(() => {});
-
-            return;
-        }
-
-        const slash = typeof spec === "string" ? spec.indexOf("/") : -1;
-        const model =
-            typeof spec === "string" && slash > 0
-                ? this.models.getModelOfType(
-                      "classifier",
-                      spec.slice(0, slash),
-                      spec.slice(slash + 1),
-                  )
-                : undefined;
-
-        if (model === undefined) {
-            throw new HttpError(
-                400,
-                "classifierModel must be null, or a classifier model as provider/modelId.",
-            );
-        }
-
-        if (!this.models.hasConfiguredAuth(model.provider)) {
-            throw new HttpError(
-                400,
-                `Sign in to ${model.provider} first: ${model.provider}/${model.id} is not available.`,
-            );
-        }
-
-        const key = `${model.provider}/${model.id}`;
-
-        if (this.config.classifierModel !== key) {
-            this.config.classifierModel = key;
-            await this.#refreshClients();
-        }
+    setClassifierModel(user: User, spec: unknown): Promise<void> {
+        return setClassifierModel(this, this.#owner, user, spec);
     }
 
-    /**
-     * The owner allows one model for subagents, or stops allowing it, and keeps the rest as they are now: what the
-     * Providers sheet sends, so two quick taps, or two tabs, never undo each other. The list is read and written with no
-     * wait between, so changes that come together all count. A model stopped need not be one Pi still knows. Returns the
-     * list as it is then.
-     */
-    async allowSubagentModel(
-        user: User,
-        model: unknown,
-        allowed: unknown,
-    ): Promise<readonly string[]> {
-        this.policy.requireManagesServer(user);
-
-        if (typeof model !== "string" || typeof allowed !== "boolean") {
-            throw new HttpError(400, "Send model (provider/modelId) and allowed (true or false).");
-        }
-
-        const current = this.config.subagentModels;
-        let chosen = current.filter((each) => each !== model);
-
-        if (allowed) {
-            const slash = model.indexOf("/");
-            const found =
-                slash > 0
-                    ? this.models.getModel(model.slice(0, slash), model.slice(slash + 1))
-                    : undefined;
-
-            if (found === undefined) {
-                throw new HttpError(400, `${model} is not a model Pi knows (provider/modelId).`);
-            }
-
-            const key = `${found.provider}/${found.id}`;
-
-            chosen = current.includes(key) ? [...current] : [...current, key];
-
-            if (chosen.length > MAX_SUBAGENT_MODELS) {
-                throw new HttpError(
-                    400,
-                    `At most ${String(MAX_SUBAGENT_MODELS)} models can be allowed for subagents.`,
-                );
-            }
-        }
-
-        await this.#saveSubagentModels(chosen);
-
-        return this.config.subagentModels;
+    allowSubagentModel(user: User, model: unknown, allowed: unknown): Promise<readonly string[]> {
+        return allowSubagentModel(this, this.#owner, user, model, allowed);
     }
 
     /** Send clients a fresh hello, every one or those of the people `to` names: what it carries changed. */
-    async #saveSubagentModels(chosen: readonly string[]): Promise<void> {
-        const before = this.config.subagentModels;
-
-        if (JSON.stringify(before) === JSON.stringify(chosen)) {
-            return;
-        }
-
-        this.config.subagentModels = chosen;
-
-        // The tool offers a model only while some are allowed: rebuilt now, for the next request of every session.
-        if (this.loader.enabled(SUBAGENTS_FILE)) {
-            try {
-                await this.loader.reload(SUBAGENTS_FILE);
-            } catch (error) {
-                // A module's error can name the server's folders: the owner's to read.
-                this.ownerNotice("error", `Subagents failed to reload: ${describe(error)}`);
-            }
-        }
-
-        await this.#refreshClients((user) => this.policy.managesServer(user));
-        // What changed: the checklist shows the rest.
-        const added = chosen.filter((each) => !before.includes(each));
-        const removed = before.filter((each) => !chosen.includes(each));
-        const said = [
-            ...(added.length === 0 ? [] : [`${added.join(", ")} allowed for subagents`]),
-            ...(removed.length === 0
-                ? []
-                : [`${removed.join(", ")} no longer allowed for subagents`]),
-        ];
-
-        if (said.length > 0) {
-            this.ownerNotice("info", `${said.join("; ")}.`);
-        }
-    }
-
     async #refreshClients(to: (user: User) => boolean = () => true): Promise<void> {
         for (const client of this.#clients) {
             if (to(client.user)) {
