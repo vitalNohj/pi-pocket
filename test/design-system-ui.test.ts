@@ -2792,6 +2792,12 @@ const loadedFiles = () =>
 
 const sum = (files: { bytes: number }[]) => files.reduce((total, each) => total + each.bytes, 0);
 
+/**
+ * How many resource entries Chromium keeps for a page that did not ask for more. The app loads most of that many files
+ * when it starts, and a file loaded once the list is full is not in it: `loadedFiles` would say it never loaded.
+ */
+const ENTRIES_KEPT = 250;
+
 const SYSTEM_FILES = [
     "system.js",
     "system-ui.js",
@@ -2858,6 +2864,22 @@ test(
         assert.equal(await count(".dsn"), 0, "no panel yet");
         assert.deepEqual(names(start).sort(), ["index.js", "paths.js", "state.js"]);
         assert.ok(sum(start) < 40_000, `${sum(start)} bytes at the start`);
+
+        // Room in the list for what loads from here on. The start itself has to fit in what the browser keeps unasked (a
+        // page cannot ask before it loads): a full list there would hide a file of Design that the start brought in.
+        const kept = await inPage<number>(`
+            const kept = performance.getEntriesByType("resource").length;
+            performance.setResourceTimingBufferSize(${ENTRIES_KEPT * 20});
+            return JSON.stringify(kept);
+        `);
+
+        t.diagnostic(
+            `the app's start: ${kept} of the ${ENTRIES_KEPT} resource entries a browser keeps`,
+        );
+        assert.ok(
+            kept < ENTRIES_KEPT,
+            `the app's start filled the browser's resource list (${kept} entries): what Design loaded there cannot be told`,
+        );
 
         await openDesign();
         await waitFor(

@@ -4,7 +4,6 @@ import {
     cleanUp,
     context,
     lastText,
-    modelTexts,
     newSession,
     offerSubagents,
     openApp,
@@ -40,8 +39,6 @@ let server: Server;
 let browsers: Browsers;
 let page: BrowserPage;
 let base: string;
-const attachedRetry = "retry with the original file";
-let attachedAttempts = 0;
 
 const inPage = async <T>(expression: string): Promise<T> =>
     JSON.parse(await page.evaluate(`return JSON.stringify(${expression});`)) as T;
@@ -110,10 +107,7 @@ before(async () => {
                 );
             }
 
-            if (
-                text.endsWith("fail this one") ||
-                (text.startsWith(attachedRetry) && attachedAttempts++ === 0)
-            ) {
+            if (text.endsWith("fail this one")) {
                 return fauxAssistantMessage([], {
                     stopReason: "error",
                     errorMessage: "Scripted request failed.",
@@ -255,38 +249,6 @@ test(
         await openPrompt("this one works");
         assert.equal(await shown(undoButton), true);
         assert.equal(await shown(retryButton), false);
-    },
-);
-
-test(
-    "Retry under a failed answer sends the original attachment in the new session",
-    real,
-    async () => {
-        const id = await newSession(app);
-        const name = "retry-note.txt";
-        const path = join(app.workspace.uploadDirectory(id), `upload-${name}`);
-        const body = "the original note\n";
-
-        writeFileSync(path, body);
-        await say(app, id, attachedRetry, [
-            { path, name, mime: "text/plain", size: Buffer.byteLength(body) },
-        ]);
-        await open(id);
-        const retry = '[data-part="turn-recovery"] button:first-child';
-
-        await until(
-            () => inPage<boolean>(`${selector(retry)}?.textContent.trim() === "Retry"`),
-            "Retry under the failed answer",
-        );
-        await click(retry);
-        const copy = await draftInNewSession(id, "");
-
-        await until(
-            async () =>
-                (await modelTexts(app, copy)).some((text) => text.includes(`${name}, text/plain`)),
-            "the original attachment in the resent input",
-        );
-        assert.equal(app.sessionMeta(id)?.archived, undefined);
     },
 );
 

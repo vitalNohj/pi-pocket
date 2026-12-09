@@ -215,10 +215,11 @@ test(
         await page.click({ selector: ".agents-summary" });
         await says(".team-finished-words", /^Finished: 1 done$/);
         await page.click({ selector: ".team-finished .team-link" });
-        // Only the finished one has × once its report reaches Pi; the working one has Stop.
+        // Only the finished one has × once its report reaches Pi (it is a row with "report on its way" until then, and a
+        // line under Finished after); the working one has Stop.
         await see(
-            `return JSON.stringify([...document.querySelectorAll(".agent-row.done")].some((row) => row.querySelector(".agent-name")?.textContent === "quick" && row.querySelector(".agent-chip") === null))`,
-            "quick's report with Pi",
+            `return JSON.stringify([...document.querySelectorAll(".team-fin-item")].some((line) => line.querySelector(".team-fin-name")?.textContent.trim() === "quick" && line.querySelector(".agent-hide") !== null))`,
+            "quick's line under Finished, with its ×",
         );
         assert.equal(
             await inPage<string[]>(
@@ -266,12 +267,11 @@ test(
     async () => {
         const id = await started(0);
 
-        await says(".agents-count", /^1 working · 1 done$/);
+        await says(".agents-count", /^1 works$/);
         const { quick, slow } = (await app.harness.snapshot(SubagentsDoc, id, context))!.agents;
         const quickId = Number(quick!.conversationId);
         const slowId = Number(slow!.conversationId);
 
-        await app.commands.abort(slow!.conversationId, owner(app));
         await app.harness.commit(async (tx) => {
             (await tx.doc(SubagentsDoc, id)).agents.quick!.place = {
                 computer: laptop,
@@ -282,31 +282,61 @@ test(
             `const { store } = await import("/store.js"); return JSON.stringify(store.state.view.conversation?.id === ${Number(id)} && store.state.view.subagents.some((agent) => agent.name === "quick" && agent.computer?.name === "Laptop" && agent.computer.other === true))`,
             "the session view naming the offline computer",
         );
-        await page.setViewport({ ...VIEWPORTS.desktop, width: 1280 });
-        await page.evaluate(`document.querySelector(".agents-summary").click(); return "true"`);
-        const remote = `.agent-row[data-peek="${quickId}"]`;
-        const local = `.agent-row[data-peek="${slowId}"]`;
-        const pill = `${remote} .agent-model + .agent-computer`;
+        // The one at work has a row and the finished one a line under Finished: each names its computer after its model.
+        await settled();
+        await page.click({ selector: ".agents-summary" });
+        await says(".team-finished-words", /^Finished: 1 done$/);
+        await page.click({ selector: ".team-finished .team-link" });
+        const pill = `.team-fin-row[data-peek="${quickId}"] .agent-model + .agent-computer`;
+        const local = `.agent-row[data-peek="${slowId}"] .agent-model + .agent-computer`;
 
         await says(pill, /^↗ Laptop$/);
-        assert.equal(await textOf(`${local} .agent-model + .agent-computer`), "This server");
+        assert.equal(await textOf(local), "This server");
         assert.equal(
             await inPage<string>(`return JSON.stringify(document.querySelector('${pill}').title)`),
             "Runs on Laptop",
         );
-        const style = await inPage<{ samePill: boolean; inheritsFont: boolean }>(`
-        const tag = document.querySelector('${pill}');
-        const model = getComputedStyle(tag.previousElementSibling);
-        const computer = getComputedStyle(tag);
-        return JSON.stringify({
-            samePill: ["borderRadius", "paddingInline", "whiteSpace", "textOverflow"].every((key) => computer[key] === model[key]),
-            inheritsFont: computer.fontFamily === getComputedStyle(tag.parentElement).fontFamily,
-        });
-    `);
+        // On a phone the line still has its name, and nothing of it runs out of the bar.
+        const fits = await inPage<{ name: number; inside: boolean }>(`
+            const line = document.querySelector('.team-fin-row[data-peek="${quickId}"]');
+            const bar = document.querySelector(".agents-bar").getBoundingClientRect();
+            return JSON.stringify({
+                name: line.querySelector(".team-fin-name").getBoundingClientRect().width,
+                inside: [...line.children].every((part) => part.getBoundingClientRect().right <= bar.right + 0.5),
+            });
+        `);
 
-        assert.equal(style.samePill, true, "the computer uses the model's pill rules");
-        assert.equal(style.inheritsFont, true, "the computer uses the row's font");
+        assert.ok(fits.name >= 40, `the finished line keeps room for its name: ${fits.name}px`);
+        assert.equal(fits.inside, true, "the finished line stays inside the bar on a phone");
+        await shot("4-computers-phone");
+        await page.setViewport({ ...VIEWPORTS.desktop, width: 1280 });
 
+        for (const [selector, where] of [
+            [pill, "line"],
+            [local, "row"],
+        ] as const) {
+            const style = await inPage<{ samePill: boolean; inheritsFont: boolean }>(`
+                const tag = document.querySelector('${selector}');
+                const model = getComputedStyle(tag.previousElementSibling);
+                const computer = getComputedStyle(tag);
+                return JSON.stringify({
+                    samePill: ["borderRadius", "paddingInline", "whiteSpace", "textOverflow"].every((key) => computer[key] === model[key]),
+                    inheritsFont: computer.fontFamily === getComputedStyle(tag.parentElement).fontFamily,
+                });
+            `);
+
+            assert.equal(
+                style.samePill,
+                true,
+                `the computer uses the model's pill rules in a ${where}`,
+            );
+            assert.equal(style.inheritsFont, true, `the computer uses the ${where}'s font`);
+        }
+
+        // The layout changed with the size: the shot waits for it.
+        await settled();
+        await shot("5-computers-desktop");
+        await app.commands.abort(slow!.conversationId, owner(app));
         await settled();
         await clickNavigation(page, { selector: '.desktop-rail [data-nav="activity"]' });
         await clickNavigation(page, { row: "Subagents" });
