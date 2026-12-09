@@ -523,6 +523,28 @@ test("Memory names the computer of the other copy of the repository", async () =
     );
 });
 
+// Only the computer of the copy is checked here. A lesson's source session still shows its title, and the first title
+// of a session on a runner is "<folder> on <computer>" (`commands/sessions.ts`), so that title can still carry the name.
+test("Memory says another computer for the other copy to a person who is not told of it", async () => {
+    await app.memory.remember(here, boss, { text: "A lesson saved here" });
+    await app.memory.remember(onLaptop, boss, { text: "A lesson saved there" });
+
+    // Sees both sessions by a saved share, and has no row for the laptop.
+    assert.equal(app.canSee(sharedOnly, here), true);
+    assert.equal(app.policy.lists(sharedOnly, laptop), false);
+    const fromHere = await app.memory.view(here, sharedOnly);
+
+    assert.deepEqual(
+        fromHere.others?.map((copy) => copy.computer),
+        ["another computer"],
+    );
+    // This server's name is no secret: everyone signed in knows it.
+    assert.deepEqual(
+        (await app.memory.view(onLaptop, sharedOnly)).others?.map((copy) => copy.computer),
+        ["Opti two"],
+    );
+});
+
 test("a refused Allow for a folder request names its computer", async () => {
     for (const [id, name, folder] of [
         [THIS_SERVER, "Opti two", work],

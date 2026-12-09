@@ -962,7 +962,9 @@ export class Memory {
                     others.push({
                         project: key,
                         name: noted.name,
-                        computer: app.computerName(noted.runner ?? THIS_SERVER),
+                        // As this reader is told it: a person who sees this session, and is not told of the computer
+                        // of the other copy, reads "another computer".
+                        computer: app.computerFor(user, noted.runner ?? THIS_SERVER),
                         lessons: different,
                     });
                 }
