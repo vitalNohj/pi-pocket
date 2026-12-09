@@ -6,6 +6,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { OUTCOME_NOTE, pipReport } from "./agent-messages.js";
 import { followUpText } from "./artifact-bridge.js";
+import { useTouchHoldToTalk } from "./assistant-hold.js";
 import { useBack } from "./back.js";
 import { boxKey, keyBox } from "./box-keys.js";
 import { useDragToClose } from "./gestures.js";
@@ -129,8 +130,7 @@ function post(text) {
 
 const SCHEDULED = "[scheduled] ";
 
-const INTRO =
-    "I keep an eye on your sessions and repositories: ask what’s going on, start new work, have me check back later, or watch a repository and act when something happens.";
+const INTRO = "Ask about your sessions, start work, schedule check-ins, or watch repositories.";
 
 /** Things to ask PiP on its first open: sent at once, or (ending in "…") put in the box to finish. */
 const SUGGESTIONS = [
@@ -152,7 +152,7 @@ let opening = null;
 /** PiP's box is to take the focus as it shows, also on a phone (`focusComposer`). */
 let focusWanted = false;
 
-/** Tell the server whether this tab's panel shows: while it does, the server sends PiP's conversation. */
+/** Tell the server whether this tab wants PiP's conversation stream (`pipview` events), which its panel shows. */
 function tellServer(on) {
     const connection = store.state.streamId;
 
@@ -171,7 +171,20 @@ function tellServer(on) {
         },
         (error) => {
             if (on) {
-                closePip();
+                if (opening === asked) {
+                    opening = null;
+                }
+
+                // The server did not take it: nothing to take back. The panel closes, so nothing asks again in a loop;
+                // an open later asks once more.
+                if (toldConnection === connection) {
+                    toldConnection = null;
+                }
+
+                if (store.state.pipOpen) {
+                    closePip();
+                }
+
                 notify("error", error.message ?? String(error));
             }
 
@@ -187,7 +200,7 @@ function tellServer(on) {
 }
 
 /** Where PiP opens, as Appearance says: `"floating"` (the corner, or a phone's sheet), or `"board"`. */
-export const pipPlace = () => (prefs()?.pip === "board" ? "board" : "floating");
+const pipPlace = () => (prefs()?.pip === "board" ? "board" : "floating");
 
 /**
  * PiP open as a board: its conversation is the route (`showsPip`), in the session's place, with nothing (Running now, an
@@ -231,7 +244,7 @@ store.subscribe((state) => {
 
     if (board && state.pip?.endedAt !== undefined) {
         // Its conversation in view counts as seen, as the panel does.
-        markSeen();
+        markPipSeen();
     }
 
     const now = pipPlace();
@@ -283,12 +296,17 @@ navigator.serviceWorker?.addEventListener("message", (event) => {
     }
 });
 
-/** PiP's answers seen up to now: what the panel last showed, by the server's clock. */
-function markSeen() {
-    const ended = store.state.pip?.endedAt;
+/** PiP's answers seen up to `at` (an assistant mode turn's end), or up to now: by the server's clock. */
+export function markPipSeen(at) {
+    const ended = typeof at === "number" ? at : store.state.pip?.endedAt;
 
     if (ended !== undefined && ended > Number(localStorage.getItem(SEEN_KEY) ?? 0)) {
         localStorage.setItem(SEEN_KEY, String(ended));
+        queueMicrotask(() => {
+            if (store.state.pipSeen !== ended) {
+                store.set({ pipSeen: ended });
+            }
+        });
     }
 }
 
@@ -341,7 +359,7 @@ async function pipConversation() {
         id = (await tellServer(true))?.id;
 
         // Asked only for the id: no panel shows, so the server sends no view of it.
-        if (!store.state.pipOpen) {
+        if (!store.state.pipOpen && toldConnection !== null) {
             tellServer(false);
         }
     }
@@ -456,9 +474,12 @@ export function closePip() {
     }
 
     sessionStorage.removeItem(OPEN_KEY);
-    markSeen();
+    markPipSeen();
     store.set({ pipOpen: false });
-    tellServer(false);
+
+    if (toldConnection !== null) {
+        tellServer(false);
+    }
 }
 
 export const togglePip = () => (pipShown() ? closePip() : openPip());
@@ -556,6 +577,42 @@ function pipRequest(id, words, text, paths, about) {
     return requestFor(PIP_REQUEST, message, { words: mark });
 }
 
+/** Put `text` in PiP's box without opening PiP (after what is already there), so failed sends are not lost. */
+export function savePipDraft(text) {
+    const trimmed = String(text ?? "").trim();
+
+    if (trimmed === "") {
+        return;
+    }
+
+    composerDraft.syncText();
+    const before = composerDraft.state.text;
+    const existing = before.trim();
+
+    if (existing === trimmed || existing.endsWith(`\n\n${trimmed}`)) {
+        return;
+    }
+
+    const after = existing ? `${before}\n\n${trimmed}` : trimmed;
+
+    composerDraft.changeText(after);
+
+    return { before, after };
+}
+
+/** Restore the exact prior text only when the append this request made is still untouched. */
+export function clearSavedPipDraft(saved) {
+    if (saved === undefined) {
+        return;
+    }
+
+    composerDraft.syncText();
+
+    if (composerDraft.state.text === saved.after) {
+        composerDraft.changeText(saved.before);
+    }
+}
+
 /** Send PiP a message; false when it did not go (a notice says why). PiP made just now is waited for. */
 async function send(id, text, busy, attachments = [], about = undefined, requestId = uid()) {
     const account = store.state.me?.id;
@@ -642,13 +699,13 @@ function focusComposer() {
 }
 
 /** A message in PiP's conversation without the "[from: Name]" a server with several people puts first. */
-const written = (text) => text.replace(/^\[from: [^\]\n]{1,60}\] /, "");
+const writtenPipText = (text) => text.replace(/^\[from: [^\]\n]{1,60}\] /, "");
 
 /**
  * PiP's words with bare session addresses (`/s/12`, as reports and tool results write them) made links named after
  * their sessions. Links already written stay as they are.
  */
-function linkSessions(text) {
+export function linkPipSessions(text) {
     // What sessions said comes fenced for PiP (`pip.ts`); people read it as it is.
     text = text.replace(/\n?<\/?session-output>\n?/g, "\n");
     // `“Title” (/s/12)`, as reports name a session: one link.
@@ -663,7 +720,7 @@ function linkSessions(text) {
 }
 
 /** The session a link in PiP's words opens: `/s/12`, written whole or as an address of this app. */
-function sessionOf(anchor) {
+export function pipSessionOf(anchor) {
     const href = anchor.getAttribute("href") ?? "";
     const match = /^(?:https?:\/\/[^/]+)?\/s\/(\d+)\/?$/.exec(href);
 
@@ -690,7 +747,7 @@ function Report({ text, label = "Report", data = null, outcome, conversationId }
             <${Icon} name="down" size=${13} class="pip-report-fold" />
         </button>
         <${Markdown}
-            text=${linkSessions(text)}
+            text=${linkPipSessions(text)}
             class="pip-report-text"
             conversationId=${conversationId}
         />
@@ -742,7 +799,7 @@ function Item({ item, last, busy, conversationId }) {
         if (entry.kind === "user") {
             // Reports, posts, and scheduled messages whole: what came from outside may hold anything, an attachment
             // heading too, and is read only as the plain data it is.
-            const body = written(entry.text);
+            const body = writtenPipText(entry.text);
 
             if (body.startsWith(REPORT)) {
                 const report = pipReport(body.slice(REPORT.length));
@@ -872,7 +929,7 @@ function Item({ item, last, busy, conversationId }) {
             ${
                 text.trim() !== "" &&
                 html`<${Markdown}
-                    text=${linkSessions(text)}
+                    text=${linkPipSessions(text)}
                     cache=${!growing}
                     conversationId=${conversationId}
                 />`
@@ -967,8 +1024,9 @@ function Composer({ id, busy, board = false }) {
         }
     };
 
-    // PiP's box takes Alt+V while it shows, over the session's.
-    const dictation = useDictation(ref, change, { top: true });
+    // PiP's box takes Alt+V while it shows, over the session's. As the board, it is the box of PiP's conversation open in
+    // the app's place, which a module can open to dictate (`pocket.openConversation`).
+    const dictation = useDictation(ref, change, { top: true, conversation: board ? id : null });
 
     useLayoutEffect(fit, [text]);
     // A phone's keyboard would cover the panel as it opens: there, the box waits for a tap, unless one asked for the
@@ -1422,7 +1480,7 @@ function PipPanel({ leaving, scrim }) {
         };
     }, []);
     // What shows now counts as seen.
-    useEffect(markSeen, [pip?.endedAt]);
+    useEffect(markPipSeen, [pip?.endedAt]);
     // Stay at the newest words while they come, unless someone scrolled up to read.
     useLayoutEffect(() => {
         const box = body.current;
@@ -1434,7 +1492,7 @@ function PipPanel({ leaving, scrim }) {
 
     const openLink = (event) => {
         const anchor = event.target.closest?.("a[href]");
-        const session = anchor ? sessionOf(anchor) : null;
+        const session = anchor ? pipSessionOf(anchor) : null;
 
         if (session === null) {
             return;
@@ -1491,7 +1549,7 @@ function PipPanel({ leaving, scrim }) {
             <button
                 class="icon-button"
                 aria-label="Compact"
-                title="Compact: PiP keeps a summary of older messages, and reads less each time"
+                title="Compact older messages"
                 disabled=${!ready || busy || compacting || rows.length === 0}
                 onClick=${() => compactPip(id)}
             >
@@ -1511,7 +1569,7 @@ function PipPanel({ leaving, scrim }) {
             <button
                 class="icon-button"
                 aria-label="Open full view"
-                title="Open full view: read older messages and use the full menu"
+                title="Open full view"
                 disabled=${!ready}
                 onClick=${() => openFullView(id)}
             >
@@ -1656,6 +1714,7 @@ function PipBubble() {
         150,
     );
     const rise = useComposerRise(kept !== null);
+    const hold = useTouchHoldToTalk();
 
     if (kept === null) {
         return null;
@@ -1666,6 +1725,7 @@ function PipBubble() {
         style=${rise === null ? undefined : `--composer-rise: ${rise}px`}
         aria-label=${kept === "busy" ? "PiP is working: open PiP" : "PiP has something new: open PiP"}
         title="PiP (Alt+A)"
+        onPointerDown=${hold.onPointerDown}
         onClick=${() => openPip()}
     >
         <${Icon} name="pip" size=${22} />
@@ -1706,6 +1766,8 @@ export function PipHost() {
 
 /** PiP in the rail: the way to it that is always there, marked while it works or has something new. */
 export function PipRailButton() {
+    const hold = useTouchHoldToTalk({ onBeforeStart: closeSheet });
+
     if (!pipAvailable()) {
         return null;
     }
@@ -1721,6 +1783,7 @@ export function PipRailButton() {
         title="PiP, your assistant (Alt+A)"
         aria-label=${["PiP", pip?.busy && "working", unread && "something new"].filter(Boolean).join(", ")}
         aria-pressed=${pipOpen}
+        onPointerDown=${hold.onPointerDown}
         onClick=${() => {
             closeSheet();
             togglePip();

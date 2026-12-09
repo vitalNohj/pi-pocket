@@ -109,7 +109,7 @@ The host's members do not change while modules reload. A new member comes only a
 
 ### 10. The gallery entry format
 
-- Index format 1, and the fields of an entry, as the index's [README](https://github.com/TannerMidd/pi-pocket-extensions#an-entry) gives them. Where the README and `src/server/gallery/entry.ts` do not agree, `entry.ts` is correct.
+- Index format 1, and the fields of an entry, as the index's [README](https://github.com/vitalNohj/pi-pocket-extensions#an-entry) gives them. Where the README and `src/server/gallery/entry.ts` do not agree, `entry.ts` is correct.
 - Pi Pocket refuses an entry with a field that it does not know. So an entry can use a new field only when its `minPocket` is a release that reads that field. Tools that make entries (**Share…**) leave a new field out when it is empty, as they do with `declares.commands`.
 - A change to the meaning of a field, or a new field that is necessary, needs a new index format. Pi Pocket reads only its own format.
 - The `<name>.gallery.json` file next to an installed drop-in, the gallery's routes, and its screens are internal.

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { type ConversationId, InboxDoc } from "@earendil-works/pi-durable";
+import { type ConversationId, InboxDoc, LiveDoc, type TaskId } from "@earendil-works/pi-durable";
 import type { PocketApp } from "../src/server/app.ts";
 import { Commands } from "../src/server/commands.ts";
 import { HeldDoc } from "../src/server/docs.ts";
@@ -191,6 +191,56 @@ test("turn notes cannot admit a message after its requester loses access during 
         ),
         /access ended/,
     );
+});
+
+test("a queued edit leaves the input alone if the sender loses access during preparation", async () => {
+    let available = true;
+    const inbox = { items: [{ id: 12, mode: "followUp", content: "waiting" }] };
+    const tx = {
+        doc: () => inbox,
+        settleSubmission: () => assert.fail("must not withdraw after losing access"),
+    };
+    const commands = new Commands({
+        steeringUser: () => (available ? requester : undefined),
+        requireSteer: () => assert.equal(available, true),
+        attribution: { submitter: () => requester.id },
+        harness: {
+            snapshot: () => {
+                available = false;
+
+                return inbox;
+            },
+            abortSubmission: () => assert.fail("must not withdraw after losing access"),
+            commit: (fn: (t: typeof tx) => unknown) => fn(tx),
+        },
+    } as unknown as PocketApp);
+
+    await assert.rejects(commands.editQueued(id, requester, 12), { status: 403 });
+    assert.equal(inbox.items.length, 1);
+});
+
+test("a stale deadline stop leaves the next run and its queue alone", async () => {
+    const task = 12 as unknown as TaskId;
+    const tx = {
+        doc: (token: unknown) => {
+            assert.equal(token, LiveDoc, "check the run before touching its queue");
+
+            return { run: { taskId: 13 } };
+        },
+    };
+    const commands = new Commands({
+        requireSteer: noop,
+        conversation: () => assert.fail("must not abort the whole conversation"),
+        harness: {
+            commit: (fn: (t: typeof tx) => unknown) => fn(tx),
+            abortTask: () => assert.fail("must not abort once the deadline is stale"),
+        },
+    } as unknown as PocketApp);
+
+    assert.deepEqual(await commands.abort(id, requester, { by: "deadline", task }), {
+        withdrawn: 0,
+        stale: true,
+    });
 });
 
 test("a prepared input requires current steering access at admission", async () => {

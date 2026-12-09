@@ -1,14 +1,4 @@
 // The public session routes and the extension host, on an isolated server with a scripted model.
-import assert from "node:assert/strict";
-import { mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
-import { createServer, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
-import { join } from "node:path";
-import { after, before, test } from "node:test";
-import type { ConversationId } from "@earendil-works/pi-durable";
-import { THIS_SERVER } from "../src/server/access.ts";
-import type { PocketHost } from "../src/server/host.ts";
-import { createHandler } from "../src/server/http.ts";
 import {
     addPerson,
     type App,
@@ -20,18 +10,54 @@ import {
     root,
     say,
     scriptedModel,
+    until,
 } from "./helpers.ts";
+import assert from "node:assert/strict";
+import { mkdirSync, realpathSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { join } from "node:path";
+import { after, before, test } from "node:test";
+import type { ConversationId } from "@earendil-works/pi-durable";
+import { THIS_SERVER } from "../src/server/access.ts";
+import { EXTRA_FOLDERS_PERMISSION } from "../src/server/extension-settings.ts";
+import { watchStarted } from "./directory-watch.ts";
+import type { PocketHost } from "../src/server/host.ts";
+import { createHandler } from "../src/server/http.ts";
 
 const data = join(root, "data");
 const cwd = join(root, "project");
 const extra = join(root, "reference");
 const alias = join(root, "reference-link");
 const dropIns = join(data, "extensions");
+const grant = { path: extra, access: "read" } as const;
+const savedPermission = { [EXTRA_FOLDERS_PERMISSION.key]: true };
+const fileGrant = { path: join(extra, "report.txt"), access: "read-write" } as const;
+const folderRequest = { message: "use the reference folder", extraFolders: [grant] };
+const fileRequest = { message: "write to the report", extraFiles: [fileGrant] };
 const hosts: Record<string, PocketHost> = {};
 
 Object.assign(globalThis, { extraFolderHosts: hosts });
 let app: App;
 let server: Server | undefined;
+
+function writeModule(name: string, declaration: boolean, fail = false) {
+    writeFileSync(
+        join(dropIns, `${name}.ts`),
+        `/**
+ * Starts linked sessions.
+ * ${declaration ? "@pocketExtraPaths" : "Mentions @pocketExtraPaths in prose."}
+ */
+/**
+ * @pocketExtraPaths
+ */
+export default (host, web) => {
+    globalThis.extraFolderHosts.${name} = host;
+    ${fail ? 'throw new Error("fixture cannot load");' : ""}
+    web.route("GET", "status", () => ({ text: "@pocketExtraPaths" }));
+};`,
+    );
+}
 
 async function open() {
     app = await openApp(scriptedModel(), data);
@@ -56,16 +82,9 @@ before(async () => {
     mkdirSync(dropIns, { recursive: true });
     symlinkSync(extra, alias, process.platform === "win32" ? "junction" : "dir");
 
-    for (const name of ["granted", "ungranted"]) {
-        writeFileSync(
-            join(dropIns, `${name}.ts`),
-            `export default (host, web) => {
-            globalThis.extraFolderHosts.${name} = host;
-            web.route("GET", "status", () => ({}));
-        };`,
-        );
-    }
-
+    writeFileSync(fileGrant.path, "report");
+    writeModule("granted", true);
+    writeModule("ungranted", false);
     await open();
     await app.setExtensionEnabled(owner(app), "granted.ts", true);
     await app.setExtensionEnabled(owner(app), "ungranted.ts", true);
@@ -88,7 +107,14 @@ function api(path: string, method = "GET", body?: unknown, token = app.config.ow
     });
 }
 
-const grant = { path: extra, access: "read" } as const;
+async function listed(file: string, token?: string) {
+    const response = await api("extensions", "GET", undefined, token);
+
+    assert.equal(response.status, 200);
+    const { modules } = (await response.json()) as Awaited<ReturnType<App["extensions"]>>;
+
+    return modules.find((module) => module.file === file);
+}
 
 const denied = async (response: Response, status: number, message: RegExp) => {
     assert.equal(response.status, status);
@@ -170,45 +196,43 @@ test("linked starts need a separate owner permission for the calling extension",
     const source = await newSession(app, cwd);
 
     await say(app, source, "hello");
-    const request = { message: "use the reference folder", extraFolders: [grant] };
-    const file = { path: join(extra, "report.txt"), access: "read-write" } as const;
-    const fileRequest = { message: "write to the report", extraFiles: [file] };
-
-    writeFileSync(file.path, "report");
     const permission = "extensions/granted.ts/extra-folders";
     const count = app.sessions().length;
 
-    await assert.rejects(allowed.start(source, request, "start"), /May give extra folders/);
+    await assert.rejects(allowed.start(source, folderRequest, "start"), /May give extra folders/);
     await assert.rejects(
         allowed.start(source, fileRequest, "file"),
         /May give extra folders and files/,
     );
     assert.equal(app.sessions().length, count);
-    const { modules } = await app.extensions(owner(app));
-
-    assert.equal(modules.find((entry) => entry.file === "agent-teams.ts")?.extraFolders, false);
+    assert.equal((await listed("granted.ts"))?.extraFolders, false);
     const manager = await addPerson(app, "Manager", "guest");
 
     app.config.setPersonRight(manager.user.id, "managesServer", true);
+    const managerModule = await listed("granted.ts", manager.token);
+
+    assert.equal(managerModule?.canManage, true);
+    assert.equal(Object.hasOwn(managerModule!, "extraFolders"), false);
     await denied(
         await api(permission, "PUT", { enabled: true }, manager.token),
         403,
         /Only the owner/,
     );
+    await denied(await api(permission, "PUT", { enabled: "true" }), 400, /true or false/);
     assert.equal((await api(permission, "PUT", { enabled: true })).status, 200);
+    assert.equal((await listed("granted.ts"))?.extraFolders, true);
     assert.equal(allowed.extraFoldersVersion, 1);
     assert.equal(allowed.extraFilesVersion, 1);
-    const { session } = await allowed.start(source, { ...request, extraFiles: [file] }, "start");
+    const { session } = await allowed.start(
+        source,
+        { ...folderRequest, extraFiles: [fileGrant] },
+        "start",
+    );
 
-    assert.deepEqual(app.sessionMeta(session)?.extraFolders, [
-        { ...grant, path: realpathSync(extra) },
-    ]);
-    assert.deepEqual(app.sessionMeta(session)?.extraFiles, [
-        { ...file, path: realpathSync(file.path) },
-    ]);
+    assertGrants(session);
     assert.equal(app.sessionMeta(source)?.extraFolders, undefined);
     assert.equal(app.sessionMeta(source)?.extraFiles, undefined);
-    await assert.rejects(other.start(source, request, "other"), /May give extra folders/);
+    await assert.rejects(other.start(source, folderRequest, "other"), /May give extra folders/);
     await assert.rejects(
         other.start(source, fileRequest, "other-file"),
         /May give extra folders and files/,
@@ -219,7 +243,188 @@ test("linked starts need a separate owner permission for the calling extension",
     );
     assert.equal(app.sessions().length, count + 1);
     assert.equal((await api(permission, "PUT", { enabled: false })).status, 200);
-    await assert.rejects(allowed.start(source, request, "revoked"), /May give extra folders/);
+    await assert.rejects(allowed.start(source, folderRequest, "revoked"), /May give extra folders/);
+    assertGrants(session);
+});
+
+function assertGrants(session: ConversationId) {
+    assert.deepEqual(app.sessionMeta(session)?.extraFolders, [
+        { ...grant, path: realpathSync(extra) },
+    ]);
+    assert.deepEqual(app.sessionMeta(session)?.extraFiles, [
+        { ...fileGrant, path: realpathSync(fileGrant.path) },
+    ]);
+}
+
+test("Installed omits the owner switch for modules without a declaration", async () => {
+    for (const file of ["subagents.ts", "ungranted.ts"]) {
+        const module = await listed(file);
+
+        assert.ok(module, `${file} is listed`);
+        assert.equal(Object.hasOwn(module, "extraFolders"), false, file);
+    }
+});
+
+test("the owner cannot activate permission for an undeclared module, even with a saved switch", async () => {
+    const path = "extensions/ungranted.ts/extra-folders";
+
+    await denied(await api(path, "PUT", { enabled: true }), 403, /declar/);
+    app.config.setExtensionSettings("ungranted", savedPermission);
+    await denied(await api(path, "PUT", { enabled: true }), 403, /declar/);
+    assert.deepEqual(app.config.extensionSettings("ungranted"), savedPermission);
+    assert.equal((await api(path, "PUT", { enabled: false })).status, 200);
+    assert.equal(
+        app.config.extensionSettings("ungranted")[EXTRA_FOLDERS_PERMISSION.key],
+        undefined,
+    );
+});
+
+test("a saved switch without a declaration grants neither folders nor exact files", async () => {
+    // Simulate a choice saved by a prior server for this same module name.
+    app.config.setExtensionSettings("ungranted", savedPermission);
+    await app.setExtensionEnabled(owner(app), "ungranted.ts", true);
+    const { start } = hosts.ungranted!.linkedSessions;
+    const source = await newSession(app, cwd);
+
+    await say(app, source, "hello");
+    const count = app.sessions().length;
+
+    await assert.rejects(start(source, folderRequest, "folder"), /May give extra folders/);
+    await assert.rejects(start(source, fileRequest, "file"), /May give extra folders/);
+    assert.equal(app.sessions().length, count);
+    const { session } = await start(source, { message: "ordinary start", report: "none" }, "plain");
+
+    assert.equal(app.sessionMeta(session)?.linkedFrom?.id, Number(source));
+    assert.equal(app.sessionMeta(session)?.extraFolders, undefined);
+    assert.equal(app.sessionMeta(session)?.extraFiles, undefined);
+    assert.equal(Object.hasOwn((await listed("ungranted.ts"))!, "extraFolders"), false);
+});
+
+test("only the accepted module version can use the saved switch after reload or removal", async () => {
+    const file = "ungranted.ts";
+
+    app.config.setExtensionSettings("ungranted", savedPermission);
+    await app.setExtensionEnabled(owner(app), file, true);
+    const old = hosts.ungranted!.linkedSessions;
+    const source = await newSession(app, cwd);
+
+    await say(app, source, "hello");
+    writeModule("ungranted", true, true);
+    await assert.rejects(
+        old.start(source, folderRequest, "not-reloaded"),
+        /May give extra folders/,
+    );
+    await assert.rejects(app.loader.reload(file), /fixture cannot load/);
+    const failed = hosts.ungranted!.linkedSessions;
+
+    assert.notEqual(failed, old);
+    await assert.rejects(failed.start(source, fileRequest, "failed"), /May give extra folders/);
+    assert.equal(Object.hasOwn((await listed(file))!, "extraFolders"), false);
+
+    writeModule("ungranted", true);
+    await app.loader.reload(file);
+    const active = hosts.ungranted!.linkedSessions;
+
+    assert.equal((await listed(file))?.extraFolders, true);
+    await assert.rejects(old.start(source, folderRequest, "stale"), /May give extra folders/);
+    await assert.rejects(
+        failed.start(source, fileRequest, "failed-stale"),
+        /May give extra folders/,
+    );
+    const { session } = await active.start(
+        source,
+        { ...folderRequest, extraFiles: [fileGrant], report: "none" },
+        "granted",
+    );
+
+    writeModule("ungranted", false, true);
+    await assert.rejects(app.loader.reload(file), /fixture cannot load/);
+    assert.equal((await listed(file))?.extraFolders, true, "the previous version still declares");
+    const afterFailure = await active.start(source, { ...fileRequest, report: "none" }, "kept");
+
+    assert.deepEqual(app.sessionMeta(afterFailure.session)?.extraFiles, [
+        { ...fileGrant, path: realpathSync(fileGrant.path) },
+    ]);
+    writeModule("ungranted", false);
+    await app.loader.reload(file);
+    assert.equal(Object.hasOwn((await listed(file))!, "extraFolders"), false);
+    await assert.rejects(
+        hosts.ungranted!.linkedSessions.start(source, folderRequest, "untagged-reload"),
+        /May give extra folders/,
+    );
+    await assert.rejects(active.start(source, fileRequest, "replaced"), /May give extra folders/);
+
+    writeModule("ungranted", true);
+    await app.loader.reload(file);
+    await app.setExtensionEnabled(owner(app), file, false);
+    const disabled = hosts.ungranted!.linkedSessions;
+
+    assert.equal(
+        (await listed(file))?.extraFolders,
+        true,
+        "turning off the module preserves consent",
+    );
+    await assert.rejects(disabled.start(source, fileRequest, "disabled"), /May give extra folders/);
+    await app.setExtensionEnabled(owner(app), file, true);
+    const beforeRemoval = hosts.ungranted!.linkedSessions;
+
+    assert.notEqual(beforeRemoval, disabled);
+    await assert.rejects(
+        disabled.start(source, fileRequest, "re-enabled"),
+        /May give extra folders/,
+    );
+    app.loader.watch();
+    // On macOS a removal made before the watch is live is never heard (`watchStarted`).
+    const stopProbe = await watchStarted(dropIns);
+
+    try {
+        unlinkSync(join(dropIns, file));
+        await assert.rejects(
+            beforeRemoval.start(source, folderRequest, "removed"),
+            /May give extra folders/,
+        );
+        await until(
+            () => app.webs.describe(file) === undefined,
+            "the removed module is uninstalled",
+        );
+    } finally {
+        stopProbe();
+    }
+
+    app.loader.stopWatching();
+    assert.equal(await listed(file), undefined);
+    assert.deepEqual(app.config.extensionSettings("ungranted"), savedPermission);
+    assertGrants(session);
+});
+
+test("a Firstmate drop-in with the same file name uses its saved switch after restart", async () => {
+    const file = "firstmate.ts";
+
+    writeModule("firstmate", false);
+    app.config.setExtensionSettings("firstmate", savedPermission);
+    await app.setExtensionEnabled(owner(app), file, true);
+    const source = await newSession(app, cwd);
+
+    await say(app, source, "hello");
+    await assert.rejects(
+        hosts.firstmate!.linkedSessions.start(source, fileRequest, "legacy"),
+        /May give extra folders/,
+    );
+    const oldHost = hosts.firstmate;
+
+    await close();
+    writeModule("firstmate", true);
+    await open();
+    assert.notEqual(hosts.firstmate, oldHost);
+    assert.deepEqual(app.config.extensionSettings("firstmate"), savedPermission);
+    assert.equal((await listed(file))?.extraFolders, true);
+    const { session } = await hosts.firstmate!.linkedSessions.start(
+        source,
+        { ...folderRequest, extraFiles: [fileGrant], report: "none" },
+        "coordinated",
+    );
+
+    assertGrants(session);
 });
 
 async function guestSource(name: string, given: string[]) {
@@ -316,6 +521,7 @@ test("exact-file starts check the canonical parent and keep only the canonical f
     symlinkSync(extra, guestAlias, process.platform === "win32" ? "junction" : "dir");
     writeFileSync(file, "reference");
     writeFileSync(privateFile, "private");
+    await app.setExtensionEnabled(owner(app), "granted.ts", true);
     app.setExtensionExtraFolders(owner(app), "granted.ts", true);
     const limited = await guestSource("Limited guest", [cwd]);
     const source = await newSession(app, cwd);

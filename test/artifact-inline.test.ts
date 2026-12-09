@@ -438,6 +438,8 @@ test("a frame's page starts with the bridge's script, after the doctype; a tab's
         "<!doctype html>".length,
         framed.indexOf("</script>") + "</script>".length,
     );
+    // Match the pinned main page's navigation configuration. This version has no bundle.
+    const viewer = { root: "", asset: null, pages: [] };
 
     for (const page of [
         "<!--><script>early()</script><!-- -->",
@@ -445,11 +447,11 @@ test("a frame's page starts with the bridge's script, after the doctype; a tab's
         "<!-- a --><!doctype html><script>early()</script>",
         "\u00a0<!doctype html><script>early()</script>",
     ]) {
-        assert.equal(withBridge(page), tag + page, JSON.stringify(page));
+        assert.equal(withBridge(page, viewer), tag + page, JSON.stringify(page));
     }
 
     assert.equal(
-        withBridge("\uFEFF \n<!DOCTYPE html><p>"),
+        withBridge("\uFEFF \n<!DOCTYPE html><p>", viewer),
         "\uFEFF \n<!DOCTYPE html>" + tag + "<p>",
     );
 });

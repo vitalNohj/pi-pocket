@@ -216,10 +216,12 @@ test("8. Only the helpers, new session initializers, and read-only checks take r
     // record of the fork a message is sent again in (`resend.ts`), for the uploads it inherited.
     const expected = new Map([
         ["app.ts", [1, 2]], // turnsIn and requireTurn; the latter reads the wheel inside a caller's transaction.
-        ["commands.ts", [4, 0]],
+        ["commands/fork.ts", [1, 0]], // New fork initializer.
+        ["commands/sessions.ts", [3, 0]], // New session initializers.
         ["pip.ts", [1, 0]],
         ["linked-sessions.ts", [0, 3]],
         ["extension-request.ts", [0, 1]],
+        ["extensions/subagents.ts", [0, 2]], // Reads the source and child wheels before admitting a model override.
         ["resend.ts", [1, 0]], // A Pi runtime task checks the fork's recorded upload grants in its transaction.
     ]);
 

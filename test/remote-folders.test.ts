@@ -108,7 +108,11 @@ before(async () => {
     mkdirSync(dropIns, { recursive: true });
     writeFileSync(
         join(dropIns, extensionFile),
-        "export default (host) => { globalThis.captureExactFileHost(host); return []; };",
+        `/**
+ * Starts linked sessions with exact-file grants on a runner.
+ * @pocketExtraPaths
+ */
+export default (host) => { globalThis.captureExactFileHost(host); return []; };`,
     );
     app = await openApp(scriptedModel());
     app.config.lastModel ??= { provider: "faux", modelId: "faux-1", thinkingLevel: "off" };

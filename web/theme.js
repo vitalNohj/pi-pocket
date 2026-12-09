@@ -110,7 +110,7 @@ const DEFAULTS = {
     quoteStyle: "fade",
     /**
      * Going back to a session that changed while this tab was away: wait behind the loading screen until its updates
-     * come, then show it whole. Off, the tab's copy of it shows at once and the updates slide in (`holdsFor` in store.js).
+     * come, then show it whole. Off, the tab's copy of it shows at once and the updates slide in (`holdsFor` in view-cache.js).
      */
     waitForUpdates: false,
     /** On open, start with the rows around the reader; fill the older rows when the reader needs them. */
@@ -119,6 +119,15 @@ const DEFAULTS = {
     layout: {},
     /** Shortcut ids pinned directly to the rail (`ext:<module>:<id>` or `core:<id>`), in pin order. */
     railPins: [],
+    /** Assistant mode: hold its shortcut to talk to PiP in a dimmed voice overlay. On by default. */
+    assistantMode: true,
+    /**
+     * Assistant mode's shortcut, `{ code, ctrl, alt, shift, meta }` matched on `event.code`, or null for the platform's
+     * default (`assistant-shortcut.js`).
+     */
+    assistantShortcut: null,
+    /** Spoken replies in Assistant mode, when a speech extension (`pocket.speech`) is active. Off by default. */
+    assistantSpeak: false,
 };
 
 function readJson(key, fallback) {
@@ -250,8 +259,8 @@ function morph(change) {
         motionLevel() !== "fluid" ||
         typeof document.startViewTransition !== "function" ||
         document.visibilityState !== "visible" ||
-        // The windows would draw over a sheet or the launcher while they move: with one open, change at once.
-        document.querySelector(".overlay, .launcher-overlay")
+        // The windows would draw over a sheet, the launcher, or Assistant mode while they move: change at once.
+        document.querySelector(".overlay, .launcher-overlay, .assistant-overlay")
     ) {
         return false;
     }

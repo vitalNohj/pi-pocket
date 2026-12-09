@@ -59,14 +59,17 @@ export const PIP_EXTENSION = "pocket-pip";
 /**
  * PiP's part for other computers: its `computers` tool, `computer` of its session_start, and the `Computers:` line of
  * its prompt (`extensions/pip.ts`). Selected by a PiP only while its person may start sessions on two computers or
- * more (`Pip` `#extensionsFor`): everyone else's PiP reads exactly what it read before.
+ * more (`Pip` `extensions`): everyone else's PiP runs without it.
  */
 export const PIP_COMPUTERS_EXTENSION = "pocket-pip-computers";
 /** What PiP is called, in the app and in what it sends. */
 export const PIP_NAME = "PiP";
 /**
  * The extensions PiP runs with, in order. Not the system prompt (PiP's extension has its own) nor anything that works
- * on files and commands beyond reading: PiP hands hands-on work to sessions.
+ * on files and commands beyond reading: PiP hands hands-on work to sessions. None has an `afterRun` hook: assistant mode's
+ * `seenAt` needs a run's inputs to settle in the commit that ends the run (`assistant-turns.ts`, `app.ts` `#endedBy`).
+ * After them come the extensions of the modules that send theirs to PiP too (`export const pip = true`), which the
+ * loader refuses with such a hook (`reload.ts`).
  */
 export const PIP_EXTENSIONS = [
     "coding-tools",
@@ -383,7 +386,7 @@ export class Pip {
                 init: async (tx, id) => {
                     const agent = await tx.doc(AgentDoc, id);
 
-                    agent.extensions = this.#extensionsFor(user);
+                    agent.extensions = this.extensions(user);
                     agent.tools = { remove: [...PIP_WITHOUT] };
                     // This initializer only adds the new session's record.
                     (await tx.doc(SessionsDoc)).items[String(id)] = {
@@ -399,6 +402,9 @@ export class Pip {
             context,
         );
 
+        // A module that came or went while it was made: `tuneAll` may not list this PiP yet.
+        await this.#tune(conversation.id, user.id);
+
         return conversation.id;
     }
 
@@ -407,57 +413,60 @@ export class Pip {
      * the panel then runs with it too (its hook that hides values, say).
      */
     async tuneAll(log: (line: string) => void): Promise<void> {
-        for (const [id, meta] of Object.entries(this.#app.sessionCatalogue())) {
-            if (meta.pip === undefined) {
-                continue;
-            }
+        const ids = Object.entries(this.#app.sessionCatalogue())
+            .filter(([, meta]) => meta.pip !== undefined)
+            .map(([id]) => id);
 
-            // One that fails is logged, and the others still get theirs.
-            try {
-                await this.#tune(Number(id) as unknown as ConversationId);
-            } catch (error) {
-                log(
-                    `PiP ${id} could not be brought up to date: ${error instanceof Error ? error.message : String(error)}`,
-                );
-            }
-        }
-    }
-
-    /**
-     * The extensions the PiP of `user` runs with: PiP's own, and its part for other computers while they may start
-     * sessions on two computers or more. Whether a computer is connected does not count: it changes too often to
-     * rewrite a prompt for.
-     */
-    #extensionsFor(user: User | undefined): string[] {
-        return user !== undefined &&
-            startable(this.#app, user).length > 1 &&
-            this.#app.loader.extensionNames().includes(PIP_COMPUTERS_EXTENSION)
-            ? [...PIP_EXTENSIONS, PIP_COMPUTERS_EXTENSION]
-            : [...PIP_EXTENSIONS];
-    }
-
-    /**
-     * Give PiP the extensions and tools it runs with now, when it has others: made by an older version, or its person
-     * got a second computer, or lost it.
-     */
-    async #tune(id: ConversationId): Promise<void> {
-        const app = this.#app;
-        const agent = await app.agentState(id);
-        const userId = this.ownerOf(id);
-        const extensions = this.#extensionsFor(
-            userId === undefined ? undefined : app.config.userById(userId),
+        await Promise.all(
+            ids.map(async (id) => {
+                // One that fails is logged, and the others still get theirs.
+                try {
+                    await this.#tune(Number(id) as unknown as ConversationId);
+                } catch (error) {
+                    log(
+                        `PiP ${id} could not be brought up to date: ${error instanceof Error ? error.message : String(error)}`,
+                    );
+                }
+            }),
         );
-        const want = JSON.stringify({ extensions, tools: { remove: PIP_WITHOUT } });
+    }
 
-        if (JSON.stringify({ extensions: agent?.extensions, tools: agent?.tools }) === want) {
-            return;
+    /**
+     * What PiP runs with: its own extensions, then those of modules that are on and send theirs to PiP too.
+     * The computers extension is for a person who may start sessions on at least 2 computers, even if one is offline.
+     */
+    extensions(user?: User): string[] {
+        const app = this.#app;
+        const own = [...PIP_EXTENSIONS];
+
+        if (
+            user !== undefined &&
+            startable(app, user).length > 1 &&
+            app.loader.extensionNames().includes(PIP_COMPUTERS_EXTENSION)
+        ) {
+            own.push(PIP_COMPUTERS_EXTENSION);
         }
 
+        const added = app.loader.pipExtensions().filter((name) => name !== PIP_COMPUTERS_EXTENSION);
+
+        return [...new Set([...own, ...added])];
+    }
+
+    /** Set PiP's extensions and tools when its person gains or loses a computer, or a module comes or goes. */
+    async #tune(id: ConversationId, userId = this.ownerOf(id)): Promise<void> {
+        const app = this.#app;
+
+        // Compare with stored state, not the app's copy, which might not include a concurrent tune's commit yet.
         await app.harness.commit(async (tx) => {
             const state = await tx.doc(AgentDoc, id);
+            const user = userId === undefined ? undefined : app.config.userById(userId);
+            const extensions = this.extensions(user);
+            const want = JSON.stringify({ extensions, tools: { remove: PIP_WITHOUT } });
 
-            state.extensions = extensions;
-            state.tools = { remove: [...PIP_WITHOUT] };
+            if (JSON.stringify({ extensions: state.extensions, tools: state.tools }) !== want) {
+                state.extensions = extensions;
+                state.tools = { remove: [...PIP_WITHOUT] };
+            }
         }, context);
     }
 

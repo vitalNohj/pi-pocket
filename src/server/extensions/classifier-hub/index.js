@@ -33,31 +33,14 @@ const STATUSES = {
     "timed-out": { label: "Timed out", tone: "warn" },
 };
 
-/** "5 minutes ago", "3 hours ago", "2 days ago". */
-function ago(at) {
-    const minutes = Math.max(0, Math.round((Date.now() - at) / 60_000));
-
-    if (minutes < 1) {
-        return "just now";
-    }
-
-    if (minutes < 60) {
-        return `${minutes} minute${minutes === 1 ? "" : "s"} ago`;
-    }
-
-    const hours = Math.round(minutes / 60);
-
-    if (hours < 48) {
-        return `${hours} hour${hours === 1 ? "" : "s"} ago`;
-    }
-
-    return `${Math.round(hours / 24)} days ago`;
-}
-
 const when = (at) => new Date(at).toLocaleString();
 
 /** "1.2 s", "3 s". */
 const took = (ms) => (ms >= 10_000 ? `${Math.round(ms / 1000)} s` : `${(ms / 1000).toFixed(1)} s`);
+
+/** `pocket.formatAgo`, or the plain date in a tab opened before it (0.32.0), until that tab reloads. */
+const agoOf = (pocket, at) =>
+    typeof pocket.formatAgo === "function" ? pocket.formatAgo(at) : new Date(at).toLocaleString();
 
 export default function setup(pocket) {
     const { html, useEffect, useState } = pocket;
@@ -143,8 +126,7 @@ export default function setup(pocket) {
                 html`<div class="classifier-hub-card classifier-hub-empty" role="status">
                     <div class="classifier-hub-source">No classifier model is chosen</div>
                     <div class="muted small">
-                        Pick one in Menu → Providers. Until then the classifier features do nothing,
-                        except a module with a Classify model of its own.
+                        Pick one in Menu → Providers (unless a module sets its own).
                     </div>
                 </div>`
             }
@@ -187,7 +169,9 @@ export default function setup(pocket) {
                                                   STATUSES[entry.status]?.tone ?? "",
                                                   STATUSES[entry.status]?.label ?? entry.status,
                                               )}
-                                              <span class="muted small">${ago(entry.at)}</span>
+                                              <span class="muted small"
+                                                  >${agoOf(pocket, entry.at)}</span
+                                              >
                                               <span class="muted small"
                                                   >${took(entry.elapsedMs)}</span
                                               >
@@ -212,9 +196,7 @@ export default function setup(pocket) {
                       </ul>`
             }
             <p class="muted small">
-                Counts are since the hub started, and reset when the server restarts or the hub is
-                turned off and on. The rows show provider verdicts, not actions Pi Pocket took. The
-                hub keeps no prompts, no screenshots, and no transcript IDs.
+                ${"Counts reset on restart. Shows provider verdicts only; no prompts, screenshots, or transcript IDs are stored."}
             </p>
         </div>`;
     }

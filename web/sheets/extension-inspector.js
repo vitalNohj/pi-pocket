@@ -48,7 +48,7 @@ function GuardModel({ owner, model, onStart }) {
             <div class=${`small ${model.state === "failed" ? "warn" : "muted"}`}>
                 ${
                     model.state === "missing" && !needsInstall
-                        ? "Not downloaded yet. The guard needs it to score commands. The download (about 113 MB) comes from the LANCET-model GitHub release, is checked against fixed checksums, and Pi uses it too."
+                        ? "Not downloaded (~113 MB from GitHub, checksum-verified, shared with Pi)."
                         : model.detail
                 }
             </div>
@@ -336,8 +336,7 @@ function PipCompactAt({ owner, onChanged }) {
         <div class="grow">
             <div class="small">Compact PiP's context</div>
             <div class="muted small">
-                When PiP's older messages become a short summary: as a session's do, or sooner,
-                once PiP is idle above a limit, which keeps each reply cheaper.
+                Summarize older PiP messages once idle above this limit to reduce reply cost.
             </div>
         </div>
         <div class="segmented" role="group" aria-label="Compact PiP's context">
@@ -363,14 +362,13 @@ const CLAUDE_ON =
     "On at your own risk: Anthropic's terms and its help pages disagree on using a subscription in third-party apps.";
 
 const NEW_PROFILE_NOTES = {
-    "agent-teams.ts":
-        "Pi can start linked sessions when work needs them. Turning this on does not start a session or make a model call.",
+    "agent-teams.ts": "Enabling does not start sessions or call models.",
     "pocket-relay.ts":
-        "No connection starts until you add a connector in Menu → Relay. Installation adds no connectors and uses no credentials.",
+        "No connections or credentials are used until you add a connector in Menu → Relay.",
     "relay-triage.ts":
-        "No screening or classifier calls happen until you choose a classifier in Providers or here. A provider sign-in alone selects nothing. Then messages from unmarked senders and replies to them go to its provider, including secrets in reply text. Screening is best effort, not a boundary.",
+        "Inactive until you pick a classifier here or in Providers. Once active, unmarked messages and replies (including any secrets) go to that provider. Best-effort screening, not a security boundary.",
     "run-outcomes.ts":
-        "Reports and notifications stay unchanged, with no classifier calls, until you choose a classifier in Providers or here. A provider sign-in alone selects nothing. Then final-answer excerpts go to its provider, including linked-session and subagent reports without watchers. Labels are not proof of success.",
+        "Inactive until you pick a classifier here or in Providers. Once active, final-answer excerpts (including unwatched subagents) go to that provider. Labels are not proof of success.",
 };
 
 export function ModuleInspector(props) {
@@ -590,7 +588,7 @@ function Inspector({ module, data, onChanged, installed, galleryManaged = false 
             html`<section class="ext-inspector-section">
             <h4>What enabling does</h4>
             ${note && html`<p class=${`small ${note.warn ? "warn" : "muted"}`}>${note.text}</p>`}
-            ${profileNote && html`<p class="small muted workflow-default-note">${profileNote} On for new profiles. Existing profiles keep their previous setting.</p>`}
+            ${profileNote && html`<p class="small muted workflow-default-note">${profileNote}</p>`}
         </section>`
         }
         ${
@@ -641,6 +639,7 @@ function Inspector({ module, data, onChanged, installed, galleryManaged = false 
                 ["loading", "off"].includes(here?.status) &&
                 html`<div class="small muted">Browser module: ${here.status} in this tab</div>`
             }
+            ${module.pip && html`<div class="small muted">Its extensions run in PiP too.</div>`}
             ${(module.extensions ?? []).map(
                 (ext) => html`<div class="small muted mono" key=${ext.name}>
                 ${ext.name}

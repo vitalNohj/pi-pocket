@@ -279,14 +279,12 @@ export function PiSessionSheet({ path, runner }) {
         </dl>
         ${
             !info.cwdExists &&
-            html`<div class="error-box small">
-                The folder it worked in is not there anymore, so it cannot continue here.
-            </div>`
+            html`<div class="error-box small">Folder no longer exists; cannot continue here.</div>`
         }
         ${
             info.model &&
             !info.modelHere &&
-            html`<p class="muted small">It continues with Pi Pocket's usual model.</p>`
+            html`<p class="muted small">Will continue with the default model.</p>`
         }
         ${
             info.pocket &&
@@ -313,7 +311,7 @@ export function PiSessionSheet({ path, runner }) {
                 ${info.pocket ? "Continue it here again" : "Continue in Pocket"}
             </button>
             <p class="muted small">
-                Pi gets the conversation as Pi left it, with Pi Pocket's instructions and tools. Nothing Pi did runs again, and the session's file stays as it is.
+                Imports history without re-running tools or modifying the original file.
             </p>
         </div>
     <//>`;

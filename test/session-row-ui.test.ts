@@ -552,7 +552,7 @@ test(
 );
 
 test(
-    "pinned sessions keep the order they were pinned in, and Move to top changes it",
+    "pinned sessions keep the order they were pinned in, and Move pin to top changes it",
     real,
     async () => {
         const [other] = folderSessions as [ConversationId];
@@ -581,12 +581,14 @@ test(
         );
 
         assert.ok(
-            !(await menuOpens(other, "the first pin's menu")).shown.items.includes("Move to top"),
+            !(await menuOpens(other, "the first pin's menu")).shown.items.includes(
+                "Move pin to top",
+            ),
         );
         await page.press("Escape");
         await settled({ sheet: null }, "closed");
         await menuOpens(active, "the last pin's menu");
-        await menuChoose("Move to top");
+        await menuChoose("Move pin to top");
         await settled({ sheet: null, pinned: [Number(active), Number(other)] }, "moved to the top");
         await until(
             async () =>

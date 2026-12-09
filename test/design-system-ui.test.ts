@@ -1741,7 +1741,7 @@ test(
         await pressed('.dsy-check-options .dsn-seg button[aria-label="Light"]');
         await waitFor(
             "the note",
-            `return JSON.stringify(document.querySelector(".dsy-check-options ~ .dsn-note")?.textContent.includes("canvas shows this page in dark") || false)`,
+            `return JSON.stringify(document.querySelector(".dsy-check-options ~ .dsn-note")?.textContent.includes("Canvas is in dark mode") || false)`,
         );
         await pressed('.dsy-check-options .dsn-seg button[aria-label="Dark"]');
         await waitFor(
@@ -1853,7 +1853,10 @@ test(
             "the fix",
             `return JSON.stringify(Boolean(document.querySelector(".dsy-fixbar button")))`,
         );
-        assert.match(await text(".dsy-fixbar"), /exactly a token's/);
+        assert.match(
+            await text(".dsy-fixbar"),
+            /exact token matches can be replaced automatically/,
+        );
         assert.match(await text(".dsy-fixbar button"), /^Fix \d+ exact match(es)?$/);
 
         const before = await inPage<number>(
@@ -1949,7 +1952,7 @@ test(
                 "false",
             );
             assert.equal(await count(".dsy-accepted-list"), 0, "folded");
-            assert.match(await text(".dsy-accepted-head"), /Accepted\s*1\s*not in the counts/);
+            assert.match(await text(".dsy-accepted-head"), /Accepted\s*1\s*$/);
             await pressed(".dsy-accepted-head");
             assert.match(await text(".dsy-accepted-list"), /Accepted by Owner · /);
             assert.equal(await count(".dsy-accepted .dsy-accept"), 1, "and an undo");
@@ -2097,7 +2100,7 @@ test(
         await pressed('.dsn-zoom button[aria-label="Dark backdrop"]');
         await waitFor(
             "the note",
-            `return JSON.stringify(document.querySelector(".dsy-check-options ~ .dsn-note")?.textContent.includes("canvas shows this page in dark") || false)`,
+            `return JSON.stringify(document.querySelector(".dsy-check-options ~ .dsn-note")?.textContent.includes("Canvas is in dark mode") || false)`,
         );
         assert.deepEqual((await modes()).on, ["High contrast"]);
         assert.equal(
@@ -2391,7 +2394,7 @@ test(
 
         await go(older);
         await openSystem();
-        assert.match(await text(".dsy-legacy"), /\.pi\/design-system\.md, \d+ bytes/);
+        assert.match(await text(".dsy-legacy"), /\.pi\/design-system\.md \(\d+ bytes\)/);
         await pressed(".dsy-blank-actions button", "Ask Pi to convert");
         await waitFor(
             "the message",

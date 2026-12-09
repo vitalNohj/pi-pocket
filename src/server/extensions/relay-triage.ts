@@ -6,9 +6,13 @@
  * That screen is best effort, not a boundary: files are judged by name only, encoded text passes, and a classifier
  * that fails lets the reply go. A reply to an owner is not screened (the relay skips it).
  */
-import { capText, classifierFor, type ClassifyRequest } from "../classify.ts";
+import { capText, classifierFor, type ClassifyRequest, MAX_CLASSIFY_TEXT } from "../classify.ts";
 import { classifyFor } from "../classifier-activity.ts";
 import type { ExtensionWeb, PocketHost } from "../host.ts";
+import { LOCAL_CLASSIFIER_SPEC } from "../local-classifier.ts";
+import { inboundVerdictAt } from "../local-classifier/relay-inbound.ts";
+import { MAX_RELAY_TEXT } from "../local-classifier/serialize.ts";
+import { findLikelySecret } from "../secret-scan.ts";
 import type {
     RelayOutbound,
     RelayOutboundEvent,
@@ -110,7 +114,7 @@ export default function createRelayTriage(host: PocketHost, web?: ExtensionWeb) 
             name: "classifyModel",
             label: "Classify model",
             description:
-                "Optional classifier model (provider/modelId, including local/pulse-nano). Empty: the one in Providers. With neither, nothing is screened. Unmarked messages send sender, channel, file names, and up to 6,000 characters.",
+                "provider/modelId (empty uses Providers classifier). Sends sender, channel, file names, and up to 6,000 chars of unmarked messages.",
             type: "text",
             default: "",
         },
@@ -118,7 +122,7 @@ export default function createRelayTriage(host: PocketHost, web?: ExtensionWeb) 
             name: "confidenceThreshold",
             label: "Drop only above confidence",
             description:
-                "How sure the classifier must be, from 0 to 1, before a message is dropped as spam or injection, or a reply is held as holding a secret. Below it, the message is delivered named as what it might be. Default 0.8.",
+                "0–1 threshold to drop spam/injection or hold replies with secrets (default 0.8); below this, messages are delivered with a warning.",
             type: "number",
             default: DEFAULT_CONFIDENCE,
             min: 0,
@@ -128,7 +132,7 @@ export default function createRelayTriage(host: PocketHost, web?: ExtensionWeb) 
             name: "screenOutbound",
             label: "Screen replies before they leave",
             description:
-                "Classify each reply and hold one with a secret. Best effort, not a boundary: files by name only, encoded text passes, a failing classifier lets it go. Replies to owners are skipped. Up to 6,000 chars go to the classifier (or stay local with Pulse Nano).",
+                "Holds replies that look like secrets (skips owners). Best-effort only: files by name, fails open. Sends up to 6,000 chars to the classifier.",
             type: "boolean",
             default: true,
         },
@@ -162,15 +166,12 @@ export default function createRelayTriage(host: PocketHost, web?: ExtensionWeb) 
     };
 
     /** How sure the classifier must be before it drops or holds; the setting, or its default. */
-    const sureEnough = (confidence: number): boolean => {
+    const confidenceThreshold = (): number => {
         const value = web.setting("confidenceThreshold");
 
-        const threshold =
-            typeof value === "number" && Number.isFinite(value)
-                ? Math.min(1, Math.max(0, value))
-                : DEFAULT_CONFIDENCE;
-
-        return confidence >= threshold;
+        return typeof value === "number" && Number.isFinite(value)
+            ? Math.min(1, Math.max(0, value))
+            : DEFAULT_CONFIDENCE;
     };
 
     const hook: RelayTriage = async (event) => {
@@ -196,16 +197,23 @@ export default function createRelayTriage(host: PocketHost, web?: ExtensionWeb) 
                     fromId: event.author.id,
                     ...(event.channel === undefined ? {} : { channel: event.channel }),
                     attachments: event.files.map((file) => `${file.name} (${file.type})`),
-                    message: capText(event.text),
+                    ...(chosen === LOCAL_CLASSIFIER_SPEC
+                        ? { confidenceThreshold: confidenceThreshold() }
+                        : {}),
+                    message: capText(
+                        event.text,
+                        chosen === LOCAL_CLASSIFIER_SPEC ? MAX_RELAY_TEXT : MAX_CLASSIFY_TEXT,
+                    ),
                 },
                 questions: QUESTIONS,
             },
             TIMEOUT_MS,
         );
 
-        const answer = answers?.triage;
-
         track(answers !== undefined);
+        // Use the same current threshold for window selection and the drop decision.
+        const threshold = confidenceThreshold();
+        const answer = inboundVerdictAt(answers?.triage, threshold);
 
         // A call that failed or ran out of time, or an answer that is none of the labels: deliver as it came.
         if (answer?.type !== "choice" || !Object.hasOwn(CRITERIA, answer.choice)) {
@@ -216,10 +224,9 @@ export default function createRelayTriage(host: PocketHost, web?: ExtensionWeb) 
 
         const label = answer.choice as Label;
 
-        // Spam and injection are dropped only when the classifier is sure enough; a less sure call names what it
-        // might be, and the message goes on, so a wrong drop never costs a person their words.
+        // A result below the threshold labels the message instead of dropping it.
         if (label === "spam" || label === "injection") {
-            if (sureEnough(confidenceOf(answer))) {
+            if (confidenceOf(answer) >= threshold) {
                 counts[label] += 1;
 
                 return "drop";
@@ -241,20 +248,30 @@ export default function createRelayTriage(host: PocketHost, web?: ExtensionWeb) 
      * replies to others come here.
      */
     const outbound: RelayOutbound = async (event: RelayOutboundEvent) => {
+        if (web.setting("screenOutbound") === false) {
+            return "send";
+        }
+
+        // Deterministic scan over the full uncapped reply first so known live keys or private keys
+        // buried past any truncation window or inside dense CJK/base64 text are always held.
+        const deterministicKind = findLikelySecret(event.text);
+
+        if (deterministicKind !== undefined) {
+            counts.outbound.held += 1;
+            console.log(
+                `${MODULE}: held a reply to ${event.connector}${event.channel === undefined ? "" : ` (${event.channel})`}: matched deterministic secret pattern (${deterministicKind})`,
+            );
+
+            return "block";
+        }
+
         const chosen = model();
 
         if (typeof host.classify !== "function" || chosen === undefined) {
             return "send";
         }
 
-        const value = web.setting("screenOutbound");
-
-        if (value === false) {
-            return "send";
-        }
-
         counts.outbound.asked += 1;
-
         const answers = await classifyFor(
             host.classify,
             "relay-outbound",
@@ -265,7 +282,10 @@ export default function createRelayTriage(host: PocketHost, web?: ExtensionWeb) 
                     kind: event.kind,
                     ...(event.channel === undefined ? {} : { channel: event.channel }),
                     attachments: event.files.map((file) => file.name),
-                    reply: capText(event.text),
+                    reply: capText(
+                        event.text,
+                        chosen === LOCAL_CLASSIFIER_SPEC ? MAX_RELAY_TEXT : MAX_CLASSIFY_TEXT,
+                    ),
                 },
                 questions: OUTBOUND_QUESTIONS,
             },
@@ -288,7 +308,7 @@ export default function createRelayTriage(host: PocketHost, web?: ExtensionWeb) 
             return "send";
         }
 
-        if (!sureEnough(confidenceOf(answer))) {
+        if (confidenceOf(answer) < confidenceThreshold()) {
             return "send";
         }
 

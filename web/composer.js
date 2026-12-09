@@ -1,8 +1,6 @@
 // The message box: send, steer or queue while busy, attach files, mention files with @, run commands with !, recall
 // what was sent before (↑, Ctrl+R), fold long pastes, pick the model, stop.
-import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { Avatar } from "./avatar.js";
-import { useBack } from "./back.js";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { boxKey, keyBox } from "./box-keys.js";
 import { chatUnread, TypingLine } from "./chat.js";
 import {
@@ -10,23 +8,19 @@ import {
     parseCommand,
     parseTemplate,
     planAvailable,
-    schedulesAvailable,
     suggestCommands,
 } from "./commands.js";
-import { QuoteLayer, QuoteStripText, quoteStyleOf } from "./quote-box.js";
+import { QuoteLayer, quoteStyleOf, WaitingQuoteText } from "./quote-box.js";
 import {
     changedRange,
     insertQuote,
     isPiece,
     lineUnder,
     messageText,
-    movePieces,
-    moveStrips,
     movedPieces,
     outsideQuotes,
     piecesIn,
     quoteStep,
-    restoreBack,
     withoutQuote,
     withQuotes,
 } from "./quote-text.js";
@@ -37,552 +31,106 @@ import {
     actions,
     attempt,
     canSteer,
-    overridesTurns,
     collab,
     drafts,
     insertIntoComposer,
-    navigateUp,
     dropQuote,
     notify,
     openSheet,
     onItsWay,
-    queuedBusy,
-    queuedChange,
     store,
     takeInsert,
     typing,
     uid,
 } from "./store.js";
 import { useDock } from "./dock.js";
-import { fromServer } from "./seen.js";
-import { keepWarmOn } from "./sheets/keep-warm.js";
 import { ComposerRow } from "./composer-more.js";
-import {
-    cancelSend,
-    forgetRequest,
-    keptRequest as keptRequestOf,
-    requestFor,
-    sendGoing,
-    submitMessage,
-} from "./outbox.js";
-import { defineItem, slotItems } from "./slots.js";
-import { linkedSender, receiverName, subagentSender, wayText } from "./report-names.js";
-import { SubagentsBar } from "./subagents.js";
+import { cancelSend, forgetRequest, requestFor, sendGoing, submitMessage } from "./outbox.js";
+import { defineItem } from "./slots.js";
+import { TeamBar } from "./team-bar.js";
 import { TrustBar } from "./trust.js";
-import { closeSheet } from "./store.js";
-import { openUsage, serverNow, sessionUsage, UsageMeter } from "./sheets/usage.js";
-import { fingerprint } from "./text-hash.js";
+import { StatusLine } from "./status-line.js";
 import { prefs } from "./theme.js";
-import { hoursMinutes, percent, summary, usedShare, USAGE_ICONS } from "./usage.js";
-import { says } from "./turns.js";
 import { MicButton, useDictation } from "./voice.js";
 import {
-    anchorStyle,
+    DriverBar,
+    FROM,
+    GoalBar,
+    HeldBar,
+    ModePick,
+    modeHint,
+    ParentSessionButton,
+    PlanBar,
+    SEND_MODES,
+    WatchBar,
+} from "./composer-bars.js";
+import {
+    backKey,
+    beginSend,
+    chipOf,
+    endSend,
+    ended,
+    expandPastes,
+    keepBack,
+    keptBack,
+    keptRequest,
+    loadAttached,
+    loadPastes,
+    loadPieces,
+    loadStrips,
+    onTheWay,
+    PASTE_CHARS,
+    PASTE_LINES,
+    PASTED,
+    requestKey,
+    saveAttached,
+    savePastes,
+    savePieces,
+    saveStrips,
+    sentListeners,
+    takenBack,
+    takingBack,
+} from "./composer-drafts.js";
+import {
     APPLE,
-    contextLevel,
-    countdown,
-    fileUrl,
     formatBytes,
-    formatTokens,
-    formatWhen,
     html,
     Icon,
     Marked,
     modelLabel,
-    popAnchor,
     shortModelName,
     Spinner,
-    useMinute,
-    useSecond,
 } from "./ui.js";
-import { isViewer } from "./roles.js";
+import { useLayoutEffect } from "preact/hooks";
+import { QuoteStripText } from "./quote-box.js";
+import { moveStrips, restoreBack } from "./quote-text.js";
+import { queuedBusy, queuedChange } from "./store.js";
+import { linkedSender, receiverName, subagentSender, wayText } from "./report-names.js";
+import {
+    attachmentsStopped,
+    editCard,
+    leaveBox,
+    moveBack,
+    queueEdits,
+    restoreCards,
+    sendCard,
+    sendCards,
+    shownCards,
+} from "./composer-drafts.js";
 
-/**
- * The explicit route to the parent on every layout, outside the dock and the scrolling conversation. Up, not forward:
- * back from the parent does not open the subagent again.
- */
-function ParentSessionButton() {
-    const parent = store.state.view.conversation?.parent;
-
-    if (!parent) {
-        return null;
-    }
-
-    return html`<button
-        class="parent-session"
-        aria-label=${`Back to main session: ${parent.title}`}
-        title=${`Return to ${parent.title}`}
-        onClick=${() => navigateUp(parent.id)}
-    >
-        <${Icon} name="back" size=${16} />
-        <span>Back to main session</span>
-        <span class="parent-session-title">${parent.title}</span>
-    </button>`;
-}
+export { StatusLine };
 
 const coarse = matchMedia("(pointer: coarse)").matches;
-/**
- * A session opened by an Alt shortcut on an Apple keyboard, whose message box leaves the focus where it is: Option types
- * characters in a box, where the app's Alt shortcuts do nothing, so the next Alt+1…9 would type ™ there instead.
- */
+/** A session opened by Alt+Up/Down on an Apple keyboard does not automatically focus its message box. */
 let openedByAlt = null;
 
 export const openingByAlt = (id) => (openedByAlt = APPLE ? id : null);
 
-/** Pasted text this long goes into the box as a placeholder; the message goes out with the text in its place. */
-const PASTE_LINES = 20;
-const PASTE_CHARS = 2000;
-const PASTED = /\[Pasted text #(\d+)[^\]\n]*\]/g;
 /** Sent messages longer than this are not kept for ↑: a long paste would crowd out the rest. */
 const REMEMBER_CHARS = 20_000;
 /** An @mention of a file (with a dot or a slash, unlike a person's name), for the Send files chip. */
 const MENTIONS_FILE = /(?:^|[\s([{])@(?:"[^"\n]+"|[^\s"]*[./][^\s"]*)/;
 const INLINE_KEY = "pocket.inlineFiles";
-
-const pasteKey = (id) => `pastes.${id ?? "home"}`;
-
-/** Each conversation's pastes by number, kept with its draft so a reload keeps them. */
-function loadPastes(id) {
-    try {
-        return JSON.parse(personStorage.get(pasteKey(id)) ?? "{}");
-    } catch {
-        return {};
-    }
-}
-
-/**
- * Each conversation's quotes put in its box, where each one is in the draft (`{ start, end, text }`): kept
- * with it, so that a reload still draws them and keeps each one a piece. A quote typed by hand is plain text.
- */
-function loadPieces(id) {
-    try {
-        const list = JSON.parse(personStorage.get(`quotes.${id ?? "home"}`) ?? "[]");
-
-        return Array.isArray(list)
-            ? list.filter(
-                  (each) =>
-                      Number.isInteger(each?.start) &&
-                      Number.isInteger(each?.end) &&
-                      typeof each?.text === "string",
-              )
-            : [];
-    } catch {
-        return [];
-    }
-}
-
-const savePieces = (id, pieces) =>
-    personStorage.set(
-        `quotes.${id ?? "home"}`,
-        pieces.length === 0 ? null : JSON.stringify(pieces),
-    );
-
-/**
- * Each conversation's quote strips (Appearance → Separate), in order, kept with its draft. Old strips
- * were strings: those still read as quotes without a source. Returned strips also keep their place and Markdown.
- */
-function loadStrips(id) {
-    try {
-        const list = JSON.parse(personStorage.get(`quoteStrips.${id ?? "home"}`) ?? "[]");
-
-        return Array.isArray(list)
-            ? list.flatMap((each) => {
-                  if (typeof each === "string") {
-                      return [{ text: each }];
-                  }
-
-                  if (typeof each?.text !== "string") {
-                      return [];
-                  }
-
-                  const { text, source, at, block } = each;
-                  const sourced =
-                      typeof source?.label === "string" && typeof source?.line === "string";
-                  const placed = Number.isInteger(at) && at >= 0 && typeof block === "string";
-
-                  return [
-                      { text, ...(sourced ? { source } : {}), ...(placed ? { at, block } : {}) },
-                  ];
-              })
-            : [];
-    } catch {
-        return [];
-    }
-}
-
-const saveStrips = (id, strips) =>
-    personStorage.set(
-        `quoteStrips.${id ?? "home"}`,
-        strips.length === 0 ? null : JSON.stringify(strips),
-    );
-
-const sameStrip = (a, b) =>
-    a?.text === b.text &&
-    a.source?.line === b.source?.line &&
-    a.source?.label === b.source?.label &&
-    a.at === b.at &&
-    a.block === b.block;
-
-const attachedKey = (id) => `attached.${id ?? "home"}`;
-let attachmentsStopped = false;
-
-addEventListener("pocket:signedOut", () => {
-    attachmentsStopped = true;
-});
-
-/**
- * Each conversation's uploaded files, kept with its draft: the browser drops a tab in the background, or reloads it after
- * an update, and the files must still be there. A file still uploading is not kept: its upload ends with the page.
- */
-function loadAttached(id) {
-    if (attachmentsStopped || !store.state.me?.id) {
-        return [];
-    }
-
-    try {
-        const list = JSON.parse(personStorage.get(attachedKey(id)) ?? "[]");
-
-        return list.map(chipOf);
-    } catch {
-        return [];
-    }
-}
-
-/** The box's chip of a file uploaded before. */
-const chipOf = (attachment) => ({
-    key: uid(),
-    name: attachment.name,
-    size: attachment.size,
-    state: "done",
-    preview: /^image\/(?!heic|heif)/.test(attachment.mime ?? "") ? fileUrl(attachment.path) : null,
-    attachment,
-});
-
-function saveAttached(id, files) {
-    if (attachmentsStopped || !store.state.me?.id) {
-        return;
-    }
-
-    const list = files.filter((file) => file.state === "done").map((file) => file.attachment);
-
-    personStorage.set(attachedKey(id), list.length === 0 ? null : JSON.stringify(list));
-}
-
-function savePastes(id, pastes) {
-    const saved = personStorage.set(
-        pasteKey(id),
-        Object.keys(pastes).length === 0 ? null : JSON.stringify(pastes),
-    );
-
-    if (!saved) {
-        notify("warning", "This browser has no room to keep the paste after a reload.");
-    }
-}
-
-/** The message with each paste's placeholder replaced by what was pasted. */
-const expandPastes = (text, pastes) => text.replace(PASTED, (whole, n) => pastes[n] ?? whole);
-
-/**
- * Each conversation's message (or command) on its way, by its id: `{ text, strips, files }`, the box's words (its
- * quotes in them), the passages of its quote strips, and the paths of the files that go. It lives here, not in the box: a box shown again meanwhile (another route, Alt+A
- * twice) holds it as on its way, and cannot send it twice. Its words and files stay in the draft until it went, and
- * meanwhile its words are all the draft holds: what comes for the box (an insert, a queued message taken back) waits
- * until it ended, so what leaves the draft once it went is only what went.
- */
-const onTheWay = new Map();
-/** The boxes shown, each told when a message from its conversation went. */
-const sentListeners = new Set();
-/** The held messages whose Edit is under way. */
-const takingBack = new Set();
-/** A provisional edit for each box, even if the tab shows another session meanwhile. Never saved before success. */
-const queueEdits = new Map();
-
-/** The provisional draft after an edit made before the server confirms the take-back. */
-const moveBack = (draft, text, at) => ({
-    text,
-    at,
-    pieces: movePieces(draft.text, text, at, draft.pieces),
-    strips: moveStrips(draft.text, text, at, draft.strips),
-});
-
-/** How many messages were taken back (`keepBack`): a box looks for one when it grows. */
-let takenBack = 0;
-/** The request ids of the sends that ended in this page (`endSend`). */
-const ended = new Set();
-
-const requestKey = (id) => `sendRequest.${id}`;
-const backKey = (id) => `takenBack.${id}`;
-
-/** The messages of conversation `id` taken back that no box took yet, oldest first. */
-function keptBack(id) {
-    try {
-        const list = JSON.parse(personStorage.get(backKey(id)) ?? "[]");
-
-        return Array.isArray(list) ? list : [];
-    } catch {
-        return [];
-    }
-}
-
-/**
- * Keep `back`, a message taken back (`{ text, attachments, preserveText? }`), in the person's storage until a box of
- * `id` with no send on its way takes it. The box that asked can go meanwhile (another route, a session switch),
- * or the page reload. `preserveText` keeps a failed send card's text exact so an unchanged resend can reuse its id.
- * Taken back during a send
- * (`after`, its request id), it waits until that send ended: in this page, or elsewhere (another
- * tab, before a reload) once its request id is gone. Before, the words of the box may go again.
- */
-export function keepBack(id, back, edited) {
-    const after = onTheWay.get(id)?.requestId ?? null;
-    const kept = {
-        text: back.text,
-        attachments: back.attachments,
-        preserveText: back.preserveText,
-        after,
-        edited,
-    };
-
-    personStorage.set(backKey(id), JSON.stringify([...keptBack(id), kept]));
-    takenBack += 1;
-    store.set({});
-}
-
-/** The request id kept for conversation `id`'s box, `{ what, requestId }`, or null (`outbox.js`). */
-const keptRequest = (id) => keptRequestOf(requestKey(id));
-
-/**
- * Start a send of `record` from conversation `id`'s box, with the request id of `message` (`record.requestId`; none for
- * a command that runs in the browser); null while one is on its way from there.
- */
-function beginSend(id, record, message) {
-    if (onTheWay.has(id)) {
-        return null;
-    }
-
-    record.requestId = message === null ? undefined : requestFor(requestKey(id), message);
-    onTheWay.set(id, record);
-    store.set({});
-
-    return record;
-}
-
-/**
- * The send of `record` from `id` ended. Once it went, its words, pastes, and files leave the draft, and what was put in
- * meanwhile stays; if it did not go, the words and files are still there.
- */
-function endSend(id, record, went) {
-    onTheWay.delete(id);
-    ended.add(record.requestId);
-
-    if (went) {
-        leaveBox(id, record);
-    }
-
-    store.set({});
-}
-
-/** What `record` holds leaves the box of conversation `id`: it went, or its card holds it (`sendCards`). */
-function leaveBox(id, record) {
-    // Its request id is done with in the box. A card keeps its own copy for retries.
-    if (record.requestId !== undefined) {
-        forgetRequest(requestKey(id), record.requestId);
-    }
-
-    // The draft held only what went, unless another tab wrote it since: that stays.
-    if (drafts.get(id) === record.text) {
-        drafts.set(id, "");
-        savePastes(id, {});
-    }
-
-    // Its quote strips leave too; one put there meanwhile stays.
-    const strips = loadStrips(id);
-    const sentStrips = record.strips ?? [];
-
-    if (sentStrips.every((strip, index) => sameStrip(strips[index], strip))) {
-        saveStrips(id, strips.slice(sentStrips.length));
-    }
-
-    saveAttached(
-        id,
-        loadAttached(id).filter((file) => !record.files.includes(file.attachment.path)),
-    );
-    sentListeners.forEach((listener) => listener(id, record));
-}
-
-/**
- * The messages sent from here while Pi works, by conversation id, each a card in the queue from the tap until the
- * server's row for it is drawn (`handedOver`): `{ key, mode, text, attachments, inlineFiles, state }`. `key` is the
- * send's request id, which the server gives back on its sender's row (`request`) and, once the message left the queue,
- * in the view's `taken`. `state` is "sending", "slow" (no answer after `SLOW_SEND_MS`), "answered" (the server has it;
- * its row is on its way), or "failed". The ones the server may not have yet are kept in the person's storage too, each
- * under its own key (`saveCard`), so tabs that send in the same conversation do not write over each other's: a reload
- * sends them again with the same request id, which the server takes once.
- */
-const sendCards = new Map();
-const SLOW_SEND_MS = 3_000;
-const cardsPrefix = (id) => `sendCard.${id}.`;
-/** A request id as the server keeps it in a person's own one (`clientKey` in `src/server/requests.ts`). */
-const serverKey = (requestId) => requestId.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 64);
-
-/** Keep `card` of conversation `id` in the person's storage while the server may not have it; else drop it there. */
-function saveCard(id, card, open = card.state !== "answered") {
-    const { key, mode, text, attachments, inlineFiles, state, error, person } = card;
-
-    personStorage.set(
-        `${cardsPrefix(id)}${key}`,
-        open
-            ? JSON.stringify({
-                  key,
-                  mode,
-                  text,
-                  attachments,
-                  inlineFiles,
-                  ...(state === "failed" ? { state, error } : {}),
-              })
-            : null,
-        person,
-    );
-}
-
-/**
- * The cards conversation `id` kept in the person's storage, read once. One whose send was still open is sent again, as it
- * may not have gone; one that failed stays failed, for the person to Retry or Edit.
- */
-function restoreCards(id) {
-    // The person's storage is theirs only once they are known.
-    const person = store.state.me?.id;
-
-    if (sendCards.has(id) || person === undefined) {
-        return;
-    }
-
-    const cards = personStorage.keys(cardsPrefix(id), person).flatMap((key) => {
-        try {
-            const card = JSON.parse(
-                personStorage.get(`${cardsPrefix(id)}${key}`, person) ?? "null",
-            );
-
-            return typeof card?.key === "string" && typeof card.text === "string"
-                ? [{ ...card, person }]
-                : [];
-        } catch {
-            return [];
-        }
-    });
-
-    sendCards.set(id, cards);
-    // Read as a box draws: the sends start after it.
-    queueMicrotask(() =>
-        cards.filter((card) => card.state !== "failed").forEach((card) => void sendCard(id, card)),
-    );
-}
-
-/** Send `card`'s message from conversation `id`, or again with the same request id: the server takes it once. */
-async function sendCard(id, card) {
-    clearTimeout(card.slow);
-    card.state = "sending";
-    card.error = undefined;
-    // No answer for a while: the card says so, and stays.
-    card.slow = setTimeout(() => {
-        if (card.state === "sending") {
-            card.state = "slow";
-            store.set({});
-        }
-    }, SLOW_SEND_MS);
-    saveCard(id, card);
-    store.set({});
-
-    try {
-        const answer = await actions.submitTo(
-            id,
-            card.text,
-            card.attachments ?? [],
-            card.mode,
-            card.inlineFiles === true,
-            card.key,
-            card.person,
-        );
-
-        card.state = "answered";
-        card.submissionId = Number(answer.submissionId);
-        // A view newer than this one that has no row for it shows where it went (`handedOver`).
-        card.answeredView = store.state.view;
-    } catch (error) {
-        card.state = "failed";
-        card.error = error?.message ?? String(error);
-        notify("error", `Not sent: ${card.error}`);
-    } finally {
-        clearTimeout(card.slow);
-        // One the view handed over meanwhile is the server's: it is not kept again.
-        saveCard(id, card, card.state !== "answered" && sendCards.get(id)?.includes(card) === true);
-        store.set({});
-    }
-}
-
-/**
- * Whether the server's view of conversation `view` shows `card`'s message: its row in the queue, or, once it left the
- * queue, its key in `taken`, or for an answered send a newer view where Pi rests and no row is left for it (a restart
- * forgets `taken`). The card then gives way in the same render.
- */
-function handedOver(card, view) {
-    const key = serverKey(card.key);
-
-    return (
-        view.inbox.some(
-            (item) =>
-                item.request === key ||
-                (card.submissionId !== undefined && item.id === card.submissionId),
-        ) ||
-        (view.taken ?? []).includes(key) ||
-        (card.state === "answered" && card.answeredView !== view && !view.live.busy)
-    );
-}
-
-/** The cards of conversation `id` to draw over `view`; the ones it handed over leave. */
-function shownCards(id, view) {
-    restoreCards(id);
-    const cards = sendCards.get(id) ?? [];
-
-    if (view.conversation?.id !== id) {
-        return cards;
-    }
-
-    const shown = cards.filter((card) => !handedOver(card, view));
-
-    if (shown.length !== cards.length) {
-        for (const card of cards.filter((each) => !shown.includes(each))) {
-            clearTimeout(card.slow);
-            saveCard(id, card, false);
-        }
-
-        sendCards.set(id, shown);
-    }
-
-    return shown;
-}
-
-/**
- * Take a card that did not send back into the box (`keepBack`), as Edit does for a queued message. The server may have
- * it all the same (its answer was lost): the box keeps its request id for it (`requestFor`), so sent again unchanged it
- * goes once; changed, it is a new message.
- */
-function editCard(id, card) {
-    sendCards.set(
-        id,
-        (sendCards.get(id) ?? []).filter((each) => each !== card),
-    );
-    saveCard(id, card, false);
-    const paths = (card.attachments ?? []).map((attachment) => attachment.path);
-
-    personStorage.set(
-        requestKey(id),
-        JSON.stringify({
-            what: fingerprint(JSON.stringify(["message", card.text, paths])),
-            requestId: card.key,
-        }),
-    );
-    keepBack(id, { text: card.text, attachments: card.attachments ?? [], preserveText: true });
-}
 
 /**
  * The subagents a waiting message carries reports from (`extensions/subagents.ts`), as the server reads them from its
@@ -590,185 +138,8 @@ function editCard(id, card) {
  */
 const queuedReports = (item) => item.reports ?? null;
 
-/**
- * Who a waiting report is from, by the names the session list shows: a subagent's session title, else its name; a linked
- * session's title (`linkedPeers`). Null for any other message, and for a linked session this person cannot name.
- */
-function queuedSenders(item) {
-    const { sessions, view } = store.state;
-    const names = queuedReports(item);
-
-    if (names) {
-        return names.map((name) => subagentSender(sessions, view.subagents, name));
-    }
-
-    const linked = item.linked?.report
-        ? linkedSender(sessions, view.linkedPeers, item.linked.address)
-        : undefined;
-
-    return linked === undefined ? null : [linked];
-}
-
-/** How a message can go while Pi works: the value the server takes, its label, and what it does. */
-const SEND_MODES = [
-    ["steer", "Steer", "Pi reads it now, between steps"],
-    ["followUp", "Queue", "Pi reads it when this run ends"],
-    [
-        "interrupt",
-        "Interrupt",
-        "Stops the run right now (also its tool call), then sends it. The queued messages stay queued",
-    ],
-];
-
-/** What a send mode does, for a queued message's buttons. */
-const modeHint = (mode) => SEND_MODES.find(([value]) => value === mode)[2];
-
 /** What Interrupt does to a message waiting in the queue: the others there stay queued. */
-const QUEUED_INTERRUPT_HINT =
-    "Stops the run right now (also its tool call), then sends this one. The other queued messages stay queued";
-
-/**
- * Steer, Queue, and Interrupt as one button and its menu: a narrow message box shows it while Pi works instead of the
- * three (`.mode-switch`), so the model keeps its room. A tap or a click opens it and leaves the focus in the box (a
- * phone keeps its keyboard); Enter, Space, ↑, or ↓ open it with the focus on the chosen mode. A pick, Esc, a press
- * outside, or back closes it.
- */
-function ModePick({ mode, onPick, disabled }) {
-    const [open, setOpen] = useState(false);
-    const wrap = useRef(null);
-    const menu = useRef(null);
-    // Opened from the keyboard: the focus goes to the chosen mode.
-    const keyed = useRef(false);
-    const label = SEND_MODES.find(([value]) => value === mode)[1];
-
-    // Closed from inside the menu, the focus goes back to the button; from the box, it stays there.
-    const close = () => {
-        if (menu.current?.contains(document.activeElement)) {
-            wrap.current?.querySelector(".mode-pick-button").focus();
-        }
-
-        setOpen(false);
-    };
-
-    useBack(open, close);
-    // A message on its way went as it was chosen: the menu closes, and waits with the box.
-    useEffect(() => {
-        if (disabled) {
-            setOpen(false);
-        }
-    }, [disabled]);
-    useLayoutEffect(() => {
-        if (open && keyed.current) {
-            keyed.current = false;
-            menu.current?.querySelector('[aria-checked="true"]')?.focus();
-        }
-    });
-    // Before the first frame, not after it: a press right after the menu shows closes it too.
-    useLayoutEffect(() => {
-        if (!open) {
-            return;
-        }
-
-        const outside = (event) => !wrap.current?.contains(event.target) && setOpen(false);
-        // A wider box (a panel closing, the window growing) hides the button: the menu goes with it.
-        const hidden = new ResizeObserver(() => wrap.current?.offsetWidth === 0 && setOpen(false));
-
-        // Esc closes the menu, and does not count as the first of the two presses that stop Pi (`app.js`).
-        const onKey = (event) => {
-            if (event.key === "Escape" && !event.isComposing) {
-                event.preventDefault();
-                event.stopPropagation();
-                close();
-            }
-        };
-
-        addEventListener("pointerdown", outside, true);
-        addEventListener("keydown", onKey, true);
-        hidden.observe(wrap.current);
-
-        return () => {
-            removeEventListener("pointerdown", outside, true);
-            removeEventListener("keydown", onKey, true);
-            hidden.disconnect();
-        };
-    }, [open]);
-
-    const onMenuKey = (event) => {
-        const items = [...menu.current.querySelectorAll("button")];
-        const index = items.indexOf(document.activeElement);
-        const target = {
-            ArrowDown: items[(index + 1) % items.length],
-            ArrowUp: items[(index - 1 + items.length) % items.length],
-            Home: items[0],
-            End: items.at(-1),
-        }[event.key];
-
-        if (target) {
-            event.preventDefault();
-            target.focus();
-        } else if (event.key === "Tab") {
-            setOpen(false);
-        }
-    };
-
-    return html`<div class="mode-pick" data-part="composer-button" ref=${wrap}>
-        <button
-            class=${`mode-pick-button ${mode === "interrupt" ? "interrupt" : ""}`}
-            aria-haspopup="menu"
-            aria-expanded=${open ? "true" : "false"}
-            aria-label=${`Send as: ${label}`}
-            title=${modeHint(mode)}
-            disabled=${disabled}
-            onMouseDown=${(event) => event.preventDefault()}
-            onClick=${(event) => {
-                // `detail` is 0 for Enter or Space.
-                keyed.current = event.detail === 0;
-                setOpen(!open);
-            }}
-            onKeyDown=${(event) => {
-                if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-                    event.preventDefault();
-                    keyed.current = true;
-                    setOpen(true);
-                }
-            }}
-        >
-            ${label}
-            <${Icon} name="chevron" size=${12} stroke=${2.2} class="mode-pick-caret" />
-        </button>
-        ${
-            open &&
-            html`<div
-                class="pop-menu session-menu mode-menu"
-                role="menu"
-                aria-label="Send as"
-                ref=${menu}
-                onKeyDown=${onMenuKey}
-            >
-                ${SEND_MODES.map(
-                    ([value, name, tip]) => html`<button
-                        class=${`session-menu-item ${value === "interrupt" ? "interrupt" : ""}`}
-                        role="menuitemradio"
-                        aria-checked=${mode === value ? "true" : "false"}
-                        tabindex="-1"
-                        title=${tip}
-                        onMouseDown=${(event) => event.preventDefault()}
-                        onClick=${() => {
-                            onPick(value);
-                            close();
-                        }}
-                    >
-                        <span class="mode-menu-text">
-                            <span class="mode-menu-name">${name}</span>
-                            <span class="mode-menu-tip">${tip}</span>
-                        </span>
-                        ${mode === value && html`<${Icon} name="check" size=${14} />`}
-                    </button>`,
-                )}
-            </div>`
-        }
-    </div>`;
-}
+const QUEUED_INTERRUPT_HINT = "Stop the run now and send this; other queued messages stay queued.";
 
 /**
  * Whether a queued message's Interrupt asks first: the first tap reads "Interrupt now?", a second within 4 s sends it.
@@ -787,11 +158,8 @@ function queuedMode(item, mode) {
     return mode === "steer" ? "Steer" : mode === "followUp" ? "Queue" : "Note";
 }
 
-/** Who sent a message, as the server writes it at the start when several people use Pi (`FROM_PREFIX`). */
-const FROM = /^\[from: [^\]\n]{1,60}\] /;
-
 /** What a waiting message says (its row names who sent it); subagents' reports say whose, as their text is long. */
-function queuedText(item) {
+function queuedText(item, quoteStyle, open) {
     // An input an extension presents: its label and summary, as the transcript shows it, never its body.
     if (typeof item.label === "string" && item.label !== "") {
         return html`<span class="presented-label">${item.label}</span>${
@@ -804,298 +172,16 @@ function queuedText(item) {
     const names = queuedSenders(item);
 
     if (!names) {
-        return (item.text ?? "").replace(FROM, "");
+        const text = (item.text ?? "").replace(FROM, "");
+
+        return item.mode === "write"
+            ? text
+            : html`<${WaitingQuoteText} text=${text} quoteStyle=${quoteStyle} open=${open} />`;
     }
 
     const { sessions, view } = store.state;
 
     return wayText(names, receiverName(sessions, view.conversation?.id));
-}
-
-/** Take turns: who drives, who asked, and the buttons to hand over, ask, or take the wheel. */
-function DriverBar() {
-    const { view, me, users, presence } = store.state;
-    const turns = view.turns;
-    const [handing, setHanding] = useState(false);
-
-    if (!turns?.on) {
-        return null;
-    }
-
-    const name = (id) => users.find((user) => user.id === id)?.name ?? "someone";
-    const driving = turns.driver === me?.id;
-    const driverHere =
-        turns.driver !== undefined && presence.some((person) => person.id === turns.driver);
-    const run = (action, to) =>
-        attempt(() => actions.turns(action, to)).then(() => setHanding(false));
-
-    if (driving) {
-        const others = presence.filter((person) => person.id !== me?.id && !isViewer(person));
-
-        return html`<div class="driver-bar mine">
-            <span class="driver-label"><${Icon} name="wheel" size=${14} /> You're driving</span>
-            ${turns.asks.map(
-                (id) => html`<span class="driver-ask">
-                    ${name(id)} asks to drive <button class="link small" onClick=${() => run("handover", id)}>Hand over</button>
-                </span>`,
-            )}
-            <span class="grow"></span>
-            ${
-                others.length > 0 &&
-                html`<button class="link small" onClick=${() => setHanding(!handing)}>
-                    Hand over…
-                </button>`
-            }
-            <button class="link small" onClick=${() => run("release")}>Let go</button>
-            ${
-                handing &&
-                html`<div class="driver-pick">
-                    ${others.map(
-                        (person) => html`<button
-                            class="chip"
-                            onClick=${() => run("handover", person.id)}
-                        >
-                            <${Avatar} person=${person} size=${16} /> ${person.name}
-                        </button>`,
-                    )}
-                </div>`
-            }
-        </div>`;
-    }
-
-    const asked = turns.asks.includes(me?.id);
-    // From a driver who is here: who overrides take turns on this computer (the server says, and checks too).
-    const canTake = !driverHere || overridesTurns(view.conversation);
-
-    return html`<div class="driver-bar">
-        <span class="driver-label">
-            <${Icon} name="wheel" size=${14} />
-            ${turns.driver === undefined ? "No one is driving" : `${name(turns.driver)} is driving${driverHere ? "" : " (away)"}`}
-        </span>
-        <span class="grow"></span>
-        ${
-            turns.driver !== undefined &&
-            driverHere &&
-            html`<button class="button small" disabled=${asked} onClick=${() => run("ask")}>
-                ${asked ? "Asked ✓" : "Ask to drive"}
-            </button>`
-        }
-        ${
-            canTake &&
-            html`<button class="button small primary" onClick=${() => run("claim")}>
-                Take the wheel
-            </button>`
-        }
-    </div>`;
-}
-
-/** Plan mode: Pi proposes and changes nothing until someone here approves its plan. */
-/**
- * What a Stop held out of the queue: it waits until someone sends it. Send sends them all, in their order; Show lists
- * them, each with Edit (its sender's) and a × to withdraw it.
- */
-function HeldBar({ blocked, onEdit }) {
-    const { view, me, users } = store.state;
-    const held = view.held ?? [];
-    const [open, setOpen] = useState(false);
-
-    if (held.length === 0) {
-        return null;
-    }
-
-    const steer = canSteer();
-    const heldBy = (item) =>
-        item.by === undefined
-            ? ""
-            : item.by === me?.id
-              ? " · you"
-              : ` · ${users.find((user) => user.id === item.by)?.name ?? "someone"}`;
-
-    return html`<div class="held-bar" data-part="held">
-        <span class="grow">
-            <strong>${held.length === 1 ? "1 message held." : `${held.length} messages held.`}</strong> Stop kept ${held.length === 1 ? "it" : "them"} from Pi until sent.
-        </span>
-        <button class="link small" aria-expanded=${open} onClick=${() => setOpen(!open)}>
-            ${open ? "Hide" : "Show"}
-        </button>
-        ${
-            steer &&
-            !blocked &&
-            html`<button
-                class="button small primary"
-                title="Send them to Pi, in their order"
-                onClick=${() => attempt(actions.sendHeld)}
-            >
-                Send
-            </button>`
-        }
-        ${
-            open &&
-            html`<div class="held-list">
-                ${held.map(
-                    (item) => html`<div class="queued" key=${item.key}>
-                        <span class="queued-mode">
-                            ${item.mode === "steer" ? "Steer" : "Queue"}
-                            <span class="muted">${heldBy(item)}</span>
-                        </span>
-                        <span class="queued-text">${(item.text ?? "").replace(FROM, "")}</span>
-                        ${
-                            steer &&
-                            !blocked &&
-                            item.by !== undefined &&
-                            item.by === me?.id &&
-                            html`<button
-                                class="link small"
-                                title="Take it back into the message box to change it"
-                                onClick=${() => onEdit(item)}
-                            >
-                                Edit
-                            </button>`
-                        }
-                        ${
-                            steer &&
-                            (!blocked || item.by === me?.id) &&
-                            html`<button
-                                class="icon-button small queued-remove"
-                                aria-label="Withdraw"
-                                title="Withdraw: Pi will not get it"
-                                onClick=${() => attempt(() => actions.dropHeld(item.key))}
-                            >
-                                <${Icon} name="close" size=${13} />
-                            </button>`
-                        }
-                    </div>`,
-                )}
-            </div>`
-        }
-    </div>`;
-}
-
-function PlanBar({ blocked }) {
-    const { view } = store.state;
-
-    if (!view.plan?.on || !planAvailable()) {
-        return null;
-    }
-
-    // A subagent follows its session's plan mode; it is approved there.
-    const subagent = view.conversation?.kind === "subagent";
-    // There is a plan to approve once Pi has answered since plan mode went on.
-    const proposed =
-        view.plan.at === undefined ||
-        [...view.entries.values()].some(
-            (entry) =>
-                entry.kind === "assistant" &&
-                entry.at > view.plan.at &&
-                entry.stopReason !== "toolUse" &&
-                entry.blocks.some(says),
-        );
-
-    return html`<div class="plan-bar">
-        <span class="grow">
-            <strong>Plan mode.</strong> ${subagent ? "This subagent follows its session: it reads, and changes nothing." : "Pi reads and proposes; nothing changes until you approve."}
-        </span>
-        ${
-            !blocked &&
-            !subagent &&
-            html`<button class="link small" onClick=${() => attempt(() => actions.setPlan(false))}>
-                Turn off
-            </button>
-            <button
-                class="button small primary"
-                disabled=${view.live.busy || !proposed}
-                title=${proposed ? undefined : "Pi has not proposed a plan yet."}
-                onClick=${() => attempt(actions.approvePlan)}
-            >
-                Approve plan
-            </button>`
-        }
-    </div>`;
-}
-
-/** Done when: the check Pi works toward, how many checks it took, and a way to drop it. */
-function GoalBar() {
-    const { goal } = store.state.view;
-
-    if (!goal) {
-        return null;
-    }
-
-    const command = html`<span class="mono">${goal.command}</span>`;
-    const text =
-        goal.status === "met"
-            ? html`<strong>Done:</strong> ${command} passes (check ${goal.tries} of ${goal.max}).`
-            : goal.status === "gave-up"
-              ? html`<strong>Stopped:</strong> ${command} still fails after ${goal.max} checks.`
-              : html`<strong>Until</strong> ${command} passes${goal.tries > 0 ? ` · check ${goal.tries} of ${goal.max} failed` : ""}.`;
-
-    return html`<div class=${`goal-bar ${goal.status}`}>
-        <span class="grow">${text}</span>
-        ${
-            canSteer() &&
-            html`<button class="link small" onClick=${() => attempt(actions.clearGoal)}>
-                ${goal.status === "working" ? "Drop" : "Dismiss"}
-            </button>`
-        }
-    </div>`;
-}
-
-/** How a watch's last look found the PR's checks, and why a watch ended. */
-const WATCH_CHECKS = {
-    pending: "checks running",
-    passed: "checks pass",
-    failed: "checks failed",
-};
-
-function watchEnded(watch) {
-    switch (watch.status) {
-        case "merged":
-            return "was merged.";
-        case "closed":
-            return "was closed.";
-        case "gave-up":
-            return `had more to tell than ${watch.max} messages: watch stopped.`;
-        case "expired":
-            return "had nothing new for two weeks: watch stopped.";
-        default:
-            return `could not be watched: ${watch.note ?? "something went wrong"}.`;
-    }
-}
-
-/** A PR watch: which PR, its checks, what it sent Pi; stop it, or dismiss one that ended. */
-function WatchBar() {
-    const { watch } = store.state.view;
-
-    if (!watch) {
-        return null;
-    }
-
-    const pr = html`<a href=${watch.url} target="_blank" rel="noopener">PR #${watch.number}</a>`;
-    const checks = WATCH_CHECKS[watch.checks];
-    const text =
-        watch.status === "watching"
-            ? html`<strong>Watching</strong> ${pr}${checks ? ` · ${checks}` : ""}${watch.sent > 0 ? ` · ${watch.sent} of ${watch.max} sent` : ""}${watch.unchecked ? " · owner's comments only" : ""}${watch.errors > 0 ? " · last look failed" : watch.note ? " · waiting" : ""}`
-            : html`${pr} ${watchEnded(watch)}`;
-
-    return html`<div
-        class=${`watch-bar ${watch.status}`}
-        title=${[
-            watch.title,
-            watch.unchecked &&
-                "Only the repository owner's comments count: gh cannot push there, so GitHub does not say who else can write.",
-            watch.note,
-        ]
-            .filter(Boolean)
-            .join("\n")}
-    >
-        <span class="grow">${text}</span>
-        ${
-            canSteer() &&
-            html`<button class="link small" onClick=${() => attempt(actions.unwatchPr)}>
-                ${watch.status === "watching" ? "Stop" : "Dismiss"}
-            </button>`
-        }
-    </div>`;
 }
 
 export function Composer() {
@@ -1107,8 +193,10 @@ export function Composer() {
     const [, setQueueEditVersion] = useState(0);
     // How a message goes while Pi works: "steer", "followUp" (Queue), or "interrupt" (stop the run, then send).
     const [sendMode, setSendMode] = useState("steer");
-    // The queued message tapped open, wrapped: one line each until then. The queue holds only a message's start.
+    // The queued message tapped open, wrapped: one line each until then. The queue holds only a message's start
+    // (`cut`): open, the rest is asked for (`full`, by the row's id).
     const [reading, setReading] = useState(null);
+    const [full, setFull] = useState(null);
     // The queued message whose Interrupt was tapped once (`CONFIRM_INTERRUPT`).
     const [interrupting, setInterrupting] = useState(null);
     // Slash command suggestions: the highlighted one, and whether Escape hid the list.
@@ -1168,7 +256,10 @@ export function Composer() {
             setBrowsing(null);
             edit(value, at);
         },
-        { place: (value, start, end) => writeAt(value, start, end, " ") },
+        {
+            place: (value, start, end) => writeAt(value, start, end, " "),
+            conversation: conversationId,
+        },
     );
     // What is above the message box, and how it shares the room with the conversation (`dock.js`).
     const dock = useRef(null);
@@ -1357,8 +448,8 @@ export function Composer() {
         setSearching(false);
     }, [conversationId]);
     // A session opens with the caret in its message box, ready to type: not on a touch screen, where the keyboard would
-    // come up over the conversation, nor after an Alt shortcut on an Apple keyboard (`openingByAlt`), nor while another
-    // text field has the focus (the docked chat a mention opened, the session search): words typed there stay there.
+    // come up over the conversation, nor after Alt+Up/Down on an Apple keyboard (`openingByAlt`), nor while another text
+    // field has the focus (the docked chat a mention opened, the session search): words typed there stay there.
     useEffect(() => {
         const byAlt = openedByAlt === conversationId;
         const active = document.activeElement;
@@ -2465,7 +1556,7 @@ export function Composer() {
 
         const frame = requestAnimationFrame(() => {
             const queue = dock.current?.querySelector(":scope > .inbox");
-            const row = queue?.querySelector(".queued:has(> .queued-text.open)");
+            const row = queue?.querySelector(".queued:has(> .queued-body > .queued-text.open)");
 
             if (row && queue) {
                 queue.scrollTop +=
@@ -2477,6 +1568,28 @@ export function Composer() {
 
         return () => cancelAnimationFrame(frame);
     }, [reading]);
+    // Opened, a message the queue holds only the start of: ask for all of it. One that went to Pi meanwhile keeps its
+    // start, and goes from the queue with the next update.
+    const readingCut = inbox.some(
+        (item) => item.id === reading && item.cut === true && queuedReadsWhole(item),
+    );
+
+    useEffect(() => {
+        if (!readingCut || full?.id === reading) {
+            return;
+        }
+
+        let current = true;
+
+        actions.queuedFull(reading).then(
+            ({ text }) => current && setFull({ id: reading, text }),
+            () => {},
+        );
+
+        return () => {
+            current = false;
+        };
+    }, [reading, readingCut]);
     const unavailable = view.workspaceUnavailable ?? null;
     // View only now, unavailable workspace, or someone else took the wheel: the box goes, and dictation with it.
     const writes =
@@ -2497,7 +1610,7 @@ export function Composer() {
         return html`<footer class="composer-wrap" data-part="composer">
             <div class="dock" data-part="dock" ref=${dock}>
                 <${TypingLine} where="pi" />
-                <${SubagentsBar} />
+                <${TeamBar} />
             </div>
             <${ParentSessionButton} />
             <div class="view-only workspace-unavailable" data-part="workspace-unavailable">
@@ -2524,12 +1637,12 @@ export function Composer() {
         return html`<footer class="composer-wrap" data-part="composer">
             <div class="dock" data-part="dock" ref=${dock}>
                 <${TypingLine} where="pi" />
-                <${SubagentsBar} />
+                <${TeamBar} />
             </div>
             <${ParentSessionButton} />
             <div class="view-only">
                 <span>
-                    <strong>View only.</strong> You can read along, react, and chat with the people here.
+                    <strong>View only.</strong> You can read along and chat here.
                 </span>
                 <button class="button small" onClick=${() => openSheet({ type: "chat" })}>
                     <${Icon} name="chat" size=${15} /> Chat
@@ -2566,7 +1679,7 @@ export function Composer() {
     return html`<footer class="composer-wrap" data-part="composer">
         <div class="dock" data-part="dock" ref=${dock}>
             <${TypingLine} where="pi" />
-            <${HeldBar} blocked=${blocked} onEdit=${editHeld} />
+            <${HeldBar} blocked=${blocked} onEdit=${editHeld} quoteStyle=${quoteStyle} />
             ${
                 // How many wait: shown when the queue does not show them all (`dock.js`).
                 waitingCount > 0 &&
@@ -2584,32 +1697,76 @@ export function Composer() {
                         const nextMode = mode === "steer" ? "followUp" : "steer";
                         const waiting = pending || change?.sending;
                         const label = change?.sending ? "Sending..." : change?.label;
-                        const mine =
+
+                        const open = reading === item.id;
+                        const toggle = () => setReading(open ? null : item.id);
+                        const whole = queuedReadsWhole(item);
+                        // Tapped open, one's own message: edit it, move it, or send it now. Only its sender can.
+                        const showActions =
+                            !change?.sending &&
+                            open &&
                             item.by !== undefined &&
                             item.by === me?.id &&
                             canSteer() &&
                             !blocked &&
                             (mode === "steer" || mode === "followUp");
 
-                        return html`<div class="queued" key=${item.id}>
+                        const toggleMore = (event) => {
+                            const button = event.currentTarget;
+                            const row = button.closest(".queued");
+
+                            toggle();
+
+                            // Keep focus when the control moves into or out of the action row.
+                            if (document.activeElement === button) {
+                                requestAnimationFrame(() => {
+                                    if (document.activeElement === document.body) {
+                                        row?.querySelector(".queued-more")?.focus({
+                                            preventScroll: true,
+                                        });
+                                    }
+                                });
+                            }
+                        };
+
+                        const more = html`<button
+                            class="queued-more"
+                            aria-expanded=${open}
+                            disabled=${waiting}
+                            onClick=${toggleMore}
+                        >
+                            ${open ? "Show less" : "Show more"}
+                        </button>`;
+
+                        // Its words, and Show more when they are cut: by the queue, which holds only their start
+                        // (`data-cut`), or by their one line (`data-long`, which `dock.js` measures).
+                        return html`<div
+                            class="queued"
+                            key=${item.id}
+                            data-cut=${whole && item.cut === true ? "on" : undefined}
+                        >
                             <span class="queued-mode" aria-live="polite">
                                 ${waiting && html`<${Spinner} hidden=${label !== undefined} />`}
                                 <span class="queued-kind">${label ?? queuedMode(item, mode)}</span>
                                 <span class="muted">${queuedBy(item)}</span>
                             </span>
-                            <button
-                                class=${`queued-text ${reading === item.id ? "open" : ""}`}
-                                aria-expanded=${reading === item.id}
-                                disabled=${waiting}
-                                onClick=${() => setReading(reading === item.id ? null : item.id)}
-                            >
-                                ${queuedText(item)}
-                                <${Icon}
-                                    name="chevron"
-                                    size=${12}
-                                    class=${`queued-chev ${reading === item.id ? "open" : ""}`}
-                                />
-                            </button>
+                            <div class="queued-body">
+                                <button
+                                    class=${`queued-text ${open ? "open" : ""}`}
+                                    aria-expanded=${open}
+                                    disabled=${waiting}
+                                    onClick=${toggle}
+                                >
+                                    ${queuedText(
+                                        whole && open && full?.id === item.id
+                                            ? { ...item, text: full.text }
+                                            : item,
+                                        quoteStyle,
+                                        open,
+                                    )}
+                                </button>
+                                ${!showActions && more}
+                            </div>
                             ${
                                 !change?.sending &&
                                 canSteer() &&
@@ -2625,15 +1782,13 @@ export function Composer() {
                                 </button>`
                             }
                             ${
-                                // Tapped open, one's own message: move it, or send it now. Only its sender can.
-                                !change?.sending &&
-                                reading === item.id &&
-                                mine &&
+                                showActions &&
                                 html`<div
                                     class="queued-actions"
                                     role="group"
                                     aria-label="Waiting message actions"
                                 >
+                                    ${more}
                                     <button
                                         class="button small"
                                         title="Take it back into the message box to change it"
@@ -2657,7 +1812,7 @@ export function Composer() {
                                         class=${`button small ${interrupting === item.id ? "danger" : ""}`}
                                         title=${
                                             interrupting === item.id
-                                                ? "Tap again to stop the run and send this now. The other queued messages stay queued"
+                                                ? "Tap again to stop the run and send now."
                                                 : QUEUED_INTERRUPT_HINT
                                         }
                                         disabled=${pending}
@@ -2695,7 +1850,10 @@ export function Composer() {
                                 <span class="muted"> · you</span>
                             </span>
                             <button class="queued-text" disabled>
-                                ${card.text.replace(FROM, "")}
+                                <${WaitingQuoteText}
+                                    text=${card.text.replace(FROM, "")}
+                                    quoteStyle=${quoteStyle}
+                                />
                             </button>
                             ${
                                 card.state === "slow" &&
@@ -2727,7 +1885,7 @@ export function Composer() {
             <${PlanBar} blocked=${blocked} />
             <${GoalBar} />
             <${WatchBar} />
-            <${SubagentsBar} />
+            <${TeamBar} />
             <${TrustBar} />
         </div>
         <${ParentSessionButton} />
@@ -2749,7 +1907,7 @@ export function Composer() {
                           ref=${list}
                       >
                           <div class="file-note">
-                              Sent in this session${text.trim() ? ` with “${text.trim()}”` : ""} · Enter puts it in the box · Esc closes
+                              History${text.trim() ? ` · “${text.trim()}”` : ""} · Enter to use · Esc to close
                           </div>
                           ${recalled.map(
                               (each) => html`<button
@@ -2770,7 +1928,7 @@ export function Composer() {
                           ${
                               recalled.length === 0 &&
                               html`<div class="file-note">
-                                  Nothing you sent from this browser in this session matches.
+                                  No matching messages from this browser.
                               </div>`
                           }
                       </div>`
@@ -2779,7 +1937,7 @@ export function Composer() {
                     browsing !== null &&
                     !searching &&
                     html`<div class="command-hint history-hint" data-part="history-hint">
-                        <span class="muted">History · ↓ back to draft</span>
+                        <span class="muted">History · ↓</span>
                         ${" "}
                         <button
                             type="button"
@@ -2800,7 +1958,7 @@ export function Composer() {
                 ${
                     shell &&
                     html`<div class="command-hint">
-                        <span class="command-name">${shell.context ? "!" : "!!"}</span> <span class="muted">· runs in this session's folder · ${shell.context ? "Pi sees the output (!! to keep it from Pi)" : "only the people here see the output"}</span>
+                        <span class="command-name">${shell.context ? "!" : "!!"}</span> <span class="muted">· runs in folder · ${shell.context ? "Pi sees output (!! hides from Pi)" : "hidden from Pi"}</span>
                     </div>`
                 }
                 ${
@@ -2867,7 +2025,7 @@ export function Composer() {
                         ${
                             found.truncated &&
                             html`<div class="file-note">
-                                A large folder: only the files nearest its top are listed.
+                                Large folder — incomplete list, favoring files nearer the project root.
                             </div>`
                         }
                     </div>`
@@ -2912,7 +2070,7 @@ export function Composer() {
                         ${
                             template.args &&
                             html` <span class="command-args">${template.args}</span>`
-                        } <span class="muted">· ${template.skill ? "skill · Pi gets its instructions with your request" : "prompt template · Pi gets it filled in"}</span>
+                        } <span class="muted">· ${template.skill ? "skill" : "prompt template"}</span>
                     </div>`
                 }
                 <div
@@ -3234,18 +2392,17 @@ defineItem("composer", {
     order: 200,
     // Where the model's name would be cut short, in a box up to 480px wide, it folds into ⋯ (`composer-more.js`).
     fold: 2,
-    more: ({ picker, takingBack }) => ({
+    more: ({ picker }) => ({
         name: "Attach files",
         icon: "clip",
-        run: () => !takingBack && picker.current?.click(),
+        run: () => picker.current?.click(),
     }),
-    render: ({ picker, takingBack }) =>
+    render: ({ picker }) =>
         html`<button
             class="icon-button attach-button"
             data-part="composer-button"
             aria-label="Attach files"
             title="Attach files"
-            disabled=${takingBack}
             onClick=${() => picker.current?.click()}
         >
             <${Icon} name="clip" size=${17} />
@@ -3255,7 +2412,7 @@ defineItem("composer", {
     id: "core:model",
     label: "Model",
     order: 300,
-    render: ({ agent, level, view }) =>
+    render: ({ agent, level }) =>
         html`<button
             class=${`model-chip ${agent?.available === false ? "warn" : ""}`}
             data-part="model-chip"
@@ -3263,18 +2420,7 @@ defineItem("composer", {
             title=${`Model and thinking: ${modelLabel(agent)}${level ? `, ${level}` : ""}`}
             onClick=${() => openSheet({ type: "model" })}
         >
-            ${
-                // While keep warm is on for this session, a flame takes the star's place; it flickers while it keeps the
-                // cache alive (the run is over and refreshes go on). Nothing else changes.
-                keepWarmOn(view.conversation)
-                    ? html`<${Icon}
-                          name="flame"
-                          size=${13}
-                          stroke=${2}
-                          class=${`model-spark warm ${view.conversation.keepWarm.status?.warm ? "warming" : ""}`}
-                      />`
-                    : html`<${Icon} name="sparkle" size=${12} class="model-spark" />`
-            }
+            <${Icon} name="sparkle" size=${12} class="model-spark" />
             <span class="model-name">${shortModel(agent)}</span>
             ${level && html`<span class="model-level">${level}</span>`}
             <${Icon} name="chevron" size=${12} stroke=${2.2} class="model-caret" />
@@ -3315,7 +2461,7 @@ const planShown = (view) => planAvailable() && view.conversation?.kind !== "suba
 const SIZES_ITSELF = globalThis.CSS?.supports?.("field-sizing", "content") ?? false;
 
 /**
- * The message box grows with what is written, to 40% of the screen; its least height (two lines, or one on a short
+ * The message box grows with what is written, to 30% of the screen; its least height (two lines, or one on a short
  * screen) is the stylesheet's, and changes with the screen. Browsers without `field-sizing` measure it here.
  */
 function fitBox(element) {
@@ -3324,7 +2470,7 @@ function fitBox(element) {
     }
 
     element.style.height = "auto";
-    element.style.height = `${Math.min(element.scrollHeight, innerHeight * 0.4)}px`;
+    element.style.height = `${Math.min(element.scrollHeight, innerHeight * 0.3)}px`;
 }
 
 /** A model's short name for the message box: "opus 4.5" for "Claude Opus 4.5". */
@@ -3366,673 +2512,25 @@ function PlacesButton() {
 }
 
 /**
- * The status line's shorter forms, in the order a narrow line takes them until it fits on one row: shorter words and
- * gaps, no "1 here" while you are alone, extensions' items' short forms, the guard's and the context's labels, the
- * usage's window ("7d"), then the cache, the usage's "used" and word, the wait for the first token, and last the
- * usage's meter ("41%" alone).
+ * Who a waiting report is from, by the names the session list shows: a subagent's session title, else its name; a linked
+ * session's title (`linkedPeers`). Null for any other message, and for a linked session this person cannot name.
  */
-const SHORTER = [
-    ...["words", "here", "ext", "guard", "context", "window", "cache"],
-    ...["used", "wait", "bare"],
-];
-/** What each status line was last fitted for: its text. Its width is the observer's to watch. */
-const fitted = new WeakMap();
+function queuedSenders(item) {
+    const { sessions, view } = store.state;
+    const names = queuedReports(item);
 
-/** Whether the items that show sit on one row: their middles line up. */
-function oneRow(line) {
-    const middles = [...line.children]
-        .map((child) => child.getBoundingClientRect())
-        .filter((box) => box.width > 0)
-        .map((box) => box.top + box.height / 2);
-
-    return middles.every((middle) => Math.abs(middle - middles[0]) < 2);
-}
-
-/**
- * The whole line where it fits on one row; otherwise each shorter form in turn, until one does. Only when its text
- * changed, or `again`: a render that changed nothing measures nothing.
- */
-function fitStatus(line, again = false) {
-    if (!line) {
-        return;
+    if (names) {
+        return names.map((name) => subagentSender(sessions, view.subagents, name));
     }
 
-    // A tip shown above an item (the schedules' countdown) changes every second, but not the line's width.
-    const key = [...line.childNodes]
-        .map((node) =>
-            node instanceof Element
-                ? [...node.querySelectorAll("[role=tooltip]")].reduce(
-                      (text, tip) => text.replace(tip.textContent, ""),
-                      node.textContent,
-                  )
-                : node.textContent,
-        )
-        .join("");
+    const linked = item.linked?.report
+        ? linkedSender(sessions, view.linkedPeers, item.linked.address)
+        : undefined;
 
-    // Hidden, it has no width to fit: the observer hears it show.
-    if ((!again && fitted.get(line) === key) || line.clientWidth === 0) {
-        return;
-    }
-
-    fitted.set(line, key);
-
-    for (let step = 0; step <= SHORTER.length; step++) {
-        line.dataset.short = SHORTER.slice(0, step).join(" ");
-
-        if (oneRow(line)) {
-            return;
-        }
-    }
+    return linked === undefined ? null : [linked];
 }
 
-/** Keep the status line in `ref` on one row: after every render, when its width changes, and once the font loads. */
-function useStatusFit(ref) {
-    useLayoutEffect(() => fitStatus(ref.current));
-    useEffect(() => {
-        const line = ref.current;
-
-        if (!line) {
-            return;
-        }
-
-        let frame = 0;
-        let gone = false;
-        let width = -1;
-        // A new width only (fitting changes the line's height, which this hears too), fitted a frame later.
-        const observer = new ResizeObserver(([entry]) => {
-            if (entry.contentRect.width === width) {
-                return;
-            }
-
-            width = entry.contentRect.width;
-            cancelAnimationFrame(frame);
-            frame = requestAnimationFrame(() => fitStatus(line, true));
-        });
-
-        // Fitted again once a font loads, and when a theme (with fonts of its own) has: its text measures another width.
-        const again = () => !gone && fitStatus(line, true);
-
-        observer.observe(line);
-        document.fonts?.ready.then(again);
-        document.fonts?.addEventListener("loadingdone", again);
-        document.addEventListener("pocket:theme", again);
-
-        return () => {
-            gone = true;
-            cancelAnimationFrame(frame);
-            observer.disconnect();
-            document.fonts?.removeEventListener("loadingdone", again);
-            document.removeEventListener("pocket:theme", again);
-        };
-    }, []);
-}
-
-/** Seconds, as the status line says them: 0.4s, 3.2s, 14s. */
-const seconds = (ms) => (ms >= 10_000 ? `${Math.round(ms / 1000)}s` : `${(ms / 1000).toFixed(1)}s`);
-
-/**
- * How fast the newest answer came, once Appearance turns it on: its tokens a second, and how long its first token
- * took. Narrow, "42 tok/s · 1.2s"; an answer that came in one flush has no speed, only its wait.
- */
-function SpeedPart({ stats }) {
-    const rate = stats.tokensPerSec;
-    const wait = stats.ttftMs;
-
-    if (rate === undefined && wait === undefined) {
-        return null;
-    }
-
-    const title = [
-        rate !== undefined && `${rate.toFixed(1)} tokens a second`,
-        wait !== undefined && `its first token after ${(wait / 1000).toFixed(2)}s`,
-    ]
-        .filter(Boolean)
-        .join(", ");
-
-    return html`<span
-        class=${`speed ${rate === undefined ? "wait-only" : ""}`}
-        title=${`How fast the last answer came: ${title}`}
-    >
-        ${
-            rate !== undefined &&
-            html`<span class="rate">
-                <span class="num">${rate < 9.95 ? rate.toFixed(1) : Math.round(rate)}</span>${" "}
-                <span class="long">tokens/s</span>
-                <span class="short">tok/s</span>
-            </span>`
-        }
-        ${
-            wait !== undefined &&
-            html`<span class="wait">
-                <span class="word">first token${" "}</span>
-                <span class="num">${seconds(wait)}</span>
-            </span>`
-        }
-    </span>`;
-}
-
-// The status line's items: the app's own items of the `status` slot (slots.js), which a person can hide and reorder in
-// Appearance, with extensions' before the spend. The connection's warning leads and Lancet Guard ends it, always.
-defineItem("status", {
-    id: "core:connection",
-    label: "Connection",
-    order: 0,
-    fixed: true,
-    render() {
-        const { connection } = store.state;
-
-        if (connection === "open") {
-            return null;
-        }
-
-        const closed = connection === "closed";
-
-        return html`<button
-            type="button"
-            class="warn status-reconnect"
-            data-part="status-connection"
-            title="Try reconnecting now"
-            onClick=${() => store.reconnectNow?.()}
-        >
-            ${closed ? "Offline · Reconnect" : "Reconnecting…"}
-        </button>`;
-    },
-});
-defineItem("status", {
-    id: "core:here",
-    label: "People here",
-    order: 100,
-    render() {
-        const { view, presence } = store.state;
-        // People, not tabs: one person with a phone and a laptop open is one here (presence has a row per person).
-        const here = presence.length || view.viewers?.length || 1;
-
-        return html`<span
-            class=${`here ${here === 1 ? "alone" : ""}`}
-            title=${`${(view.viewers ?? []).join(", ")}${view.clients > here ? ` · ${view.clients} tabs` : ""}`}
-        >
-            ${here} here
-        </span>`;
-    },
-});
-defineItem("status", {
-    id: "core:speed",
-    label: "Reply speed",
-    order: 200,
-    render: () =>
-        prefs().speed === true && html`<${SpeedPart} stats=${store.state.view.stats ?? {}} />`,
-});
-
-/** How full the context is: `{ used, window, percent, about }`, or null with no context window known. */
-function contextFill() {
-    const { view } = store.state;
-    const window = view.agent?.contextWindow;
-
-    if (!window) {
-        return null;
-    }
-
-    const used = view.stats?.contextTokens ?? 0;
-
-    return {
-        used,
-        window,
-        percent: Math.min(100, Math.round((used / window) * 100)),
-        // Compacted since the last answer: what is left, estimated until the next answer measures it.
-        about: view.stats?.contextEstimated ? "~" : "",
-    };
-}
-
-const contextTitle = ({ used, window, about }) =>
-    `${about}${formatTokens(used)} of ${formatTokens(window)} tokens in context`;
-
-/** Clickable context meter with a lightweight popover showing exact counts and Compact / New context actions. */
-function ContextItem() {
-    const fill = contextFill();
-    const { view, me } = store.state;
-    const [open, setOpen] = useState(false);
-    const [anchor, setAnchor] = useState(null);
-    const wrap = useRef(null);
-
-    const close = () => setOpen(false);
-
-    useBack(open, close);
-    useLayoutEffect(() => {
-        if (!open) {
-            return;
-        }
-
-        const place = () => setAnchor(popAnchor(".status-line .context"));
-
-        place();
-
-        const outside = (event) => !wrap.current?.contains(event.target) && close();
-
-        const onKey = (event) => {
-            if (event.key === "Escape" && !event.isComposing) {
-                event.preventDefault();
-                event.stopPropagation();
-                close();
-            }
-        };
-
-        addEventListener("pointerdown", outside, true);
-        addEventListener("keydown", onKey, true);
-        addEventListener("resize", place);
-
-        return () => {
-            removeEventListener("pointerdown", outside, true);
-            removeEventListener("keydown", onKey, true);
-            removeEventListener("resize", place);
-        };
-    }, [open]);
-
-    if (!fill) {
-        return null;
-    }
-
-    const busy = view.live?.busy === true;
-    const blocked = collab() && view.turns?.on && view.turns.driver !== me?.id;
-    const canAct = canSteer() && !busy && !blocked;
-
-    return html`<span class="context-wrap" ref=${wrap}>
-        <button
-            type="button"
-            class="context"
-            data-part="status-context"
-            aria-haspopup="dialog"
-            aria-expanded=${open ? "true" : "false"}
-            title=${contextTitle(fill)}
-            onClick=${() => setOpen(!open)}
-        >
-            <span class="word">context</span>
-            <span class=${`meter ${contextLevel(fill.percent)}`} aria-hidden="true">
-                <span style=${`width:${fill.percent}%`}></span>
-            </span>
-            <span class="num">${fill.about}${fill.percent}%</span>
-        </button>
-        ${
-            open &&
-            html`<div
-                class=${`pop-menu context-menu ${anchor ? (anchor.down ? "down" : "") : "free"}`}
-                style=${anchorStyle(anchor && { ...anchor, width: Math.min(anchor.width, 280) })}
-                role="dialog"
-                aria-label="Context usage"
-            >
-                <div class="context-pop-body">
-                    <div class="context-pop-head">
-                        <span class="small">Context</span>
-                        <span class="num small">${fill.about}${fill.percent}%</span>
-                    </div>
-                    <span class=${`meter big ${contextLevel(fill.percent)}`} aria-hidden="true">
-                        <span style=${`width:${fill.percent}%`}></span>
-                    </span>
-                    <div class="muted small num">
-                        ${fill.about}${fill.used.toLocaleString()} / ${fill.window.toLocaleString()} tokens
-                    </div>
-                    ${
-                        canAct &&
-                        html`<div class="context-pop-actions">
-                            <button
-                                type="button"
-                                class="button small"
-                                onClick=${() => {
-                                    close();
-                                    void attempt(() => actions.compact());
-                                }}
-                            >
-                                Compact context
-                            </button>
-                            <button
-                                type="button"
-                                class="button small"
-                                onClick=${() => {
-                                    close();
-                                    void attempt(() => actions.reset());
-                                }}
-                            >
-                                New context
-                            </button>
-                        </div>`
-                    }
-                </div>
-            </div>`
-        }
-    </span>`;
-}
-
-defineItem("status", {
-    id: "core:context",
-    label: "Context",
-    order: 300,
-    render: () => (contextFill() ? html`<${ContextItem} />` : null),
-    detail() {
-        const fill = contextFill();
-
-        return fill && contextTitle(fill);
-    },
-});
-
-const cacheRate = () => store.state.view.stats?.cacheRate;
-
-defineItem("status", {
-    id: "core:cache",
-    label: "Cache",
-    order: 400,
-    render: () =>
-        cacheRate() !== undefined &&
-        html`<span class="cache">
-            cache <span class="num">${Math.round(cacheRate() * 100)}%</span>
-        </span>`,
-    detail: () =>
-        cacheRate() !== undefined &&
-        `${Math.round(cacheRate() * 100)}% of the input came from the cache`,
-});
-
-/** Whether the session's provider should show in the status line: live numbers/hold, or an on-demand subscription check. */
-function canShowUsage(view, now) {
-    if (view === null) {
-        return false;
-    }
-
-    if (summary(view, now) !== null) {
-        return true;
-    }
-
-    return (
-        view.provider.refreshable === true && (view.state === "no-data" || view.state === "reset")
-    );
-}
-
-/**
- * How much of the open session's provider's limits is left, from its last response or an on-demand subscription check
- * (the owner's, `usage.js`): the tightest window ("7d 41% used"), then "41% used", then "41%". Low and limited keep a
- * mark and a word. Refreshable subscriptions with no numbers yet still show a compact button that fetches on click.
- */
-function UsageItem() {
-    useMinute();
-
-    const now = serverNow();
-    const view = sessionUsage(now);
-
-    if (!canShowUsage(view, now)) {
-        return null;
-    }
-
-    const words = summary(view, now);
-    const open = store.state.sheet?.type === "usage";
-
-    if (!words) {
-        const label = view.state === "reset" ? "Reset" : "Usage";
-        const aria =
-            view.state === "reset"
-                ? `${view.provider.name} usage: window reset. Click to check latest usage.`
-                : `${view.provider.name} usage: click to check latest usage.`;
-
-        return html`<button
-            class="usage-now usage-idle"
-            data-part="status-usage"
-            data-state=${view.state}
-            aria-haspopup="dialog"
-            aria-expanded=${open}
-            aria-label=${aria}
-            title=${aria}
-            onClick=${() => (open ? closeSheet() : openUsage("item"))}
-        >
-            <${Icon} path=${USAGE_ICONS.gauge} size=${12} class="gauge" />
-            <span class="val">${label}</span>
-        </button>`;
-    }
-
-    const { window, state, until } = view;
-    const limited = state === "limited";
-    const countText = limited && until !== undefined ? hoursMinutes(until - now) : "";
-
-    return html`<button
-        class=${`usage-now ${limited && countText === "" ? "no-count" : ""}`}
-        data-part="status-usage"
-        data-state=${state}
-        aria-haspopup="dialog"
-        aria-expanded=${open}
-        aria-label=${words.aria}
-        title=${words.aria}
-        onClick=${() => (open ? closeSheet() : openUsage("item"))}
-    >
-        ${limited && html`<${Icon} name="clock" size=${12} />`}
-        ${state === "low" && html`<${Icon} path=${USAGE_ICONS.warn} size=${12} />`}
-        ${state === "ok" && html`<${Icon} path=${USAGE_ICONS.gauge} size=${12} class="gauge" />`}
-        ${
-            limited
-                ? html`<span class="word">Limited</span>`
-                : state === "low" && html`<span class="word">Low</span>`
-        }
-        ${!limited && window.tag !== "" && html`<span class="tag">${window.tag}</span>`}
-        ${!limited && html`<${UsageMeter} state=${state} used=${usedShare(window)} />`}
-        <span class="val">
-            <span class="num">${limited ? countText : percent(window)}</span>
-            ${limited ? "" : html`<span class="used"> used</span>`}
-        </span>
-    </button>`;
-}
-
-defineItem("status", {
-    id: "core:usage",
-    label: "Provider usage",
-    note: "For the owner. The model sheet still shows it when hidden",
-    order: 450,
-    render: () => {
-        const now = serverNow();
-        const view = sessionUsage(now);
-
-        return canShowUsage(view, now) ? html`<${UsageItem} />` : null;
-    },
-    detail: () => {
-        const now = serverNow();
-        const view = sessionUsage(now);
-
-        if (!canShowUsage(view, now)) {
-            return null;
-        }
-
-        return (
-            summary(view, now)?.aria ?? `${view.provider.name} usage: click to check latest usage.`
-        );
-    },
-});
-
-/**
- * The session's spend, its subagents' included, and its limit; with a limit on a session that started others, the
- * team's spend, which is what counts against it.
- */
-function spendNow() {
-    const { view } = store.state;
-    const spend = view.conversation?.spend;
-
-    return { spent: spend?.spent ?? view.stats?.cost ?? 0, budget: spend?.budget };
-}
-
-defineItem("status", {
-    id: "core:spend",
-    label: "Spend",
-    order: 600,
-    render() {
-        const { spent, budget } = spendNow();
-
-        return html`<span class=${budget !== undefined && spent >= budget ? "warn" : ""}>
-            <span class="num">
-                $${spent.toFixed(2)} ${budget !== undefined ? `/$${budget.toFixed(2)}` : ""}
-            </span>
-        </span>`;
-    },
-    detail() {
-        const { spent, budget } = spendNow();
-
-        return `$${spent.toFixed(2)} spent${budget !== undefined ? ` of $${budget.toFixed(2)}` : ""}`;
-    },
-});
-
-/** How many commands the open session runs in the background now (the server's session list counts them). */
-function backgroundNow() {
-    const { sessions, conversationId } = store.state;
-
-    return sessions.find((session) => session.id === conversationId)?.background ?? 0;
-}
-
-const backgroundTitle = (count) =>
-    `${count} ${count === 1 ? "command runs" : "commands run"} in the background: open Background to watch or stop ${count === 1 ? "it" : "them"}`;
-
-defineItem("status", {
-    id: "core:background",
-    label: "Background tasks",
-    order: 650,
-    render() {
-        const count = backgroundNow();
-
-        return (
-            count > 0 &&
-            html`<button
-                class="background-now"
-                aria-label=${backgroundTitle(count)}
-                title=${backgroundTitle(count)}
-                onClick=${() => openSheet({ type: "background" })}
-            >
-                <span class="dot" aria-hidden="true"></span>
-                <span class="num">${count}</span>
-                <span class="word">${" "}in background</span>
-            </button>`
-        );
-    },
-    detail() {
-        const count = backgroundNow();
-
-        return count > 0 && backgroundTitle(count);
-    },
-});
-
-/** The open session's scheduled messages, soonest first (the server sends them with the conversation). */
-function schedulesNow() {
-    return schedulesAvailable() ? (store.state.view.schedules ?? []) : [];
-}
-
-/** What the pill says in words: the schedules that go out, the next one's time, and how many are paused. */
-function schedulesTitle(schedules) {
-    const active = schedules.filter((each) => each.paused === undefined);
-    const paused = schedules.length - active.length;
-    const pausedText = paused > 0 ? `${paused} paused` : "";
-
-    return active.length === 0
-        ? `${pausedText}. Open the schedules`
-        : `${active.length} scheduled: the next goes out at ${formatWhen(active[0].next)}${paused > 0 ? `, ${pausedText}` : ""}. Open the schedules`;
-}
-
-/**
- * The session's scheduled messages: a pill on the left of the status line, across from the background one. Hovered, it
- * counts down to the next; clicked, it opens the Schedules sheet.
- */
-function SchedulesPill({ schedules }) {
-    const [hover, setHover] = useState(false);
-    const active = schedules.filter((each) => each.paused === undefined);
-    const paused = schedules.length - active.length;
-    // All paused: it says so, and has nothing to count down to.
-    const idle = active.length === 0;
-    const now = useSecond(hover && !idle);
-    const next = active[0];
-    const repeats = active.filter((each) => each.repeat !== undefined).length;
-
-    return html`<button
-        class=${`schedules-now ${idle ? "paused" : ""}`}
-        data-part="schedules-now"
-        aria-label=${schedulesTitle(schedules)}
-        onPointerEnter=${(event) => event.pointerType === "mouse" && setHover(true)}
-        onPointerLeave=${() => setHover(false)}
-        onFocus=${(event) => event.currentTarget.matches(":focus-visible") && setHover(true)}
-        onBlur=${() => setHover(false)}
-        onClick=${() => {
-            setHover(false);
-            openSheet({ type: "schedules" });
-        }}
-    >
-        <${Icon} name=${idle ? "pause" : "clock"} size=${11} />
-        <span class="num">${idle ? paused : active.length}</span>
-        <span class="word">${idle ? " paused" : " scheduled"}</span>
-        ${
-            hover &&
-            !idle &&
-            html`<span class="schedules-tip" role="tooltip">
-                <span class="row">
-                    <span>Next in</span>
-                    <span class="countdown">${countdown(fromServer(next.next), now)}</span>
-                </span>
-                <span class="what">${next.text}</span>
-                <span class="muted">
-                    ${formatWhen(next.next)} · ${active.length} scheduled${repeats > 0 ? ` · ${repeats} repeating` : ""}${paused > 0 ? ` · ${paused} paused` : ""}
-                </span>
-            </span>`
-        }
-    </button>`;
-}
-
-defineItem("status", {
-    id: "core:schedules",
-    label: "Scheduled messages",
-    order: 50,
-    render() {
-        const schedules = schedulesNow();
-
-        return schedules.length > 0 && html`<${SchedulesPill} schedules=${schedules} />`;
-    },
-    detail() {
-        const schedules = schedulesNow();
-
-        return schedules.length > 0 && schedulesTitle(schedules);
-    },
-});
-defineItem("status", {
-    id: "core:guard",
-    label: "Lancet Guard",
-    order: 700,
-    fixed: true,
-    render() {
-        const { guard } = store.state;
-        // On but not loaded: the guard blocks bash, background, write, and edit until it loads or is turned off.
-        const failed = guard?.enabled && guard.available === false;
-
-        if (!guard?.enabled && !guard?.available) {
-            return null;
-        }
-
-        const state = failed ? "failed" : guard.enabled ? "on" : "off";
-
-        return html`<button
-            class=${`guard ${guard.enabled && !failed ? "" : "off"}`}
-            aria-label=${`Lancet Guard ${state}`}
-            title=${guard.detail}
-            onClick=${() => openSheet({ type: "extensions", tab: "installed" })}
-        >
-            <${Icon} name="shield" size=${11} />
-            <span><span class="word">guard${" "}</span>${state}</span>
-        </button>`;
-    },
-});
-
-/** Under the message box: the `status` slot's items, on one row: a narrow one takes shorter forms (`SHORTER`). */
-export function StatusLine() {
-    const line = useRef(null);
-    const items = slotItems("status");
-    const parts = items.map(({ node }) => node);
-    // What each item says, for a tap on the line: a touch screen shows no tooltips.
-    const details = items.map(({ detail }) => detail).filter(Boolean);
-
-    useStatusFit(line);
-
-    // A tap on the line says what it shows (the guard's pill has its own); with a mouse, the tooltips do.
-    const explain = (event) => {
-        if (coarse && !event.target.closest("button")) {
-            notify("info", details.join(" · "));
-        }
-    };
-
-    return html`<div class="status-line" data-part="status-line" ref=${line} onClick=${explain}>
-        ${parts}
-    </div>`;
+/** Whether a waiting message's row shows its own words, which Show more can show all of: not a label or a way. */
+function queuedReadsWhole(item) {
+    return !(typeof item.label === "string" && item.label !== "") && !queuedSenders(item);
 }

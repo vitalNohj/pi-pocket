@@ -922,11 +922,15 @@ export async function conversationRoutes(
                 command: app.hidden.replace(item.command, id),
                 cwd: item.cwd,
                 status: item.status,
+                // A heavy task that waits for its turn among the heavy tasks of this machine.
+                queued: item.queued === true,
                 outcome: outcome(item),
                 code: item.code ?? null,
                 notify: item.notify,
                 startedAt: item.startedAt,
                 endedAt: item.endedAt ?? null,
+                // The module that started it, from its key (`antigravity:…`): the app opens that module's own view.
+                source: /^([a-z][a-z0-9-]*):/.exec(item.key ?? "")?.[1] ?? null,
             })),
         });
     }
@@ -1062,6 +1066,29 @@ export async function conversationRoutes(
             }
 
             return json(response, 200, page);
+        } finally {
+            app.releaseRoom(room);
+        }
+    }
+
+    // The whole of one waiting message, for its queue row's Show more: the view carries only its start.
+    if (third === "queued" && fourth !== undefined && parts.length === 4 && method === "GET") {
+        const submission = Number(fourth);
+
+        if (!(Number.isSafeInteger(submission) && submission > 0)) {
+            throw new HttpError(400, "A waiting message's id is a positive whole number");
+        }
+
+        const room = await app.room(id);
+
+        try {
+            const text = room.queuedFull(submission);
+
+            if (text === undefined) {
+                throw new HttpError(404, "That message no longer waits");
+            }
+
+            return json(response, 200, { text });
         } finally {
             app.releaseRoom(room);
         }

@@ -3,7 +3,15 @@ import { mentionText } from "./files.js";
 import { setFilesOpen } from "./files-panel.js";
 import { pipAvailable, quotePip } from "./pip.js";
 import { rangeText } from "./quote-text.js";
-import { closeSheet, panelsBeside, quoteReply, showsPip, store } from "./store.js";
+import {
+    closeSheet,
+    minimizeViewer,
+    panelsBeside,
+    quoteReply,
+    showsPip,
+    store,
+    viewerSheet,
+} from "./store.js";
 import { prefs } from "./theme.js";
 import { html, Icon } from "./ui.js";
 
@@ -252,9 +260,13 @@ export function QuoteReplyButton() {
         setAt(null);
     };
 
-    // A sheet covers both boxes. The Files tile covers the session's box only on a narrow screen.
+    // A sheet covers both boxes. The Files tile covers the session's box only on a narrow screen. The artifact viewer
+    // shrinks to its preview in the corner for a reply, to show again as it was; for PiP, whose box is elsewhere, it
+    // closes as a sheet does.
     const uncover = (replying) => {
-        if (at.frame || (at.file && at.from.closest(".sheet-host"))) {
+        if (replying && at.frame?.closest(".viewer") && viewerSheet(store.state.sheet)) {
+            minimizeViewer();
+        } else if (at.frame || (at.file && at.from.closest(".sheet-host"))) {
             closeSheet();
         } else if (replying && at.file && !panelsBeside() && at.from.closest(".files-tile")) {
             setFilesOpen(false);

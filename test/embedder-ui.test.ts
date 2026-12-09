@@ -19,6 +19,7 @@ import {
     scriptedModel,
     until,
 } from "./helpers.ts";
+import { publishDesign } from "./design-fixtures.ts";
 
 const chromium = findBrowser();
 const real = {
@@ -451,5 +452,59 @@ test(
                 ),
             "no drag regions without window controls",
         );
+    },
+);
+
+test(
+    "the artifact viewer's head keeps its title in the middle and Close clear of the window's buttons",
+    real,
+    async () => {
+        await publishDesign(app, session, {
+            id: "caption",
+            title: "Caption check",
+            content: "<!doctype html><p>caption</p>",
+        });
+        await page.navigate(`${base}/s/${session}`);
+        await until(
+            () =>
+                inPage<boolean>(
+                    `return JSON.stringify((await import("/store.js")).store.state.view.artifacts?.some((each) => each.id === "caption") === true)`,
+                ),
+            "the artifact",
+        );
+        await page.evaluate(`
+            (await import("/store.js")).openSheet({ type: "viewer", id: "caption" });
+            overlayTest.visible = true;
+            overlayTest.side = "right";
+            overlayTest.height = 32;
+            overlayTest.dispatchEvent(new Event("geometrychange"));
+        `);
+        await until(
+            () =>
+                inPage<boolean>(`
+                const head = document.querySelector(".viewer-head");
+                const viewer = document.querySelector(".viewer");
+                if (!head || head.dataset.underControls !== "bar" || viewer.getAnimations().length > 0) {
+                    return JSON.stringify(false);
+                }
+                const box = viewer.getBoundingClientRect();
+                const title = document.querySelector(".viewer-title").getBoundingClientRect();
+                const close = document.querySelector(".viewer-close").getBoundingClientRect();
+                const region = (selector) => getComputedStyle(document.querySelector(selector)).appRegion;
+                return JSON.stringify(
+                    Math.abs(title.left + title.width / 2 - (box.left + box.width / 2)) <= 1.5 &&
+                        close.right <= innerWidth - 140 &&
+                        region(".viewer-head") === "drag" &&
+                        region(".viewer-picker") === "no-drag" &&
+                        region(".viewer-close") === "no-drag",
+                );
+            `),
+            "a centered title, and Close beside the window's buttons, not under them",
+        );
+        await page.evaluate(`
+            overlayTest.visible = false;
+            overlayTest.dispatchEvent(new Event("geometrychange"));
+            (await import("/store.js")).closeSheet();
+        `);
     },
 );

@@ -5,8 +5,10 @@ import {
     cleanUp,
     context,
     lastText,
+    modelTexts,
     openApp,
     owner,
+    say,
     until,
     work,
     offerSubagents,
@@ -21,21 +23,31 @@ import {
     fauxToolCall,
 } from "@earendil-works/pi-ai/providers/faux";
 import type { ConversationId } from "@earendil-works/pi-durable";
-import { SubagentsDoc } from "../src/server/docs.ts";
+import { SubagentsDoc, TurnsDoc } from "../src/server/docs.ts";
 
-/** The parent does as its message says: `spawn <name> <level>` or `send <name>`. Subagents answer, and the parent is done. */
-const route: FauxResponseStep = (request) => {
+// On the worker, echo the model and effort that the request actually used, not what the tool reported.
+const route: FauxResponseStep = (request, options, _state, model) => {
     const { role, text } = lastText(request as never);
     const asked = /spawn (\S+) (\S+)(?: (\S+))?$/.exec(text);
-    const again = /^send (\S+)$/.exec(text);
+    const again = /^send (\S+)(?: (\S+))?(?: (\S+))?$/.exec(text);
+
+    if (role === "user" && text.startsWith("Think ")) {
+        return fauxAssistantMessage([
+            fauxText(`Used ${model.id} at ${options?.reasoning ?? "off"}`),
+        ]);
+    }
 
     if (role === "user" && again !== null) {
+        const [, name, thinking, model] = again;
+
         return fauxAssistantMessage(
             [
                 fauxToolCall("subagent", {
                     action: "send",
-                    name: again[1]!,
-                    message: "Think again.",
+                    name: name!,
+                    message: `Think again: ${text}`,
+                    ...(thinking === undefined || thinking === "-" ? {} : { thinking }),
+                    ...(model === undefined ? {} : { model }),
                 }),
             ],
             { stopReason: "toolUse" },
@@ -105,7 +117,7 @@ async function spawn(modelId: string, text: string, thinkingLevel = "off") {
         .messages;
     const answer = JSON.stringify(messages.filter((message) => message.role === "toolResult"));
 
-    return { thinking: (await app.agentState(child!))?.thinkingLevel, answer };
+    return { id, child: child!, thinking: (await app.agentState(child!))?.thinkingLevel, answer };
 }
 
 test("a subagent thinks harder than its session when Pi asks, with no note", async () => {
@@ -155,4 +167,101 @@ test("a send leaves the level a person raised by hand", async () => {
         /Sent to steady\./,
     );
     assert.equal((await app.agentState(child!))?.thinkingLevel, "high");
+    await until(
+        async () => (await workerAnswers(child!)).at(-1) === "Used deep at high",
+        "the plain send to use the worker's own level",
+    );
+});
+
+async function workerAnswers(child: ConversationId): Promise<string[]> {
+    return (await (await app.conversation(child)).context(context)).messages
+        .filter((each) => each.role === "assistant")
+        .map((each) => lastText({ messages: [each] }).text);
+}
+
+async function send(id: ConversationId, text: string): Promise<string> {
+    await say(app, id, text);
+
+    const messages = (await (await app.conversation(id)).context(context)).messages;
+    const result = messages.findLast((each) => each.role === "toolResult");
+
+    return result === undefined ? "" : lastText({ messages: [result] }).text;
+}
+
+test("thinking-only can change the worker on the inherited model without an allowlist", async () => {
+    const { id, child } = await spawn("deep", "spawn thinker low", "medium");
+
+    await until(async () => (await workerAnswers(child)).length === 1, "the first answer");
+    assert.match(await send(id, "send thinker high"), /thinking: low → high/);
+    await until(async () => (await workerAnswers(child)).length === 2, "the high-effort answer");
+    assert.equal((await app.agentState(id))?.thinkingLevel, "medium");
+    assert.equal((await app.agentState(child))?.thinkingLevel, "high");
+    assert.deepEqual(await workerAnswers(child), ["Used deep at low", "Used deep at high"]);
+});
+
+test("a subagent override respects the child's take turns setting", async () => {
+    const { id, child } = await spawn("deep", "spawn driver low");
+
+    await until(async () => (await workerAnswers(child)).length === 1, "the first answer");
+    await app.harness.commit(async (tx) => {
+        (await tx.doc(TurnsDoc, child)).on = true;
+    }, context);
+
+    assert.match(await send(id, "send driver high"), /only the driver's turn|only the driver/);
+    assert.equal((await app.agentState(child))?.thinkingLevel, "low");
+    assert.deepEqual(await workerAnswers(child), ["Used deep at low"]);
+});
+
+test("send validates effort against the worker or requested model and only normalizes inherited effort", async () => {
+    const me = owner(app);
+
+    await app.setSubagentModels(me, ["faux/deep", "faux/plain"]);
+
+    try {
+        const { id, child } = await spawn("plain", "spawn switched low faux/deep");
+
+        await until(async () => (await workerAnswers(child)).length === 1, "the first answer");
+        // The parent's plain model lacks high, but the worker's current deep model accepts it.
+        assert.match(await send(id, "send switched high"), /thinking: low → high/);
+        await until(
+            async () => (await workerAnswers(child)).length === 2,
+            "the thinking-only answer",
+        );
+        const before = await modelTexts(app, child);
+
+        assert.match(
+            await send(id, "send switched high faux/plain"),
+            /faux\/plain does not support thinking at high/,
+        );
+        assert.deepEqual(await modelTexts(app, child), before);
+        assert.equal((await app.agentState(child))?.model?.modelId, "deep");
+        assert.equal((await app.agentState(child))?.thinkingLevel, "high");
+        assert.match(
+            await send(id, "send switched - faux/plain"),
+            /thinking: high → off\. faux\/plain does not support thinking at high/,
+        );
+        await until(async () => (await workerAnswers(child)).length === 3, "the normalized answer");
+        const normalized = await modelTexts(app, child);
+
+        assert.match(
+            await send(id, "send switched high"),
+            /faux\/plain does not support thinking at high/,
+        );
+        assert.deepEqual(await modelTexts(app, child), normalized);
+        assert.equal((await app.agentState(child))?.model?.modelId, "plain");
+        assert.equal((await app.agentState(child))?.thinkingLevel, "off");
+        assert.match(
+            await send(id, "send switched medium faux/deep"),
+            /Model: faux\/plain → faux\/deep; thinking: off → medium/,
+        );
+        await until(async () => (await workerAnswers(child)).length === 4, "the combined answer");
+        assert.deepEqual(await workerAnswers(child), [
+            "Used deep at low",
+            "Used deep at high",
+            "Used plain at off",
+            "Used deep at medium",
+        ]);
+    } finally {
+        await app.setSubagentModels(me, []);
+    }
 });

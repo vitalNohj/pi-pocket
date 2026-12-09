@@ -9,6 +9,7 @@ import {
     cleanUp,
     context,
     lastText,
+    modelTexts,
     openApp,
     owner,
     until,
@@ -25,7 +26,7 @@ import {
     fauxToolCall,
 } from "@earendil-works/pi-ai/providers/faux";
 import type { ConversationId } from "@earendil-works/pi-durable";
-import { SubagentsDoc } from "../src/server/docs.ts";
+import { SubagentsDoc, TurnsDoc } from "../src/server/docs.ts";
 import { MODEL_FAILED } from "../src/server/extensions/subagents.ts";
 
 /** The subagent tool's parameters as the parent's last request offered them. */
@@ -38,7 +39,7 @@ let instructions = "";
 const failing = new Set<string>();
 
 /**
- * The parent does as its message says: `spawn <name> [model]` or `send <name>`. Subagents answer, or fail when their
+ * The parent does as its message says: `spawn <name> [model]` or `send <name> [model]`. Subagents answer, or fail when their
  * name is in `failing`; the parent is done.
  */
 const route: FauxResponseStep = (request) => {
@@ -81,7 +82,7 @@ const route: FauxResponseStep = (request) => {
     instructions = JSON.stringify(messages.filter((message) => message.role === "system"));
 
     const spawn = /^spawn (\S+)(?: (\S+))?$/.exec(text);
-    const send = /^send (\S+)$/.exec(text);
+    const send = /^send (\S+)(?: (\S+))?$/.exec(text);
 
     if (role === "user" && (spawn !== null || send !== null)) {
         return fauxAssistantMessage(
@@ -89,8 +90,8 @@ const route: FauxResponseStep = (request) => {
                 fauxToolCall("subagent", {
                     action: spawn === null ? "send" : "spawn",
                     name: (spawn ?? send)![1]!,
-                    message: "Review it, please.",
-                    ...(spawn?.[2] === undefined ? {} : { model: spawn[2] }),
+                    message: spawn === null ? `Review again: ${text}` : "Review it, please.",
+                    ...((spawn ?? send)?.[2] === undefined ? {} : { model: (spawn ?? send)![2] }),
                 }),
             ],
             { stopReason: "toolUse" },
@@ -129,8 +130,8 @@ async function session(): Promise<ConversationId> {
 }
 
 /** Send the parent `text` and wait for it to be done; what its tool calls answered, and its subagents. */
-async function ask(id: ConversationId, text: string) {
-    const { submissionId } = await app.commands.submit(id, owner(app), {
+async function ask(id: ConversationId, text: string, user = owner(app)) {
+    const { submissionId } = await app.commands.submit(id, user, {
         text,
         requestId: crypto.randomUUID(),
     });
@@ -173,6 +174,15 @@ test("with no models allowed, a subagent runs on its session's model, and Pi is 
     assert.match(refused.answer, /cannot choose another/);
     assert.match(refused.answer, /ask the user/);
     assert.equal(refused.agents.sneaky, undefined);
+
+    const child = started.agents.plain!.conversationId;
+
+    await waitForWorker(child, 1);
+    const before = await modelTexts(app, child);
+
+    assert.match((await ask(id, "send plain faux/mine")).answer, /owner has not listed any models/);
+    assert.deepEqual(await modelTexts(app, child), before);
+    assert.equal((await app.agentState(child))?.model?.modelId, "mine");
 });
 
 test("the owner allows models: Pi may use those, and is refused any other and told to choose from the list", async () => {
@@ -289,6 +299,151 @@ test("models allowed together, as from two tabs, all count, and only the owner m
         await app.setSubagentModels(owner(app), []);
     }
 });
+
+/** Use the child's transcript, not a tool reply, to tell when its model actually answered. */
+async function waitForWorker(id: ConversationId, count: number) {
+    const conversation = await app.conversation(id);
+    const messages = async () => (await conversation.context(context)).messages;
+
+    await until(
+        async () => (await messages()).filter((each) => each.role === "assistant").length >= count,
+        "the worker's answer",
+    );
+
+    return messages();
+}
+
+test("an idle switch uses the listed model for that message and subsequent plain sends to the same worker", async () => {
+    const me = owner(app);
+    const id = await session();
+    const child = (await ask(id, "spawn keeper")).agents.keeper!.conversationId;
+
+    await waitForWorker(child, 1);
+
+    try {
+        // It can switch away from its old model even when the owner no longer allows that model.
+        await app.setSubagentModels(me, ["faux/pricey"]);
+        const initial = await ask(id, "send keeper faux/other");
+
+        assert.match(initial.answer, /faux\/other is not one of the models the user allows/);
+        assert.equal((await app.agentState(child))?.model?.modelId, "mine");
+        const switched = await ask(id, "send keeper faux/pricey");
+
+        assert.match(
+            switched.answer,
+            /Sent to keeper immediately\. Model: faux\/mine → faux\/pricey; thinking: off → off\./,
+        );
+        assert.match(
+            instructions,
+            /only when the user explicitly asks[^]*Never change them automatically or use an override to retry after a model or provider failure/,
+        );
+        await waitForWorker(child, 2);
+        const next = await ask(id, "send keeper");
+
+        assert.match(next.answer, /Sent to keeper\./);
+        assert.deepEqual(Object.keys(next.agents), ["keeper"]);
+        assert.equal(next.agents.keeper?.conversationId, child);
+        assert.equal((await app.agentState(child))?.model?.modelId, "pricey");
+        assert.equal((await app.agentState(id))?.model?.modelId, "mine");
+        const messages = await waitForWorker(child, 3);
+
+        assert.deepEqual(
+            messages.filter((each) => each.role === "assistant").map((each) => each.model),
+            ["mine", "pricey", "pricey"],
+        );
+        assert.deepEqual(
+            messages
+                .filter((each) => each.role === "user")
+                .map((each) => lastText({ messages: [each] }).text),
+            [
+                "Review it, please.",
+                "Review again: send keeper faux/pricey",
+                "Review again: send keeper",
+            ],
+        );
+        await until(
+            async () =>
+                (await app.harness.snapshot(SubagentsDoc, id, context))?.agents.keeper?.reported
+                    .length === 3,
+            "all answers reported once",
+        );
+    } finally {
+        await app.setSubagentModels(me, []);
+    }
+});
+
+for (const change of ["allowlist", "availability", "steering", "driver"] as const) {
+    test(`a send override rechecks ${change} at admission and delivers nothing if it changed`, async (t) => {
+        const me = owner(app);
+        const id = await session();
+        const worker = `check-${change}`;
+        const child = (await ask(id, `spawn ${worker}`)).agents[worker]!.conversationId;
+
+        await waitForWorker(child, 1);
+        const before = await modelTexts(app, child);
+
+        await app.setSubagentModels(me, ["faux/mine", "faux/pricey"]);
+        const entered = Promise.withResolvers<void>();
+        const proceed = Promise.withResolvers<void>();
+        const problem = app.providers.problem.bind(app.providers);
+        const guest =
+            change === "steering" ? (await addPerson(app, "Switch requester", "guest")).user : me;
+
+        t.mock.method(
+            app.providers,
+            "problem",
+            async (ref: { provider: string; modelId: string }, fresh: boolean) => {
+                const checked = await problem(ref, fresh);
+
+                if (fresh && ref.modelId === "pricey") {
+                    entered.resolve();
+                    await proceed.promise;
+                }
+
+                return checked;
+            },
+        );
+        const result = ask(id, `send ${worker} faux/pricey`, guest);
+
+        try {
+            await Promise.race([
+                entered.promise,
+                result.then(() => assert.fail("the send never reached the sign-in check")),
+            ]);
+            let why: RegExp;
+
+            if (change === "allowlist") {
+                await app.setSubagentModels(me, ["faux/mine"]);
+                why = /not one of the models the user allows/;
+            } else if (change === "availability") {
+                const available = app.models.getAvailableSnapshot.bind(app.models);
+
+                t.mock.method(app.models, "getAvailableSnapshot", () =>
+                    available().filter((model) => model.id !== "pricey"),
+                );
+                why = /faux\/pricey is not available here/;
+            } else if (change === "steering") {
+                app.config.giveRole(guest.id, "viewer");
+                why =
+                    /current requester to be able to steer both conversations|needs someone who can steer/;
+            } else {
+                await app.harness.commit(async (tx) => {
+                    (await tx.doc(TurnsDoc, id)).on = true;
+                }, context);
+                why = /only the driver can send an override/;
+            }
+
+            proceed.resolve();
+            assert.match((await result).answer, why);
+            assert.deepEqual(await modelTexts(app, child), before);
+            assert.equal((await app.agentState(child))?.model?.modelId, "mine");
+        } finally {
+            proceed.resolve();
+            await result.catch(() => {});
+            await app.setSubagentModels(me, []);
+        }
+    });
+}
 
 /** The text of what the tool calls of a session answered, in order. */
 async function answers(id: ConversationId): Promise<string[]> {

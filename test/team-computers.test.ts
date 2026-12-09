@@ -464,9 +464,9 @@ describe("the session's switch", () => {
 
         assert.ok(!off.parameters.includes("computer"));
         assert.ok(!off.parameters.includes("folder"));
+        assert.ok(off.parameters.includes("cwd"));
         assert.ok(!off.actions.includes("computers"));
         assert.ok(!off.description.includes("computer"));
-        assert.match(off.description, /not listed\) and thinking \(left out: yours\)\. list: /);
 
         assert.ok(on.parameters.includes("computer"));
         assert.ok(on.parameters.includes("folder"));
@@ -475,18 +475,16 @@ describe("the session's switch", () => {
             "start: a folder on its computer; left out: this folder, or its home on another computer",
         );
         assert.ok(on.actions.includes("computers"));
-        assert.match(
-            on.description,
-            /not listed\), thinking \(left out: yours\), folder, and computer\. list: /,
+        // One name for the folder: `folder` takes the place of `cwd`, where `cwd` stands. No other parameter differs.
+        assert.ok(!on.parameters.includes("cwd"));
+        assert.deepEqual(
+            on.parameters
+                .filter((name) => name !== "computer")
+                .map((name) => (name === "folder" ? "cwd" : name)),
+            off.parameters,
         );
-        assert.match(on.description, / computers: the computers and their load\.$/);
         // Nothing else of the description differs.
-        assert.equal(
-            on.description
-                .replace(", thinking (left out: yours), folder, and computer.", "")
-                .replace(" computers: the computers and their load.", ""),
-            off.description.replace(" and thinking (left out: yours).", ""),
-        );
+        assert.equal(on.description, `${off.description} computers: the computers and their load.`);
     });
 
     it("adds only the approved status hint to the subagent description while on", async () => {

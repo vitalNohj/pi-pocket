@@ -1,7 +1,8 @@
 // Background: what the session's commands print as they run, one task at a time.
 import { useEffect, useRef, useState } from "preact/hooks";
+import { agyViewer, isAgyTask, openAgyRun } from "../agy-links.js";
 import { api, attempt, canSteer, closeSheet, notify, store } from "../store.js";
-import { html, Icon, Loader, Sheet, Spinner } from "../ui.js";
+import { formatDuration, html, Icon, Loader, Sheet, Spinner } from "../ui.js";
 
 /** How often the sheet asks again what the session's tasks are, and what the open one printed. */
 const LIST_EVERY_MS = 3000;
@@ -32,11 +33,7 @@ function taskTone(task) {
 
 /** How long a task ran, in words: while it runs, so far. */
 function took(task) {
-    const seconds = Math.max(0, Math.round(((task.endedAt ?? Date.now()) - task.startedAt) / 1000));
-
-    return seconds < 60
-        ? `${seconds}s`
-        : `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, "0")}s`;
+    return formatDuration((task.endedAt ?? Date.now()) - task.startedAt);
 }
 
 const stamp = (at) => new Date(at).toLocaleString();
@@ -302,12 +299,7 @@ export function BackgroundSheet({ task: opened }) {
     >
         <${JobStatus} conversationId=${conversationId} />
         ${tasks === null && html`<${Loader} label="Looking" />`}
-        ${
-            tasks?.length === 0 &&
-            html`<p class="muted">
-                No command has run in the background in this session. Pi starts one with its background tool.
-            </p>`
-        }
+        ${tasks?.length === 0 && html`<p class="muted">No background commands in this session.</p>`}
         ${
             (tasks?.length ?? 0) > 0 &&
             html`<div class="background-tasks" role="tablist" aria-label="Background commands" ref=${row}>
@@ -347,22 +339,34 @@ export function BackgroundSheet({ task: opened }) {
                     <${Icon} name="terminal" size=${14} />
                     <span class="mono grow">${task.command}</span>
                 </div>
+                ${
+                    isAgyTask(task) &&
+                    agyViewer() &&
+                    html`<div class="background-agy">
+                        <button
+                            class="button small"
+                            data-part="open-agy-run"
+                            onClick=${() =>
+                                openAgyRun(conversationId, task.id, live ? undefined : "report")}
+                        >
+                            <${Icon} name="terminal" size=${14} />
+                            Open Antigravity run
+                        </button>
+                    </div>`
+                }
                 <div class="muted small background-said">
                     ${log.item?.outcome ?? task.outcome} · ${took(log.item ?? task)}
-                    ${live ? "" : " · it ends here"}
                 </div>
                 <div class="background-log" ref=${box} onScroll=${onScroll} tabindex="0">
                     ${
                         log.text === ""
-                            ? html`<p class="muted small">It printed nothing yet.</p>`
+                            ? html`<p class="muted small">No output yet.</p>`
                             : html`<pre>${log.text}</pre>`
                     }
                 </div>
                 ${
                     log.skipped > 0 &&
-                    html`<p class="muted small">
-                        ${`${log.skipped} bytes before this not shown: the log grew past what the sheet keeps, or its oldest part went.`}
-                    </p>`
+                    html`<p class="muted small">${`${log.skipped} earlier bytes omitted.`}</p>`
                 }
                 ${
                     !follow &&

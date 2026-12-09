@@ -234,6 +234,31 @@ test("only the owner can start, move, or link a session to a workspace URI", asy
     }
 });
 
+test("the owner can fork and resend without leaving a provider workspace", async () => {
+    const app = await openApp(scriptedModel());
+    const remove = app.registerWorkspaceProvider("ssh", provider());
+
+    try {
+        const id = await newSession(app, uri);
+
+        await say(app, id, "keep this workspace");
+        const page = await (await app.conversation(id)).entries({}, 9, undefined, context);
+        const entryId = Number(page.items.find((entry) => entry.kind === "pi.user")!.id);
+        const fork = await app.commands.fork(id, owner(app), {});
+        const resend = await app.commands.resend(id, owner(app), { entryId });
+
+        assert.equal(app.cwdOf(fork.id), uri);
+        assert.equal(app.cwdOf(resend.id), uri);
+        await assert.rejects(
+            app.commands.fork(id, owner(app), { worktree: true }),
+            /do not support worktrees/,
+        );
+    } finally {
+        remove();
+        await app.close();
+    }
+});
+
 test("a route starts a session with request.createSession only on an owner route", async () => {
     const app = await openApp(scriptedModel());
 

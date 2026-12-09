@@ -3,7 +3,7 @@
 
 import { Component } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { Avatar, initials, personColor } from "./avatar.js";
+import { Avatar, personColor } from "./avatar.js";
 import { shortPath } from "./folder-paths.js";
 import { notesDrafts } from "./notes-drafts.js";
 import {
@@ -680,7 +680,7 @@ ${!project && html`<${TypingLine} where="chat" />`}
                         onClick=${() => pick(user)}
                     >
                         <span>
-                            <span class="avatar" style=${`--who:${personColor(user.id)};width:20px;height:20px`}>${initials(user.name)}</span> ${user.name}
+                            <${Avatar} person=${user} size=${20} /> ${user.name}
                         </span>
                         <span class="muted small">${user.online ? "online" : ""}</span>
                     </button>`,
@@ -748,7 +748,7 @@ function PinsTab({ onShowChat }) {
 
     if (pins.length === 0) {
         return html`<p class="muted">
-            Nothing pinned yet. Pin a reply of Pi's or a chat message to keep it at hand for everyone here.
+            Nothing pinned yet. Pin a reply or chat message to save it here.
         </p>`;
     }
 
@@ -825,7 +825,7 @@ function NotesTab() {
     };
 
     return html`<p class="muted small">
-        One page of notes for everyone here: the plan, decisions, who does what. Pi does not see it unless you send it.
+        Shared with everyone here. Pi doesn’t see this unless you send it.
     </p>
     ${error && html`<div class="error-box small" role="status">${NOTES_WARNINGS[error]}</div>`}
     ${

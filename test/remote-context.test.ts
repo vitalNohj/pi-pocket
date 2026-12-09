@@ -58,6 +58,7 @@ let runnerOptions: RunnerOptions;
 let runnerId: string;
 let id: number;
 let sections: Record<string, string> = {};
+let pauseForEdit: { entered: () => void; release: Promise<void> } | undefined;
 const serverHome = process.env.HOME;
 
 const route: FauxResponseStep = (context) => {
@@ -70,16 +71,22 @@ const route: FauxResponseStep = (context) => {
 
     // "write PATH: TEXT" writes it with Pi's write tool, on the computer the session runs on.
     const last = context.messages.at(-1) as { role: string; content: unknown };
-    const asked =
-        last.role === "user"
-            ? /write (\S+): (.+)$/.exec(
-                  typeof last.content === "string"
-                      ? last.content
-                      : (last.content as { type: string; text?: string }[])
-                            .map((part) => part.text ?? "")
-                            .join(""),
-              )
-            : null;
+    const written =
+        last.role !== "user"
+            ? ""
+            : typeof last.content === "string"
+              ? last.content
+              : (last.content as { type: string; text?: string }[])
+                    .map((part) => part.text ?? "")
+                    .join("");
+
+    if (written === "pause for queued edit" && pauseForEdit !== undefined) {
+        pauseForEdit.entered();
+
+        return pauseForEdit.release.then(() => fauxAssistantMessage([fauxText("ok")]));
+    }
+
+    const asked = /write (\S+): (.+)$/.exec(written);
 
     if (asked !== null) {
         return fauxAssistantMessage(
@@ -758,6 +765,40 @@ describe("a session on another computer", () => {
 
         assert.ok(sent.includes(`<file name=\\"${join(folder, "notes.txt")}\\">`), sent);
         assert.match(sent, /a note on the laptop/);
+    });
+
+    it("edits a queued runner message with its verified server attachment", async () => {
+        const session = id as never;
+        const user = owner(app);
+        const entered = Promise.withResolvers<void>();
+        const release = Promise.withResolvers<void>();
+        const stored = join(app.workspace.uploadDirectory(session), "abc-76543210-edit.txt");
+        const attachment = { path: stored, name: "edit.txt", mime: "text/plain", size: 5 };
+
+        writeFileSync(stored, "edit\n");
+        await issueUpload(app, session, attachment);
+        pauseForEdit = { entered: entered.resolve, release: release.promise };
+        const active = await app.commands.submit(session, user, {
+            text: "pause for queued edit",
+            requestId: crypto.randomUUID(),
+        });
+
+        try {
+            await entered.promise;
+            const queued = await app.commands.submit(session, user, {
+                text: "read this",
+                requestId: crypto.randomUUID(),
+                mode: "followUp",
+                attachments: [attachment],
+            });
+            const draft = await app.commands.editQueued(session, user, Number(queued.submissionId));
+
+            assert.deepEqual(draft, { text: "read this", attachments: [attachment] });
+        } finally {
+            release.resolve();
+            pauseForEdit = undefined;
+            await (await app.harness.submission(active.submissionId, context))!.wait(context);
+        }
     });
 
     it("a message sent while the computer is offline waits, and goes on when it is back, its files copied there", async (t) => {

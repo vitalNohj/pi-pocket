@@ -41,26 +41,17 @@ const HEADING = /\n\nAttached files \((?:saved on the server|copied to [^()\n]*)
  */
 export function splitAttachments(
     text: string,
+    last = false,
 ): [written: string, files: string | undefined, heading: string | undefined] {
     const whole =
         HEADING.test(`\n\n${text}`) && /^Attached files \(/.test(text) ? `\n\n${text}` : text;
-    const match = HEADING.exec(whole);
+    const match = last
+        ? [...whole.matchAll(new RegExp(HEADING.source, "g"))].at(-1)
+        : HEADING.exec(whole);
 
-    return match === null
+    return match == null
         ? [whole, undefined, undefined]
         : [whole.slice(0, match.index), whole.slice(match.index + match[0].length), match[0]];
-}
-
-/**
- * As `splitAttachments`, at the last heading: the list of files ends a message, and what a person wrote before it can
- * hold a heading's words. For what must name the files exactly (`commands.ts` `editableInput`).
- */
-export function lastAttachments(text: string): [written: string, files: string | undefined] {
-    const last = [...text.matchAll(new RegExp(HEADING, "g"))].at(-1);
-
-    return last === undefined
-        ? [text, undefined]
-        : [text.slice(0, last.index), text.slice(last.index + last[0].length)];
 }
 
 /** The entry kind of a command someone ran. */

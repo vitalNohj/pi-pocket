@@ -4,16 +4,18 @@ The gallery lists drop-ins that other people wrote. This page tells how Pi Pocke
 
 ## How the gallery works
 
-Menu → **Extensions** opens a hub with **Discover**, **Installed**, and **Updates** tabs. **Discover** (also **Find extensions** in the launcher) lists drop-ins that other people wrote. Install from the list; select an entry to read its details beside the list on a wide screen, or in its place on a phone. **Updates** opens each update review directly, with the changes shown before you apply them. The list comes from an index of reviewed entries. By default, the index is the repository [TannerMidd/pi-pocket-extensions](https://github.com/TannerMidd/pi-pocket-extensions), whose `index.json` lists them.
+Menu → **Extensions** opens a hub with **Discover**, **Installed**, and **Updates** tabs. **Discover** (also **Find extensions** in the launcher) lists drop-ins that other people wrote. Install from the list; select an entry to read its details beside the list on a wide screen, or in its place on a phone. **Updates** opens each update review directly, with the changes shown before you apply them. The list comes from an index of reviewed entries. By default, Pi Pocket reads [the published index](https://raw.githubusercontent.com/vitalNohj/pi-pocket-extensions/main/index.json) of [vitalNohj/pi-pocket-extensions](https://github.com/vitalNohj/pi-pocket-extensions). It mirrors the official gallery and adds entries of its own. Compatible entries appear when Pi Pocket reads the index again, without an app update.
 
 In **Installed**, select a gallery extension to inspect its source, pinned version, reach, and available actions. Selecting it does not turn it on. Installed gallery themes open their gallery details; local themes open Appearance. Installing a theme makes it available without choosing it for anyone.
 
-- The owner can read another index instead, at the bottom of that list: a GitHub repository as `owner/name`, or the https address of an `index.json`.
+- The owner can read another index instead, at the bottom of that list: a GitHub repository as `owner/name`, or the https address of an `index.json`. A saved choice stays in use when the default changes. **Use the default** clears that choice.
 - The gallery is the built-in module Extension gallery (`gallery.ts`, the extension `pocket-gallery`). Only the owner can use it. When it is off, it reads nothing.
 
 Each entry gives the files of one drop-in, at one commit of a GitHub repository, with the size and the SHA-256 of each file, and what the module installs.
 
 The index lists themes too, with `"kind": "theme"` ([Themes](themes.md#themes-in-the-gallery)). A theme installs into the data folder's `themes/`, after the same checks as every theme folder, and each person chooses it in Appearance. A Pi Pocket before 0.14.0 counts a theme's entry as one it cannot read, so it never installs one as an extension.
+
+When you use the default index, an extension or theme from the official gallery stays installed. The mirror can supply updates and revocation notices. Between the official index and its mirror, Pi Pocket offers an update only when it can tell that the version is newer. If the mirror does not list an entry, it cannot supply updates or notices for revocations it does not have. Choose `TannerMidd/pi-pocket-extensions` to read the official index again, even after you applied an update from the mirror.
 
 ## What Pi Pocket checks
 
@@ -31,7 +33,7 @@ Pi Pocket trusts nothing in an entry. So it:
     - Other code files that it imports load at the next restart. The gallery then asks for one.
 - **Warns about revoked versions.** The index can revoke a commit of an extension.
     - Where that commit is installed, the gallery and the Extensions sheet say so, with the reason, and offer to turn it off.
-    - While extensions from the index are installed, the gallery looks again from time to time ([limits](reference/limits.md#gallery)). It tells the owner in a notice when a revoked version is on.
+    - While gallery extensions are installed, the gallery looks again from time to time ([limits](reference/limits.md#gallery)). It checks the index that supplied the installed version, even when the owner browses another index. It tells the owner in a notice when a revoked version is on.
     - An entry whose own commit is revoked is withdrawn: the gallery does not offer it, and does not install it.
 
 ## Before you turn one on
@@ -65,7 +67,7 @@ The files of an entry belong to its drop-in, and have its name, so they never me
 1. Put the files in a public GitHub repository, with the same names as in your drop-in folder, at its top or in a folder. Commit them.
 2. In Menu → Extensions → **Installed**, select your local drop-in and choose **Share…**. Pi Pocket checks that the drop-in stands on its own, and writes a draft of its entry. The draft has the description from its comment, and the size and SHA-256 of each file. While the drop-in is on, it also has what the drop-in declares. Pi Pocket makes no GitHub calls for this.
 3. Fill in what only you know: the repository (`owner/name`), the full ID of the commit with these files, the folder (if not the top), the tags, and your GitHub name.
-4. Tap **Open a pull request**. It shows when the entry would pass the index's checks. It opens GitHub's new-file page in the index repository, with the entry filled in as `entries/<name>.json`. The index's [CONTRIBUTING](https://github.com/TannerMidd/pi-pocket-extensions/blob/main/CONTRIBUTING.md) tells the rest.
+4. Tap **Open a pull request**. It shows when the entry would pass the index's checks. It opens GitHub's new-file page in the index repository, with the entry filled in as `entries/<name>.json`. The index's [CONTRIBUTING](https://github.com/vitalNohj/pi-pocket-extensions/blob/main/CONTRIBUTING.md) tells the rest.
 
 ## Update it
 

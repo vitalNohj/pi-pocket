@@ -104,33 +104,39 @@ function openingRoom(fail = false) {
     const marks: string[] = [];
     let active = 0;
     let peak = 0;
-    const watch = {
-        value: { conversation: {}, docs: {}, entries: [] },
-        start() {
-            marks.push("start");
-        },
-        async stop() {
-            marks.push("stop");
-        },
-    };
     const conversation = {
-        async watch() {
-            marks.push("watch");
-
-            return watch;
+        id,
+        async commit(read: (tx: unknown) => Promise<unknown>) {
+            return read({
+                conversation: () => ({ id }),
+                latestEntryId: () => 1,
+                latestHeadMarker: () => undefined,
+            });
         },
-        async context() {
+        async entries() {
             assert.deepEqual(marks, ["watch"]);
             marks.push("transcript");
             await transcript.promise;
 
-            return { entries: [{ id: 1 }] };
+            return { items: [{ id: 1 }] };
         },
     } as unknown as Conversation;
     const room = new Room(
         {
             harness: {
-                async snapshot(doc: unknown) {
+                observeCommits() {
+                    marks.push("watch");
+
+                    return { detach: () => marks.push("stop") };
+                },
+                async observeDoc() {
+                    return undefined;
+                },
+                async snapshot(doc: { definition: { kind: string } }) {
+                    if (doc.definition.kind.startsWith("pi.")) {
+                        return undefined;
+                    }
+
                     peak = Math.max(peak, ++active);
 
                     try {
@@ -179,7 +185,7 @@ test("a room reads transcript and documents together, after it registers the wat
     assert.deepEqual(room.notes, { text: "note", rev: 7 });
     assert.deepEqual(room.authors, { 1: "writer" });
     assert.deepEqual(room.value?.entries, [{ id: 1 }]);
-    assert.deepEqual(marks, ["watch", "transcript", "start"]);
+    assert.deepEqual(marks, ["watch", "transcript"]);
 });
 
 test("a failed room document read stops its watch and never starts the room", async () => {

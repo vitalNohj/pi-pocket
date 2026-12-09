@@ -8,6 +8,7 @@ import { homedir, networkInterfaces } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import QRCode from "qrcode";
 import { MAX_PEEKS } from "../app.ts";
+import { MAX_SEEN_ITEMS } from "../seen.ts";
 import {
     ACCOUNT_MINUTES,
     type Auth,
@@ -887,6 +888,34 @@ export function createApi(options: HttpOptions, auth: Auth) {
             return json(response, 200, { ok: true });
         }
 
+        // When this person looked at sessions, for their other tabs and devices (`seen.ts`). A look that is not whole is
+        // left out, and the rest still count.
+        if (first === "seen" && method === "POST") {
+            const body = await readJson<{ items?: unknown }>(request);
+
+            if (!Array.isArray(body.items) || body.items.length > MAX_SEEN_ITEMS) {
+                throw new HttpError(
+                    400,
+                    `items must be a list of at most ${MAX_SEEN_ITEMS} looks, each with a session id and a time`,
+                );
+            }
+
+            const looks = body.items.flatMap((item: unknown) => {
+                const { id, at } = (item ?? {}) as { id?: unknown; at?: unknown };
+
+                return Number.isSafeInteger(id) &&
+                    (id as number) >= 0 &&
+                    Number.isSafeInteger(at) &&
+                    (at as number) >= 0
+                    ? [{ id: id as number, at: at as number }]
+                    : [];
+            });
+
+            app.seen.add(user, looks);
+
+            return json(response, 200, { ok: true });
+        }
+
         // A tab shows another session, or the list (`c` null), on the connection it has; `have` is what it kept of it.
         if (first === "switch" && method === "POST") {
             const body = await readJson<{
@@ -941,6 +970,52 @@ export function createApi(options: HttpOptions, auth: Auth) {
             );
 
             return json(response, 200, { pip: app.pip.state(user) });
+        }
+
+        // Assistant mode asks PiP: once for each request id, answered with the turn's first snapshot.
+        if (first === "pip" && second === "ask" && third === undefined && method === "POST") {
+            const body = await readJson<{ text?: unknown; requestId?: unknown }>(request);
+
+            return json(
+                response,
+                200,
+                await app.assistantTurns.ask(user, body.text, body.requestId),
+            );
+        }
+
+        // One turn of assistant mode, as a long poll: it answers when the turn differs from `v`, or after a while.
+        if (
+            first === "pip" &&
+            second === "turns" &&
+            third !== undefined &&
+            fourth === undefined &&
+            method === "GET"
+        ) {
+            const turn = /^\d{1,16}$/.test(third) ? Number(third) : NaN;
+            const have = Number(url.searchParams.get("have") ?? 0);
+            const gone = new AbortController();
+
+            if (!Number.isSafeInteger(turn) || turn <= 0) {
+                throw new HttpError(404, "No such turn");
+            }
+
+            response.on("close", () => gone.abort());
+
+            const snapshot = await app.assistantTurns.wait(
+                user,
+                turn,
+                Number.isSafeInteger(have) && have > 0 ? have : 0,
+                (url.searchParams.get("v") ?? "").slice(0, 32),
+                url.searchParams.get("visible") === "1",
+                gone.signal,
+            );
+
+            // The browser went away while it waited: nothing to answer.
+            if (response.destroyed || response.writableEnded) {
+                return;
+            }
+
+            return json(response, 200, snapshot);
         }
 
         // Webhooks: the ones this person may manage, with the address to give other services; making and removing one.
