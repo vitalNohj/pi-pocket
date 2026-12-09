@@ -161,6 +161,18 @@ jobs:
                       exit 1
                   fi
 
+            - name: Verify the installed app bundles name the full Retina icon
+              run: |
+                  for bundle in "$BUNDLE" "$CONSOLE"; do
+                      icon="$(plutil -extract CFBundleIconFile raw -o - "$bundle/Contents/Info.plist")"
+                      if [ "$icon" != pi-pocket ]; then
+                          echo "$bundle names the wrong icon: $icon" >&2
+                          exit 1
+                      fi
+                      cmp packaging/desktop/icons/pi-pocket.icns "$bundle/Contents/Resources/$icon.icns"
+                      echo "${bundle##*/} uses the shipped primary icon (all 1x and 2x frames)"
+                  done
+
             - name: Transcribe the local fixture with the installed speech worker
               timeout-minutes: 5
               run: |

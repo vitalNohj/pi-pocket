@@ -165,19 +165,7 @@ if ! $desktop_only; then
     build_runtime
 fi
 
-iconset="$work/pi-pocket.iconset"
-mkdir "$iconset"
-
-for size in 16 32 128 256 512; do
-    sips -z "$size" "$size" "$repo/web/icon-512.png" --out "$iconset/icon_${size}x${size}.png" > /dev/null
-
-    if [ "$size" -le 256 ]; then
-        sips -z $((size * 2)) $((size * 2)) "$repo/web/icon-512.png" --out "$iconset/icon_${size}x${size}@2x.png" \
-            > /dev/null
-    fi
-done
-
-iconutil --convert icns --output "$work/pi-pocket.icns" "$iconset"
+icons="$repo/packaging/desktop/icons"
 
 # Signed ad hoc, as Apple silicon needs, or with APP_SIGN_IDENTITY and the hardened runtime, which notarization needs.
 bundle="$root/Pi Pocket.app/Contents"
@@ -222,7 +210,8 @@ codesign --verify --strict --all-architectures "$root/runner-host"
 lipo -create "$work/app-arm64" "$work/app-x86_64" -output "$bundle/MacOS/Pi Pocket"
 chmod 755 "$bundle/MacOS/Pi Pocket"
 lipo -info "$bundle/MacOS/Pi Pocket"
-cp "$work/pi-pocket.icns" "$bundle/Resources/pi-pocket.icns"
+cp "$icons/pi-pocket.icns" "$bundle/Resources/"
+cp "$icons/LICENSE" "$bundle/Resources/app-icon-license.txt"
 mkdir "$bundle/Resources/desktop-assets"
 for name in controller protocol settings feed; do
     cp -R "$repo/packaging/desktop/$name" "$bundle/Resources/desktop-assets/"
@@ -264,7 +253,8 @@ plutil -insert LSUIElement -bool true "$console/Info.plist"
 plutil -lint "$console/Info.plist"
 cp "$here/app-executable" "$console/MacOS/Pi Pocket (console)"
 chmod 755 "$console/MacOS/Pi Pocket (console)"
-cp "$work/pi-pocket.icns" "$console/Resources/pi-pocket.icns"
+cp "$icons/pi-pocket.icns" "$console/Resources/"
+cp "$icons/LICENSE" "$console/Resources/app-icon-license.txt"
 
 scripts="$work/scripts"
 cp -R "$here/scripts" "$scripts"
