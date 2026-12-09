@@ -207,9 +207,10 @@ public static class NativeWindowFixture {
 
 function Wait-For($reason, $condition) {
     try {
-        foreach ($try in 1..60) {
+        # Up to 60 seconds, checked 4 times a second: a state change is seen soon after it happens.
+        foreach ($try in 1..240) {
             if (& $condition) { return }
-            Start-Sleep -Seconds 1
+            Start-Sleep -Milliseconds 250
         }
         throw "The window fixture did not $reason."
     } catch {
