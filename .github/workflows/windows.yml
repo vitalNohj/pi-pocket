@@ -106,6 +106,7 @@ jobs:
                       "node\npm.cmd",
                       "pi-pocket.cmd",
                       "Pi Pocket.exe",
+                      "pi-pocket.ico",
                       "Microsoft.Web.WebView2.Core.dll",
                       "Microsoft.Web.WebView2.WinForms.dll",
                       "WebView2Loader.dll",
@@ -123,16 +124,36 @@ jobs:
                   Write-Host "Setup installed pi-pocket $installed, with $count files in app\"
                   $shell = New-Object -ComObject WScript.Shell
                   $menu = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs"
-                  foreach ($each in @(@("Pi Pocket.lnk", "Pi Pocket.exe"), @("Pi Pocket (console).lnk", "pi-pocket.cmd"))) {
+                  foreach ($each in @(@("Pi Pocket.lnk", "Pi Pocket.exe", "Pi Pocket.exe"), @("Pi Pocket (console).lnk", "pi-pocket.cmd", "pi-pocket.ico"))) {
                       $shortcut = Join-Path $menu $each[0]
                       if (-not (Test-Path $shortcut)) { throw "No Start menu shortcut at $shortcut" }
-                      $target = $shell.CreateShortcut($shortcut).TargetPath
-                      if ($target -ne (Join-Path $env:APP $each[1])) { throw "$($each[0]) opens $target" }
+                      $link = $shell.CreateShortcut($shortcut)
+                      if ($link.TargetPath -ne (Join-Path $env:APP $each[1])) { throw "$($each[0]) opens $($link.TargetPath)" }
+                      $icon, $index = $link.IconLocation -split ',(?=[^,]*$)'
+                      if (-not $icon) { $icon = $link.TargetPath }
+                      if ($icon -ne (Join-Path $env:APP $each[2]) -or ($index -and $index -ne '0')) {
+                          throw "$($each[0]) uses a different icon: $($link.IconLocation)"
+                      }
                   }
                   (Get-Item (Join-Path $env:APP "Pi Pocket.exe")).VersionInfo | Format-List FileDescription, ProductVersion, FileVersion
                   $startup = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\Startup\Pi Pocket.lnk"
                   if (Test-Path $startup) { throw "The sign-in shortcut is there, but its task is off by default" }
                   & (Join-Path $env:APP "node\node.exe") --version
+
+            - name: Compare Setup and installed app icons at Windows shell sizes
+              run: |
+                  $reference = Join-Path $env:GITHUB_WORKSPACE 'packaging\desktop\icons\pi-pocket.ico'
+                  $installed = Join-Path $env:APP 'pi-pocket.ico'
+                  if ((Get-FileHash $reference).Hash -ne (Get-FileHash $installed).Hash) {
+                      throw 'The installed window and console shortcut icon differs from the primary icon'
+                  }
+                  $probe = Join-Path $env:RUNNER_TEMP 'app-icons.exe'
+                  $source = Join-Path $env:GITHUB_WORKSPACE 'test\desktop\AppIconsWindows.cs'
+                  $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+                  & $csc /nologo /target:exe /platform:x64 /warnaserror+ /r:System.Drawing.dll "/out:$probe" $source
+                  if ($LASTEXITCODE -ne 0) { throw 'Could not compile the app icon probe' }
+                  & $probe $reference $env:SETUP (Join-Path $env:APP 'Pi Pocket.exe')
+                  if ($LASTEXITCODE -ne 0) { throw 'Setup or the installed app uses a different icon' }
 
             - name: Test the installed runner without npm
               run: |
@@ -383,6 +404,11 @@ jobs:
                   }
                   "DESKTOP_PID=$($app[0].Id)" >> $env:GITHUB_ENV
                   "WINDOW_HWND=$($app[0].MainWindowHandle.ToInt64())" >> $env:GITHUB_ENV
+
+            - name: Compare the open window's caption and switching icons
+              run: |
+                  & (Join-Path $env:RUNNER_TEMP 'app-icons.exe') (Join-Path $env:APP 'pi-pocket.ico') --window $env:WINDOW_HWND
+                  if ($LASTEXITCODE -ne 0) { throw 'The open window uses a different icon' }
 
             - name: Open the New Session picker through the installed URL handler
               run: |
