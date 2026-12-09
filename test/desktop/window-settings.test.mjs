@@ -115,6 +115,16 @@ async function mountSettings(platform, currentSection) {
 
     runInNewContext(source, {
         document,
+        // settings.css's --desk, unless the page set its own.
+        getComputedStyle: (element) => ({
+            getPropertyValue: (name) =>
+                element.style.get(name) ??
+                (name === "--desk"
+                    ? element.dataset.theme === "dark"
+                        ? "#0e0e14"
+                        : "#e1e2e7"
+                    : ""),
+        }),
         Option: class {},
         matchMedia: () => ({ matches: false, addEventListener() {} }),
         Element: Object,
@@ -269,6 +279,8 @@ test("Desktop Settings copies the web app's field, button and switch rules", () 
     assert.match(rule("textarea"), /font: 14\.5px\/1\.55 var\(--sans\);/);
     assert.match(rule("textarea:focus"), /border-color: var\(--accent-line\);/);
     assert.match(rule(":focus-visible"), /outline: 2px solid var\(--focus-ring\);/);
+    // A field's own ring: the field rule's outline: none is more specific than :focus-visible alone.
+    assert.match(rule("select:focus-visible"), /outline: 2px solid var\(--focus-ring\);/);
     // web/style.css: .button, .button.primary, .button.ghost, .button.danger.
     assert.match(rule("button"), /border-radius: var\(--r-control\);/);
     assert.match(rule("button"), /font: 500 13\.5px\/1\.55 var\(--sans\);/);
@@ -439,12 +451,25 @@ test("Desktop Settings reports its theme to the window and moves it from an empt
             detail: 2,
         });
 
-    assert.deepEqual(sent.at(-1), { v: 1, type: "chrome", dark: false });
+    // With its ground, so the band under Windows' own buttons matches the page (settings.css's --desk).
+    assert.deepEqual(sent.at(-1), { v: 1, type: "chrome", dark: false, desk: "#e1e2e7" });
     receive({
         type: "state",
         state: { ...state, revision: 1, window: { ...state.window, theme: { dark: true } } },
     });
-    assert.deepEqual(sent.at(-1), { v: 1, type: "chrome", dark: true });
+    assert.deepEqual(sent.at(-1), { v: 1, type: "chrome", dark: true, desk: "#0e0e14" });
+    // A server palette of the same lightness still changes the ground.
+    const palette = { background: "#14161C", panel: "#202020", text: "#f0f0f0", accent: "#3366ff" };
+
+    receive({
+        type: "state",
+        state: {
+            ...state,
+            revision: 2,
+            window: { ...state.window, theme: { dark: true, ...palette } },
+        },
+    });
+    assert.deepEqual(sent.at(-1), { v: 1, type: "chrome", dark: true, desk: "#14161c" });
 
     // Without the overlay, the system title bar moves the window.
     press(bar);

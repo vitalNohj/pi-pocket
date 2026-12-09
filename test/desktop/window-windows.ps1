@@ -1,7 +1,7 @@
 # Run after the normal installed app smoke has quit. Do not change any files outside the runner's disposable profile.
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-Add-Type -ReferencedAssemblies System.Drawing @'
+Add-Type @'
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -158,15 +158,18 @@ public static class NativeWindowFixture {
         ClickScreen(w, PageCaptionButton(w, index));
     }
     // The brightness of one screen pixel at a client position: a modal's backdrop dims the page under it.
+    [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr w);
+    [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr w, IntPtr dc);
+    [DllImport("gdi32.dll")] static extern uint GetPixel(IntPtr dc, int x, int y);
     public static int Brightness(IntPtr w, int x, int y) {
         var p = new Point { X = x, Y = y };
         if (!ClientToScreen(w, ref p)) { throw new InvalidOperationException("Cannot locate the pixel."); }
-        using (var image = new System.Drawing.Bitmap(1, 1))
-        using (var graphics = System.Drawing.Graphics.FromImage(image)) {
-            graphics.CopyFromScreen(p.X, p.Y, 0, 0, new System.Drawing.Size(1, 1));
-            System.Drawing.Color c = image.GetPixel(0, 0);
-            return (c.R * 299 + c.G * 587 + c.B * 114) / 1000;
-        }
+        IntPtr screen = GetDC(IntPtr.Zero);
+        if (screen == IntPtr.Zero) { throw new InvalidOperationException("Cannot read the screen."); }
+        uint c; // COLORREF: 0x00bbggrr
+        try { c = GetPixel(screen, p.X, p.Y); } finally { ReleaseDC(IntPtr.Zero, screen); }
+        if (c == 0xffffffff) { throw new InvalidOperationException("Cannot read the pixel."); }
+        return ((int)(c & 0xff) * 299 + (int)((c >> 8) & 0xff) * 587 + (int)((c >> 16) & 0xff) * 114) / 1000;
     }
     // A real pointer click on the button, as a person makes it: the pointer moves there, then presses and releases.
     // Foreground is not enough after a minimize: the runner's console can stay above the restored window in the z-order.

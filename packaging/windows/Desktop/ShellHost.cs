@@ -415,9 +415,11 @@ namespace PiPocket
 
     // WebView2's child belongs to the browser process; it can consume X buttons before the form
     // sees them. Match only X button pairs that begin and end over the same foreground app view.
+    // It also records each left press and release, which a page-drawn caption button must follow
+    // (WindowFrame.PageCaption).
     sealed class WindowHistoryButtons : IDisposable
     {
-        const int Down = 0x020B, Up = 0x020C;
+        const int Down = 0x020B, Up = 0x020C, LeftDown = 0x0201, LeftUp = 0x0202;
         readonly Func<Form> front;
         readonly Action<Form, bool> navigate;
         readonly Form[] pressed = new Form[2];
@@ -435,6 +437,11 @@ namespace PiPocket
         IntPtr OnMouse(int code, IntPtr message, IntPtr data)
         {
             int kind = message.ToInt32();
+            if (code == 0 && (kind == LeftDown || kind == LeftUp))
+            {
+                WindowFrame.RecordLeftButton(kind == LeftDown,
+                    new System.Drawing.Point(Marshal.ReadInt32(data), Marshal.ReadInt32(data, 4)));
+            }
             if (code == 0 && (kind == Down || kind == Up))
             {
                 int button = (Marshal.ReadInt32(data, 8) >> 16) - 1; // High word of MSLLHOOKSTRUCT.mouseData.

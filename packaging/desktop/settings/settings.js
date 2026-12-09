@@ -2026,9 +2026,19 @@
             delete root.dataset.palette;
         }
 
-        // The native window draws its buttons and frame to match.
+        // The native window draws its buttons and frame to match, and paints the band under its own buttons
+        // (captionButtons "system") in this page's ground: --desk, from the server's palette or settings.css.
+        const desk = (valid?.background ?? getComputedStyle(root).getPropertyValue("--desk"))
+            .trim()
+            .toLowerCase();
+
         try {
-            send({ v: 1, type: "chrome", dark: root.dataset.theme === "dark" });
+            send({
+                v: 1,
+                type: "chrome",
+                dark: root.dataset.theme === "dark",
+                ...(/^#[0-9a-f]{6}$/.test(desk) ? { desk } : {}),
+            });
         } catch {
             // The window is closing.
         }

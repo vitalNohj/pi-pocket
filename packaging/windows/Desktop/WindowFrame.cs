@@ -64,19 +64,46 @@ namespace PiPocket
             return new Rectangle(Math.Max(0, form.ClientSize.Width - width), OffscreenTop, width, height);
         }
 
-        // A click on a caption button the page draws. The pointer must be over the buttons, as after a real click: the
-        // page cannot move the window with a script alone.
+        // The last left press and release anywhere on the screen, in physical screen pixels, as the app's low-level
+        // mouse hook saw them (WindowHistoryButtons in ShellHost.cs). Only the UI thread writes and reads them.
+        static Point leftDown, leftUp;
+        static int leftUpTick;
+        static bool leftClick;
+
+        internal static void RecordLeftButton(bool down, Point screen)
+        {
+            if (down) { leftDown = screen; leftClick = false; }
+            else { leftUp = screen; leftUpTick = Environment.TickCount; leftClick = true; }
+        }
+
+        // A click on a caption button the page draws. The page's word is not enough: the host must have seen a real
+        // left press and release on that same button just before, and one click moves the window once. A script, a
+        // pointer that only rests there, or a click on another button asks for nothing.
         internal bool PageCaption(string action)
         {
             if (!PageButtons || !Seamless || GetForegroundWindow() != form.Handle) { return false; }
+            bool zoomed = IsZoomed(form.Handle);
+            int index = action == "minimize" ? 0 : action == (zoomed ? "restore" : "maximize") ? 1 : action == "close" ? 2 : -1;
+            if (index < 0 || !leftClick || unchecked(Environment.TickCount - leftUpTick) > 1000) { return false; }
             Rectangle buttons = PageButtonBounds();
-            buttons.Inflate(4, 4);
-            if (!buttons.Contains(form.PointToClient(Cursor.Position))) { return false; }
-            int command = action == "minimize" ? 0xF020 : action == "maximize" ? 0xF030 : action == "restore" ? 0xF120 :
-                action == "close" ? 0xF060 : 0;
-            if (command == 0) { return false; }
+            int left = buttons.Left + buttons.Width * index / 3, right = buttons.Left + buttons.Width * (index + 1) / 3;
+            Rectangle button = Rectangle.FromLTRB(left, buttons.Top, right, buttons.Bottom);
+            if (!button.Contains(form.PointToClient(leftDown)) || !button.Contains(form.PointToClient(leftUp))) { return false; }
+            leftClick = false;
+            int command = index == 0 ? 0xF020 : index == 2 ? 0xF060 : zoomed ? 0xF120 : 0xF030;
             PostMessage(form.Handle, 0x0112, new IntPtr(command), IntPtr.Zero); // WM_SYSCOMMAND
             return true;
+        }
+
+        // A screen reader is running (SPI_GETSCREENREADER): it finds and invokes the window's buttons without the
+        // pointer, so Windows must draw them. WM_SETTINGCHANGE announces a change; the windows lay out again then.
+        internal static bool ScreenReader
+        {
+            get
+            {
+                int on = 0;
+                return SystemParametersInfo(0x0046, 0, ref on, 0) && on != 0;
+            }
         }
 
         // Without WS_SYSMENU, Windows shows no window menu for Alt+Space: show it at the window's top left.
@@ -402,6 +429,7 @@ namespace PiPocket
         [DllImport("user32.dll")] static extern bool PostMessage(IntPtr hwnd, int msg, IntPtr wp, IntPtr lp);
         [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr hwnd, int index);
         [DllImport("user32.dll")] static extern int SetWindowLong(IntPtr hwnd, int index, int value);
+        [DllImport("user32.dll")] static extern bool SystemParametersInfo(uint action, uint param, ref int value, uint ini);
         [DllImport("user32.dll")] static extern IntPtr GetSystemMenu(IntPtr hwnd, bool revert);
         [DllImport("user32.dll")] static extern bool EnableMenuItem(IntPtr menu, uint item, uint flags);
         [DllImport("user32.dll")] static extern int TrackPopupMenu(IntPtr menu, uint flags, int x, int y, int reserved, IntPtr hwnd, IntPtr rect);

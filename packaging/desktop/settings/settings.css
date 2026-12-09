@@ -1005,6 +1005,8 @@ textarea::placeholder {
 input:not([type="checkbox"], [type="radio"], [type="range"]):focus-visible,
 textarea:focus-visible,
 select:focus-visible {
+    /* The field rule above sets outline: none, and is more specific than :focus-visible alone. */
+    outline: 2px solid var(--focus-ring);
     outline-offset: -2px;
 }
 

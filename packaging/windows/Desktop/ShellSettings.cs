@@ -24,6 +24,8 @@ namespace PiPocket
         bool loaded;
         bool learningDictationKey;
         bool dark;
+        // The page's ground (--desk), as the page reports it; until then, the theme's default.
+        Color? desk;
         bool translucent;
         bool activeWindow;
         // The page's caption buttons (preferences.window.captionButtons "page"), read when the window opens.
@@ -149,13 +151,15 @@ namespace PiPocket
             WindowPreferences prefs = host.WindowPrefs;
             frame.SetSeamless(prefs.titleBar == "seamless" && WindowFrame.AllowsSeamless);
             // The page draws the caption buttons once it has loaded; until then, DWM draws them.
-            frame.SetPageButtons(pageButtonsChosen && frame.Seamless && loaded);
+            // A screen reader keeps Windows' own buttons, which it can find and press without the pointer.
+            frame.SetPageButtons(pageButtonsChosen && !WindowFrame.ScreenReader && frame.Seamless && loaded);
             caption = frame.Seamless ? frame.CaptionBounds() : Rectangle.Empty;
             frame.SetDark(dark);
             bool wanted = prefs.seeThrough && WindowFrame.Unavailable() == null;
             translucent = frame.Apply(wanted ? WindowFrame.Material(prefs.material) : WindowFrame.None, caption);
-            // The page paints its own ground when it is not see-through; until it loads, match the theme.
-            Color ground = dark ? Color.FromArgb(0x1a, 0x1e, 0x28) : Color.FromArgb(0xf4, 0xf6, 0xf9);
+            // The page paints its own ground when it is not see-through; until it reports it, match the theme
+            // (settings.css: Tokyo Night and Tokyo Night Day).
+            Color ground = desk ?? (dark ? Color.FromArgb(0x0e, 0x0e, 0x14) : Color.FromArgb(0xe1, 0xe2, 0xe7));
             view.DefaultBackgroundColor = translucent ? Color.Transparent : ground;
             // A Form cannot take a transparent BackColor; OnPaintBackground clears it when see-through.
             BackColor = frame.Seamless ? Color.Black : ground;
@@ -251,9 +255,11 @@ namespace PiPocket
             if (type == "chrome")
             {
                 bool next = ShellWire.Flag(packet, "dark");
-                if (next != dark)
+                Color? ground = PocketWindow.ReadColor(ShellWire.Text(packet, "desk"));
+                if (next != dark || ground != desk)
                 {
                     dark = next;
+                    desk = ground;
                     ApplyWindowPreferences();
                 }
                 return true;
