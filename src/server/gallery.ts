@@ -16,7 +16,7 @@
  * the data folder's `themes/` (`gallery/themes.ts`) with the same pinned files, checked as every theme folder is before
  * it is in place, and the person chooses it in Appearance: installing it applies nothing.
  */
-import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import type { PocketApp } from "./app.ts";
 import { describe, HttpError } from "./errors.ts";
@@ -107,8 +107,15 @@ interface Read {
     address: string;
     fetchedAt: number;
     index: Index;
-    /** Why reading it again failed, when this is an older read. */
+    /** Why reading it again or saving its cache failed. */
     error?: string;
+}
+
+/** The reads of one index, whether it is selected or supplies a pin that is still installed. */
+interface IndexCache {
+    read: Read | undefined;
+    failed: { at: number; error: string } | undefined;
+    reading: Promise<Read> | undefined;
 }
 
 /** An installed extension, as the gallery and the Extensions sheet show it. */
@@ -232,9 +239,11 @@ function repoUrlOf(address: string, index: Index | undefined): string | null {
 const revocation = (entry: Entry | ThemeEntry, commit: string) =>
     entry.revoked.find((each) => each.commit === commit)?.reason;
 
+const issuerOf = (provenance: Provenance) => provenance.pinIndex ?? provenance.index;
+
 /** Why the index read revoked a commit of an extension or theme, whatever else its entry says (`Index.revoked`). */
-const revokedIn = (read: Read, provenance: Provenance | ThemeProvenance) =>
-    tracksIndex(read.address, provenance.index)
+const revokedIn = (read: Read | undefined, provenance: Provenance | ThemeProvenance) =>
+    read !== undefined && tracksIndex(read.address, provenance.index)
         ? read.index.revoked
               .get(provenance.entry.name)
               ?.find((each) => each.commit === provenance.entry.source.commit)?.reason
@@ -316,11 +325,7 @@ export class Gallery {
     fetch: Fetcher = (url, init) => fetch(url, init);
     readonly #app: PocketApp;
     #settings: IndexChoice | undefined;
-    #read: Read | undefined;
-    /** The last read of the index that failed, since the last that did not: the read before counts until it is old. */
-    #failed: { address: string; at: number; error: string } | undefined;
-    /** A read of the index that runs: one at a time for each address. */
-    #reading: { address: string; done: Promise<Read> } | undefined;
+    readonly #indexes = new Map<string, IndexCache>();
     /** Installs, updates, and removals, one at a time. */
     #queue: Promise<unknown> = Promise.resolve();
     /** Revoked versions the owner was warned about: `<name>@<commit>`. */
@@ -412,13 +417,27 @@ export class Gallery {
     // ─── Reading the index ───────────────────────────────────────────────────────
 
     /**
-     * The index, read again when the last read is an hour old, or when `fresh`. When reading it fails, the last read
-     * still counts, with why; with none, the failure is the answer. A failure stands for an hour unless `fresh`.
+     * The selected index, or the index at `address` for revocation checks. Read it again after an hour, or when
+     * `fresh`. When reading it fails, the last read still counts, with why; with none, the failure is the answer.
+     * A failure stands for an hour unless `fresh`.
      */
-    async #index(fresh: boolean): Promise<Read> {
-        const { index: address } = await this.#setting();
-        const last = this.#read?.address === address ? this.#read : await this.#saved(address);
-        const failed = this.#failed?.address === address ? this.#failed : undefined;
+    async #index(fresh: boolean, address?: string): Promise<Read> {
+        address ??= (await this.#setting()).index;
+        const cache = this.#indexes.get(address) ?? {
+            read: undefined,
+            failed: undefined,
+            reading: undefined,
+        };
+
+        this.#indexes.set(address, cache);
+
+        if (cache.read === undefined) {
+            const saved = await this.#saved(address);
+
+            cache.read ??= saved;
+        }
+
+        const { read: last, failed } = cache;
 
         if (last !== undefined && !fresh && Date.now() - last.fetchedAt < FRESH_MS) {
             return last;
@@ -433,27 +452,38 @@ export class Gallery {
             return { ...last, error: failed.error };
         }
 
-        if (this.#reading?.address !== address) {
-            const done = this.#fetchIndex(address).finally(() => {
-                if (this.#reading?.done === done) {
-                    this.#reading = undefined;
-                }
+        cache.reading ??= this.#fetchIndex(address)
+            .then((read) => {
+                cache.read = read;
+                cache.failed = undefined;
+
+                return read;
+            })
+            .catch((error: unknown) => {
+                cache.failed = { at: Date.now(), error: describe(error) };
+
+                throw error;
+            })
+            .finally(() => {
+                cache.reading = undefined;
             });
 
-            this.#reading = { address, done };
-        }
-
         try {
-            return await this.#reading.done;
+            return await cache.reading;
         } catch (error) {
-            this.#failed = { address, at: Date.now(), error: describe(error) };
-
             if (last === undefined) {
                 throw error;
             }
 
+            // An unavailable index can still provide a cached revocation warning.
+            await this.#warnRevoked(last);
+
             return { ...last, error: describe(error) };
         }
+    }
+
+    #cacheFile(address: string): string {
+        return join(this.#folder(), `index-${sha256(Buffer.from(address))}.json`);
     }
 
     async #fetchIndex(address: string): Promise<Read> {
@@ -473,47 +503,54 @@ export class Gallery {
         }
 
         const read: Read = { address, fetchedAt: Date.now(), index };
+        const file = this.#cacheFile(address);
+        const temporary = `${file}.tmp`;
 
-        this.#read = read;
-        this.#failed = undefined;
-        // Kept for the next start, and for when the index cannot be reached: read strictly again then.
-        await mkdir(this.#folder(), { recursive: true });
-        await writeFile(
-            join(this.#folder(), "index.json"),
-            `${JSON.stringify({ address, fetchedAt: read.fetchedAt, text })}\n`,
-        );
+        // Keep each index separately, and leave the old copy intact if saving the new one fails.
+        try {
+            await mkdir(this.#folder(), { recursive: true });
+            await writeFile(
+                temporary,
+                `${JSON.stringify({ address, fetchedAt: read.fetchedAt, text })}\n`,
+            );
+            await rename(temporary, file);
+        } catch (error) {
+            read.error = `Could not save the index cache: ${describe(error)}`;
+            await rm(temporary, { force: true }).catch(() => {});
+        }
+
         await this.#warnRevoked(read);
 
         return read;
     }
 
-    /** The index as read last, kept in the gallery's folder, when it is the one at `address`. */
+    /** The last read at `address`. Older profiles kept only one index in `index.json`. */
     async #saved(address: string): Promise<Read | undefined> {
-        try {
-            const saved = JSON.parse(
-                await readFile(join(this.#folder(), "index.json"), "utf8"),
-            ) as { address?: unknown; fetchedAt?: unknown; text?: unknown };
+        for (const file of [this.#cacheFile(address), join(this.#folder(), "index.json")]) {
+            try {
+                const saved = JSON.parse(await readFile(file, "utf8")) as {
+                    address?: unknown;
+                    fetchedAt?: unknown;
+                    text?: unknown;
+                };
 
-            if (
-                saved.address !== address ||
-                typeof saved.fetchedAt !== "number" ||
-                typeof saved.text !== "string"
-            ) {
-                return undefined;
+                if (
+                    saved.address === address &&
+                    typeof saved.fetchedAt === "number" &&
+                    typeof saved.text === "string"
+                ) {
+                    return {
+                        address,
+                        fetchedAt: saved.fetchedAt,
+                        index: parseIndex(saved.text, HERE),
+                    };
+                }
+            } catch {
+                // No usable read in this file.
             }
-
-            const read = {
-                address,
-                fetchedAt: saved.fetchedAt,
-                index: parseIndex(saved.text, HERE),
-            };
-
-            this.#read = read;
-
-            return read;
-        } catch {
-            return undefined;
         }
+
+        return undefined;
     }
 
     /** An entry the index lists now, with the read it came from. */
@@ -642,8 +679,12 @@ export class Gallery {
         return found;
     }
 
-    /** How an installed extension stands against the index read now. */
-    async #state(provenance: Provenance, read: Read | undefined): Promise<Installed> {
+    /** How an installed extension stands against the selected index, and whether its issuer revoked it. */
+    async #state(
+        provenance: Provenance,
+        read: Read | undefined,
+        issuer?: Read,
+    ): Promise<Installed> {
         const { entry } = provenance;
         const sameIndex = read !== undefined && tracksIndex(read.address, provenance.index);
         const listed = sameIndex
@@ -661,7 +702,7 @@ export class Gallery {
             }
         }
 
-        const revoked = read === undefined ? undefined : revokedIn(read, provenance);
+        const revoked = revokedIn(read, provenance) ?? revokedIn(issuer, provenance);
         const unlisted =
             read === undefined
                 ? "the index could not be read"
@@ -693,10 +734,29 @@ export class Gallery {
         };
     }
 
+    /** The other indexes to check for revocations, once per issuer. */
+    #issuerAddresses(provenances: Provenance[], selected: string): Set<string> {
+        const addresses = new Set<string>();
+
+        for (const provenance of provenances) {
+            const issuer = issuerOf(provenance);
+
+            if (
+                issuer !== selected &&
+                tracksIndex(issuer, provenance.index) &&
+                addressProblem(issuer) === undefined
+            ) {
+                addresses.add(issuer);
+            }
+        }
+
+        return addresses;
+    }
+
     /** The index read now, and the read's problem, without failing: a gallery with no index still lists what it has. */
-    async #tryIndex(fresh: boolean): Promise<{ read?: Read; error?: string }> {
+    async #tryIndex(fresh: boolean, address?: string): Promise<{ read?: Read; error?: string }> {
         try {
-            const read = await this.#index(fresh);
+            const read = await this.#index(fresh, address);
 
             return read.error === undefined ? { read } : { read, error: read.error };
         } catch (error) {
@@ -707,9 +767,11 @@ export class Gallery {
     /** What the Browse view shows: the entries for this Pi Pocket, each with how it stands here. */
     async listing(fresh: boolean) {
         const { index: address } = await this.#setting();
-        const { read, error } = await this.#tryIndex(fresh);
-        const installed = await this.#installed(read);
-
+        const {
+            read,
+            items: installed,
+            error,
+        } = await this.#installed(await this.#provenances(), address, fresh);
         const themes = await this.#installedThemes(read);
 
         return {
@@ -740,36 +802,70 @@ export class Gallery {
         };
     }
 
-    async #installed(read: Read | undefined): Promise<Installed[]> {
-        return Promise.all((await this.#provenances()).map((each) => this.#state(each, read)));
+    async #installed(provenances: Provenance[], address: string, fresh: boolean) {
+        const [{ read, error }, issuers] = await Promise.all([
+            this.#tryIndex(fresh, address),
+            Promise.all(
+                [...this.#issuerAddresses(provenances, address)].map(
+                    async (issuer) => [issuer, await this.#tryIndex(fresh, issuer)] as const,
+                ),
+            ),
+        ]);
+        const byIssuer = new Map(issuers);
+        const items = await Promise.all(
+            provenances.map((each) => this.#state(each, read, byIssuer.get(issuerOf(each))?.read)),
+        );
+        const issuerError = issuers.find(([, result]) => result.error !== undefined)?.[1].error;
+
+        return {
+            read,
+            items,
+            error:
+                error ??
+                (issuerError === undefined ? undefined : `Revocation check: ${issuerError}`),
+        };
     }
 
     /** The extensions the gallery installed, for the Extensions sheet: no index is read when there are none. */
     async installed(): Promise<{ items: Installed[]; error?: string }> {
-        if ((await this.#provenances()).length === 0) {
+        const provenances = await this.#provenances();
+
+        if (provenances.length === 0) {
             return { items: [] };
         }
 
-        const { read, error } = await this.#tryIndex(false);
+        const { index: address } = await this.#setting();
+        const { items, error } = await this.#installed(provenances, address, false);
 
-        return { items: await this.#installed(read), ...(error === undefined ? {} : { error }) };
+        return { items, ...(error === undefined ? {} : { error }) };
     }
 
-    /**
-     * Read the index again while extensions or themes from it are installed: a revoked extension that is on, or a revoked
-     * theme, is told to the owner.
-     */
+    /** Check the selected index and the other issuers so the owner learns about revoked versions. */
     async check(): Promise<void> {
-        if (
-            (await this.#provenances()).length > 0 ||
-            (await themeProvenances(this.#themes())).length > 0
-        ) {
-            await this.#index(true);
+        const provenances = await this.#provenances();
+
+        if (provenances.length === 0 && (await themeProvenances(this.#themes())).length === 0) {
+            return;
+        }
+
+        const { index: address } = await this.#setting();
+        const addresses = [address, ...this.#issuerAddresses(provenances, address)];
+        const results = await Promise.allSettled(addresses.map((each) => this.#index(true, each)));
+        const failed = results.find((result) => result.status === "rejected");
+
+        if (failed !== undefined) {
+            throw failed.reason;
         }
     }
 
     async #warnRevoked(read: Read): Promise<void> {
+        const selected = (await this.#setting()).index === read.address;
+
         for (const provenance of await this.#provenances()) {
+            if (!selected && read.address !== issuerOf(provenance)) {
+                continue;
+            }
+
             const { entry } = provenance;
             const reason = revokedIn(read, provenance);
             const key = `${entry.name}@${entry.source.commit}`;
@@ -785,6 +881,10 @@ export class Gallery {
                     `The gallery revoked the version of ${entry.title} you have, and it is on: ${reason} Turn it off in Menu → Extensions.`,
                 );
             }
+        }
+
+        if (!selected) {
+            return;
         }
 
         // A theme is not on or off for the server (each browser chooses one): one that is installed is told.
@@ -1333,7 +1433,7 @@ export class Gallery {
             root: this.#dropIns(),
             module,
             owner: this.#app.config.owner?.name ?? "",
-            repoUrl: repoUrlOf(address, this.#read?.index),
+            repoUrl: repoUrlOf(address, this.#indexes.get(address)?.read?.index),
             // The packages a drop-in can import by name: Pi Pocket's own.
             packages: new Set(Object.keys(pocketPackage.dependencies ?? {})),
             version: HERE.version,
@@ -1363,7 +1463,7 @@ export class Gallery {
             dir: this.#themes(),
             id,
             owner: this.#app.config.owner?.name ?? "",
-            repoUrl: repoUrlOf(address, this.#read?.index),
+            repoUrl: repoUrlOf(address, this.#indexes.get(address)?.read?.index),
             version: HERE.version,
         });
     }

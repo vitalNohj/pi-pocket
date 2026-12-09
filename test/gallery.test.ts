@@ -325,6 +325,121 @@ test("an existing profile without a saved choice gets mirrored updates and revoc
     }
 });
 
+test("a mirror pin can be revoked after the owner returns to the official index", async (t) => {
+    const existing = await openGallery(join(root, "gallery-pin-issuer"));
+    const { gallery } = existing;
+    const notice = t.mock.method(existing, "ownerNotice");
+    const name = "issued-clock";
+    const file = `${name}.ts`;
+    const original = entry(name, { [file]: clock }, "1".repeat(40));
+    const mirrored = entry(name, { [file]: `${clock}// Mirror update\n` }, "2".repeat(40), {
+        version: "1.1.0",
+    });
+
+    t.after(() => existing.close());
+    serveIndex(OFFICIAL_URL, original);
+    await gallery.setIndex(OFFICIAL);
+    const official = await gallery.listing(true);
+
+    await gallery.install(name, official.entries[0]?.pin);
+    serveIndex(INDEX, mirrored);
+    await gallery.setIndex("");
+    const preview = await gallery.updatePreview(name);
+    const updated = await gallery.update(name, preview.to.pin, false);
+
+    assert.equal(updated.index, OFFICIAL);
+    assert.equal(updated.commit, mirrored.source.commit);
+    await existing.setExtensionEnabled(owner(existing), file, true);
+    await gallery.setIndex(OFFICIAL);
+
+    const reason = "Use a different version.";
+    const fixed = entry(name, { [file]: `${clock}// Mirror fix\n` }, "3".repeat(40), {
+        version: "1.2.0",
+        revoked: [{ commit: mirrored.source.commit, reason }],
+    });
+
+    serveIndex(INDEX, fixed);
+    await gallery.check();
+
+    const state = (await gallery.installed()).items.find((each) => each.name === name);
+
+    assert.equal(state?.revoked, reason);
+    const warnings = () =>
+        notice.mock.calls.filter(
+            ({ arguments: [level, message] }) => level === "warning" && message.includes(reason),
+        ).length;
+
+    assert.equal(warnings(), 1);
+    const listing = await gallery.listing(false);
+
+    assert.equal(listing.installed.find((each) => each.name === name)?.revoked, reason);
+    assert.equal(state.listed, true);
+    assert.equal(state.update, null);
+    assert.equal(listing.address, OFFICIAL);
+    assert.deepEqual(
+        listing.entries.map((each) => each.source.commit),
+        [original.source.commit],
+    );
+    assert.equal((await gallery.settings()).index, OFFICIAL);
+
+    // A new reader can still report the last revocation when the mirror is down.
+    served.delete(INDEX);
+    const offlineMirror = new Gallery(existing);
+
+    offlineMirror.fetch = gallery.fetch;
+    await offlineMirror.check();
+    assert.equal(warnings(), 2);
+    await offlineMirror.check();
+    assert.equal(warnings(), 2);
+    const offline = await offlineMirror.listing(true);
+
+    assert.match(offline.error ?? "", /^Revocation check: .* answered 404/);
+    assert.equal(offline.installed.find((each) => each.name === name)?.revoked, reason);
+    assert.deepEqual(
+        offline.entries.map((each) => each.source.commit),
+        [original.source.commit],
+    );
+});
+
+test("a failed cache write does not hide a newly read revocation", async (t) => {
+    const dir = join(root, "gallery-cache-unwritable");
+    const existing = await openGallery(dir);
+    const { gallery } = existing;
+    const notice = t.mock.method(existing, "ownerNotice");
+    const name = "uncached-clock";
+    const file = `${name}.ts`;
+    const original = entry(name, { [file]: clock }, "1".repeat(40));
+
+    t.after(() => existing.close());
+    serveIndex(INDEX, original);
+    const initial = await gallery.listing(true);
+
+    await gallery.install(name, initial.entries[0]?.pin);
+    await existing.setExtensionEnabled(owner(existing), file, true);
+
+    // A file in place of the cache folder makes writes fail on every platform.
+    const cache = join(dir, "gallery");
+
+    renameSync(cache, join(dir, "gallery-backup"));
+    writeFileSync(cache, "not a directory");
+    const reason = "This version is no longer supported.";
+
+    serveIndex(INDEX, { ...original, revoked: [{ commit: original.source.commit, reason }] });
+    const listing = await gallery.listing(true);
+
+    assert.equal(listing.installed.find((each) => each.name === name)?.revoked, reason);
+    assert.match(listing.error ?? "", /^Could not save the index cache:/);
+    assert.equal(
+        (await gallery.installed()).items.find((each) => each.name === name)?.revoked,
+        reason,
+    );
+    assert.ok(
+        notice.mock.calls.some(
+            ({ arguments: [level, message] }) => level === "warning" && message.includes(reason),
+        ),
+    );
+});
+
 test("an entry whose file would leave the extensions folder is not listed, and writes nothing", async () => {
     const listing = await index(
         entry("escape", { "escape.ts": clock, "../escape.ts": clock }, "1".repeat(40)),

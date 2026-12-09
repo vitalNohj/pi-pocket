@@ -310,7 +310,7 @@ describe("the page compares no role", () => {
     const NOT_A_ROLE = new Set([
         'src/server/extensions/antigravity/run-view.js:const who = steer.from === "owner" ? "you" : "Pi";',
         'src/server/extensions/antigravity/run-view.js:(steer) => steer.from === "owner" && steer.message === mine.message,',
-        'web/sheets.js:case "viewer":',
+        'web/panel-state.js:return sheet?.type === "viewer" ? sheet : null;',
         'web/sheets/viewers.js:if (message.type === "pocket-selection" && store.state.sheet?.type === "viewer") {',
     ]);
 

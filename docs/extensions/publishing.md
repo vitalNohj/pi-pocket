@@ -33,7 +33,7 @@ Pi Pocket trusts nothing in an entry. So it:
     - Other code files that it imports load at the next restart. The gallery then asks for one.
 - **Warns about revoked versions.** The index can revoke a commit of an extension.
     - Where that commit is installed, the gallery and the Extensions sheet say so, with the reason, and offer to turn it off.
-    - While extensions from the index are installed, the gallery looks again from time to time ([limits](reference/limits.md#gallery)). It tells the owner in a notice when a revoked version is on.
+    - While gallery extensions are installed, the gallery looks again from time to time ([limits](reference/limits.md#gallery)). It checks the index that supplied the installed version, even when the owner browses another index. It tells the owner in a notice when a revoked version is on.
     - An entry whose own commit is revoked is withdrawn: the gallery does not offer it, and does not install it.
 
 ## Before you turn one on

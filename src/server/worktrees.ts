@@ -141,7 +141,7 @@ async function withRepoLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
     }
 }
 
-/** Git can inspect another worktree's metadata during add. Let each add finish writing it before the next one runs. */
+/** Git scans linked worktrees during add. Keep the next add from reading a partly written `commondir`. */
 const worktreeAdds = new Map<string, Promise<string>>();
 
 async function addWorktree(gitDir: string, root: string, args: string[]): Promise<void> {

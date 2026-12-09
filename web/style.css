@@ -12803,6 +12803,64 @@ div.group-head {
 }
 
 /*
+ * Minimized (`ViewerHost`): the same viewer, at the size it had full screen so its page lays out as it did, shrunk to a
+ * small picture in the corner under the top bar, its head left out. Over the conversation and its panels, under PiP,
+ * sheets, and the launcher. The picture is one button (`.viewer-mini`) laid over it; the viewer itself takes nothing.
+ */
+.viewer-host.minimized {
+    --mini-top: calc(var(--topbar-h, var(--inset-t)) + 8px);
+    --mini-right: calc(12px + env(safe-area-inset-right));
+}
+
+.viewer-host.minimized .viewer {
+    inset: var(--mini-top) var(--mini-right) auto auto;
+    z-index: 17;
+    width: var(--mini-vw);
+    height: var(--mini-vh);
+    transform-origin: top right;
+    transform: scale(var(--mini-s)) translateY(calc(-1 * var(--mini-head)));
+    clip-path: inset(
+        var(--mini-head) 0 calc(var(--mini-vh) - var(--mini-head) - var(--mini-h) / var(--mini-s)) 0
+            round calc(var(--r-card) / var(--mini-s))
+    );
+    pointer-events: none;
+    animation: none;
+}
+
+/* Hidden, not taken out, so the page keeps its place; the picture shows none of the viewer's controls. */
+.viewer-host.minimized .viewer-history {
+    visibility: hidden;
+}
+
+.viewer-mini {
+    position: fixed;
+    top: var(--mini-top);
+    right: var(--mini-right);
+    z-index: 17;
+    width: var(--mini-w);
+    height: var(--mini-h);
+    padding: 0;
+    border: 1px solid var(--hair-2);
+    border-radius: var(--r-card);
+    background: transparent;
+    box-shadow: var(--pop);
+    cursor: pointer;
+    app-region: no-drag;
+    transform-origin: top right;
+    animation: pip-in 0.32s var(--ease-out);
+    transition: transform var(--t-hover) var(--ease-out);
+}
+
+.viewer-mini:active {
+    transform: scale(0.96);
+}
+
+.viewer-mini:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+}
+
+/*
  * The head: the artifact picker at the start, the title in the middle of the viewer, and the viewer's buttons at the
  * end. `ArtifactViewer` measures the parts (`useHeadLayout`): the side columns are as wide as it takes for the title to be
  * centered (`--viewer-start`, `--viewer-end`), and where the buttons leave the title too little room (`data-layout`
