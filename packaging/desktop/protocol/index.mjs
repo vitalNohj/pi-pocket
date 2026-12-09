@@ -148,6 +148,11 @@ export const PIN_GLYPHS = Object.freeze({
     seen: "○",
 });
 
+export const lastCompletedDictation = (recent, anywhereEnabled) =>
+    recent.find(
+        ({ status, source }) => status === "complete" && (source !== "anywhere" || anywhereEnabled),
+    );
+
 export function menuModel(state) {
     const { active, local } = state.home;
     const { pins, pinFeed, badge } = state.page;
@@ -212,7 +217,16 @@ export function menuModel(state) {
         ...(state.dictation.anywhereActive
             ? [item("dictation.anywhere.cancel", "Cancel Dictation")]
             : []),
-        item("dictation.copyLast", "Copy Last Dictation", state.dictation.canCopy),
+        item(
+            "dictation.copyLast",
+            "Copy Last Dictation",
+            Boolean(
+                lastCompletedDictation(
+                    state.dictation.recent,
+                    state.preferences.dictation.anywhere,
+                ),
+            ),
+        ),
         ...(active?.mode === "local" && local?.verified
             ? [item("home.local.restart", "Restart Server")]
             : []),

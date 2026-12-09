@@ -1510,6 +1510,23 @@ button.danger-fill:hover:not(:disabled) {
     border-top: 0;
 }
 
+/* Recent dictations: each take is a row, its words wrap and its Copy button stays at the end. */
+.dictation-history {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.dictation-history .row-text strong {
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+}
+
+.dictation-history-actions {
+    justify-content: flex-start;
+    padding: 4px 0 16px;
+}
+
 .row.model > .row-text {
     flex: 1;
 }

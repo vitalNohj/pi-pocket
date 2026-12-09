@@ -22,10 +22,12 @@ namespace PiPocket
         string lastWindow;
         bool committed;
         bool loaded;
+        bool learningDictationKey;
         bool dark;
         bool translucent;
         string section = "home";
         public CoreWebView2 Browser { get { return view.CoreWebView2; } }
+        internal bool LearningDictationKey { get { return loaded && learningDictationKey && ContainsFocus; } }
 
         public ShellSettings(TrayApp host, Icon icon, Func<string, object, Task<object>> call)
         {
@@ -42,6 +44,7 @@ namespace PiPocket
             HandleCreated += delegate { ApplyWindowPreferences(); };
             Resize += delegate { LayoutFrame(); };
             DpiChanged += delegate { LayoutFrame(); };
+            Deactivate += delegate { learningDictationKey = false; };
             view.KeyDown += delegate (object sender, KeyEventArgs args)
             {
                 int step = TrayApp.HistoryArrow(args.KeyData);
@@ -86,7 +89,7 @@ namespace PiPocket
             core.NavigationStarting += delegate (object sender, CoreWebView2NavigationStartingEventArgs e)
             {
                 e.Cancel = e.Uri != Address;
-                if (!e.Cancel) { committed = loaded = false; }
+                if (!e.Cancel) { committed = loaded = learningDictationKey = false; }
             };
             core.ContentLoading += delegate (object sender, CoreWebView2ContentLoadingEventArgs e)
             {
@@ -235,6 +238,11 @@ namespace PiPocket
             catch (ArgumentException) { return; }
             catch (InvalidOperationException) { return; }
             if (packet == null || ShellWire.Number(packet, "v") != 1 || WindowMessage(packet)) { return; }
+            if (ShellWire.Text(packet, "type") == "dictationRecorder")
+            {
+                learningDictationKey = loaded && ContainsFocus && ShellWire.Flag(packet, "active");
+                return;
+            }
             int id = ShellWire.Number(packet, "id");
             string command = ShellWire.Text(packet, "command");
 

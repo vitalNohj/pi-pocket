@@ -180,6 +180,9 @@ extension AppDelegate: NSMenuDelegate, NSMenuItemValidation {
 
     @objc func performMenuAction(_ item: NSMenuItem) {
         if let entry = item.representedObject as? [String: Any], let id = entry["id"] as? String {
+            #if DESKTOP_STATUS_SMOKE
+            StatusMenuFixture.acknowledge(id, for: self)
+            #endif
             shellAction(id, data: entry["data"])
         }
     }

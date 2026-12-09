@@ -2347,6 +2347,10 @@
         const describe = (code) => {
             const mod = /^(Control|Alt|Meta|Shift)(Left|Right)$/.exec(code);
 
+            if (code === "ContextMenu") {
+                return "Menu (Apps)";
+            }
+
             return mod ? `${mod[2]} ${names[mod[1]]}` : code.replace(/^(Key|Digit)/, "");
         };
 
@@ -2363,6 +2367,7 @@
                 sayError();
                 recording = new AbortController();
                 window.addEventListener("blur", stop, { signal: recording.signal });
+                tellHost(true);
                 update();
             }
         });
@@ -2409,9 +2414,11 @@
                 ? "In Pi Pocket and other apps."
                 : "In Pi Pocket only.";
 
+            const choices = mac ? "a modifier" : "a modifier, the Menu (Apps) key";
+
             prompt.textContent = recording
                 ? `Press a key or combination, then release it. Esc cancels.${conflict}`
-                : `${scope} Use a modifier, a function key, or a letter, number or Space with a modifier. System shortcuts cannot be used.`;
+                : `${scope} Use ${choices}, a function key, or a letter, number or Space with a modifier. System shortcuts cannot be used.`;
             learn.textContent = recording ? "Cancel learning" : "Learn key…";
             // A class, not aria-pressed: AX would make it a toggle button, not a button.
             learn.classList.toggle("recording", Boolean(recording));
@@ -2421,12 +2428,19 @@
             behavior.row.classList.toggle("off", key === "none");
         }
 
+        function tellHost(active) {
+            if (webview) {
+                send({ v: 1, type: "dictationRecorder", active });
+            }
+        }
+
         function stop() {
             if (recording) {
                 recording.abort();
                 recording = undefined;
                 ordinary = null;
                 parts.clear();
+                tellHost(false);
                 update();
             }
         }
@@ -2454,8 +2468,21 @@
                 return /^(Key[A-Z]|Digit[0-9])$/.test(event.code) ? event.code : null;
             }
 
+            // Only accept a side the WebView actually reports. Its virtual Ctrl/Alt codes
+            // can represent either side; location can still distinguish an unrecognised code.
+            const side = { 1: "Left", 2: "Right" }[event.location];
+            const modifier = side && `${event.key}${side}`;
+
+            if (modifiers.includes(modifier)) {
+                return modifier;
+            }
+
             // WebView2's virtual key follows the Windows layout; macOS uses the hardware position.
             const key = event.keyCode;
+
+            if (event.code === "ContextMenu" || key === 0x5d) {
+                return "ContextMenu";
+            }
 
             return key >= 65 && key <= 90
                 ? `Key${String.fromCharCode(key)}`
@@ -2477,6 +2504,18 @@
                 return;
             }
 
+            if (!mac && (event.key === "AltGraph" || event.getModifierState("AltGraph"))) {
+                reject("This keyboard layout uses AltGr to type. Choose a different key.");
+
+                return;
+            }
+
+            if (event.isComposing || event.key === "Dead" || event.key === "Process") {
+                reject("A key used for composing text cannot be the dictation key.");
+
+                return;
+            }
+
             event.preventDefault();
             event.stopPropagation();
 
@@ -2490,16 +2529,18 @@
                 return;
             }
 
-            if (event.isComposing || (!mac && event.getModifierState("AltGraph"))) {
-                reject("A key used for composing text cannot be the dictation key.");
+            const code = codeOf(event);
+
+            if (!code) {
+                reject(
+                    "This keyboard key cannot be used for dictation. Try a modifier or a function key.",
+                );
 
                 return;
             }
 
-            const code = codeOf(event);
-
-            if (!code || ordinary) {
-                reject("Use one supported key. Press and hold its modifiers first.");
+            if (ordinary) {
+                reject("Use one key. Press and hold its modifiers first.");
 
                 return;
             }
@@ -2547,6 +2588,68 @@
         leaveSection = stop;
 
         return { controls: [keyRow, behavior.row], update };
+    }
+
+    function recentDictations() {
+        const list = element("ol", "", { className: "dictation-history" });
+        const empty = note("No recent dictations.");
+        const clear = action("Clear", () => run("dictation.clearRecent"), "secondary small");
+        const footer = element("div", "", { className: "buttons dictation-history-actions" });
+        const date = new Intl.DateTimeFormat(undefined, {
+            dateStyle: "short",
+            timeStyle: "medium",
+        });
+        let lastIds;
+
+        clear.setAttribute("aria-label", "Clear recent dictations");
+        footer.append(clear);
+        const view = cardOf(
+            note("The last five are kept only while the app runs."),
+            empty,
+            list,
+            footer,
+        );
+
+        function update(entries) {
+            const nextIds = entries.map(({ id }) => id).join(",");
+
+            if (nextIds === lastIds) {
+                return;
+            }
+
+            lastIds = nextIds;
+            empty.hidden = entries.length > 0;
+            list.hidden = footer.hidden = entries.length === 0;
+            clear.disabled = entries.length === 0;
+            list.replaceChildren(
+                ...entries.map((entry, index) => {
+                    const { id, at, source, status, preview } = entry;
+                    const when = element("time", date.format(at), {
+                        dateTime: new Date(at).toISOString(),
+                    });
+                    const origin = source === "anywhere" ? "Dictate anywhere" : "Pi Pocket";
+                    const outcome =
+                        status === "canceled"
+                            ? " · Canceled"
+                            : status === "error"
+                              ? " · Error"
+                              : "";
+                    const copy = action("Copy", () => run("dictation.copyRecent", { id }));
+                    const item = element("li", "", { className: "row dictation-entry" });
+                    const text = element("span", "", { className: "row-text" });
+                    const meta = element("small");
+
+                    copy.setAttribute("aria-label", `Copy dictation ${index + 1}`);
+                    meta.append(`${origin} · `, when, outcome);
+                    text.append(meta, element("strong", preview));
+                    item.append(text, copy);
+
+                    return item;
+                }),
+            );
+        }
+
+        return { view, update };
     }
 
     function dictation() {
@@ -2619,6 +2722,7 @@
                 "Dictation works offline in other apps. If the original text field is not safe to use, Pi Pocket can copy the words. If you copy something else during dictation, use Copy Last Dictation in the tray or π menu.",
             ),
         ];
+        const recent = recentDictations();
         const modelBody = element("div", "", { className: "rows nested" });
         // Closed at first, as in the Electron app: the key and its options stay in view.
         const modelList = disclosure("Speech models", "", modelBody, {
@@ -2659,6 +2763,8 @@
             ),
             element("h3", "Dictate anywhere", { className: "group-heading" }),
             cardOf(anywhere.row, ...anywhereRows),
+            element("h3", "Recent dictations", { className: "group-heading" }),
+            recent.view,
         );
 
         let modelKey;
@@ -2711,6 +2817,11 @@
                           : "Use the dictation key or choose Dictate from the tray or π menu.";
             permission.small.hidden = false;
             ask.hidden = access?.key !== "permission";
+            recent.update(
+                speech.recent.filter(
+                    ({ source }) => source !== "anywhere" || state.preferences.dictation.anywhere,
+                ),
+            );
 
             const next = JSON.stringify([speech.models, speech.selected, speech.busy]);
 

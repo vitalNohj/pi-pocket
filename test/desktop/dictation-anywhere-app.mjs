@@ -223,6 +223,56 @@ async function wordsHeard() {
     }
 }
 
+async function learnWindowsKey(vk, key, name) {
+    await settings("press", "Learn key…");
+    await settings("expect-text", "Cancel learning");
+    await settings("dictation-keys", 35, vk);
+    await settings("expect-text", "Learn key…");
+    await settings("expect-text", `Dictation key: ${name}`);
+    assert.equal((await prefs()).key, key);
+}
+
+async function useLearnedWindowsKeys() {
+    const us = "00000409";
+    const recorded = await settings("dictation-layout", us);
+    const targetLayout = await input(editor.pid, "dictation-layout", editorTitle, us);
+
+    console.log(`Settings: ${recorded.stdout.trim()}`);
+    console.log(`Separate editor: ${targetLayout.stdout.trim()}`);
+
+    for (const [vk, key, name] of [
+        [163, "ControlRight", "Right Ctrl"],
+        [165, "AltRight", "Right Alt"],
+        [93, "ContextMenu", "Menu (Apps)"],
+    ]) {
+        await learnWindowsKey(vk, key, name);
+
+        if (key === "ContextMenu") {
+            // Learning the active global key must not let the dictation hook take it first.
+            await learnWindowsKey(vk, key, name);
+            await input(app, "wait-closed", pillTitle);
+        }
+
+        const target = "Other field";
+        const text = await fieldValue(target);
+        const tapKey = () => input(editor.pid, "dictation-keys", editorTitle, 35, vk);
+
+        await field(target);
+        await input("clipboard-set", sentinel);
+        await tapKey();
+        await listening();
+        await wordsHeard();
+        await tapKey();
+        await input(app, "peek-text", pillTitle, "Dictation copied.");
+        assert.match(await clipboard(), recognized);
+        assert.equal(await fieldValue(target), text);
+        await input(app, "wait-closed", pillTitle);
+        console.log(`${name} started and stopped native offline dictation in the separate editor.`);
+    }
+
+    await learnWindowsKey(120, "F9", "F9");
+}
+
 async function picture(name) {
     const path = join(artifacts, `${name}.png`);
 
@@ -379,6 +429,11 @@ try {
         recognized.test(await clipboard()),
     );
     assert.equal(await fieldValue("Original field"), original);
+
+    if (windows) {
+        await useLearnedWindowsKeys();
+    }
+
     await quit();
 
     // Block the test input device before the installed app requests any audio. Do not change shared OS privacy settings.

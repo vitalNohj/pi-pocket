@@ -136,6 +136,7 @@ export class DesktopController {
     #actions = new Map();
     #commands = new Map();
     #reports = new Map();
+    #clearDictationHistory = () => {};
     #rules = structuredCloneRules();
     #saving = Promise.resolve();
     #id = 0;
@@ -373,6 +374,13 @@ export class DesktopController {
 
     registerHostReport(name, validate, run) {
         this.#reports.set(name, { validate, run });
+    }
+
+    registerDictationHistoryReset(reset) {
+        this.#clearDictationHistory = () => {
+            reset();
+            this.#state.dictation.recent = [];
+        };
     }
 
     get activeGeneration() {
@@ -982,6 +990,7 @@ export class DesktopController {
     }
 
     #openConnection(mode, address, { kind, bridge }) {
+        this.#clearDictationHistory();
         this.#failures = 0;
         this.#state.home.active = {
             mode,
@@ -1020,6 +1029,7 @@ export class DesktopController {
         }
 
         this.#state.home.active = null;
+        this.#clearDictationHistory();
         // Keep the remembered local theme visible in offline Settings.
         Object.assign(this.#state.page, {
             pins: [],
@@ -1435,6 +1445,7 @@ export class DesktopController {
             if (active.kind === "preview" && match.kind !== "preview") {
                 const generation = ++this.#generation;
 
+                this.#clearDictationHistory();
                 Object.assign(active, { kind: match.kind, bridge: match.bridge, generation });
                 this.#state.window.theme = this.#themeFor(active.mode, active.address);
                 Object.assign(this.#state.page, {

@@ -25,6 +25,14 @@ static class WindowInput
         public IntPtr Active, Focus, Capture, MenuOwner, MoveSize, Caret;
         public Rect CaretRect;
     }
+    // The x64 input driver uses the KEYBDINPUT member of the INPUT union (40 bytes).
+    [StructLayout(LayoutKind.Explicit, Size = 40)]
+    struct ScanInput
+    {
+        [FieldOffset(0)] public uint Type;
+        [FieldOffset(10)] public ushort Scan;
+        [FieldOffset(12)] public uint Flags;
+    }
     delegate bool Visitor(IntPtr window, IntPtr ignored);
 
     [DllImport("user32.dll")] static extern bool EnumWindows(Visitor visit, IntPtr ignored);
@@ -48,7 +56,10 @@ static class WindowInput
     [DllImport("user32.dll")] static extern bool PostMessage(IntPtr window, uint message, IntPtr first, IntPtr second);
     [DllImport("user32.dll")] static extern void mouse_event(uint flags, uint x, uint y, uint data, UIntPtr extra);
     [DllImport("user32.dll")] static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
-    [DllImport("user32.dll")] static extern uint MapVirtualKey(uint code, uint map);
+    [DllImport("user32.dll")] static extern uint MapVirtualKeyEx(uint code, uint map, IntPtr layout);
+    [DllImport("user32.dll")] static extern IntPtr GetKeyboardLayout(uint thread);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr LoadKeyboardLayout(string name, uint flags);
+    [DllImport("user32.dll")] static extern uint SendInput(uint count, ScanInput[] input, int size);
 
     [STAThread]
     static int Main(string[] args)
@@ -260,8 +271,9 @@ static class WindowInput
                     PointAt(group, 2);
                     PointAt(WaitForUI(pid, args[4], true), 2);
                     break;
-                case "dictation-menu": DictationMenu(pid, window, args[3]); break;
-                case "dictation-keys": DictationKeys(args); break;
+                case "dictation-menu": DictationMenu(pid, window, args[3], args.Length > 4 ? args[4] : null); break;
+                case "dictation-keys": DictationKeys(window, args); break;
+                case "dictation-layout": DictationLayout(window, args[3]); break;
                 case "click": Click(window, int.Parse(args[3], CultureInfo.InvariantCulture), int.Parse(args[4], CultureInfo.InvariantCulture)); break;
                 case "type": SendKeys.SendWait(args[3]); break;
                 case "paste":
@@ -288,6 +300,7 @@ static class WindowInput
                 case "full-screen": SendKeys.SendWait("{F11}"); break;
                 case "tab": SendKeys.SendWait("{TAB}"); break;
                 case "chooseNext": SendKeys.SendWait("{DOWN}{ENTER}"); break;
+                case "page-down": SendKeys.SendWait("{PGDN}"); break;
                 case "selectAll": SendKeys.SendWait("^a"); break;
                 case "select-file":
                     Clipboard.SetText(args[3]);
@@ -305,20 +318,109 @@ static class WindowInput
         }
     }
 
-    static void DictationKeys(string[] args)
+    static IntPtr FocusWindow(IntPtr window)
     {
-        int duration = int.Parse(args[3], CultureInfo.InvariantCulture);
-        byte[] keys = Array.ConvertAll(args[4].Split(','), item => byte.Parse(item, CultureInfo.InvariantCulture));
-        if (duration < 0 || duration > 2000 || keys.Length > 5) { throw new ArgumentException("Invalid dictation input."); }
-        foreach (byte key in keys) { PostDictationKey(key, false); }
-        Thread.Sleep(duration);
-        for (int i = keys.Length - 1; i >= 0; i--) { PostDictationKey(keys[i], true); }
+        int pid;
+        uint thread = GetWindowThreadProcessId(window, out pid);
+        var gui = new GuiThread { Size = (uint)Marshal.SizeOf(typeof(GuiThread)) };
+        return GetGUIThreadInfo(thread, ref gui) && gui.Focus != IntPtr.Zero ? gui.Focus : window;
     }
 
-    static void PostDictationKey(byte key, bool released)
+    static IntPtr Layout(IntPtr window)
     {
-        uint scan = MapVirtualKey(key, 4); // Preserve the extended scan code for right Ctrl and Alt.
-        keybd_event(key, (byte)scan, (scan > 255 ? 1u : 0u) | (released ? 2u : 0u), UIntPtr.Zero);
+        int pid;
+        return GetKeyboardLayout(GetWindowThreadProcessId(window, out pid));
+    }
+
+    static void DictationLayout(IntPtr window, string name)
+    {
+        // Avoid taking focus from a target that already has the standard US layout.
+        // The full HKL distinguishes it from US-International, which also has language 0409.
+        var us = new IntPtr(0x04090409);
+        if (name == "00000409" && Layout(window) == us && Layout(FocusWindow(window)) == us)
+        {
+            Console.WriteLine("Active keyboard layout: {0} (HKL {1:X8})", name, us.ToInt64());
+            return;
+        }
+
+        // Run only on the disposable installer runner. Windows 8+ only loads a layout
+        // for the process with focus. Do not change the signed-in user's language list.
+        IntPtr layout;
+        using (var picker = new Form { Width = 220, Height = 100, Text = "Keyboard layout test", TopMost = true })
+        {
+            picker.Show();
+            SetForegroundWindow(picker.Handle);
+            Application.DoEvents();
+            if (GetForegroundWindow() != picker.Handle)
+            {
+                // Windows can deny SetForegroundWindow when the target got the last input.
+                Click(picker.Handle, 30, 20);
+                Application.DoEvents();
+            }
+            if (GetForegroundWindow() != picker.Handle) { throw new InvalidOperationException("Cannot focus the layout test window."); }
+            layout = LoadKeyboardLayout(name, 1);
+            SetForegroundWindow(window);
+        }
+        int language = int.Parse(name.Substring(4), NumberStyles.HexNumber, CultureInfo.InvariantCulture);
+        if ((layout.ToInt64() & 0xFFFF) != language || (name == "00000409" && layout != us))
+        {
+            throw new InvalidOperationException("Cannot load test keyboard layout " + name + ".");
+        }
+        SetForegroundWindow(window);
+        IntPtr focus = FocusWindow(window);
+        foreach (IntPtr target in focus == window ? new[] { window } : new[] { window, focus })
+        {
+            if (!PostMessage(target, 0x0050, IntPtr.Zero, layout)) { throw new InvalidOperationException("Cannot request a test layout change."); }
+        }
+        for (int i = 0; i < 20; i++)
+        {
+            if (GetForegroundWindow() == window && Layout(FocusWindow(window)) == layout && Layout(window) == layout)
+            {
+                Console.WriteLine("Active keyboard layout: {0} (HKL {1:X8})", name, layout.ToInt64());
+                return;
+            }
+            Thread.Sleep(100);
+        }
+        throw new InvalidOperationException("The test window did not switch to keyboard layout " + name + ".");
+    }
+
+    static void DictationKeys(IntPtr window, string[] args)
+    {
+        int duration = int.Parse(args[3], CultureInfo.InvariantCulture);
+        IntPtr layout = Layout(FocusWindow(window));
+        uint[] scans = Array.ConvertAll(args[4].Split(','), item => item.StartsWith("scan:", StringComparison.Ordinal)
+            ? byte.Parse(item.Substring(5), CultureInfo.InvariantCulture)
+            : MapVirtualKeyEx(byte.Parse(item, CultureInfo.InvariantCulture), 4, layout));
+        if (duration < 0 || duration > 2000 || scans.Length > 5 || Array.IndexOf(scans, 0u) >= 0)
+        {
+            throw new ArgumentException("Invalid dictation input.");
+        }
+        int pressed = 0;
+        try
+        {
+            for (; pressed < scans.Length; pressed++) { PostDictationScan(scans[pressed], false); }
+            if (args.Length > 5 && args[5] == "repeat")
+            {
+                Thread.Sleep(duration / 2);
+                PostDictationScan(scans[scans.Length - 1], false);
+                duration -= duration / 2;
+            }
+            Thread.Sleep(duration);
+        }
+        finally
+        {
+            for (int i = pressed - 1; i >= 0; i--) { PostDictationScan(scans[i], true); }
+        }
+    }
+
+    static void PostDictationScan(uint scan, bool released)
+    {
+        var input = new ScanInput { Type = 1, Scan = (byte)scan,
+            Flags = 8u | (scan > 255 ? 1u : 0u) | (released ? 2u : 0u) };
+        if (SendInput(1, new[] { input }, Marshal.SizeOf(typeof(ScanInput))) != 1)
+        {
+            throw new InvalidOperationException("Windows did not send the test keystroke.");
+        }
         Thread.Sleep(30);
     }
 
@@ -649,10 +751,11 @@ static class WindowInput
         throw new InvalidOperationException("The tray did not show '" + text + "'.");
     }
 
-    static void PointAt(AutomationElement element, uint down = 0)
+    static void PointAt(AutomationElement element, uint down = 0, bool submenuArrow = false)
     {
         var rect = element.Current.BoundingRectangle;
-        if (!SetCursorPos((int)(rect.Left + rect.Width / 2), (int)(rect.Top + rect.Height / 2)))
+        var x = submenuArrow ? rect.Right - Math.Min(12, rect.Width / 2) : rect.Left + rect.Width / 2;
+        if (!SetCursorPos((int)x, (int)(rect.Top + rect.Height / 2)))
         {
             throw new InvalidOperationException("Cannot move the pointer to the tray item.");
         }
@@ -795,7 +898,7 @@ static class WindowInput
         return visible;
     }
 
-    static void DictationMenu(int pid, IntPtr window, string path)
+    static void DictationMenu(int pid, IntPtr window, string path, string select)
     {
         var before = VisibleWindows(pid);
         const int fixtureMenu = 0x8031; // Ask the isolated installed app to show its actual tray menu.
@@ -817,8 +920,16 @@ static class WindowInput
                 if (shown.Count != 0)
                 {
                     Capture(SystemInformation.VirtualScreen, path);
-                    SendKeys.SendWait("{ESC}");
-                    return;
+                    if (select == null) { SendKeys.SendWait("{ESC}"); }
+                    else { PointAt(WaitForUI(pid, select, exact: true), 2); }
+
+                    wait.Restart();
+                    while (wait.Elapsed.TotalSeconds < 5)
+                    {
+                        if (VisibleWindows(pid).IsSubsetOf(before)) { return; }
+                        Thread.Sleep(100);
+                    }
+                    throw new InvalidOperationException("The installed app did not close the dictation tray menu.");
                 }
             }
             Thread.Sleep(100);
@@ -846,7 +957,12 @@ static class WindowInput
             }
             PointAt(icon, 8);
             WaitForUI(pid, "Open " + label, exact: notificationIcon);
-            if (submenu != "-") { PointAt(WaitForUI(pid, submenu)); }
+            if (submenu != "-")
+            {
+                // When Explorer puts the icon directly on the taskbar, its tooltip can cover
+                // the middle of the submenu row. Hover over the arrow, outside that tooltip.
+                PointAt(WaitForUI(pid, submenu, exact: true), submenuArrow: true);
+            }
             if (other != "-") { WaitForUI(pid, other); }
             // The completion pill also mentions Copy Last Dictation. Select the exact menu row.
             AutomationElement item = WaitForUI(pid, select, exact: notificationIcon);
