@@ -321,3 +321,138 @@ test("the legacy listener does not need a bridge handshake and uses only the con
     );
     assert.equal(documentStart({ downloadBase: null }).handlers.has("click"), false);
 });
+
+// A small DOM for the caption buttons: elements that hold children, attributes and listeners, and open as popovers.
+function captionDom() {
+    const make = (tag) => {
+        const node = {
+            tag,
+            children: [],
+            parentNode: null,
+            attributes: new Map(),
+            dataset: {},
+            handlers: new Map(),
+            open: false,
+            shadow: null,
+            style: new Map(),
+            append(...items) {
+                for (const item of items) {
+                    item.parentNode?.children.splice(item.parentNode.children.indexOf(item), 1);
+                    item.parentNode = node;
+                    node.children.push(item);
+                }
+            },
+            remove() {
+                node.parentNode?.children.splice(node.parentNode.children.indexOf(node), 1);
+                node.parentNode = null;
+                node.open = false;
+            },
+            setAttribute(name, value) {
+                node.attributes.set(name, String(value));
+            },
+            toggleAttribute(name, on) {
+                if (on) {
+                    node.attributes.set(name, "");
+                } else {
+                    node.attributes.delete(name);
+                }
+            },
+            addEventListener(kind, handler) {
+                node.handlers.set(kind, handler);
+            },
+            matches: (selector) => selector === ":popover-open" && node.open,
+            showPopover() {
+                assert.ok(node.parentNode, "a popover must be in the document to open");
+                node.open = true;
+            },
+            attachShadow() {
+                node.shadow = make("#shadow");
+
+                return node.shadow;
+            },
+        };
+
+        node.style.setProperty = (name, value) => node.style.set(name, value);
+
+        return node;
+    };
+
+    return make;
+}
+
+test("the page draws the Windows caption buttons, over a modal too, and asks the host on a real click", () => {
+    const make = captionDom();
+    const html = make("html");
+    const modals = [];
+    const env = documentStart({
+        globals: {
+            MutationObserver: class {
+                observe() {}
+            },
+        },
+    });
+
+    Object.assign(env.document, {
+        documentElement: html,
+        createElement: make,
+        createElementNS: (_space, tag) => make(tag),
+        querySelectorAll: (selector) => (selector === "dialog:modal" ? modals : []),
+    });
+
+    const caption = () =>
+        [html, ...modals]
+            .flatMap((parent) => parent.children)
+            .find((n) => n.tag === "pi-pocket-caption");
+    const button = (index) => caption().shadow.children[index];
+    const geometry = {
+        side: "right",
+        width: 138,
+        height: 32,
+        tint: null,
+        buttons: true,
+        maximized: false,
+        active: true,
+    };
+
+    env.window.__piPocketWindow.update(geometry);
+    assert.equal(caption(), undefined, "no buttons before the page is ready");
+    env.window.__piPocketWindow.ready(() => false);
+
+    assert.equal(caption().parentNode, html);
+    assert.equal(caption().open, true);
+    assert.equal(caption().style.get("--pi-pocket-caption-width"), "138px");
+    assert.equal(caption().style.get("--pi-pocket-caption-height"), "32px");
+    assert.deepEqual(
+        [0, 1, 2].map((index) => button(index).attributes.get("aria-label")),
+        ["Minimize", "Maximize", "Close"],
+    );
+
+    // Only a real click asks the host; the host checks the pointer itself.
+    button(0).handlers.get("click")({ isTrusted: false });
+    button(0).handlers.get("click")({ isTrusted: true });
+
+    // A modal makes the rest of the page inert: the buttons move into it, and back when it closes.
+    const dialog = make("dialog");
+
+    modals.push(dialog);
+    env.window.__piPocketWindow.update({ ...geometry, maximized: true, active: false });
+    assert.equal(caption().parentNode, dialog);
+    assert.equal(caption().open, true);
+    assert.equal(button(1).attributes.get("aria-label"), "Restore");
+    assert.equal(caption().attributes.get("data-inactive"), "");
+    button(1).handlers.get("click")({ isTrusted: true });
+    button(2).handlers.get("click")({ isTrusted: true });
+    modals.pop();
+    env.window.__piPocketWindow.update(geometry);
+    assert.equal(caption().parentNode, html);
+    assert.equal(caption().attributes.has("data-inactive"), false);
+
+    assert.deepEqual(
+        env.messages.filter((m) => m.type === "caption").map((m) => m.action),
+        ["minimize", "restore", "close"],
+    );
+
+    // The system draws them (captionButtons "system"), or no Pi Pocket page reaches the top: the page draws none.
+    env.window.__piPocketWindow.update({ ...geometry, buttons: false });
+    assert.equal(caption(), undefined);
+});

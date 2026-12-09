@@ -103,6 +103,59 @@ html:not([data-ready]) body {
     padding-inline-end: var(--controls-width);
 }
 
+/* Windows, captionButtons "page": the page draws the window's buttons (settings.js placeCaption), with no
+   background, in the text color, as the main window's page does (window/host.js). */
+.caption-buttons {
+    position: fixed;
+    inset: 0 0 auto auto;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: none;
+    overflow: visible;
+    display: flex;
+    width: var(--controls-width);
+    height: var(--controls-height);
+    color: var(--text);
+}
+
+.caption-buttons button {
+    all: unset;
+    display: grid;
+    place-items: center;
+    flex: 1;
+    height: 100%;
+    color: inherit;
+}
+
+.caption-buttons button:hover {
+    background: color-mix(in srgb, currentColor 10%, transparent);
+}
+
+.caption-buttons button:active {
+    background: color-mix(in srgb, currentColor 6%, transparent);
+}
+
+.caption-buttons button.close:hover,
+.caption-buttons button.close:active {
+    background: #c42b1c;
+    color: #fff;
+}
+
+.caption-buttons svg {
+    width: 10px;
+    height: 10px;
+    overflow: visible;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1px;
+    shape-rendering: crispEdges;
+}
+
+.caption-buttons[data-inactive] button:not(:hover) svg {
+    opacity: 0.45;
+}
+
 /* Focus and find scroll a control below the window's buttons, not under them. */
 :root[data-window-overlay] {
     scroll-padding-top: calc(var(--controls-height) + 8px);

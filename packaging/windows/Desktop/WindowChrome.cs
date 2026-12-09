@@ -138,6 +138,10 @@ namespace PiPocket
                 case "drag":
                     if (pageChrome && seamless) { DragFromPage(message); }
                     break;
+                case "caption":
+                    // A click on a caption button the page draws: minimize, maximize, restore or close.
+                    if (pageChrome) { frame.PageCaption(BridgeProtocol.Text(message, "action", 16)); }
+                    break;
                 case "context":
                     // WebView2 supplies the page's normal context menu, including the app item.
                     break;
@@ -153,6 +157,10 @@ namespace PiPocket
                 width = overlay ? Math.Ceiling((ClientSize.Width - caption.Left) / scale) : 0,
                 height = overlay ? Math.Ceiling((caption.Bottom - view.Top) / scale) : 0,
                 tint = translucent ? (int?)host.WindowPrefs.opacity : null,
+                // The page draws the caption buttons: which ones (maximize or restore), and dimmed while inactive.
+                buttons = overlay && frame.PageButtons,
+                maximized = WindowState == FormWindowState.Maximized,
+                active = activeWindow,
             });
         }
 
@@ -164,6 +172,11 @@ namespace PiPocket
             bool accessible = SystemInformation.HighContrast;
             seamless = !fullScreen && host.WindowPrefs.titleBar == "seamless" && WindowFrame.AllowsSeamless;
             frame.SetSeamless(seamless);
+            bool showMenu = !fullScreen && (host.NativeShowMenuBar || altMenu);
+            bool showNotice = !fullScreen && remoteNotice.Text.Length > 0;
+            // The page draws the caption buttons only when it reaches the top of the window: a ready Pi Pocket page,
+            // with no menu bar or notice above it. Until then, and for any other page, DWM draws them.
+            frame.SetPageButtons(pageButtonsChosen && seamless && pageChrome && !showMenu && !showNotice);
             caption = seamless ? frame.CaptionBounds() : Rectangle.Empty;
             frame.SetDark(dark);
 
@@ -184,8 +197,8 @@ namespace PiPocket
             // Keep the normal caption extension black. A material uses the alpha-clear paint path below.
             BackColor = seamless ? Color.Black : surface;
             view.DefaultBackgroundColor = translucent ? Color.Transparent : surface;
-            bool showMenu = !fullScreen && (host.NativeShowMenuBar || altMenu);
-            bool showNotice = !fullScreen && remoteNotice.Text.Length > 0;
+            // DWM's own buttons over a ready page: the band under them is painted in the page's ground (PaintBand).
+            band = seamless && pageChrome && !frame.PageButtons && !accessible && ground.HasValue ? ground : null;
             desktopMenu.Visible = showMenu;
             shellStrip.Visible = showNotice;
             // Maximized, the client area starts above the screen; the page starts at the screen's top.
@@ -222,11 +235,48 @@ namespace PiPocket
 
         protected override void OnPaintBackground(PaintEventArgs args)
         {
-            if (!translucent) { base.OnPaintBackground(args); return; }
+            if (!translucent) { base.OnPaintBackground(args); }
+            else
+            {
+                // The WebView2 background is clear; the backing surface must also have zero alpha.
+                // Do not let the default WinForms brush put an opaque black fill over the DWM sheet.
+                args.Graphics.Clear(Color.FromArgb(0));
+            }
+            if (band.HasValue && !caption.IsEmpty)
+            {
+                frame.PaintBand(args.Graphics, Rectangle.FromLTRB(caption.Left, 0, ClientSize.Width, caption.Bottom), band.Value,
+                    translucent ? host.WindowPrefs.opacity : 100);
+            }
+        }
 
-            // The WebView2 background is clear; the backing surface must also have zero alpha.
-            // Do not let the default WinForms brush put an opaque black fill over the DWM sheet.
-            args.Graphics.Clear(Color.FromArgb(0));
+        // The page's caption buttons (preferences.window.captionButtons "page"), read when the window opens.
+        readonly bool pageButtonsChosen;
+        Color? band;
+        bool activeWindow;
+
+        protected override void OnActivated(EventArgs args)
+        {
+            activeWindow = true;
+            base.OnActivated(args);
+            LayoutChrome();
+        }
+
+        protected override void OnDeactivate(EventArgs args)
+        {
+            activeWindow = false;
+            base.OnDeactivate(args);
+            LayoutChrome();
+        }
+
+        // Without WS_SYSMENU (the page draws the buttons), WinForms must not put it back when it rewrites the style.
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                CreateParams parameters = base.CreateParams;
+                if (frame != null) { parameters.Style = frame.StyleFor(parameters.Style); }
+                return parameters;
+            }
         }
 
         internal bool IsForeground { get { return IsHandleCreated && WindowFrame.IsForeground(Handle); } }
@@ -250,6 +300,9 @@ namespace PiPocket
 
         bool HandleChrome(ref Message message)
         {
+            // Alt+Space: without WS_SYSMENU, the window shows its own window menu.
+            if (message.Msg == 0x0112 && (message.WParam.ToInt64() & 0xfff0) == 0xf100 && message.LParam == new IntPtr(' ') &&
+                frame.ShowSystemMenu()) { return true; }
             // Under the caption, outside the buttons, a page that is not ready leaves a native band to drag.
             return frame.HandleMessage(ref message, p => p.Y >= 0 && p.Y < view.Top && !caption.Contains(p));
         }

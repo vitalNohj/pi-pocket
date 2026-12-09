@@ -120,6 +120,8 @@ body {
             material();
         }
 
+        placeCaption();
+
         if (geometryChanged) {
             const event = new Event("geometrychange");
 
@@ -128,6 +130,130 @@ body {
                 titlebarAreaRect: { value: getTitlebarAreaRect() },
             });
             overlay.dispatchEvent(event);
+        }
+    }
+
+    // Windows, preferences.window.captionButtons "page": the window has no buttons of its own, and the page draws
+    // minimize, maximize (or restore) and close where the host says (state.buttons, side "right", width by height),
+    // with no background, so the page shows under them, and with glyphs in the theme's text color. A click asks the
+    // host, which checks that the pointer is really there. Desktop Settings (settings.js) draws the same buttons.
+    // They sit in the top layer (a manual popover) over sheets and menus. A modal <dialog> makes the rest of the page
+    // inert, so they move into the open modal while there is one.
+    const CAPTION_GLYPHS = {
+        minimize: "M0 5.5h10",
+        maximize: "M.5.5h9v9h-9z",
+        restore: "M2.5 2.5v-2h7v7h-2M.5 2.5h7v7h-7z",
+        close: "M.5.5l9 9M9.5.5l-9 9",
+    };
+    const CAPTION_CSS = `
+:host { all: initial !important; position: fixed !important; inset: 0 0 auto auto !important; margin: 0 !important;
+    padding: 0 !important; border: 0 !important; background: none !important; overflow: visible !important;
+    display: flex !important; z-index: 2147483647 !important; color: var(--text, CanvasText) !important;
+    width: var(--pi-pocket-caption-width) !important; height: var(--pi-pocket-caption-height) !important; }
+button { all: unset; display: grid; place-items: center; height: 100%; flex: 1; color: inherit; }
+button:hover { background: color-mix(in srgb, currentColor 10%, transparent); }
+button:active { background: color-mix(in srgb, currentColor 6%, transparent); }
+button.close:hover { background: #c42b1c; color: #fff; }
+button.close:active { background: #c42b1ce6; color: #fff; }
+svg { width: 10px; height: 10px; overflow: visible; fill: none; stroke: currentColor; stroke-width: 1px;
+    shape-rendering: crispEdges; }
+:host([data-inactive]) button:not(:hover) svg { opacity: 0.45; }`;
+    let caption = null;
+
+    function makeCaption() {
+        const host = document.createElement("pi-pocket-caption");
+        const shadow = host.attachShadow({ mode: "closed" });
+        const look = new CSSStyleSheet();
+        const svg = "http://www.w3.org/2000/svg";
+        const buttons = {};
+
+        look.replaceSync(CAPTION_CSS);
+        shadow.adoptedStyleSheets = [look];
+        host.popover = "manual";
+        host.setAttribute("role", "group");
+        host.setAttribute("aria-label", "Window");
+
+        for (const action of ["minimize", "maximize", "close"]) {
+            const button = document.createElement("button");
+            const icon = document.createElementNS(svg, "svg");
+            const path = document.createElementNS(svg, "path");
+
+            button.type = "button";
+            button.className = action;
+            button.tabIndex = -1;
+            icon.setAttribute("viewBox", "0 0 10 10");
+            icon.setAttribute("aria-hidden", "true");
+            icon.append(path);
+            button.append(icon);
+            button.addEventListener("click", (event) => {
+                if (event.isTrusted) {
+                    post("caption", { action: button.dataset.action });
+                }
+            });
+            buttons[action] = { button, path };
+            shadow.append(button);
+        }
+
+        // The page must not take a press here for its own: no drag, no menu, no focus change.
+        for (const kind of ["mousedown", "pointerdown", "dblclick", "contextmenu"]) {
+            host.addEventListener(kind, (event) => {
+                event.stopPropagation();
+                event.preventDefault();
+            });
+        }
+
+        return { host, buttons };
+    }
+
+    function placeCaption() {
+        const wanted =
+            ready &&
+            state.buttons === true &&
+            state.side === "right" &&
+            state.width > 0 &&
+            state.height > 0;
+
+        if (!wanted) {
+            caption?.host.remove();
+            caption = null;
+
+            return;
+        }
+
+        caption ??= makeCaption();
+        const { host, buttons } = caption;
+        const zoom = state.maximized === true ? "restore" : "maximize";
+
+        // The shadow's :host rule (important) wins over the page's styles and reads the size from these.
+        host.style.setProperty("--pi-pocket-caption-width", `${state.width}px`);
+        host.style.setProperty("--pi-pocket-caption-height", `${state.height}px`);
+        host.toggleAttribute("data-inactive", state.active === false);
+        buttons.maximize.button.dataset.action = zoom;
+        buttons.maximize.button.setAttribute(
+            "aria-label",
+            zoom === "restore" ? "Restore" : "Maximize",
+        );
+        buttons.maximize.path.setAttribute("d", CAPTION_GLYPHS[zoom]);
+
+        for (const action of ["minimize", "close"]) {
+            buttons[action].button.dataset.action = action;
+            buttons[action].button.setAttribute(
+                "aria-label",
+                action === "close" ? "Close" : "Minimize",
+            );
+            buttons[action].path.setAttribute("d", CAPTION_GLYPHS[action]);
+        }
+
+        // The open modal the user sees last, or the root.
+        const modals = document.querySelectorAll("dialog:modal");
+        const parent = modals[modals.length - 1] ?? document.documentElement;
+
+        if (host.parentNode !== parent) {
+            parent.append(host);
+        }
+
+        if (!host.matches(":popover-open")) {
+            host.showPopover();
         }
     }
 
@@ -230,6 +356,14 @@ body {
                 post("ready");
                 material();
                 const html = root ?? document.documentElement;
+
+                // A modal opens or closes: the caption buttons follow it (placeCaption).
+                new MutationObserver(placeCaption).observe(html, {
+                    subtree: true,
+                    attributeFilter: ["open"],
+                });
+                document.addEventListener("close", placeCaption, true);
+                placeCaption();
 
                 const queueTheme = () => {
                     if (!frame) {

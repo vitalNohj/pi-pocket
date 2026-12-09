@@ -25,6 +25,13 @@ style.textContent = `
     .fixture button, .fixture a { display: inline-grid; place-items: center; width: 128px; height: 48px; color: var(--text);
         border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
     .fixture .hits { position: fixed; top: 190px; left: 280px; display: flex; gap: 8px; }
+    .fixture #modal { position: fixed; top: 250px; left: 280px; }
+    /* A modal as the app's sheets and extensions open one: the page behind it dimmed and inert. */
+    #fixture-modal { position: fixed; inset: 120px auto auto 300px; margin: 0; width: 300px; height: 160px; padding: 0;
+        border: 1px solid var(--line); border-radius: 12px; background: var(--bg); color: var(--text); }
+    #fixture-modal::backdrop { background: rgb(0 0 0 / 55%); }
+    #fixture-modal button { position: absolute; top: 8px; right: 8px; width: 32px; height: 32px; }
+    #fixture-modal p { margin: 56px 20px 0; }
 `;
 document.head.append(style);
 document.body.innerHTML = `
@@ -41,9 +48,14 @@ document.body.innerHTML = `
                     <a id="download" download="window-fixture.txt">Session file</a>
                     <a id="save" download="window-dialog.txt">Save dialog</a>
                 </span>
+                <button id="modal"><span>Open modal</span></button>
             </main>
         </section>
     </div>
+    <dialog id="fixture-modal" aria-label="Fixture modal">
+        <button id="modal-close" aria-label="Close modal">×</button>
+        <p>A modal over the page</p>
+    </dialog>
 `;
 
 showTheme();
@@ -51,6 +63,12 @@ await import("/window-controls.js");
 document.querySelector("#theme").addEventListener("click", () => {
     dark = !dark;
     showTheme();
+});
+document.querySelector("#modal").addEventListener("click", () => {
+    document.querySelector("#fixture-modal").showModal();
+});
+document.querySelector("#modal-close").addEventListener("click", () => {
+    document.querySelector("#fixture-modal").close();
 });
 document.querySelector("#extra").addEventListener("click", () => {
     window.open(new URL(`?mode=${dark ? "light" : "dark"}`, location.href), "_blank");

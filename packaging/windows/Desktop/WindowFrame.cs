@@ -28,6 +28,75 @@ namespace PiPocket
         }
 
         internal bool Seamless { get; private set; }
+
+        // The page draws minimize, maximize and close (preferences.window.captionButtons "page"): the window has no
+        // WS_SYSMENU, so DWM draws no buttons and no band of its own, and the page reaches under them. The window
+        // keeps WS_MINIMIZEBOX and WS_MAXIMIZEBOX for the taskbar, Win+arrow keys and edge snap (Firefox does the
+        // same for its Mica title bar). A form's CreateParams must drop WS_SYSMENU while this is on, so WinForms
+        // does not put it back when it rewrites the style.
+        internal bool PageButtons { get; private set; }
+        const int SystemMenuStyle = 0x00080000; // WS_SYSMENU
+
+        internal int StyleFor(int style) { return PageButtons ? style & ~SystemMenuStyle : style; }
+
+        internal bool SetPageButtons(bool next)
+        {
+            if (next == PageButtons) { return false; }
+            PageButtons = next;
+            if (!form.IsHandleCreated) { return true; }
+            IntPtr hwnd = form.Handle;
+            int style = GetWindowLong(hwnd, -16); // GWL_STYLE
+            SetWindowLong(hwnd, -16, next ? style & ~SystemMenuStyle : style | SystemMenuStyle);
+            SetWindowPos(hwnd, IntPtr.Zero, 0, 0, 0, 0, FrameChanged);
+            // With WS_SYSMENU back, Windows shows no title bar icon until the window sets it again (Firefox bug 1935542).
+            if (!next && form.Icon != null)
+            {
+                SendMessage(hwnd, 0x0080, IntPtr.Zero, form.Icon.Handle); // WM_SETICON, ICON_SMALL
+                SendMessage(hwnd, 0x0080, new IntPtr(1), form.Icon.Handle); // ICON_BIG
+            }
+            return true;
+        }
+
+        // Where the page draws its caption buttons: three 46 x 32 buttons at the top right, as Windows 11 sizes its own.
+        internal Rectangle PageButtonBounds()
+        {
+            int width = 138 * Dpi / 96, height = 32 * Dpi / 96;
+            return new Rectangle(Math.Max(0, form.ClientSize.Width - width), OffscreenTop, width, height);
+        }
+
+        // A click on a caption button the page draws. The pointer must be over the buttons, as after a real click: the
+        // page cannot move the window with a script alone.
+        internal bool PageCaption(string action)
+        {
+            if (!PageButtons || !Seamless || GetForegroundWindow() != form.Handle) { return false; }
+            Rectangle buttons = PageButtonBounds();
+            buttons.Inflate(4, 4);
+            if (!buttons.Contains(form.PointToClient(Cursor.Position))) { return false; }
+            int command = action == "minimize" ? 0xF020 : action == "maximize" ? 0xF030 : action == "restore" ? 0xF120 :
+                action == "close" ? 0xF060 : 0;
+            if (command == 0) { return false; }
+            PostMessage(form.Handle, 0x0112, new IntPtr(command), IntPtr.Zero); // WM_SYSCOMMAND
+            return true;
+        }
+
+        // Without WS_SYSMENU, Windows shows no window menu for Alt+Space: show it at the window's top left.
+        internal bool ShowSystemMenu()
+        {
+            if (!PageButtons) { return false; }
+            IntPtr hwnd = form.Handle;
+            IntPtr menu = GetSystemMenu(hwnd, false);
+            if (menu == IntPtr.Zero) { return false; }
+            bool zoomed = IsZoomed(hwnd), iconic = IsIconic(hwnd);
+            EnableMenuItem(menu, 0xF120, !zoomed && !iconic ? 1u : 0u); // SC_RESTORE; MF_GRAYED = 1
+            EnableMenuItem(menu, 0xF010, zoomed ? 1u : 0u); // SC_MOVE
+            EnableMenuItem(menu, 0xF000, zoomed ? 1u : 0u); // SC_SIZE
+            EnableMenuItem(menu, 0xF020, iconic ? 1u : 0u); // SC_MINIMIZE
+            EnableMenuItem(menu, 0xF030, zoomed ? 1u : 0u); // SC_MAXIMIZE
+            Point corner = form.PointToScreen(new Point(0, OffscreenTop));
+            int command = TrackPopupMenu(menu, 0x0100 | 0x0002, corner.X, corner.Y, 0, hwnd, IntPtr.Zero); // RETURNCMD | RIGHTBUTTON
+            if (command != 0) { PostMessage(hwnd, 0x0112, new IntPtr(command), IntPtr.Zero); }
+            return true;
+        }
         internal int Dpi { get { return form.IsHandleCreated ? Math.Max(96, (int)GetDpiForWindow(form.Handle)) : 96; } }
         internal int TopResize { get { return Math.Max(1, Dpi / 32); } }
         internal int FrameThickness(int metric) { return GetSystemMetricsForDpi(metric, (uint)Dpi) + GetSystemMetricsForDpi(92, (uint)Dpi); }
@@ -160,9 +229,10 @@ namespace PiPocket
 
         internal static int ColorRef(Color color) { return color.R | color.G << 8 | color.B << 16; }
 
-        // Where DWM draws the caption buttons, in client pixels.
+        // Where the caption buttons are, in client pixels: the page's, or where DWM draws its own.
         internal Rectangle CaptionBounds()
         {
+            if (PageButtons) { return PageButtonBounds(); }
             Rect bounds, window;
             IntPtr hwnd = form.Handle;
             if (DwmGetWindowAttribute(hwnd, 5, out bounds, Marshal.SizeOf(typeof(Rect))) == 0 &&
@@ -177,11 +247,36 @@ namespace PiPocket
             return new Rectangle(Math.Max(0, form.ClientSize.Width - width), 0, width, GetSystemMetricsForDpi(4, (uint)dpi));
         }
 
-        // A child window clipped this way leaves the caption buttons and the top resize edge to the frame.
+        // DWM draws its caption buttons over the extended frame, where GDI writes no alpha: the band would show black.
+        // Fill it with the page's ground at the page's own opacity (percent), with real, premultiplied alpha, so the
+        // band under the buttons reads as the page (preferences.window.captionButtons "system").
+        internal void PaintBand(Graphics graphics, Rectangle band, Color ground, int opacity)
+        {
+            if (band.Width <= 0 || band.Height <= 0) { return; }
+            int alpha = Math.Max(0, Math.Min(255, opacity * 255 / 100));
+            IntPtr hdc = graphics.GetHdc();
+            try
+            {
+                var target = new Rect { Left = band.Left, Top = band.Top, Right = band.Right, Bottom = band.Bottom };
+                var options = new PaintParams { Size = Marshal.SizeOf(typeof(PaintParams)), Flags = 1 }; // BPPF_ERASE
+                IntPtr buffer, dc;
+                buffer = BeginBufferedPaint(hdc, ref target, 2, ref options, out dc); // BPBF_TOPDOWNDIB
+                if (buffer == IntPtr.Zero) { return; }
+                IntPtr brush = CreateSolidBrush(ColorRef(Color.FromArgb(ground.R * alpha / 255, ground.G * alpha / 255, ground.B * alpha / 255)));
+                try { FillRect(dc, ref target, brush); }
+                finally { DeleteObject(brush); }
+                BufferedPaintSetAlpha(buffer, ref target, (byte)alpha);
+                EndBufferedPaint(buffer, true);
+            }
+            finally { graphics.ReleaseHdc(hdc); }
+        }
+
+        // A child window clipped this way leaves DWM's caption buttons and the top resize edge to the frame.
         internal Region ClientClip(Control view, Rectangle caption)
         {
             var clip = new Region(view.ClientRectangle);
-            clip.Exclude(new Rectangle(caption.Left - view.Left, caption.Top - view.Top, caption.Width, caption.Height));
+            // The page's own buttons are the page: only DWM's are cut out.
+            if (!PageButtons) { clip.Exclude(new Rectangle(caption.Left - view.Left, caption.Top - view.Top, caption.Width, caption.Height)); }
             if (!IsZoomed(form.Handle)) { clip.Exclude(new Rectangle(0, -view.Top, view.Width, TopResize)); }
             return clip;
         }
@@ -280,6 +375,7 @@ namespace PiPocket
 
         [StructLayout(LayoutKind.Sequential)] struct Margins { public int Left, Right, Top, Bottom; }
         [StructLayout(LayoutKind.Sequential)] struct Rect { public int Left, Top, Right, Bottom; }
+        [StructLayout(LayoutKind.Sequential)] struct PaintParams { public int Size, Flags; public IntPtr Exclude, Blend; }
         [StructLayout(LayoutKind.Sequential)] struct AccentPolicy { public int State, Flags, GradientColor, AnimationId; }
         [StructLayout(LayoutKind.Sequential)] struct CompositionData { public int Attribute; public IntPtr Data; public int Size; }
         [StructLayout(LayoutKind.Sequential)] struct BlurBehind
@@ -291,6 +387,11 @@ namespace PiPocket
         }
         [DllImport("gdi32.dll")] static extern IntPtr CreateRectRgn(int left, int top, int right, int bottom);
         [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr handle);
+        [DllImport("gdi32.dll")] static extern IntPtr CreateSolidBrush(int color);
+        [DllImport("user32.dll")] static extern int FillRect(IntPtr hdc, ref Rect rect, IntPtr brush);
+        [DllImport("uxtheme.dll")] static extern IntPtr BeginBufferedPaint(IntPtr hdc, ref Rect target, int format, ref PaintParams options, out IntPtr dc);
+        [DllImport("uxtheme.dll")] static extern int BufferedPaintSetAlpha(IntPtr buffer, ref Rect target, byte alpha);
+        [DllImport("uxtheme.dll")] static extern int EndBufferedPaint(IntPtr buffer, bool update);
         [DllImport("dwmapi.dll")] static extern int DwmEnableBlurBehindWindow(IntPtr hwnd, ref BlurBehind blur);
         [DllImport("user32.dll")] static extern bool SetWindowCompositionAttribute(IntPtr hwnd, ref CompositionData data);
         internal static bool IsForeground(IntPtr hwnd) { return GetForegroundWindow() == hwnd; }
@@ -298,6 +399,13 @@ namespace PiPocket
         [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
         [DllImport("user32.dll")] static extern bool ReleaseCapture();
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessage(IntPtr hwnd, int msg, IntPtr wp, IntPtr lp);
+        [DllImport("user32.dll")] static extern bool PostMessage(IntPtr hwnd, int msg, IntPtr wp, IntPtr lp);
+        [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr hwnd, int index);
+        [DllImport("user32.dll")] static extern int SetWindowLong(IntPtr hwnd, int index, int value);
+        [DllImport("user32.dll")] static extern IntPtr GetSystemMenu(IntPtr hwnd, bool revert);
+        [DllImport("user32.dll")] static extern bool EnableMenuItem(IntPtr menu, uint item, uint flags);
+        [DllImport("user32.dll")] static extern int TrackPopupMenu(IntPtr menu, uint flags, int x, int y, int reserved, IntPtr hwnd, IntPtr rect);
+        [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hwnd);
         [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int w, int h, uint flags);
         [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hwnd, out Rect rect);
         [DllImport("user32.dll")] internal static extern bool IsZoomed(IntPtr hwnd);

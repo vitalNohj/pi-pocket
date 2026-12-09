@@ -126,6 +126,104 @@
             "--glass-tile",
             `${Math.round(100 - ((100 - tint) * 100) / (100 - ground))}%`,
         );
+        placeCaption();
+    }
+
+    // Windows, preferences.window.captionButtons "page": the window has no buttons of its own, and this page draws
+    // minimize, maximize (or restore) and close under --controls-width by --controls-height, as the main window's
+    // page does (window/host.js, the same glyphs), with no background and in the theme's text color. A click asks
+    // the window, which checks that the pointer is really there. They sit in the top layer (a manual popover), and
+    // move into the confirm dialog while it is open, because a modal makes the rest of the page inert.
+    const CAPTION_GLYPHS = {
+        minimize: "M0 5.5h10",
+        maximize: "M.5.5h9v9h-9z",
+        restore: "M2.5 2.5v-2h7v7h-2M.5 2.5h7v7h-7z",
+        close: "M.5.5l9 9M9.5.5l-9 9",
+    };
+    let caption = null;
+
+    function makeCaption() {
+        const group = document.createElement("div");
+        const svg = "http://www.w3.org/2000/svg";
+        const buttons = {};
+
+        group.className = "caption-buttons";
+        group.popover = "manual";
+        group.setAttribute("role", "group");
+        group.setAttribute("aria-label", "Window");
+
+        for (const action of ["minimize", "maximize", "close"]) {
+            const button = document.createElement("button");
+            const icon = document.createElementNS(svg, "svg");
+            const path = document.createElementNS(svg, "path");
+
+            button.type = "button";
+            button.className = action;
+            button.tabIndex = -1;
+            icon.setAttribute("viewBox", "0 0 10 10");
+            icon.setAttribute("aria-hidden", "true");
+            icon.append(path);
+            button.append(icon);
+            button.addEventListener("click", (event) => {
+                if (event.isTrusted) {
+                    send({ v: 1, type: "caption", action: button.dataset.action });
+                }
+            });
+            buttons[action] = { button, path };
+            group.append(button);
+        }
+
+        // A press here is not a press on the bar under it: no drag, no focus change.
+        group.addEventListener("mousedown", (event) => {
+            event.stopPropagation();
+            event.preventDefault();
+        });
+
+        return { group, buttons };
+    }
+
+    function placeCaption() {
+        const wanted =
+            frame.buttons === true && frame.side === "right" && frame.width > 0 && frame.height > 0;
+
+        if (!wanted) {
+            caption?.group.remove();
+            caption = null;
+
+            return;
+        }
+
+        caption ??= makeCaption();
+        const { group, buttons } = caption;
+        const zoom = frame.maximized === true ? "restore" : "maximize";
+
+        group.toggleAttribute("data-inactive", frame.active === false);
+        buttons.maximize.button.dataset.action = zoom;
+        buttons.maximize.button.setAttribute(
+            "aria-label",
+            zoom === "restore" ? "Restore" : "Maximize",
+        );
+        buttons.maximize.path.setAttribute("d", CAPTION_GLYPHS[zoom]);
+
+        for (const action of ["minimize", "close"]) {
+            buttons[action].button.dataset.action = action;
+            buttons[action].button.setAttribute(
+                "aria-label",
+                action === "close" ? "Close" : "Minimize",
+            );
+            buttons[action].path.setAttribute("d", CAPTION_GLYPHS[action]);
+        }
+
+        const modal = document.querySelector("dialog[open]");
+        const parent = modal?.matches(":modal") ? modal : document.body;
+
+        if (group.parentNode !== parent) {
+            parent.append(group);
+        }
+
+        if (!group.matches(":popover-open")) {
+            group.showPopover();
+        }
     }
 
     // An empty spot of the sidebar or the top bar, or of the band under the window's buttons.
@@ -503,11 +601,17 @@
         accept.className = danger ? "primary danger-fill" : "primary";
         dialog.returnValue = "cancel";
         dialog.showModal();
+        placeCaption();
 
         return new Promise((resolve) =>
-            dialog.addEventListener("close", () => resolve(dialog.returnValue === "yes"), {
-                once: true,
-            }),
+            dialog.addEventListener(
+                "close",
+                () => {
+                    placeCaption();
+                    resolve(dialog.returnValue === "yes");
+                },
+                { once: true },
+            ),
         );
     }
 

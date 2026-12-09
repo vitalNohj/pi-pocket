@@ -22,10 +22,29 @@ async function mountSettings(platform, currentSection) {
             },
             dataset: {},
             add() {},
-            addEventListener() {},
+            listeners: new Map(),
+            addEventListener(type, listener) {
+                this.listeners.set(type, listener);
+            },
             focus() {},
             append(...items) {
+                for (const item of items.filter((each) => each?.children)) {
+                    item.parentNode = this;
+                }
+
                 this.children.push(...items.filter((item) => item?.children));
+            },
+            // A popover: open once it is shown, closed once it leaves the page.
+            matches(selector) {
+                return selector === ":popover-open" && this.popoverOpen === true;
+            },
+            showPopover() {
+                this.popoverOpen = true;
+            },
+            remove() {
+                this.parentNode?.children.splice(this.parentNode.children.indexOf(this), 1);
+                this.parentNode = null;
+                this.popoverOpen = false;
             },
             replaceChildren(...items) {
                 this.children.length = 0;
@@ -352,6 +371,55 @@ test("the native window packet makes Desktop Settings see-through and leaves roo
     assert.equal(root.style.get("--controls-height"), "0px");
     assert.equal(root.style.get("--glass"), "67%");
     assert.equal(root.style.get("--glass-tile"), "45%");
+});
+
+test("Desktop Settings draws the Windows caption buttons when the window asks, and a real click asks the window", async () => {
+    const { document, receive, sent } = await mountSettings("windows", "appearance");
+    const caption = () =>
+        document.body.children.find((each) => each.className === "caption-buttons");
+    const geometry = {
+        side: "right",
+        width: 138,
+        height: 32,
+        glass: false,
+        tint: 82,
+        buttons: true,
+    };
+
+    receive({ type: "window", window: { ...geometry, buttons: false } });
+    assert.equal(caption(), undefined);
+
+    receive({ type: "window", window: { ...geometry, maximized: false, active: true } });
+    assert.equal(caption().popoverOpen, true);
+    assert.deepEqual(
+        caption().children.map((button) => [button.className, button.dataset.action]),
+        [
+            ["minimize", "minimize"],
+            ["maximize", "maximize"],
+            ["close", "close"],
+        ],
+    );
+
+    receive({ type: "window", window: { ...geometry, maximized: true, active: false } });
+    assert.equal(caption().children[1].dataset.action, "restore");
+    assert.equal(caption().attributes.get("data-inactive"), true);
+
+    for (const [index, isTrusted] of [
+        [0, false],
+        [0, true],
+        [1, true],
+        [2, true],
+    ]) {
+        caption().children[index].listeners.get("click")({ isTrusted });
+    }
+
+    assert.deepEqual(
+        sent.filter((packet) => packet.type === "caption").map((packet) => packet.action),
+        ["minimize", "restore", "close"],
+    );
+
+    receive({ type: "window", window: { ...geometry, buttons: false } });
+    assert.equal(caption(), undefined);
 });
 
 test("Desktop Settings reports its theme to the window and moves it from an empty bar", async () => {
