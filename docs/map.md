@@ -201,7 +201,7 @@ A module split into parts keeps its name for the part others import, with the re
 | `browser/viewport.ts`, `browser/urls.ts` | Page sizes and their presets; what people and Pi type, made into addresses                                                                 |
 | `browser/local-servers.ts`               | The web servers running on this machine, for the panel's start screen                                                                      |
 
-The Browser panel, browser tool, and Design renderer share their named page sizes in `web/viewport-sizes.js`.
+The Browser panel, browser tool, and Design renderer share their named page sizes in `web/viewport-sizes.js`. The panel measures its stage for Fit. A page without a chosen size uses Desktop until the panel can fit it; `autoFit` in the browser state tells the panel which pages can follow its stage. The existing Browser document saves it beside the viewport.
 
 ### Design: `design/`
 

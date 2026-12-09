@@ -1285,6 +1285,12 @@ export class PocketApp {
                         ) {
                             doc.viewport = { ...viewport };
                         }
+
+                        if (saved.autoFit && !doc.autoFit) {
+                            doc.autoFit = true;
+                        } else if (!saved.autoFit && doc.autoFit) {
+                            delete doc.autoFit;
+                        }
                     }, context)
                     .catch((error: unknown) =>
                         this.#log(`browser page not saved: ${describe(error)}`),
