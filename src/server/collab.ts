@@ -476,6 +476,8 @@ export class Collab {
 
         try {
             await app.commit(async (tx) => {
+                // Asked again where the wheel changes hands: the view opened meanwhile, and a share can end in that time.
+                app.requireSteer(user, id);
                 const doc = await app.turnsIn(tx, root);
                 const isDriver = doc.driver === user.id;
 

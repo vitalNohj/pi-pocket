@@ -19,6 +19,7 @@ import { HttpError } from "../errors.ts";
 import type { CommandRequest } from "../extension-commands.ts";
 import { requireLocalBrowser } from "../local-browser.ts";
 import { realFolder } from "../runner-link/folders.ts";
+import type { Room } from "../room.ts";
 import { createUpload } from "../upload-references.ts";
 import { prepareModelImage } from "../model-images.ts";
 import { actOnSurface } from "../surfaces/act.ts";
@@ -34,6 +35,26 @@ const ENTRY_IMAGE_TYPES = new Set([
     "image/webp",
     "image/bmp",
 ]);
+
+/**
+ * Read from a session's shared view, for someone who may still see the session once the view is open: opening it waits,
+ * and a share can end meanwhile. The check before the wait (`api.ts`) says who may ask; this one says who gets the answer.
+ */
+async function readRoom<T>(
+    { app, user }: ApiRequest,
+    id: ConversationId,
+    read: (room: Room) => T,
+): Promise<T> {
+    const room = await app.room(id);
+
+    try {
+        app.requireSee(user, id);
+
+        return read(room);
+    } finally {
+        app.releaseRoom(room);
+    }
+}
 
 function safeName(name: string): string {
     const base = basename(name)
@@ -1032,13 +1053,11 @@ export async function conversationRoutes(
             );
         }
 
-        const room = await app.room(id);
-
-        try {
-            return json(response, 200, room.entriesBefore(before, { rows, from }));
-        } finally {
-            app.releaseRoom(room);
-        }
+        return json(
+            response,
+            200,
+            await readRoom(api, id, (room) => room.entriesBefore(before, { rows, from })),
+        );
     }
 
     // The people's messages, a page at a time, for extensions' outlines (`pocket.messages`).
@@ -1056,19 +1075,15 @@ export async function conversationRoutes(
             );
         }
 
-        const room = await app.room(id);
+        const page = await readRoom(api, id, (room) =>
+            room.userMessages(before === null ? undefined : Number(before), limit),
+        );
 
-        try {
-            const page = room.userMessages(before === null ? undefined : Number(before), limit);
-
-            if (page === null) {
-                throw new HttpError(409, "That page is gone: the session's context changed.");
-            }
-
-            return json(response, 200, page);
-        } finally {
-            app.releaseRoom(room);
+        if (page === null) {
+            throw new HttpError(409, "That page is gone: the session's context changed.");
         }
+
+        return json(response, 200, page);
     }
 
     // The whole of one waiting message, for its queue row's Show more: the view carries only its start.
@@ -1079,19 +1094,13 @@ export async function conversationRoutes(
             throw new HttpError(400, "A waiting message's id is a positive whole number");
         }
 
-        const room = await app.room(id);
+        const text = await readRoom(api, id, (room) => room.queuedFull(submission));
 
-        try {
-            const text = room.queuedFull(submission);
-
-            if (text === undefined) {
-                throw new HttpError(404, "That message no longer waits");
-            }
-
-            return json(response, 200, { text });
-        } finally {
-            app.releaseRoom(room);
+        if (text === undefined) {
+            throw new HttpError(404, "That message no longer waits");
         }
+
+        return json(response, 200, { text });
     }
 
     if (third === "upload" && method === "POST") {

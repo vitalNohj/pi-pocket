@@ -24,11 +24,11 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it, mock } from "node:test";
-import { AgentDoc, type ConversationId } from "@earendil-works/pi-durable";
+import { AgentDoc, type ConversationId, InboxDoc } from "@earendil-works/pi-durable";
 import { newIdentity } from "../src/server/runner-link/secure-link.ts";
 import { THIS_SERVER } from "../src/server/access.ts";
 import type { User } from "../src/server/config.ts";
-import { SessionsDoc, SubagentsDoc } from "../src/server/docs.ts";
+import { SessionsDoc, SubagentsDoc, TurnsDoc } from "../src/server/docs.ts";
 import { ExtensionWebs } from "../src/server/extension-web.ts";
 import createPrompt from "../src/server/extensions/prompt.ts";
 import type { PocketHost } from "../src/server/host.ts";
@@ -118,6 +118,47 @@ async function withoutGuest(during: () => Promise<unknown>): Promise<void> {
         // Nothing was taken back, so nothing is left to finish: what is shared with the guest counts again.
         app.config.clearLeaving(THIS_SERVER, [guest.id]);
         app.accessChanged();
+    }
+}
+
+/**
+ * Run `ask`, and make `change` while session `id`'s view opens for it: after the check that let the request in
+ * (`http/api.ts`), and before its route reads or writes anything. Gives what `ask` got in the end.
+ */
+async function whileItsViewOpens<R>(
+    id: ConversationId,
+    ask: () => Promise<R>,
+    change: () => Promise<unknown>,
+): Promise<R> {
+    const open = app.room.bind(app);
+    const opened = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let waits = true;
+    const held = mock.method(app, "room", async (asked: ConversationId) => {
+        const room = await open(asked);
+
+        if (waits && String(asked) === String(id)) {
+            waits = false;
+            opened.resolve();
+            await release.promise;
+        }
+
+        return room;
+    });
+
+    try {
+        const asking = ask();
+
+        // A route that opens no view answers at once: the caller then checks that answer.
+        await Promise.race([opened.promise, asking]);
+        assert.equal(waits, false, "the request waited for the session's view");
+        await change();
+        release.resolve();
+
+        return await asking;
+    } finally {
+        release.resolve();
+        held.mock.restore();
     }
 }
 
@@ -1082,9 +1123,91 @@ describe("opening a session by its id or link", () => {
             app.detach(tab.client);
         }
     });
+
+    it("reads earlier entries, the people's messages, and a waiting message only for who may still see the session once its view is open", async () => {
+        const fresh = await newSession(app);
+        const first = "the first thing said here";
+        const waiting = "a message that waits for its turn";
+
+        await say(app, fresh, first);
+        await say(app, fresh, "the second thing");
+        await app.commands.shareSession(fresh, owner(app), [guest.id]);
+        const { messages } = (
+            await call<{ messages: { id: number }[] }>(owner(app), `c/${fresh}/messages`)
+        ).body;
+
+        assert.equal(messages.length, 2);
+
+        // One who may see the session reads it; one nobody chose does not; and one who loses it while its view opens
+        // gets the refusal, with nothing of the session.
+        const reads = async (path: string, has: string) => {
+            const allowed = await call(guest, path);
+
+            assert.equal(allowed.status, 200, path);
+            assert.ok(JSON.stringify(allowed.body).includes(has), `${path} reads the session`);
+            assert.equal((await call(stranger, path)).status, 404, `${path}, for a stranger`);
+            const late = await whileItsViewOpens(
+                fresh,
+                () => call<{ error?: string }>(guest, path),
+                () => app.commands.shareSession(fresh, owner(app), []),
+            );
+
+            assert.equal(late.status, 404, `${path}, lost while its view opened`);
+            assert.match(String(late.body.error), /not shared with you/, path);
+            assert.ok(!JSON.stringify(late.body).includes(has), `${path} gives nothing of it`);
+            await app.commands.shareSession(fresh, owner(app), [guest.id]);
+        };
+
+        await reads(`c/${fresh}/context?before=${messages[1]!.id}`, first);
+        await reads(`c/${fresh}/messages?limit=5`, first);
+
+        // A message waits while Pi answers another: about 25 s of streaming, stopped below.
+        await app.commands.submit(fresh, owner(app), {
+            text: "word ".repeat(40_000),
+            requestId: crypto.randomUUID(),
+        });
+
+        try {
+            await until(() => app.isBusy(fresh), "the run to start");
+            await app.commands.submit(fresh, owner(app), {
+                text: waiting,
+                mode: "followUp",
+                requestId: crypto.randomUUID(),
+            });
+            const [queued] = (await app.harness.snapshot(InboxDoc, fresh, context))!.items;
+
+            assert.ok(queued, "the message waits");
+            await reads(`c/${fresh}/queued/${Number(queued.id)}`, waiting);
+        } finally {
+            await app.commands.abort(fresh, owner(app)).catch(() => {});
+            await until(() => !app.isBusy(fresh), "the session to rest", 30_000);
+        }
+    });
 });
 
 describe("steering and viewing", () => {
+    it("gives the wheel to nobody who lost the session while its view opened", async () => {
+        const fresh = await newSession(app);
+        const turns = async () => (await app.harness.snapshot(TurnsDoc, fresh, context)) ?? null;
+
+        await app.commands.shareSession(fresh, owner(app), [guest.id]);
+        assert.equal((await call(guest, `c/${fresh}/turns`, { action: "on" })).status, 200);
+        assert.equal((await turns())?.driver, guest.id, "who may steer takes the wheel");
+        assert.equal((await call(guest, `c/${fresh}/turns`, { action: "off" })).status, 200);
+        assert.equal((await turns())?.on, false);
+
+        const late = await whileItsViewOpens(
+            fresh,
+            () => call<{ error?: string }>(guest, `c/${fresh}/turns`, { action: "on" }),
+            () => app.commands.shareSession(fresh, owner(app), []),
+        );
+
+        assert.equal(late.status, 404);
+        assert.match(String(late.body.error), /not shared with you/);
+        assert.equal((await turns())?.on, false, "take turns stays off");
+        assert.equal((await turns())?.driver, undefined, "and nobody has the wheel");
+    });
+
     it("lets a chosen guest steer a shared session", async () => {
         const answer = await call(guest, `c/${shared}/submit`, { text: "hello", requestId: "g1" });
 
