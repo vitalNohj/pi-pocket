@@ -56,10 +56,11 @@ namespace PiPocket
 
         internal async void RefreshWindowPlatform()
         {
-            if (window != null) { window.ApplyWindowPreferences(); }
-            // New Session and other extra windows have the same frame and caption buttons.
-            foreach (PocketWindow extra in popups.ToArray()) { extra.ApplyWindowPreferences(); }
-            if (settings != null) { settings.ApplyWindowPreferences(); }
+            // Each window on its own: one that fails (a WebView2 that stopped) must not keep the others, New Session
+            // and other extra windows included, on a frame or caption buttons that no longer fit.
+            if (window != null) { ApplyToWindow(window.ApplyWindowPreferences); }
+            foreach (PocketWindow extra in popups.ToArray()) { ApplyToWindow(extra.ApplyWindowPreferences); }
+            if (settings != null) { ApplyToWindow(settings.ApplyWindowPreferences); }
             // Without a page window, Desktop Settings itself shows the effect.
             ReportWindowEffect(window, window == null ? WindowFrame.Status(windowPrefs.material) : window.EffectStatus ?? "page");
             if (readingLogin) { return; }
@@ -67,6 +68,12 @@ namespace PiPocket
             try { Report("platform", new { loginEnabled = await Task.Run(() => WindowLogin.Enabled) }); }
             catch (Exception) { Log("Could not read the login shortcut."); }
             finally { readingLogin = false; }
+        }
+
+        void ApplyToWindow(Action apply)
+        {
+            try { apply(); }
+            catch (Exception error) { Log("Could not apply the window preferences to a window: " + error.Message); }
         }
 
         async Task<object> SetWindowLogin(bool enabled)
