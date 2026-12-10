@@ -117,6 +117,7 @@ test("adding one makes Pi's folder and models.json, keeps the key in auth.json, 
     });
 
     assert.equal(made.id, "home-llm");
+    assert.equal(made.api, "openai-completions", "omitting the API format keeps the default");
     assert.equal(made.key, "stored");
     assert.deepEqual(
         made.models.map((model) => model.id),
@@ -253,6 +254,132 @@ test("an edit keeps what it does not change; no key uses the placeholder; removi
     assert.ok(!readFileSync(authFile, "utf8").includes("sk-again"), "its key goes too");
     assert.ok(readModels().providers.other && readModels().providers.openai, "the others stay");
     assert.equal(app.models.getModel("home-llm", "qwen-big"), undefined);
+});
+
+test("an endpoint can be created and updated in either API format", async () => {
+    for (const [api, next] of [
+        ["openai-completions", "openai-responses"],
+        ["openai-responses", "openai-completions"],
+    ] as const) {
+        const made = await app.customProviders.create({
+            name: "Gateway",
+            baseUrl,
+            api,
+            noKey: true,
+            models: ["model"],
+        });
+
+        assert.equal(made.api, api);
+        assert.equal(readModels().providers[made.id].api, api);
+        assert.equal(app.models.getModel(made.id, "model")?.api, api);
+
+        const edited = await app.customProviders.update(made.id, { api: next });
+
+        assert.equal(edited.api, next);
+        assert.equal(readModels().providers[made.id].api, next);
+        assert.equal(app.models.getModel(made.id, "model")?.api, next);
+        await app.customProviders.remove(made.id);
+    }
+});
+
+test("a hand-made Responses endpoint round-trips with its model overrides", async () => {
+    const config = existsSync(modelsFile) ? readModels() : { providers: {} };
+    const entry = {
+        baseUrl,
+        api: "openai-responses",
+        apiKey: "none",
+        headers: { "X-Gateway": "test" },
+        models: [
+            { id: "inherited" },
+            {
+                id: "overridden",
+                api: "openai-completions",
+                compat: { maxTokensField: "max_tokens" },
+                headers: { "X-Model": "test" },
+            },
+        ],
+    };
+
+    config.providers["hand-responses"] = entry;
+    writeFileSync(modelsFile, JSON.stringify(config));
+
+    const listed = app.customProviders.list().find((each) => each.id === "hand-responses");
+
+    assert.ok(listed);
+    assert.equal(listed.api, "openai-responses");
+
+    const edited = await app.customProviders.update(listed.id, {
+        name: "Hand-made Gateway",
+        models: listed.models,
+    });
+
+    assert.equal(edited.api, "openai-responses", "an update can leave the format out");
+    assert.deepEqual(readModels().providers[listed.id], { ...entry, name: edited.name });
+    assert.equal(app.models.getModel(listed.id, "inherited")?.api, "openai-responses");
+    assert.equal(app.models.getModel(listed.id, "overridden")?.api, "openai-completions");
+    await app.customProviders.remove(listed.id);
+});
+
+test("invalid endpoint API formats are rejected without changing models.json", async () => {
+    const input = { name: "Gateway", baseUrl, noKey: true };
+    const made = await app.customProviders.create(input);
+    const before = readFileSync(modelsFile, "utf8");
+    const badFormat = (error: unknown) =>
+        error instanceof HttpError && error.status === 400 && /API format/.test(error.message);
+
+    for (const api of ["anthropic-messages", null]) {
+        await assert.rejects(app.customProviders.create({ ...input, api }), badFormat);
+        await assert.rejects(app.customProviders.update(made.id, { api }), badFormat);
+    }
+
+    assert.equal(readFileSync(modelsFile, "utf8"), before);
+    await app.customProviders.remove(made.id);
+});
+
+test("switching a gateway to Responses makes Pi send the session's prompt cache key", async () => {
+    const made = await app.customProviders.create({
+        name: "Cache Gateway",
+        baseUrl,
+        noKey: true,
+        models: ["model"],
+    });
+    const sessionId = "cache-test-session";
+    const requests: { path: string; key: unknown }[] = [];
+
+    const ask = async () => {
+        const model = app.models.getModel(made.id, "model");
+
+        assert.ok(model);
+        await app.models.completeSimple(
+            model,
+            { messages: [{ role: "user", content: "Hello", timestamp: 0 }] },
+            {
+                sessionId,
+                cacheRetention: "short",
+                fetch: async (input, init) => {
+                    const request = new Request(input, init);
+                    const payload = (await request.json()) as { prompt_cache_key?: unknown };
+
+                    requests.push({
+                        path: new URL(request.url).pathname,
+                        key: payload.prompt_cache_key,
+                    });
+
+                    // Stop after seeing the serialized request; no service is contacted.
+                    return Response.json({ error: { message: "Test request" } }, { status: 400 });
+                },
+            },
+        );
+    };
+
+    await ask();
+    await app.customProviders.update(made.id, { api: "openai-responses" });
+    await ask();
+    assert.deepEqual(requests, [
+        { path: "/v1/chat/completions", key: undefined },
+        { path: "/v1/responses", key: sessionId },
+    ]);
+    await app.customProviders.remove(made.id);
 });
 
 test("a hand-made file with comments, or one Pi refuses, is left alone", async () => {

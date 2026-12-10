@@ -231,6 +231,65 @@ test(
     },
 );
 
+test("Providers saves Responses as the API format of a new endpoint", real, async () => {
+    await open(PHONE, { type: "providers" }, '[data-sheet="providers"] .providers-layout');
+    await see(
+        `const add = [...document.querySelectorAll(".provider-item button")].find((button) => button.textContent.trim() === "Add");
+         if (add === undefined) return "false";
+         add.click();
+         return "true";`,
+        "the Add endpoint button",
+    );
+    await see(
+        `return JSON.stringify(document.querySelector("#custom-endpoint-api")?.value === "openai-completions")`,
+        "the default Chat Completions format",
+    );
+    await page.evaluate(`
+        const form = document.querySelector(".custom-endpoint-form");
+        const fill = (selector, value) => {
+            const input = form.querySelector(selector);
+            input.value = value;
+            input.dispatchEvent(new Event("input", { bubbles: true }));
+        };
+        fill('input[maxlength="80"]', "Format Gateway");
+        fill('input[type="url"]', "http://127.0.0.1:1/v1");
+        form.querySelector('input[type="checkbox"]').click();
+        const format = form.querySelector("#custom-endpoint-api");
+        format.value = "openai-responses";
+        format.dispatchEvent(new Event("change", { bubbles: true }));
+        return "true";
+    `);
+    await see(
+        `const save = document.querySelector(".custom-endpoint-buttons .primary");
+         if (save === null || save.disabled) return "false";
+         save.click();
+         return "true";`,
+        "the endpoint Save button",
+    );
+    const id = "format-gateway";
+
+    await until(
+        () => app.customProviders.list().some((each) => each.id === id),
+        "the saved endpoint",
+    );
+    assert.equal(
+        app.customProviders.list().find((each) => each.id === id)?.api,
+        "openai-responses",
+    );
+    await see(
+        `const edit = [...document.querySelectorAll(".provider-item button")].find((button) => button.textContent.trim() === "Edit");
+         if (edit === undefined) return "false";
+         edit.click();
+         return "true";`,
+        "the Edit endpoint button",
+    );
+    await see(
+        `return JSON.stringify(document.querySelector("#custom-endpoint-api")?.value === "openai-responses")`,
+        "the saved Responses format",
+    );
+    await app.customProviders.remove(id);
+});
+
 test(
     "every sheet of the app opens with nothing wider than it, on a desktop and a phone",
     real,
