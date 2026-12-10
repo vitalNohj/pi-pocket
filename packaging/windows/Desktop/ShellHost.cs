@@ -439,8 +439,11 @@ namespace PiPocket
             int kind = message.ToInt32();
             if (code == 0 && (kind == LeftDown || kind == LeftUp))
             {
-                WindowFrame.RecordLeftButton(kind == LeftDown,
-                    new System.Drawing.Point(Marshal.ReadInt32(data), Marshal.ReadInt32(data, 4)));
+                // The window that takes the press: the top-level window under the pointer. A press on a window in
+                // the background also activates it, so it need not be in front yet.
+                var at = new Point { X = Marshal.ReadInt32(data), Y = Marshal.ReadInt32(data, 4) };
+                WindowFrame.RecordLeftButton(kind == LeftDown, new System.Drawing.Point(at.X, at.Y),
+                    GetAncestor(WindowFromPoint(at), 2)); // GA_ROOT
             }
             if (code == 0 && (kind == Down || kind == Up))
             {

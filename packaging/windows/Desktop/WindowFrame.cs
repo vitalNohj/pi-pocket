@@ -66,14 +66,16 @@ namespace PiPocket
 
         // The last left press and release anywhere on the screen, in physical screen pixels, as the app's low-level
         // mouse hook saw them (WindowHistoryButtons in ShellHost.cs). Only the UI thread writes and reads them.
+        // Each also keeps the window it went to: the top-level window under the pointer.
         static Point leftDown, leftUp;
+        static IntPtr leftDownWindow, leftUpWindow;
         static int leftUpTick;
         static bool leftClick;
 
-        internal static void RecordLeftButton(bool down, Point screen)
+        internal static void RecordLeftButton(bool down, Point screen, IntPtr window)
         {
-            if (down) { leftDown = screen; leftClick = false; }
-            else { leftUp = screen; leftUpTick = Environment.TickCount; leftClick = true; }
+            if (down) { leftDown = screen; leftDownWindow = window; leftClick = false; }
+            else { leftUp = screen; leftUpWindow = window; leftUpTick = Environment.TickCount; leftClick = true; }
         }
 
         // A click on a caption button the page draws. The page's word is not enough: the host must have seen a real
@@ -84,7 +86,8 @@ namespace PiPocket
             if (!PageButtons || !Seamless || GetForegroundWindow() != form.Handle) { return false; }
             bool zoomed = IsZoomed(form.Handle);
             int index = action == "minimize" ? 0 : action == (zoomed ? "restore" : "maximize") ? 1 : action == "close" ? 2 : -1;
-            if (index < 0 || !leftClick || unchecked(Environment.TickCount - leftUpTick) > 1000) { return false; }
+            if (index < 0 || !leftClick || unchecked(Environment.TickCount - leftUpTick) > 1000 ||
+                leftDownWindow != form.Handle || leftUpWindow != form.Handle) { return false; }
             Rectangle buttons = PageButtonBounds();
             int left = buttons.Left + buttons.Width * index / 3, right = buttons.Left + buttons.Width * (index + 1) / 3;
             Rectangle button = Rectangle.FromLTRB(left, buttons.Top, right, buttons.Bottom);

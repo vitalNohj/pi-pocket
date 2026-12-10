@@ -384,10 +384,17 @@ test("the page draws the Windows caption buttons, over a modal too, and asks the
     const make = captionDom();
     const html = make("html");
     const modals = [];
+    const observers = [];
     const env = documentStart({
         globals: {
             MutationObserver: class {
-                observe() {}
+                constructor(callback) {
+                    this.callback = callback;
+                }
+
+                observe(_target, options) {
+                    observers.push({ callback: this.callback, options });
+                }
             },
         },
     });
@@ -451,6 +458,18 @@ test("the page draws the Windows caption buttons, over a modal too, and asks the
         env.messages.filter((m) => m.type === "caption").map((m) => m.action),
         ["minimize", "restore", "close"],
     );
+
+    // A page that removes its open modal sends no close event: the change to the page's children moves the
+    // buttons back out of it.
+    modals.push(dialog);
+    env.window.__piPocketWindow.update({ ...geometry, active: false });
+    assert.equal(caption().parentNode, dialog);
+    modals.pop();
+    const watch = observers.find(({ options }) => options.attributeFilter?.includes("open"));
+
+    assert.equal(watch?.options.childList, true, "the caption watches modals leave the page");
+    watch.callback([]);
+    assert.equal(caption().parentNode, html);
 
     // The system draws them (captionButtons "system"), or no Pi Pocket page reaches the top: the page draws none.
     env.window.__piPocketWindow.update({ ...geometry, buttons: false });

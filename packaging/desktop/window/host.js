@@ -357,9 +357,10 @@ svg { width: 10px; height: 10px; overflow: visible; fill: none; stroke: currentC
                 material();
                 const html = root ?? document.documentElement;
 
-                // A modal opens or closes: the caption buttons follow it (placeCaption).
+                // A modal opens, closes or leaves the page: the caption buttons follow it (placeCaption).
                 new MutationObserver(placeCaption).observe(html, {
                     subtree: true,
+                    childList: true,
                     attributeFilter: ["open"],
                 });
                 document.addEventListener("close", placeCaption, true);
