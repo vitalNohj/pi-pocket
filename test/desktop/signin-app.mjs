@@ -150,13 +150,22 @@ try {
     await gui("expect-text", settingsTitle, "Another server");
 
     // Home: Check finds only a webpage. Connect stays closed until the person opens it anyway.
-    await gui("click", settingsTitle, 95, 104); // Home
-    await gui("click", settingsTitle, 420, 193); // Another server
-    await gui("click", settingsTitle, 390, 384); // Server address
-    await gui("selectAll", settingsTitle);
-    await gui("type", settingsTitle, gateway.address);
-    await gui("expect-field", settingsTitle, gateway.address);
-    await gui("click", settingsTitle, 280, windows ? 442 : 430); // Check
+    // Find Settings controls by their names, not by where the layout puts them.
+    await gui("press", settingsTitle, "Home");
+    await gui("press", settingsTitle, "Another server");
+
+    if (windows) {
+        // Focus and paste in the same driver call. Its read-back targets the named editor.
+        await gui("paste", settingsTitle, gateway.address, "Server address");
+        await gui("expect-field", settingsTitle, gateway.address, "Server address");
+    } else {
+        await gui("focus-field", settingsTitle, "Server address");
+        await gui("selectAll", settingsTitle);
+        await gui("type", settingsTitle, gateway.address);
+        await gui("expect-field", settingsTitle, gateway.address);
+    }
+
+    await gui("press", settingsTitle, "Check");
     await gui("expect-text", settingsTitle, "Open webpage anyway");
     await shot(settingsTitle, "b4-check-preview");
     await pressWeb(settingsTitle, "Open webpage anyway");
