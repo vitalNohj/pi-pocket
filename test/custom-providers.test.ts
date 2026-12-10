@@ -44,13 +44,13 @@ before(async () => {
         seenAuth = request.headers.authorization;
 
         if (request.url === "/redirect/models") {
-            response.writeHead(302, { location: "/v1/models" });
+            response.writeHead(302, { location: "/v1/models/" });
             response.end();
 
             return;
         }
 
-        if (request.url === "/v1/models") {
+        if (request.url === "/v1/models" || request.url === "/v1/models/") {
             response.setHeader("content-type", "application/json");
             response.end(
                 JSON.stringify({
@@ -573,7 +573,10 @@ test("authenticated model discovery does not follow a redirect", async () => {
     try {
         await assert.rejects(
             app.customProviders.discover({ baseUrl: redirectUrl, id: endpoint.id }),
-            (error: unknown) => error instanceof HttpError && error.status === 502,
+            {
+                status: 502,
+                message: "The endpoint redirects its model list. Add model IDs by hand.",
+            },
         );
         assert.equal(seenAuth, "Bearer test-model-key");
 

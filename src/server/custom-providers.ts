@@ -760,7 +760,7 @@ export class CustomProviders {
             if (redirect === "manual" && response.status >= 300 && response.status < 400) {
                 throw new HttpError(
                     502,
-                    "The endpoint redirects. Use its final base URL or add model IDs by hand.",
+                    "The endpoint redirects its model list. Add model IDs by hand.",
                 );
             }
 
