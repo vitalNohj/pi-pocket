@@ -1,5 +1,5 @@
 // OpenAI-compatible endpoints in the Providers sheet: the "OpenAI Compatible" row adds one with a
-// URL and a key, its models picked from what the endpoint lists (GET /models) or typed by hand;
+// URL, API format, and key, its models picked from what the endpoint lists (GET /models) or typed by hand;
 // each endpoint's own row edits or removes it. Each chosen model says whether it sees images, the
 // thinking levels it has, its context window and maximum output, and its price. The server keeps
 // each in Pi's models.json, and its key in Pi's sign-ins.
@@ -288,6 +288,9 @@ function ModelLimits({ id, limits, onChange }) {
 export function EndpointForm({ editing, onDone, onCancel }) {
     const [name, setName] = useState(editing?.name ?? "");
     const [baseUrl, setBaseUrl] = useState(editing?.baseUrl ?? "");
+    // The provider list can refresh during an edit. Compare with the format the person saw on open.
+    const initialFormat = useRef(editing?.api ?? "openai-completions").current;
+    const [format, setFormat] = useState(initialFormat);
     const [apiKey, setApiKey] = useState("");
     const [noKey, setNoKey] = useState(editing?.key === "none");
     // The models chosen, in order, and what the endpoint listed (with a vLLM server's context
@@ -407,6 +410,7 @@ export function EndpointForm({ editing, onDone, onCancel }) {
         const body = {
             name,
             baseUrl,
+            ...(editing === undefined || format !== initialFormat ? { api: format } : {}),
             models,
             ...(noKey ? { noKey: true } : apiKey.trim() === "" ? {} : { apiKey }),
         };
@@ -488,6 +492,21 @@ export function EndpointForm({ editing, onDone, onCancel }) {
                     onInput=${(event) => setBaseUrl(event.currentTarget.value)}
                 />
             </label>
+            <div class="field">
+                <label class="label" for="custom-endpoint-api">API format</label>
+                <select
+                    id="custom-endpoint-api"
+                    value=${format}
+                    aria-describedby="custom-endpoint-api-hint"
+                    onChange=${(event) => setFormat(event.currentTarget.value)}
+                >
+                    <option value="openai-completions">Chat Completions</option>
+                    <option value="openai-responses">Responses</option>
+                </select>
+                <p id="custom-endpoint-api-hint" class="muted small">
+                    Responses lets compatible gateways reuse the prompt cache.
+                </p>
+            </div>
             <label class="field">
                 <span class="label">
                     API key${keepsKey ? " (empty keeps the saved one)" : ""}
