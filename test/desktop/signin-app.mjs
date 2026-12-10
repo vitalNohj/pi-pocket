@@ -189,6 +189,16 @@ try {
     await shot(pageTitle, "b4-popup-refused");
     await backToSignIn();
 
+    // A script's window.open() from a sign-in button gets the same way out.
+    await pressPage("Open sign-in window");
+    await gui(
+        "expect-text",
+        pageTitle,
+        "This sign-in page needs a separate window. Use your browser.",
+    );
+    await shot(pageTitle, "b4-script-popup-refused");
+    await backToSignIn();
+
     // A redirect to an origin that is not allowed stops in place.
     await pressPage("Follow denied redirect");
     await gui(
@@ -221,7 +231,7 @@ try {
     await gui("expect-text", pageTitle, previewNotice);
     await backToSignIn();
     console.log(
-        "A popup, a denied redirect, an untrusted certificate and a blocked provider got a visible way out.",
+        "A link popup, a script popup, a denied redirect, an untrusted certificate and a blocked provider got a visible way out.",
     );
 
     // Sign in. The provider's page, with a gateway frame that has the cookie, is not Pi Pocket.

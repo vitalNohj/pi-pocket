@@ -908,7 +908,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     ) -> WKWebView? {
         guard let opener = recovery(for: webView), let page = page, let url = action.request.url else { return nil }
         if pagePreview {
-            if action.navigationType == .linkActivated {
+            // A link with a target and a script's window.open() both need a window that a preview
+            // does not open. WebKit gives a script popup as .other, and blocks one without a click
+            // before it gets here (javaScriptCanOpenWindowsAutomatically is off), so each request
+            // that arrives shows the way out.
+            if !opener.blocked {
                 opener.blocked = true // Keep the way out on screen until the next navigation.
                 presentPage(webView, opener, "failed", "This sign-in page needs a separate window. Use your browser.")
             }

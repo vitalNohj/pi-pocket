@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { runInNewContext } from "node:vm";
 import { DesktopController } from "../../packaging/desktop/controller/index.mjs";
 import { probeServer } from "../../packaging/desktop/controller/connection/probe.mjs";
 import { fixture } from "./fixture.mjs";
@@ -254,4 +255,57 @@ test("the gateway answers its identity route only with the browser's cookie", as
     assert.equal(signedIn.status, 200);
     assert.deepEqual(await signedIn.json(), { name: "pi-pocket", bridge: 1 });
     assert(server.seen("top-cookie"));
+});
+
+// The in-view check as the native host runs it, in a page with a given service worker.
+async function inViewIdentity(t, controllerScript, { takeOverAt } = {}) {
+    const server = await gateway(t);
+    const signIn = await fetch(`${server.provider}/login`, { method: "POST", redirect: "manual" });
+    const cookie = signIn.headers.get("set-cookie").split(";")[0];
+    const origin = new URL(server.address).origin;
+    const serviceWorker = {
+        controller: controllerScript && { scriptURL: new URL(controllerScript, origin).href },
+    };
+    const page = {
+        origin,
+        navigator: { serviceWorker },
+        URL,
+        AbortController,
+        TextDecoder,
+        setTimeout,
+        clearTimeout,
+        fetch: async (url, options) => {
+            const reply = await fetch(url, { ...options, mode: "cors", headers: { cookie } });
+
+            if (takeOverAt === "reply") {
+                serviceWorker.controller = { scriptURL: `${origin}/other-worker.js` };
+            }
+
+            return reply;
+        },
+    };
+
+    page.window = page;
+    page.top = page;
+    const script = await readFile(
+        new URL(
+            "../../packaging/desktop/controller/connection/preview-identity.js",
+            import.meta.url,
+        ),
+        "utf8",
+    );
+
+    return runInNewContext(`${script}\npreviewIdentity(${JSON.stringify(server.address)})`, page);
+}
+
+test("the in-view check trusts no answer that another service worker could make", async (t) => {
+    assert.equal(await inViewIdentity(t), 1, "no worker: the network answer counts");
+    assert.equal(await inViewIdentity(t, "/sw.js"), 1, "Pi Pocket's own worker handles no GET");
+    assert.equal(await inViewIdentity(t, "/gateway/sw.js"), null, "a worker of the gateway's page");
+    assert.equal(await inViewIdentity(t, "/other-worker.js"), null);
+    assert.equal(
+        await inViewIdentity(t, undefined, { takeOverAt: "reply" }),
+        null,
+        "a worker that took control during the request",
+    );
 });

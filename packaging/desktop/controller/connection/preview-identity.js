@@ -1,8 +1,17 @@
 // Evaluated by the native host in the top frame's isolated world, never as a page bridge.
 async function previewIdentity(address) {
     const endpoint = new URL(address);
+    // A fetch from this document goes through the service worker that controls it, and a worker
+    // can make up any answer. Only Pi Pocket's own worker, which handles no GET, may control it.
+    const ownWorker = new URL("/sw.js", endpoint.origin).href;
 
-    if (window.top !== window || window.origin !== endpoint.origin) {
+    const workerAllowed = () => {
+        const controller = navigator.serviceWorker?.controller;
+
+        return !controller || controller.scriptURL === ownWorker;
+    };
+
+    if (window.top !== window || window.origin !== endpoint.origin || !workerAllowed()) {
         return null;
     }
 
@@ -23,7 +32,12 @@ async function previewIdentity(address) {
         });
         const type = reply.headers.get("Content-Type")?.split(";", 1)[0].trim().toLowerCase();
 
-        if (reply.status !== 200 || reply.url !== endpoint.href || type !== "application/json") {
+        if (
+            !workerAllowed() ||
+            reply.status !== 200 ||
+            reply.url !== endpoint.href ||
+            type !== "application/json"
+        ) {
             return null;
         }
 
@@ -51,7 +65,9 @@ async function previewIdentity(address) {
         const identity = JSON.parse(text + decoder.decode());
         const bridge = identity?.bridge;
 
-        return identity?.name === "pi-pocket" &&
+        // A worker that took control during the request could have answered it.
+        return workerAllowed() &&
+            identity?.name === "pi-pocket" &&
             Number.isInteger(bridge) &&
             bridge >= 0 &&
             bridge <= 1000

@@ -83,6 +83,7 @@ export async function previewGateway({ host = "127.0.0.1", tls, untrustedTls } =
                 <form method="post"><button>Sign in to fixture</button></form>
                 <form method="post" action="/blocked"><button>Block embedded sign-in</button></form>
                 <p><a href="/login" target="_blank">Open sign-in popup</a></p>
+                <p><button type="button" onclick="window.open('/login', 'signin', 'width=480,height=640')">Open sign-in window</button></p>
                 <p><a href="/denied">Follow denied redirect</a></p>
                 ${trap ? `<p><a href="${trap.origin}/">Open untrusted TLS fixture</a></p>` : ""}
                 <script>fetch('/seen/provider-' + (window.pocketHost ? 'host' : 'plain'))</script>
