@@ -46,6 +46,7 @@ test("only current local sessions can restart; tray keeps Settings and Quit with
     ]);
     assert.equal(state.preferences.home.mode, null);
     assert.equal(state.preferences.window.titleBar, "seamless");
+    assert.equal(state.preferences.window.captionButtons, "page");
     assert.equal(initialState("macos", "0.30.1", true).preferences.home.mode, "local");
     assert.equal(initialState("windows", "0.30.1", true).preferences.window.titleBar, "seamless");
     assert.equal(entries().get("window.newSession").enabled, false);

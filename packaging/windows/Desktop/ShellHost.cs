@@ -69,6 +69,12 @@ namespace PiPocket
                 }));
             StartDictationKey();
             historyButtons = new WindowHistoryButtons(HistoryWindow, NavigateHistory);
+            // Without the mouse hook, page-drawn caption buttons cannot act: the windows get Windows' own back.
+            WindowFrame.ClicksLost += delegate
+            {
+                Log("The mouse hook stopped; the windows show Windows' own caption buttons.");
+                RefreshWindowPlatform();
+            };
             Task<object> subscribed = controller.Call("subscribe");
             StartUiHeartbeat();
             if (openWhenReady && fresh) { OpenSettings("home"); }
@@ -415,9 +421,11 @@ namespace PiPocket
 
     // WebView2's child belongs to the browser process; it can consume X buttons before the form
     // sees them. Match only X button pairs that begin and end over the same foreground app view.
+    // It also records each left press and release, which a page-drawn caption button must follow
+    // (WindowFrame.PageCaption).
     sealed class WindowHistoryButtons : IDisposable
     {
-        const int Down = 0x020B, Up = 0x020C;
+        const int Down = 0x020B, Up = 0x020C, LeftDown = 0x0201, LeftUp = 0x0202;
         readonly Func<Form> front;
         readonly Action<Form, bool> navigate;
         readonly Form[] pressed = new Form[2];
@@ -430,11 +438,22 @@ namespace PiPocket
             this.navigate = navigate;
             callback = OnMouse;
             hook = SetWindowsHookEx(14, callback, GetModuleHandle(null), 0); // WH_MOUSE_LL
+            WindowFrame.RecordMouse();
+            WindowFrame.ClicksRecorded = hook != IntPtr.Zero;
         }
 
         IntPtr OnMouse(int code, IntPtr message, IntPtr data)
         {
             int kind = message.ToInt32();
+            if (code == 0) { WindowFrame.RecordMouse(); }
+            if (code == 0 && (kind == LeftDown || kind == LeftUp))
+            {
+                // The window that takes the press: the top-level window under the pointer. A press on a window in
+                // the background also activates it, so it need not be in front yet.
+                var at = new Point { X = Marshal.ReadInt32(data), Y = Marshal.ReadInt32(data, 4) };
+                WindowFrame.RecordLeftButton(kind == LeftDown, new System.Drawing.Point(at.X, at.Y),
+                    GetAncestor(WindowFromPoint(at), 2)); // GA_ROOT
+            }
             if (code == 0 && (kind == Down || kind == Up))
             {
                 int button = (Marshal.ReadInt32(data, 8) >> 16) - 1; // High word of MSLLHOOKSTRUCT.mouseData.
@@ -466,6 +485,7 @@ namespace PiPocket
 
         public void Dispose()
         {
+            WindowFrame.ClicksRecorded = false;
             if (hook != IntPtr.Zero) { UnhookWindowsHookEx(hook); }
             Array.Clear(pressed, 0, pressed.Length);
         }

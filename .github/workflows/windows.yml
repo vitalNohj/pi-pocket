@@ -40,7 +40,7 @@ jobs:
                 || vars.FULL_CHECKS == 'on'
                 || contains(github.event.pull_request.labels.*.name, 'full-checks') }}
         runs-on: windows-latest
-        timeout-minutes: 40
+        timeout-minutes: 50
         defaults:
             run:
                 shell: pwsh

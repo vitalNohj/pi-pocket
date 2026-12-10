@@ -24,7 +24,12 @@ namespace PiPocket
         bool loaded;
         bool learningDictationKey;
         bool dark;
+        // The page's ground (--desk), as the page reports it; until then, the theme's default.
+        Color? desk;
         bool translucent;
+        bool activeWindow;
+        // The page's caption buttons (preferences.window.captionButtons "page"), read when the window opens.
+        readonly bool pageButtonsChosen;
         string section = "home";
         public CoreWebView2 Browser { get { return view.CoreWebView2; } }
         internal bool LearningDictationKey { get { return loaded && learningDictationKey && ContainsFocus; } }
@@ -40,11 +45,13 @@ namespace PiPocket
             MinimumSize = new Size(490, 500);
             StartPosition = FormStartPosition.CenterScreen;
             frame = new WindowFrame(this);
+            pageButtonsChosen = host.WindowPrefs.captionButtons != "system";
             Controls.Add(view);
             HandleCreated += delegate { ApplyWindowPreferences(); };
             Resize += delegate { LayoutFrame(); };
             DpiChanged += delegate { LayoutFrame(); };
-            Deactivate += delegate { learningDictationKey = false; };
+            Deactivate += delegate { learningDictationKey = false; activeWindow = false; LayoutFrame(); };
+            Activated += delegate { activeWindow = true; LayoutFrame(); };
             view.KeyDown += delegate (object sender, KeyEventArgs args)
             {
                 int step = TrayApp.HistoryArrow(args.KeyData);
@@ -89,7 +96,12 @@ namespace PiPocket
             core.NavigationStarting += delegate (object sender, CoreWebView2NavigationStartingEventArgs e)
             {
                 e.Cancel = e.Uri != Address;
-                if (!e.Cancel) { committed = loaded = learningDictationKey = false; }
+                if (!e.Cancel)
+                {
+                    committed = loaded = learningDictationKey = false;
+                    // DWM draws the caption buttons again until the new page has loaded.
+                    ApplyWindowPreferences();
+                }
             };
             core.ContentLoading += delegate (object sender, CoreWebView2ContentLoadingEventArgs e)
             {
@@ -102,7 +114,7 @@ namespace PiPocket
                     "The bundled Desktop Settings page did not load: " + e.WebErrorStatus + ".");
                 SelectSection(section);
                 lastWindow = null;
-                LayoutFrame();
+                ApplyWindowPreferences();
             };
             core.FrameNavigationStarting += delegate (object sender, CoreWebView2NavigationStartingEventArgs e) { e.Cancel = true; };
             core.NewWindowRequested += delegate (object sender, CoreWebView2NewWindowRequestedEventArgs e) { e.Handled = true; };
@@ -138,15 +150,21 @@ namespace PiPocket
             if (!IsHandleCreated || IsDisposed || Disposing) { return; }
             WindowPreferences prefs = host.WindowPrefs;
             frame.SetSeamless(prefs.titleBar == "seamless" && WindowFrame.AllowsSeamless);
+            // The page draws the caption buttons once it has loaded; until then, DWM draws them.
+            // A screen reader, or no click hook, keeps Windows' own buttons (WindowFrame.PageButtonsUsable).
+            frame.SetPageButtons(pageButtonsChosen && WindowFrame.PageButtonsUsable && frame.Seamless && loaded);
             caption = frame.Seamless ? frame.CaptionBounds() : Rectangle.Empty;
             frame.SetDark(dark);
             bool wanted = prefs.seeThrough && WindowFrame.Unavailable() == null;
             translucent = frame.Apply(wanted ? WindowFrame.Material(prefs.material) : WindowFrame.None, caption);
-            // The page paints its own ground when it is not see-through; until it loads, match the theme.
-            Color ground = dark ? Color.FromArgb(0x1a, 0x1e, 0x28) : Color.FromArgb(0xf4, 0xf6, 0xf9);
+            // The page paints its own ground when it is not see-through; until it reports it, match the theme
+            // (settings.css: Tokyo Night and Tokyo Night Day).
+            Color ground = desk ?? (dark ? Color.FromArgb(0x0e, 0x0e, 0x14) : Color.FromArgb(0xe1, 0xe2, 0xe7));
             view.DefaultBackgroundColor = translucent ? Color.Transparent : ground;
             // A Form cannot take a transparent BackColor; OnPaintBackground clears it when see-through.
             BackColor = frame.Seamless ? Color.Black : ground;
+            // DWM's own buttons over the loaded page: the band under them is painted in the page's ground.
+            band = frame.Seamless && loaded && !frame.PageButtons && !SystemInformation.HighContrast ? (Color?)ground : null;
             LayoutFrame();
         }
 
@@ -154,7 +172,9 @@ namespace PiPocket
         {
             if (!IsHandleCreated || IsDisposed || Disposing) { return; }
             if (frame.Seamless) { caption = frame.CaptionBounds(); }
-            view.SetBounds(0, 0, ClientSize.Width, ClientSize.Height);
+            // Maximized, the client area starts above the screen; the page starts at the screen's top.
+            int top = frame.OffscreenTop;
+            view.SetBounds(0, top, ClientSize.Width, Math.Max(0, ClientSize.Height - top));
             Region clip = frame.Seamless ? frame.ClientClip(view, caption) : null;
             view.Region = clip;
             if (viewClip != null) { viewClip.Dispose(); }
@@ -165,9 +185,13 @@ namespace PiPocket
             string next = ShellWire.Serializer().Serialize(new {
                 side = frame.Seamless ? "right" : "none",
                 width = frame.Seamless ? (int)Math.Ceiling((ClientSize.Width - caption.Left) / scale) : 0,
-                height = frame.Seamless ? (int)Math.Ceiling(caption.Bottom / scale) : 0,
+                height = frame.Seamless ? (int)Math.Ceiling((caption.Bottom - top) / scale) : 0,
                 glass = translucent,
                 tint = host.WindowPrefs.opacity,
+                // The page draws the caption buttons: which ones (maximize or restore), and dimmed while inactive.
+                buttons = frame.Seamless && frame.PageButtons,
+                maximized = WindowState == FormWindowState.Maximized,
+                active = activeWindow,
             });
             if (next != lastWindow && loaded)
             {
@@ -178,14 +202,35 @@ namespace PiPocket
 
         protected override void OnPaintBackground(PaintEventArgs args)
         {
-            if (!translucent) { base.OnPaintBackground(args); return; }
+            if (!translucent) { base.OnPaintBackground(args); }
             // The backing surface must have zero alpha where the material shows.
-            args.Graphics.Clear(Color.FromArgb(0));
+            else { args.Graphics.Clear(Color.FromArgb(0)); }
+            if (band.HasValue && !caption.IsEmpty)
+            {
+                frame.PaintBand(args.Graphics, Rectangle.FromLTRB(caption.Left, 0, ClientSize.Width, caption.Bottom), band.Value,
+                    translucent ? host.WindowPrefs.opacity : 100);
+            }
+        }
+
+        Color? band;
+
+        // Without WS_SYSMENU (the page draws the buttons), WinForms must not put it back when it rewrites the style.
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                CreateParams parameters = base.CreateParams;
+                if (frame != null) { parameters.Style = frame.StyleFor(parameters.Style); }
+                return parameters;
+            }
         }
 
         protected override void WndProc(ref Message message)
         {
-            // The page covers the whole client area; only the caption buttons and the top resize edge are frame.
+            // Alt+Space: without WS_SYSMENU, the window shows its own window menu.
+            if (message.Msg == 0x0112 && (message.WParam.ToInt64() & 0xfff0) == 0xf100 && message.LParam == new IntPtr(' ') &&
+                frame.ShowSystemMenu()) { return; }
+            // The page covers the whole client area; only DWM's caption buttons and the top resize edge are frame.
             if (frame.HandleMessage(ref message, p => false)) { return; }
             if (host != null && host.HandleHistoryMessage(this, ref message)) { return; }
             base.WndProc(ref message);
@@ -210,9 +255,11 @@ namespace PiPocket
             if (type == "chrome")
             {
                 bool next = ShellWire.Flag(packet, "dark");
-                if (next != dark)
+                Color? ground = PocketWindow.ReadColor(ShellWire.Text(packet, "desk"));
+                if (next != dark || ground != desk)
                 {
                     dark = next;
+                    desk = ground;
                     ApplyWindowPreferences();
                 }
                 return true;
@@ -221,6 +268,12 @@ namespace PiPocket
             {
                 object x = ShellWire.Get(packet, "x"), y = ShellWire.Get(packet, "y"), clicks = ShellWire.Get(packet, "clicks");
                 if (x is int && y is int && clicks is int) { frame.DragFromPage(view, view.ZoomFactor, (int)x, (int)y, (int)clicks); }
+                return true;
+            }
+            if (type == "caption")
+            {
+                // A click on a caption button the page draws: minimize, maximize, restore or close.
+                frame.PageCaption(ShellWire.Text(packet, "action"));
                 return true;
             }
             return false;

@@ -117,7 +117,113 @@
         root.toggleAttribute("data-window-glass", next.glass === true);
         root.style.setProperty("--controls-height", `${overlay ? Math.max(0, next.height) : 0}px`);
         root.style.setProperty("--controls-width", `${overlay ? Math.max(0, next.width) : 0}px`);
-        root.style.setProperty("--glass", `${tint}%`);
+        // The main window's rule (host.js tintRules): the ground a little clearer than the slider, and the sidebar over
+        // it as much as it takes to show at the slider's opacity exactly.
+        const ground = Math.max(0, tint - 15);
+
+        root.style.setProperty("--glass", `${ground}%`);
+        root.style.setProperty(
+            "--glass-tile",
+            `${Math.round(100 - ((100 - tint) * 100) / (100 - ground))}%`,
+        );
+        placeCaption();
+    }
+
+    // Windows, preferences.window.captionButtons "page": the window has no buttons of its own, and this page draws
+    // minimize, maximize (or restore) and close under --controls-width by --controls-height, as the main window's
+    // page does (window/host.js, the same glyphs), with no background and in the theme's text color. A click asks
+    // the window, which checks that the pointer is really there. They sit in the top layer (a manual popover), and
+    // move into the confirm dialog while it is open, because a modal makes the rest of the page inert.
+    const CAPTION_GLYPHS = {
+        minimize: "M0 5.5h10",
+        maximize: "M.5.5h9v9h-9z",
+        restore: "M2.5 2.5v-2h7v7h-2M.5 2.5h7v7h-7z",
+        close: "M.5.5l9 9M9.5.5l-9 9",
+    };
+    let caption = null;
+
+    function makeCaption() {
+        const group = document.createElement("div");
+        const svg = "http://www.w3.org/2000/svg";
+        const buttons = {};
+
+        group.className = "caption-buttons";
+        group.popover = "manual";
+        group.setAttribute("role", "group");
+        group.setAttribute("aria-label", "Window");
+
+        for (const action of ["minimize", "maximize", "close"]) {
+            const button = document.createElement("button");
+            const icon = document.createElementNS(svg, "svg");
+            const path = document.createElementNS(svg, "path");
+
+            button.type = "button";
+            button.className = action;
+            button.tabIndex = -1;
+            icon.setAttribute("viewBox", "0 0 10 10");
+            icon.setAttribute("aria-hidden", "true");
+            icon.append(path);
+            button.append(icon);
+            button.addEventListener("click", (event) => {
+                if (event.isTrusted) {
+                    send({ v: 1, type: "caption", action: button.dataset.action });
+                }
+            });
+            buttons[action] = { button, path };
+            group.append(button);
+        }
+
+        // A press here is not a press on the bar under it: no drag, no focus change.
+        group.addEventListener("mousedown", (event) => {
+            event.stopPropagation();
+            event.preventDefault();
+        });
+
+        return { group, buttons };
+    }
+
+    function placeCaption() {
+        const wanted =
+            frame.buttons === true && frame.side === "right" && frame.width > 0 && frame.height > 0;
+
+        if (!wanted) {
+            caption?.group.remove();
+            caption = null;
+
+            return;
+        }
+
+        caption ??= makeCaption();
+        const { group, buttons } = caption;
+        const zoom = frame.maximized === true ? "restore" : "maximize";
+
+        group.toggleAttribute("data-inactive", frame.active === false);
+        buttons.maximize.button.dataset.action = zoom;
+        buttons.maximize.button.setAttribute(
+            "aria-label",
+            zoom === "restore" ? "Restore" : "Maximize",
+        );
+        buttons.maximize.path.setAttribute("d", CAPTION_GLYPHS[zoom]);
+
+        for (const action of ["minimize", "close"]) {
+            buttons[action].button.dataset.action = action;
+            buttons[action].button.setAttribute(
+                "aria-label",
+                action === "close" ? "Close" : "Minimize",
+            );
+            buttons[action].path.setAttribute("d", CAPTION_GLYPHS[action]);
+        }
+
+        const modal = document.querySelector("dialog[open]");
+        const parent = modal?.matches(":modal") ? modal : document.body;
+
+        if (group.parentNode !== parent) {
+            parent.append(group);
+        }
+
+        if (!group.matches(":popover-open")) {
+            group.showPopover();
+        }
     }
 
     // An empty spot of the sidebar or the top bar, or of the band under the window's buttons.
@@ -495,11 +601,17 @@
         accept.className = danger ? "primary danger-fill" : "primary";
         dialog.returnValue = "cancel";
         dialog.showModal();
+        placeCaption();
 
         return new Promise((resolve) =>
-            dialog.addEventListener("close", () => resolve(dialog.returnValue === "yes"), {
-                once: true,
-            }),
+            dialog.addEventListener(
+                "close",
+                () => {
+                    placeCaption();
+                    resolve(dialog.returnValue === "yes");
+                },
+                { once: true },
+            ),
         );
     }
 
@@ -845,6 +957,7 @@
             "https",
         );
         const host = element("input", "", {
+            type: "text",
             spellcheck: false,
             maxLength: 256,
             placeholder: "127.0.0.1",
@@ -855,7 +968,12 @@
             maxLength: 5,
             placeholder: "8787",
         });
-        const path = element("input", "", { placeholder: "/", maxLength: 1024, spellcheck: false });
+        const path = element("input", "", {
+            type: "text",
+            placeholder: "/",
+            maxLength: 1024,
+            spellcheck: false,
+        });
         const parts = element("div", "", { className: "fields", hidden: true });
         const invalid = element("p", "", { className: "error small", role: "alert", hidden: true });
         const controls = element("div", "", { className: "actions" });
@@ -1857,6 +1975,25 @@
 
     // ——— Theme ———
 
+    // The palette fields that name a web app token (`window/host.js` sends them), by token.
+    const CONTROL_TOKENS = [
+        ["body", "--body"],
+        ["muted", "--muted"],
+        ["card", "--card"],
+        ["card2", "--card-2"],
+        ["raised", "--raised"],
+        ["accentFill", "--accent-fill"],
+        ["accentInk", "--accent-ink"],
+        ["focusRing", "--focus-ring"],
+    ];
+    const PALETTE_TOKENS = [
+        "--desk",
+        "--bg",
+        "--text",
+        "--accent",
+        ...CONTROL_TOKENS.map(([, token]) => token),
+    ];
+
     // The palette the native host remembers for the open server: Settings uses the same colors.
     function applyTheme(theme) {
         const root = document.documentElement;
@@ -1867,6 +2004,10 @@
 
         root.dataset.theme = (site?.dark ?? systemDark.matches) ? "dark" : "light";
 
+        for (const name of PALETTE_TOKENS) {
+            root.style.removeProperty(name);
+        }
+
         if (valid) {
             root.dataset.palette = "";
             root.style.setProperty("--desk", valid.background);
@@ -1874,17 +2015,30 @@
             root.style.setProperty("--text", valid.text);
             root.style.setProperty("--accent", valid.accent);
             root.style.setProperty("--accent-ink", ink(valid.accent));
+
+            // The web app's own control colors, when the page sent them; settings.css derives the rest.
+            for (const [field, token] of CONTROL_TOKENS) {
+                if (/^#[0-9a-f]{6}$/i.test(valid[field] ?? "")) {
+                    root.style.setProperty(token, valid[field]);
+                }
+            }
         } else {
             delete root.dataset.palette;
-
-            for (const name of ["--desk", "--bg", "--text", "--accent", "--accent-ink"]) {
-                root.style.removeProperty(name);
-            }
         }
 
-        // The native window draws its buttons and frame to match.
+        // The native window draws its buttons and frame to match, and paints the band under its own buttons
+        // (captionButtons "system") in this page's ground: --desk, from the server's palette or settings.css.
+        const desk = (valid?.background ?? getComputedStyle(root).getPropertyValue("--desk"))
+            .trim()
+            .toLowerCase();
+
         try {
-            send({ v: 1, type: "chrome", dark: root.dataset.theme === "dark" });
+            send({
+                v: 1,
+                type: "chrome",
+                dark: root.dataset.theme === "dark",
+                ...(/^#[0-9a-f]{6}$/.test(desk) ? { desk } : {}),
+            });
         } catch {
             // The window is closing.
         }

@@ -334,3 +334,40 @@ test("launch at login reflects native registration instead of a saved preference
 
     assert(!Object.hasOwn(stored.preferences.window, "loginEnabled"));
 });
+
+test("desktop.json chooses who draws the Windows caption buttons; the page draws them by default", async (t) => {
+    const folder = await profile(t);
+    const file = join(folder, "desktop.json");
+
+    assert.equal(
+        (await (await open(t, { folder })).state()).preferences.window.captionButtons,
+        "page",
+    );
+
+    for (const [stored, read] of [
+        ["system", "system"],
+        ["page", "page"],
+        ["native", "page"],
+    ]) {
+        await writeFile(
+            file,
+            JSON.stringify({
+                schemaVersion: 1,
+                windowPreferencesVersion: 2,
+                preferences: { window: { captionButtons: stored } },
+            }),
+        );
+        const app = await open(t, { folder });
+
+        assert.equal((await app.state()).preferences.window.captionButtons, read);
+    }
+
+    const app = await open(t, { folder });
+
+    await app.patch({ window: { captionButtons: "system" } });
+    assert.equal(
+        JSON.parse(await readFile(file, "utf8")).preferences.window.captionButtons,
+        "system",
+    );
+    await assert.rejects(app.patch({ window: { captionButtons: "dwm" } }));
+});

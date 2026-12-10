@@ -1179,6 +1179,45 @@ kbd {
     }
 }
 
+/* Where corners take no shape (the native macOS app's WebKit), the window under the traffic lights is cut around them
+ * in a step instead (window-controls.js), as wide and deep as the notch above. Its inner corner follows the notch's
+ * superellipse(-5), sampled; the clip reaches past the other edges, so the focus ring stays. A line along the step
+ * continues the border. */
+.layout > [data-controls-step] {
+    --step-out: calc(var(--border) + 3px);
+    clip-path: polygon(
+        var(--notch-w) calc(-1 * var(--step-out)),
+        calc(100% + var(--step-out)) calc(-1 * var(--step-out)),
+        calc(100% + var(--step-out)) calc(100% + var(--step-out)),
+        calc(-1 * var(--step-out)) calc(100% + var(--step-out)),
+        calc(-1 * var(--step-out)) var(--notch-h),
+        calc(var(--notch-w) * 0.9) calc(var(--notch-h) * 0.9965),
+        calc(var(--notch-w) * 0.9517) calc(var(--notch-h) * 0.9915),
+        calc(var(--notch-w) * 0.9655) calc(var(--notch-h) * 0.9874),
+        calc(var(--notch-w) * 0.9784) calc(var(--notch-h) * 0.9784),
+        calc(var(--notch-w) * 0.9874) calc(var(--notch-h) * 0.9655),
+        calc(var(--notch-w) * 0.9915) calc(var(--notch-h) * 0.9517),
+        calc(var(--notch-w) * 0.9965) calc(var(--notch-h) * 0.9)
+    );
+}
+
+.layout > [data-controls-step]::after {
+    content: "";
+    position: absolute;
+    top: calc(-1 * var(--border));
+    left: calc(-1 * var(--border));
+    z-index: 8;
+    box-sizing: border-box;
+    width: calc(var(--notch-w) + var(--border));
+    height: calc(var(--notch-h) + var(--border));
+    border: var(--border) solid;
+    border-color: inherit;
+    border-top-style: none;
+    border-left-style: none;
+    border-bottom-right-radius: calc(var(--notch-w) * 0.07) calc(var(--notch-h) * 0.07);
+    pointer-events: none;
+}
+
 .window-drag {
     position: fixed;
     top: 0;

@@ -83,6 +83,10 @@ export function initialState(platform, version, existingInstall) {
                 closeToTray: true,
                 startHidden: existingInstall,
                 titleBar: "seamless",
+                // Windows, with the Seamless title bar: who draws minimize, maximize and close. "page": the page, in
+                // the theme's colors, so it reaches under them; "system": Windows, on a band in the page's ground.
+                // No Settings control: desktop.json only, read when a window opens (docs/desktop-app.md).
+                captionButtons: "page",
                 showMenuBar: false,
                 links: "app",
                 developerTools: false,
@@ -117,6 +121,7 @@ export const preferenceRules = {
         closeToTray: boolean,
         startHidden: boolean,
         titleBar: choice("seamless", "system"),
+        captionButtons: choice("page", "system"),
         showMenuBar: boolean,
         links: choice("app", "browser"),
         developerTools: boolean,

@@ -696,7 +696,7 @@ test("the last valid palette is restored offline for the selected server only", 
     assert.deepEqual(reopened.controller.snapshot().window.theme, lightTheme);
     reopened.controller.close();
 
-    for (const malformed of ["{", '{"version":25,"entries":[]}', " ".repeat(4097)]) {
+    for (const malformed of ["{", '{"version":25,"entries":[]}', " ".repeat(8193)]) {
         await writeFile(file, malformed);
         const fallback = await desktop(t, false, folder);
 
@@ -704,6 +704,38 @@ test("the last valid palette is restored offline for the selected server only", 
         assert.equal(fallback.controller.snapshot().preferences.home.remoteAddress, two);
         fallback.controller.close();
     }
+});
+
+test("a palette keeps the control colors Desktop Settings draws with", async (t) => {
+    const { action, call, controller, folder } = await desktop(t);
+    const origin = await themeServer(t);
+    const { generation } = await action("home.connect", { address: origin });
+    const controls = {
+        body: "#cccccc",
+        muted: "#999999",
+        card: "#1a1a1a",
+        card2: "#222222",
+        raised: "#2a2a2a",
+        accentFill: "#eeee00",
+        accentInk: "#000000",
+        focusRing: "#00ffff",
+    };
+
+    await assert.rejects(reportTheme(call, generation, { ...darkTheme, card: "red" }));
+    await assert.rejects(reportTheme(call, generation, { ...darkTheme, shadow: "#000000" }));
+    await reportTheme(call, generation, { ...darkTheme, ...controls });
+    assert.deepEqual(controller.snapshot().window.theme, { ...darkTheme, ...controls });
+    // A page that sends fewer colors replaces the palette, not only the fields it sent.
+    await reportTheme(call, generation, darkTheme);
+    assert.deepEqual(controller.snapshot().window.theme, darkTheme);
+    await reportTheme(call, generation, { ...darkTheme, ...controls });
+    controller.close();
+
+    const reopened = await desktop(t, false, folder);
+
+    await reopened.action("home.connect", { address: origin });
+    assert.deepEqual(reopened.controller.snapshot().window.theme, { ...darkTheme, ...controls });
+    reopened.controller.close();
 });
 
 test("the appearance cache is bounded and a stopped local server keeps its own theme", async (t) => {

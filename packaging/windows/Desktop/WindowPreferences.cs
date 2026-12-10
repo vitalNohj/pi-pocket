@@ -56,8 +56,11 @@ namespace PiPocket
 
         internal async void RefreshWindowPlatform()
         {
-            if (window != null) { window.ApplyWindowPreferences(); }
-            if (settings != null) { settings.ApplyWindowPreferences(); }
+            // Each window on its own: one that fails (a WebView2 that stopped) must not keep the others, New Session
+            // and other extra windows included, on a frame or caption buttons that no longer fit.
+            if (window != null) { ApplyToWindow(window.ApplyWindowPreferences); }
+            foreach (PocketWindow extra in popups.ToArray()) { ApplyToWindow(extra.ApplyWindowPreferences); }
+            if (settings != null) { ApplyToWindow(settings.ApplyWindowPreferences); }
             // Without a page window, Desktop Settings itself shows the effect.
             ReportWindowEffect(window, window == null ? WindowFrame.Status(windowPrefs.material) : window.EffectStatus ?? "page");
             if (readingLogin) { return; }
@@ -65,6 +68,12 @@ namespace PiPocket
             try { Report("platform", new { loginEnabled = await Task.Run(() => WindowLogin.Enabled) }); }
             catch (Exception) { Log("Could not read the login shortcut."); }
             finally { readingLogin = false; }
+        }
+
+        void ApplyToWindow(Action apply)
+        {
+            try { apply(); }
+            catch (Exception error) { Log("Could not apply the window preferences to a window: " + error.Message); }
         }
 
         async Task<object> SetWindowLogin(bool enabled)
@@ -96,13 +105,13 @@ namespace PiPocket
     // The controller owns persisted preferences. This is a typed copy for Win32 and WebView2.
     internal sealed class WindowPreferences
     {
-        public string titleBar, shortcut, material, trayStyle;
+        public string titleBar, captionButtons, shortcut, material, trayStyle;
         public bool closeToTray, startHidden, showMenuBar, externalPages, shortcutEnabled, seeThrough, developerTools;
         public int opacity;
 
         public static WindowPreferences Defaults
         {
-            get { return new WindowPreferences { titleBar = "seamless", closeToTray = true, shortcut = "Ctrl+Shift+P", opacity = 82, material = "acrylic", trayStyle = "system" }; }
+            get { return new WindowPreferences { titleBar = "seamless", captionButtons = "page", closeToTray = true, shortcut = "Ctrl+Shift+P", opacity = 82, material = "acrylic", trayStyle = "system" }; }
         }
 
         public static WindowPreferences Read(object preferences)
@@ -112,6 +121,7 @@ namespace PiPocket
             if (window == null || appearance == null) { return Defaults; }
             return new WindowPreferences {
                 titleBar = ShellWire.Text(window, "titleBar"),
+                captionButtons = ShellWire.Text(window, "captionButtons"),
                 closeToTray = ShellWire.Flag(window, "closeToTray"),
                 startHidden = ShellWire.Flag(window, "startHidden"),
                 showMenuBar = ShellWire.Flag(window, "showMenuBar"),

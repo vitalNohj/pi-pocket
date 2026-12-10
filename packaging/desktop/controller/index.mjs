@@ -704,8 +704,11 @@ export class DesktopController {
 
     async #rememberTheme(mode, address, palette) {
         const key = windowThemeKey(mode, serverAddress(address));
+        // A palette can leave out a control color, so compare the fields of both.
         const same = (previous) =>
-            previous && Object.keys(palette).every((field) => palette[field] === previous[field]);
+            previous &&
+            Object.keys(palette).length === Object.keys(previous).length &&
+            Object.keys(palette).every((field) => palette[field] === previous[field]);
 
         if (!same(this.#themes.get(key)) || [...this.#themes.keys()].at(-1) !== key) {
             const next = new Map(this.#themes);

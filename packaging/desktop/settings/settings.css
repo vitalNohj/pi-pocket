@@ -2,8 +2,11 @@
  * Desktop Settings, drawn as the Electron app draws its Settings (vitalNohj/pi-pocket-gui,
  * src/renderer/config/style.css): a sidebar with icons, cards of setting rows, switches and
  * status pills. Colors are Pi Pocket's theme tokens. The native host sends the last palette of
- * the open server (background, panel, text, accent, dark); settings.js sets the tokens from it.
- * Spacing is on a 4 px grid; controls are 44 px tall, controls in a row 36 px.
+ * the open server (background, panel, text, accent, dark, and the control colors body, muted,
+ * card, card2, raised, accentFill, accentInk and focusRing when the page has them); settings.js
+ * sets the tokens from it. Fields, buttons and switches copy the web app's rules (web/style.css)
+ * and token names; this page never loads the server's CSS, so it works with no server.
+ * Spacing is on a 4 px grid.
  */
 :root {
     /* Tokyo Night, the Electron app's default before a server sends its theme. */
@@ -20,11 +23,26 @@
     --err: #f7768e;
     --code-bg: #13141c;
 
-    --raised: color-mix(in srgb, var(--body) 7%, var(--bg));
-    --control: color-mix(in srgb, var(--body) 12%, var(--bg));
+    /* The web app's control tokens (web/style.css), by the same names and formulas. A server's palette
+       replaces the opaque ones with its own resolved colors; the see-through ones follow from them. */
+    --card: color-mix(in srgb, var(--body) 4%, var(--bg));
+    --card-2: color-mix(in srgb, var(--body) 8%, var(--bg));
+    --raised: color-mix(in srgb, var(--body) 12%, var(--bg));
     --hover: color-mix(in srgb, var(--body) 7%, transparent);
-    --hair: color-mix(in srgb, var(--body) 11%, transparent);
-    --hair-2: color-mix(in srgb, var(--body) 22%, transparent);
+    --edge: color-mix(in srgb, var(--body) 25%, transparent);
+    --hair: color-mix(in srgb, var(--body) 10%, transparent);
+    --hair-2: color-mix(in srgb, var(--body) 17%, transparent);
+    --accent-fill: var(--accent);
+    --accent-line: color-mix(in srgb, var(--accent) 50%, transparent);
+    --focus-ring: var(--accent);
+    --err-soft: color-mix(in srgb, var(--err) 14%, transparent);
+    --err-line: color-mix(in srgb, var(--err) 50%, transparent);
+    --sh: rgba(0, 0, 0, 0.5);
+    --r-row: 6px;
+    --r-control: 7px;
+    --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+    --t-hover: 140ms;
+    --t-in: 410ms;
 
     --radius-lg: 8px;
     --radius-xl: 12px;
@@ -53,6 +71,8 @@
     --warn: #8c6c3e;
     --err: #c64343;
     --code-bg: #e9e9ed;
+    --accent-fill: color-mix(in oklab, var(--accent) 76%, var(--body));
+    --sh: rgba(40, 40, 70, 0.14);
     color-scheme: light;
 }
 
@@ -83,19 +103,74 @@ html:not([data-ready]) body {
     padding-inline-end: var(--controls-width);
 }
 
+/* Windows, captionButtons "page": the page draws the window's buttons (settings.js placeCaption), with no
+   background, in the text color, as the main window's page does (window/host.js). */
+.caption-buttons {
+    position: fixed;
+    inset: 0 0 auto auto;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: none;
+    overflow: visible;
+    display: flex;
+    width: var(--controls-width);
+    height: var(--controls-height);
+    color: var(--text);
+}
+
+.caption-buttons button {
+    all: unset;
+    display: grid;
+    place-items: center;
+    flex: 1;
+    height: 100%;
+    color: inherit;
+}
+
+.caption-buttons button:hover {
+    background: color-mix(in srgb, currentColor 10%, transparent);
+}
+
+.caption-buttons button:active {
+    background: color-mix(in srgb, currentColor 6%, transparent);
+}
+
+.caption-buttons button.close:hover,
+.caption-buttons button.close:active {
+    background: #c42b1c;
+    color: #fff;
+}
+
+.caption-buttons svg {
+    width: 10px;
+    height: 10px;
+    overflow: visible;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1px;
+    shape-rendering: crispEdges;
+}
+
+.caption-buttons[data-inactive] button:not(:hover) svg {
+    opacity: 0.45;
+}
+
 /* Focus and find scroll a control below the window's buttons, not under them. */
 :root[data-window-overlay] {
     scroll-padding-top: calc(var(--controls-height) + 8px);
 }
 
-/* See-through: the window's ground lets the desktop through at the chosen opacity. Cards, fields and
-   dialogs stay solid, so text keeps its contrast. */
+/* See-through: the window's ground lets the desktop through a little more than the chosen opacity, and
+   the sidebar and the page over it show at that opacity exactly, as the main window's tiles do
+   (settings.js). Cards, fields and dialogs stay solid, so text keeps its contrast. */
 :root[data-window-glass] {
     background: color-mix(in srgb, var(--desk) var(--glass), transparent);
 }
 
-:root[data-window-glass] .side {
-    background: color-mix(in srgb, var(--desk) var(--glass), transparent);
+:root[data-window-glass] .side,
+:root[data-window-glass] main {
+    background: color-mix(in srgb, var(--desk) var(--glass-tile), transparent);
 }
 
 /* The hidden attribute wins over a display set below. */
@@ -344,10 +419,6 @@ button.back[aria-disabled="true"] {
 
     :root[data-window-overlay="right"] .side {
         padding-inline-end: 16px;
-    }
-
-    :root[data-window-glass] .side {
-        background: transparent;
     }
 
     /* main is the container: the top bar is centered in it, at most --content wide, 40px from the
@@ -855,6 +926,8 @@ button.tile:hover {
     flex: 0 1 120px;
 }
 
+/* An input with no type is a text field too, so one created without a type still looks like the others. */
+input:not([type]),
 input[type="text"],
 input[type="url"],
 input[type="number"],
@@ -864,16 +937,42 @@ textarea {
     min-width: 0;
     width: 100%;
     min-height: var(--control-height);
-    padding: 8px 12px;
+    /* The web app's field (web/style.css `input, textarea, select` and `.field input`). */
+    padding: 0.6rem 0.75rem;
     border: 1px solid var(--hair-2);
-    border-radius: var(--radius-lg);
-    background: var(--code-bg);
+    border-radius: calc(var(--r-control) + 1px);
+    outline: none;
+    background: var(--card);
     color: var(--text);
-    font: 16px/24px var(--mono);
+    font: 14.5px/1.55 var(--sans);
+    transition:
+        border-color var(--t-hover) var(--ease-out),
+        background-color var(--t-hover) var(--ease-out);
+}
+
+@media (hover: hover) {
+    input:not([type]):hover,
+    input[type="text"]:hover,
+    input[type="url"]:hover,
+    input[type="number"]:hover,
+    input[type="password"]:hover,
+    select:hover,
+    textarea:hover {
+        border-color: var(--edge);
+    }
+}
+
+input:not([type]):focus,
+input[type="text"]:focus,
+input[type="url"]:focus,
+input[type="number"]:focus,
+input[type="password"]:focus,
+select:focus,
+textarea:focus {
+    border-color: var(--accent-line);
 }
 
 select {
-    font-family: var(--sans);
     /* A row's choice keeps its words whole; the row's text wraps instead. */
     flex: none;
 }
@@ -897,9 +996,18 @@ textarea::placeholder {
     opacity: 0.7;
 }
 
+/* The keyboard's ring, as in the web app; a field's ring lies on its own border. */
 :focus-visible {
-    outline: 2px solid var(--accent);
+    outline: 2px solid var(--focus-ring);
     outline-offset: 2px;
+}
+
+input:not([type="checkbox"], [type="radio"], [type="range"]):focus-visible,
+textarea:focus-visible,
+select:focus-visible {
+    /* The field rule above sets outline: none, and is more specific than :focus-visible alone. */
+    outline: 2px solid var(--focus-ring);
+    outline-offset: -2px;
 }
 
 input.short,
@@ -913,62 +1021,84 @@ select.short {
     max-width: 340px;
 }
 
+/* Every button has a kind: primary, secondary, ghost or danger, as the web app's `.button`. The
+   cards, tiles, nav items and disclosures below draw their own. */
 button {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    gap: 8px;
-    min-height: var(--control-height);
-    padding: 8px 16px;
+    gap: 0.35rem;
+    min-height: 38px;
+    padding: 7px 16px;
     border: 1px solid transparent;
-    border-radius: var(--radius-lg);
+    border-radius: var(--r-control);
     background: transparent;
     color: var(--text);
-    font: 600 16px/24px var(--sans);
+    font: 500 13.5px/1.55 var(--sans);
     white-space: nowrap;
     cursor: pointer;
     transition:
-        background-color var(--quick) var(--ease),
-        transform var(--quick) var(--ease),
-        opacity var(--quick) var(--ease);
+        background-color var(--t-hover) var(--ease-out),
+        border-color var(--t-hover) var(--ease-out),
+        color var(--t-hover) var(--ease-out),
+        transform 90ms var(--ease-out);
 }
 
 button:active:not(:disabled) {
-    transform: scale(0.98);
+    transform: scale(0.97);
 }
 
 button.small {
-    min-height: 36px;
-    padding: 4px 12px;
-    font-size: 14px;
-    line-height: 20px;
+    min-height: 30px;
+    padding: 4px 11px;
+    border-radius: calc(var(--r-row) - 1px);
+    font-size: 12.5px;
 }
 
 button.primary {
-    background: var(--accent);
+    background: var(--accent-fill);
+    border-color: var(--accent-fill);
     color: var(--accent-ink);
-}
-
-button.primary:hover:not(:disabled) {
-    background: color-mix(in srgb, var(--accent) 88%, white);
+    font-weight: 600;
 }
 
 button.secondary {
-    background: var(--raised);
-    border-color: var(--hair-2);
-}
-
-button.secondary:hover:not(:disabled),
-button.ghost:hover:not(:disabled) {
-    background: var(--hover);
+    background: var(--card-2);
 }
 
 button.ghost {
-    border-color: var(--hair);
+    background: none;
+    border-color: var(--hair-2);
+    color: var(--muted);
 }
 
 button.danger {
+    background: var(--err-soft);
+    border-color: var(--err-line);
     color: var(--err);
+}
+
+@media (hover: hover) {
+    button.primary:hover:not(:disabled) {
+        background: color-mix(in oklab, var(--accent-fill) 85%, var(--text));
+    }
+
+    button.secondary:hover:not(:disabled) {
+        background: var(--raised);
+    }
+
+    button.ghost:hover:not(:disabled) {
+        background: var(--hover);
+        color: var(--text);
+    }
+
+    button.ghost.danger:hover:not(:disabled) {
+        color: var(--err);
+    }
+
+    button.danger:hover:not(:disabled) {
+        background: color-mix(in srgb, var(--err) 18%, var(--err-soft));
+    }
 }
 
 button:disabled {
@@ -1191,21 +1321,21 @@ button.summary[aria-expanded="true"]::after {
     font-weight: 500;
 }
 
-/* A switch: the checkbox, drawn as Pi Pocket draws a toggle. */
+/* A switch: the checkbox, drawn as the web app's `.switch` (web/style.css). */
 input[type="checkbox"] {
     appearance: none;
     position: relative;
     flex: none;
-    width: 40px;
-    height: 24px;
+    width: 38px;
+    height: 22px;
     margin: 0;
-    border: 1px solid var(--hair-2);
+    border: 0;
     border-radius: 999px;
-    background: var(--control);
+    background: var(--hair-2);
     cursor: pointer;
     transition:
-        background-color var(--quick) var(--ease),
-        border-color var(--quick) var(--ease);
+        background-color var(--t-in) var(--ease-out),
+        border-color var(--t-in) var(--ease-out);
 }
 
 input[type="checkbox"]::after {
@@ -1215,16 +1345,16 @@ input[type="checkbox"]::after {
     left: 3px;
     width: 16px;
     height: 16px;
-    border-radius: 50%;
-    background: var(--muted);
+    border-radius: 999px;
+    background: var(--text);
+    box-shadow: 0 1px 2px var(--sh);
     transition:
-        transform var(--quick) var(--ease),
-        background-color var(--quick) var(--ease);
+        transform var(--t-in) var(--ease-out),
+        background-color var(--t-in) var(--ease-out);
 }
 
 input[type="checkbox"]:checked {
-    background: var(--accent);
-    border-color: var(--accent);
+    background: var(--accent-fill);
 }
 
 input[type="checkbox"]:checked::after {
@@ -1233,8 +1363,8 @@ input[type="checkbox"]:checked::after {
 }
 
 input[type="checkbox"]:disabled {
-    opacity: 0.5;
-    cursor: not-allowed;
+    opacity: 0.45;
+    cursor: default;
 }
 
 label.row {
@@ -1247,14 +1377,6 @@ label.row {
     flex-shrink: 0;
     justify-content: flex-end;
     gap: 8px;
-}
-
-.row .buttons button,
-.row > button {
-    min-height: 36px;
-    padding: 4px 12px;
-    font-size: 14px;
-    line-height: 20px;
 }
 
 .range {
@@ -1611,7 +1733,8 @@ dialog[open] {
 
 @media (forced-colors: active) {
     :root[data-window-glass],
-    :root[data-window-glass] .side {
+    :root[data-window-glass] .side,
+    :root[data-window-glass] main {
         background: Canvas;
     }
 
