@@ -57,6 +57,8 @@ namespace PiPocket
         internal async void RefreshWindowPlatform()
         {
             if (window != null) { window.ApplyWindowPreferences(); }
+            // New Session and other extra windows have the same frame and caption buttons.
+            foreach (PocketWindow extra in popups.ToArray()) { extra.ApplyWindowPreferences(); }
             if (settings != null) { settings.ApplyWindowPreferences(); }
             // Without a page window, Desktop Settings itself shows the effect.
             ReportWindowEffect(window, window == null ? WindowFrame.Status(windowPrefs.material) : window.EffectStatus ?? "page");
