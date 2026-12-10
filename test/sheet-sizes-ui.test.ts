@@ -290,6 +290,57 @@ test("Providers saves Responses as the API format of a new endpoint", real, asyn
     await app.customProviders.remove(id);
 });
 
+test("renaming an endpoint keeps an API format changed after the form opened", real, async () => {
+    const { id } = await app.customProviders.create({
+        name: "Concurrent Gateway",
+        baseUrl: "http://127.0.0.1:1/v1",
+        noKey: true,
+    });
+
+    try {
+        await open(PHONE, { type: "providers" }, '[data-sheet="providers"] .providers-layout');
+        await see(
+            `const edit = [...document.querySelectorAll(".provider-item button")].find((button) => button.textContent.trim() === "Edit");
+             if (edit === undefined) return "false";
+             edit.click();
+             return "true";`,
+            "the Edit endpoint button",
+        );
+        await see(
+            `return JSON.stringify(document.querySelector("#custom-endpoint-api")?.value === "openai-completions")`,
+            "the initial Chat Completions format",
+        );
+        await app.customProviders.update(id, { api: "openai-responses" });
+        await page.evaluate(`
+            const name = document.querySelector('.custom-endpoint-form input[maxlength="80"]');
+            name.value = "Renamed Gateway";
+            name.dispatchEvent(new Event("input", { bubbles: true }));
+            return "true";
+        `);
+        await see(
+            `const save = document.querySelector(".custom-endpoint-form .primary");
+             if (save === null || save.disabled) return "false";
+             save.click();
+             return "true";`,
+            "the enabled Save button",
+        );
+
+        await until(
+            () =>
+                app.customProviders
+                    .list()
+                    .some((each) => each.id === id && each.name === "Renamed Gateway"),
+            "the renamed endpoint",
+        );
+        assert.equal(
+            app.customProviders.list().find((each) => each.id === id)?.api,
+            "openai-responses",
+        );
+    } finally {
+        await app.customProviders.remove(id);
+    }
+});
+
 test(
     "every sheet of the app opens with nothing wider than it, on a desktop and a phone",
     real,

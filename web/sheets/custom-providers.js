@@ -288,7 +288,9 @@ function ModelLimits({ id, limits, onChange }) {
 export function EndpointForm({ editing, onDone, onCancel }) {
     const [name, setName] = useState(editing?.name ?? "");
     const [baseUrl, setBaseUrl] = useState(editing?.baseUrl ?? "");
-    const [format, setFormat] = useState(editing?.api ?? "openai-completions");
+    // The provider list can refresh during an edit. Compare with the format the person saw on open.
+    const initialFormat = useRef(editing?.api ?? "openai-completions").current;
+    const [format, setFormat] = useState(initialFormat);
     const [apiKey, setApiKey] = useState("");
     const [noKey, setNoKey] = useState(editing?.key === "none");
     // The models chosen, in order, and what the endpoint listed (with a vLLM server's context
@@ -408,7 +410,7 @@ export function EndpointForm({ editing, onDone, onCancel }) {
         const body = {
             name,
             baseUrl,
-            api: format,
+            ...(editing === undefined || format !== initialFormat ? { api: format } : {}),
             models,
             ...(noKey ? { noKey: true } : apiKey.trim() === "" ? {} : { apiKey }),
         };
