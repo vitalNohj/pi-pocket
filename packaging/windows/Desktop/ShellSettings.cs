@@ -151,8 +151,8 @@ namespace PiPocket
             WindowPreferences prefs = host.WindowPrefs;
             frame.SetSeamless(prefs.titleBar == "seamless" && WindowFrame.AllowsSeamless);
             // The page draws the caption buttons once it has loaded; until then, DWM draws them.
-            // A screen reader keeps Windows' own buttons, which it can find and press without the pointer.
-            frame.SetPageButtons(pageButtonsChosen && !WindowFrame.ScreenReader && frame.Seamless && loaded);
+            // A screen reader, or no click hook, keeps Windows' own buttons (WindowFrame.PageButtonsUsable).
+            frame.SetPageButtons(pageButtonsChosen && WindowFrame.PageButtonsUsable && frame.Seamless && loaded);
             caption = frame.Seamless ? frame.CaptionBounds() : Rectangle.Empty;
             frame.SetDark(dark);
             bool wanted = prefs.seeThrough && WindowFrame.Unavailable() == null;

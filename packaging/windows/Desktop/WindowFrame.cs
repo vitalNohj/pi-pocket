@@ -72,6 +72,10 @@ namespace PiPocket
         static int leftUpTick;
         static bool leftClick;
 
+        // The hook is installed and records clicks. Without it no page-drawn button could act, so the windows keep
+        // Windows' own buttons.
+        internal static bool ClicksRecorded { get; set; }
+
         internal static void RecordLeftButton(bool down, Point screen, IntPtr window)
         {
             if (down) { leftDown = screen; leftDownWindow = window; leftClick = false; }
@@ -100,6 +104,9 @@ namespace PiPocket
 
         // A screen reader is running (SPI_GETSCREENREADER): it finds and invokes the window's buttons without the
         // pointer, so Windows must draw them. WM_SETTINGCHANGE announces a change; the windows lay out again then.
+        // The page may draw the caption buttons: they can act (ClicksRecorded), and no screen reader needs Windows'.
+        internal static bool PageButtonsUsable { get { return ClicksRecorded && !ScreenReader; } }
+
         internal static bool ScreenReader
         {
             get

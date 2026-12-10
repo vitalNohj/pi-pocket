@@ -176,8 +176,8 @@ namespace PiPocket
             bool showNotice = !fullScreen && remoteNotice.Text.Length > 0;
             // The page draws the caption buttons only when it reaches the top of the window: a ready Pi Pocket page,
             // with no menu bar or notice above it. Until then, and for any other page, DWM draws them.
-            // A screen reader keeps Windows' own buttons, which it can find and press without the pointer.
-            frame.SetPageButtons(pageButtonsChosen && !WindowFrame.ScreenReader && seamless && pageChrome && !showMenu && !showNotice);
+            // A screen reader, or no click hook, keeps Windows' own buttons (WindowFrame.PageButtonsUsable).
+            frame.SetPageButtons(pageButtonsChosen && WindowFrame.PageButtonsUsable && seamless && pageChrome && !showMenu && !showNotice);
             caption = seamless ? frame.CaptionBounds() : Rectangle.Empty;
             frame.SetDark(dark);
 

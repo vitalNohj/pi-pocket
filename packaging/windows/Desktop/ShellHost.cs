@@ -432,6 +432,7 @@ namespace PiPocket
             this.navigate = navigate;
             callback = OnMouse;
             hook = SetWindowsHookEx(14, callback, GetModuleHandle(null), 0); // WH_MOUSE_LL
+            WindowFrame.ClicksRecorded = hook != IntPtr.Zero;
         }
 
         IntPtr OnMouse(int code, IntPtr message, IntPtr data)
@@ -476,6 +477,7 @@ namespace PiPocket
 
         public void Dispose()
         {
+            WindowFrame.ClicksRecorded = false;
             if (hook != IntPtr.Zero) { UnhookWindowsHookEx(hook); }
             Array.Clear(pressed, 0, pressed.Length);
         }
