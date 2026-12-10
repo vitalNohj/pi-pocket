@@ -516,8 +516,8 @@ async function verifyDownloads(exe, input, out, panelDriver) {
 
         if (windows) {
             fixture.release("stale");
-            // The native notice moves the preview page down after it first paints. Wait before clicking its link.
-            await gui("expect-text", page, "Sign in on this page to use Pi Pocket");
+            // The native preview notice moves the page down after it first paints. Wait before clicking its link.
+            await gui("expect-text", page, "Sign in here, or use your browser.");
         } else {
             // WebKit presents the old request in a detached Save panel. Close it before starting the next one.
             await dialog("the file from the old connection", "stale", () =>
