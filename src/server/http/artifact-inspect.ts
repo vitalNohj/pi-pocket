@@ -15,6 +15,8 @@
 
 /** Deck slides are laid out at this size (16:9) and scaled to fit; `<meta name="pocket-slide-size" content="1280x720">` changes it. */
 export const DECK_SLIDE_SIZE = { width: 1920, height: 1080 };
+/** The most a `pocket-scroll` moves the canvas in one message: `LIMITS.scroll` in `web/artifact-bridge.js`. */
+export const SCROLL_MAX = 20_000;
 
 export const ARTIFACT_INSPECT = String.raw`(send, standalone) => {
     "use strict";
@@ -895,6 +897,205 @@ export const ARTIFACT_INSPECT = String.raw`(send, standalone) => {
     };
 
     // ---------------------------------------------------------------------------------------------------------------
+    // The canvas around the frame (Design, zoomed in): what the frame takes that belongs to the canvas goes to the app.
+    // A sideways wheel or trackpad swipe that this page cannot use, held by a page that scrolls up and down (the browser
+    // gives a whole gesture to the first scroller that can move, so the sideways part is lost), and, while the app asks for
+    // it, a held Space and a drag with the middle button. Nothing here runs until the app turns it on.
+
+    let panWheel = false;
+    let panDrag = false;
+    let spaceDown = false;
+    let middle = null;
+    let gesture = { at: -1e9, held: null };
+    // What goes to the canvas, added up and sent once a frame, at most the bridge's limit at a time (the rest goes next).
+    const SCROLL_MAX = ${SCROLL_MAX};
+    let owed = null;
+
+    const flushScroll = () => {
+        const clamp = (value) => Math.max(-SCROLL_MAX, Math.min(SCROLL_MAX, Math.round(value)));
+        const dx = clamp(owed.dx);
+        const dy = clamp(owed.dy);
+
+        owed.dx -= dx;
+        owed.dy -= dy;
+
+        if (dx !== 0 || dy !== 0) {
+            send({ type: "pocket-scroll", dx, dy });
+        }
+
+        if (Math.abs(owed.dx) >= 1 || Math.abs(owed.dy) >= 1) {
+            raf(flushScroll);
+        } else {
+            owed = null;
+        }
+    };
+
+    const scrollCanvas = (dx, dy) => {
+        if (owed === null) {
+            owed = { dx: 0, dy: 0 };
+            raf(flushScroll);
+        }
+
+        owed.dx += dx;
+        owed.dy += dy;
+    };
+
+    const scrollsAlong = (el, horizontal, delta) => {
+        if (delta === 0) {
+            return false;
+        }
+
+        const root = el === doc.scrollingElement;
+        const style = win.getComputedStyle(root ? doc.documentElement : el);
+        const overflow = horizontal ? style.overflowX : style.overflowY;
+
+        if (root ? overflow === "hidden" || overflow === "clip" : overflow !== "auto" && overflow !== "scroll") {
+            return false;
+        }
+
+        const at = horizontal ? el.scrollLeft : el.scrollTop;
+        const room = horizontal ? el.scrollWidth - el.clientWidth : el.scrollHeight - el.clientHeight;
+
+        return delta < 0 ? at > 0 : at < room - 1;
+    };
+
+    /** The scroller in the page that a wheel gesture that starts at "event" goes to, or null when it leaves the page. */
+    const scrollerOf = (event) => {
+        for (let el = isEl(event.target) ? event.target : doc.scrollingElement; el; el = el.parentElement) {
+            const node = el === doc.documentElement || el === doc.body ? doc.scrollingElement : el;
+
+            if (node && (scrollsAlong(node, true, event.deltaX) || scrollsAlong(node, false, event.deltaY))) {
+                return node;
+            }
+        }
+
+        return null;
+    };
+
+    const onPanWheel = (event) => {
+        if (!panWheel || !event.isTrusted || event.ctrlKey) {
+            return;
+        }
+
+        const time = now();
+
+        if (time - gesture.at > 150) {
+            gesture.held = scrollerOf(event);
+        }
+
+        gesture.at = time;
+
+        const unit = event.deltaMode === 1 ? 40 : event.deltaMode === 2 ? win.innerWidth : 1;
+        const dx = event.deltaX * unit;
+
+        if (gesture.held !== null && dx !== 0 && !scrollsAlong(gesture.held, true, dx)) {
+            scrollCanvas(dx, 0);
+        }
+    };
+
+    const typing = (target) =>
+        isEl(target) &&
+        (target.isContentEditable || ["input", "textarea", "select", "button", "summary"].includes(target.localName));
+
+    const tellSpace = (down) => {
+        if (spaceDown !== down) {
+            spaceDown = down;
+            send({ type: "pocket-space", down });
+        }
+    };
+
+    const onPanKey = (event) => {
+        if (event.key !== " " || !event.isTrusted) {
+            return;
+        }
+
+        if (event.type === "keyup") {
+            // Space may have gone down in the app, outside this page: the canvas hears that it is up all the same.
+            spaceDown = false;
+
+            if (panDrag) {
+                send({ type: "pocket-space", down: false });
+            }
+
+            return;
+        }
+
+        // A deck takes Space for its next slide, and a control for its own action.
+        if (!panDrag || deck || editOn || inspectOn || event.ctrlKey || event.metaKey || event.altKey || typing(event.target)) {
+            return;
+        }
+
+        event.preventDefault();
+        tellSpace(true);
+    };
+
+    const onPanBlur = () => tellSpace(false);
+
+    const onPanPointer = (event) => {
+        if (!event.isTrusted) {
+            return;
+        }
+
+        if (event.type === "pointerdown" || event.type === "mousedown") {
+            if (event.button !== 1 || !panDrag) {
+                return;
+            }
+
+            // No autoscroll, and no middle click on a link once the drag has moved.
+            event.preventDefault();
+
+            if (event.type === "pointerdown") {
+                middle = { id: event.pointerId, x: event.screenX, y: event.screenY, moved: false };
+
+                try {
+                    doc.documentElement.setPointerCapture(event.pointerId);
+                } catch {}
+            }
+
+            return;
+        }
+
+        if (middle === null) {
+            return;
+        }
+
+        if (event.type === "pointermove" && event.pointerId === middle.id && (event.buttons & 4) === 0) {
+            // The button came up where this page did not hear it (outside the window).
+            middle = null;
+        } else if (event.type === "pointermove" && event.pointerId === middle.id) {
+            const dx = middle.x - event.screenX;
+            const dy = middle.y - event.screenY;
+
+            if (dx !== 0 || dy !== 0) {
+                middle.x = event.screenX;
+                middle.y = event.screenY;
+                middle.moved = true;
+                scrollCanvas(dx, dy);
+            }
+        } else if ((event.type === "pointerup" || event.type === "pointercancel") && event.pointerId === middle.id) {
+            if (!middle.moved) {
+                middle = null;
+            } else {
+                // The auxclick that follows a drag comes after this pointerup: it goes, then the drag ends.
+                later(() => (middle = null), 0);
+            }
+        } else if (event.type === "auxclick" && event.button === 1 && middle.moved) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+        }
+    };
+
+    const setPan = (wheel, drag) => {
+        panWheel = wheel;
+        panDrag = drag;
+
+        if (!drag) {
+            tellSpace(false);
+            middle = null;
+        }
+    };
+
+    // ---------------------------------------------------------------------------------------------------------------
     // The listeners of both modes sit on the window in the capture phase from the start, so they run before any the page
     // adds. Each does nothing, and changes nothing, until its mode is on.
 
@@ -932,6 +1133,15 @@ export const ARTIFACT_INSPECT = String.raw`(send, standalone) => {
 
         for (const type of ["touchstart", "touchend"]) {
             always.add(type, onTouch, { capture: true, passive: true });
+        }
+
+        always.add("wheel", onPanWheel, { capture: true, passive: true });
+        always.add("keydown", onPanKey, true);
+        always.add("keyup", onPanKey, true);
+        always.add("blur", onPanBlur);
+
+        for (const type of ["pointerdown", "mousedown", "pointermove", "pointerup", "pointercancel", "auxclick"]) {
+            always.add(type, onPanPointer, true);
         }
     };
 
@@ -1423,7 +1633,7 @@ export const ARTIFACT_INSPECT = String.raw`(send, standalone) => {
     };
 
     // What the app asked for, so a replaced document (a reply's HTML run again) can be given it again.
-    const desired = { inspect: false, edit: false, targets: [], tweaks: {} };
+    const desired = { inspect: false, edit: false, targets: [], tweaks: {}, pan: { wheel: false, drag: false } };
     // The app may speak before the page is parsed (it says hello as the page starts): what needs the page waits.
     let ready = false;
     let backlog = [];
@@ -1459,6 +1669,10 @@ export const ARTIFACT_INSPECT = String.raw`(send, standalone) => {
                 break;
             case "pocket-goto":
                 goTo(data.slide);
+                break;
+            case "pocket-pan":
+                desired.pan = { wheel: data.wheel === true, drag: data.drag === true };
+                setPan(desired.pan.wheel, desired.pan.drag);
                 break;
         }
     };
@@ -1502,7 +1716,7 @@ export const ARTIFACT_INSPECT = String.raw`(send, standalone) => {
             }
 
             if (
-                !["pocket-inspect", "pocket-edit-text", "pocket-tweak-set", "pocket-highlight", "pocket-goto"].includes(data.type)
+                !["pocket-inspect", "pocket-edit-text", "pocket-tweak-set", "pocket-highlight", "pocket-goto", "pocket-pan"].includes(data.type)
             ) {
                 return false;
             }
@@ -1545,6 +1759,8 @@ export const ARTIFACT_INSPECT = String.raw`(send, standalone) => {
             unwatchSize();
             inspectOn = false;
             editOn = false;
+            setPan(false, false);
+            gesture = { at: -1e9, held: null };
             ready = false;
             touch = null;
             backlog = [
@@ -1552,6 +1768,7 @@ export const ARTIFACT_INSPECT = String.raw`(send, standalone) => {
                 { type: "pocket-highlight", targets: desired.targets },
                 { type: "pocket-inspect", on: desired.inspect },
                 { type: "pocket-edit-text", on: desired.edit },
+                { type: "pocket-pan", ...desired.pan },
             ];
             install();
             whenParsed();

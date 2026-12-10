@@ -38,7 +38,7 @@ export function textSizeOf(value) {
     return Math.min(MAX_TEXT, Math.max(MIN_TEXT, Math.round(size / STEP_TEXT) * STEP_TEXT));
 }
 
-export const SIDEBAR_WIDTH = 432;
+export const SIDEBAR_WIDTH = 312;
 
 const DEFAULTS = {
     /**
@@ -69,7 +69,7 @@ const DEFAULTS = {
     width: "comfortable",
     /** The sidebar on wide screens: "open", or "rail" (icons and numbered sessions only). */
     sidebar: "open",
-    /** A labeled rail and a readable session list. A saved width still wins. */
+    /** The open sidebar's width: the rail, its borders, and the list, which keeps one line per session. A saved width still wins. */
     sidebarWidth: SIDEBAR_WIDTH,
     /**
      * How sessions are switched: false for the sidebar's list; true for tabs, a strip of the numbered sessions above the
@@ -108,13 +108,24 @@ const DEFAULTS = {
     quoteStyle: "fade",
     /**
      * Going back to a session that changed while this tab was away: wait behind the loading screen until its updates
-     * come, then show it whole. Off, the tab's copy of it shows at once and the updates slide in (`holdsFor` in store.js).
+     * come, then show it whole. Off, the tab's copy of it shows at once and the updates slide in (`holdsFor` in view-cache.js).
      */
     waitForUpdates: false,
     /** On open, start with the rows around the reader; fill the older rows when the reader needs them. */
     nearRows: false,
     /** This browser's own layout of each slot (`slots.js`): `{ [slot]: { order: [ids], hidden: { [id]: boolean } } }`. */
     layout: {},
+    /** Shortcut ids pinned directly to the rail (`ext:<module>:<id>` or `core:<id>`), in pin order. */
+    railPins: [],
+    /** Assistant mode: hold its shortcut to talk to PiP in a dimmed voice overlay. On by default. */
+    assistantMode: true,
+    /**
+     * Assistant mode's shortcut, `{ code, ctrl, alt, shift, meta }` matched on `event.code`, or null for the platform's
+     * default (`assistant-shortcut.js`).
+     */
+    assistantShortcut: null,
+    /** Spoken replies in Assistant mode, when a speech extension (`pocket.speech`) is active. Off by default. */
+    assistantSpeak: false,
 };
 
 function readJson(key, fallback) {
@@ -135,33 +146,43 @@ const lightQuery = matchMedia("(prefers-color-scheme: light)");
 const RAIL_KEY = "pocket.railBeside";
 /** Set once this browser's saved look has the soft tiles' text size and sidebar. */
 const SOFT_KEY = "pocket.softTiles";
+/** Set once this browser's saved look has the narrow sidebar again, after 0.31's wide one. */
+const NARROW_KEY = "pocket.narrowSidebar";
 
 /**
- * What this browser saved. The sidebar's usual width was 300 before the rail went beside the list, then 324, and is
- * was 312 with soft tiles. The text size was the whole app's, 12 to 16; it is now the conversation's, a step larger.
+ * What this browser saved. The sidebar's usual width was 300 before the rail went beside the list, then 324, 312 with
+ * soft tiles, 432 in 0.31, and is 312 again. Every change of a setting saved the usual width with it, so a usual width
+ * moves to today's once. The text size was the whole app's, 12 to 16; it is now the conversation's, a step larger.
  */
 function savedPrefs() {
-    const saved = readJson(KEY, {});
+    let saved = readJson(KEY, {});
 
-    if (localStorage.getItem(SOFT_KEY) !== null) {
-        return saved;
+    if (localStorage.getItem(SOFT_KEY) === null) {
+        // Either usual width, the one from before the rail went beside the list too.
+        const usual =
+            saved.sidebarWidth === 324 ||
+            (saved.sidebarWidth === 300 && !localStorage.getItem(RAIL_KEY));
+
+        saved = {
+            ...saved,
+            ...(usual && { sidebarWidth: DEFAULTS.sidebarWidth }),
+            ...(typeof saved.text === "number" && { text: saved.text + 1 }),
+        };
+        localStorage.setItem(RAIL_KEY, "1");
+        localStorage.setItem(SOFT_KEY, "1");
+        localStorage.setItem(KEY, JSON.stringify(saved));
     }
 
-    // Either usual width, the one from before the rail went beside the list too.
-    const usual =
-        saved.sidebarWidth === 324 ||
-        (saved.sidebarWidth === 300 && !localStorage.getItem(RAIL_KEY));
-    const next = {
-        ...saved,
-        ...(usual && { sidebarWidth: DEFAULTS.sidebarWidth }),
-        ...(typeof saved.text === "number" && { text: saved.text + 1 }),
-    };
+    if (localStorage.getItem(NARROW_KEY) === null) {
+        if (saved.sidebarWidth === 432) {
+            saved = { ...saved, sidebarWidth: DEFAULTS.sidebarWidth };
+            localStorage.setItem(KEY, JSON.stringify(saved));
+        }
 
-    localStorage.setItem(RAIL_KEY, "1");
-    localStorage.setItem(SOFT_KEY, "1");
-    localStorage.setItem(KEY, JSON.stringify(next));
+        localStorage.setItem(NARROW_KEY, "1");
+    }
 
-    return next;
+    return saved;
 }
 
 /**
@@ -236,8 +257,8 @@ function morph(change) {
         motionLevel() !== "fluid" ||
         typeof document.startViewTransition !== "function" ||
         document.visibilityState !== "visible" ||
-        // The windows would draw over a sheet or the launcher while they move: with one open, change at once.
-        document.querySelector(".overlay, .launcher-overlay")
+        // The windows would draw over a sheet, the launcher, or Assistant mode while they move: change at once.
+        document.querySelector(".overlay, .launcher-overlay, .assistant-overlay")
     ) {
         return false;
     }
@@ -469,6 +490,27 @@ addEventListener("storage", (event) => {
         store.set({ pinSyncFor: event.newValue });
     }
 });
+// ─── Pinned rail shortcuts (this browser) ────────────────────────────────────────
+
+/** Shortcut ids pinned to the rail, in pin order. */
+export function railPins() {
+    const list = prefs().railPins;
+
+    return Array.isArray(list) ? list : [];
+}
+
+/** Whether shortcut `id` is pinned directly to the rail. */
+export function isRailPinned(id) {
+    return railPins().includes(id);
+}
+
+/** Pin or unpin shortcut `id` on the rail. */
+export function toggleRailPin(id) {
+    const current = railPins();
+    const next = current.includes(id) ? current.filter((each) => each !== id) : [...current, id];
+
+    setPrefs({ railPins: next });
+}
 
 // ─── Palettes ───────────────────────────────────────────────────────────────────
 

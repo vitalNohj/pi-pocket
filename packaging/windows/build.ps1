@@ -139,16 +139,18 @@ $desktopSources = @(Get-ChildItem (Join-Path $PSScriptRoot "Desktop") -Filter '*
     Where-Object FullName -ne $runnerSource | ForEach-Object FullName)
 $bootstrap = Join-Path $PSScriptRoot "..\desktop\bridge\bootstrap.js"
 $windowScript = Join-Path $PSScriptRoot '..\desktop\window\host.js'
+$appIcon = Join-Path $PSScriptRoot '..\desktop\icons\pi-pocket.ico'
+$trayIcon = Join-Path $PSScriptRoot 'tray.ico'
 # The .NET 4.8 targeting pack's fallback facade can have a newer version than the WinRT contract reference.
 $compile = @(
     '/nologo', '/optimize+', '/platform:x64', '/warnaserror+', '/warnaserror-:1701', '/codepage:65001',
     '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll', '/r:System.Web.Extensions.dll', '/r:System.Xml.Linq.dll',
     '/r:System.Runtime.WindowsRuntime.dll', "/r:$runtimeFacade", "/r:$interopFacade", "/r:$webCore", "/r:$webForms",
-    "/resource:$bootstrap,PocketBridge.js", "/resource:$windowScript,PiPocket.Window.js",
+    "/resource:$bootstrap,PocketBridge.js", "/resource:$windowScript,PiPocket.Window.js", "/resource:$trayIcon,PiPocket.Tray.ico",
     $sourceFile, (Join-Path $PSScriptRoot 'PocketWindow.cs')
 ) + $contractReferences + $desktopSources
 if ($TestBridge) { $compile += '/define:DESKTOP_RECOVERY_SMOKE' }
-& $csc /target:winexe "/out:$appExe" "/win32icon:$(Join-Path $PSScriptRoot 'pi-pocket.ico')" `
+& $csc /target:winexe "/out:$appExe" "/win32icon:$appIcon" `
     "/win32manifest:$(Join-Path $PSScriptRoot 'PiPocket.manifest')" @compile
 
 if ($LASTEXITCODE -ne 0) {
@@ -156,6 +158,7 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 $assets = New-Item -ItemType Directory (Join-Path $desktop "desktop-assets")
+Copy-Item (Join-Path (Split-Path $appIcon -Parent) 'LICENSE') (Join-Path $assets.FullName 'app-icon-license.txt')
 foreach ($name in @("controller", "protocol", "settings", "feed")) {
     Copy-Item -Recurse (Join-Path $PSScriptRoot "..\desktop\$name") $assets.FullName
 }

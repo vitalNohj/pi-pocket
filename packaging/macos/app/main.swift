@@ -697,7 +697,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             return
         }
         if action.targetFrame?.isMainFrame == true, !action.shouldPerformDownload {
-            recovery.address = safeRecoveryAddress(url, recovery) ?? recovery.entry
+            recovery.target.allow(safeRecoveryAddress(url, recovery) ?? recovery.entry)
         }
         decisionHandler(action.shouldPerformDownload ? .download : .allow)
     }
@@ -724,6 +724,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         guard let recovery = recovery(for: webView) else { return }
+        recovery.target.start()
         beginPageAttempt(webView, recovery)
         recovery.navigation = navigation
         recovery.committedOrigin = nil
@@ -861,7 +862,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         guard recovery(for: webView) != nil, let page = page, let url = action.request.url else { return nil }
         if inApp(url, from: webView.url), !sameOrigin(url) || !windowPrefs.externalPages || isSessionLink(url, on: page) {
             let view = popup(configuration, page: page)
-            if let recovery = recovery(for: view) { recovery.address = safeRecoveryAddress(url, recovery) ?? page.address }
+            if let recovery = recovery(for: view) {
+                recovery.target = PageRecoveryTarget(safeRecoveryAddress(url, recovery) ?? page.address)
+            }
             return view
         }
         openExternalLink(url)

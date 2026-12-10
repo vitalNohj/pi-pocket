@@ -3,7 +3,15 @@ import { useMemo } from "preact/hooks";
 import { descendantCount, familyAttention, familyIndex } from "./session-tree.js";
 import { needOf } from "./sessions.js";
 import { finishedUnseen } from "./seen.js";
-import { collab, isUnread, navigate, openFamily, sessionUnread, store } from "./store.js";
+import {
+    collab,
+    isUnread,
+    navigate,
+    openFamily,
+    sessionReadEvents,
+    sessionUnread,
+    store,
+} from "./store.js";
 import { drawnFor, html, Icon } from "./ui.js";
 
 function Relationships() {
@@ -30,6 +38,7 @@ function Relationships() {
             html`<button
                 class="lead-route"
                 data-family-open="lead"
+                ...${sessionReadEvents(lead.id)}
                 onClick=${() => navigate(lead.id)}
             >
                 <${Icon} name="fork" size=${14} />

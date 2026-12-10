@@ -96,6 +96,7 @@ let job: ChildProcess | undefined;
 let child: ChildProcess | undefined;
 let input: TaskInput | undefined;
 let stopping = false;
+let sentGroupKill = false;
 let closed = false;
 let done = false;
 let code = 1;
@@ -153,7 +154,7 @@ function output(bytes: Buffer): void {
     }
 }
 
-/** The shell's result is final even when its descendants still need this host's lifetime lease. */
+/** Once written, the result is final even when descendants still need this host's lifetime lease. */
 function complete(): void {
     if (done || input === undefined) {
         return;
@@ -246,6 +247,11 @@ function signal(name: "TERM" | "KILL"): void {
     } else {
         try {
             process.kill(-child.pid, name === "TERM" ? "SIGTERM" : "SIGKILL");
+
+            if (name === "KILL") {
+                // On macOS a descendant can receive KILL and let the shell exit before its turn.
+                sentGroupKill = true;
+            }
         } catch (error) {
             if ((error as NodeJS.ErrnoException).code !== "ESRCH") {
                 report({ error: `Cannot stop the background task: ${(error as Error).message}` });
@@ -515,7 +521,9 @@ async function start(): Promise<void> {
             complete();
         });
         command.once("exit", (status, killed) => {
-            code = status ?? 128 + (killed === null ? 0 : (osConstants.signals[killed] ?? 0));
+            code = sentGroupKill
+                ? 128 + osConstants.signals.SIGKILL
+                : (status ?? 128 + (killed === null ? 0 : (osConstants.signals[killed] ?? 0)));
             complete();
         });
         command.once("close", () => {

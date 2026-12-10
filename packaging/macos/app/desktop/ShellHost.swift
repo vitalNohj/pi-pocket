@@ -64,7 +64,8 @@ final class PageRecovery {
     let reload: NSButton
     var timer: Timer?
     var navigation: WKNavigation?
-    var address: URL
+    var target: PageRecoveryTarget
+    var address: URL { target.address }
     var committedOrigin: String?
     var status = "loading"
     var attempt: Int
@@ -83,7 +84,7 @@ final class PageRecovery {
     init(page: ShellPage, strip: NSStackView, label: NSTextField, reload: NSButton, attempt: Int) {
         generation = page.generation
         entry = page.address
-        address = entry
+        target = PageRecoveryTarget(entry)
         self.strip = strip
         self.label = label
         self.reload = reload
@@ -750,7 +751,7 @@ extension AppDelegate {
                 return
             }
             current.sawReady = true
-            if let address = self.safeRecoveryAddress(view.url, current) { current.address = address }
+            if let address = self.safeRecoveryAddress(view.url, current) { current.target.ready(at: address) }
             let since = current.readySince ?? current.answered
             current.readySince = since
             if current.answered - since >= 5 { current.attempt = 0 }

@@ -50,7 +50,7 @@ export function TextSheet({
         });
     };
 
-    return html`<${Sheet} title=${title} onClose=${closeSheet}>
+    return html`<${Sheet} title=${title} size="dialog" onClose=${closeSheet}>
         ${hint && html`<p class="muted small">${hint}</p>`}
         <div class="field">
             <div class="label">${label}</div>

@@ -1,9 +1,11 @@
 /**
  * `/a/:conversation/:artifact/:version`: an artifact as its own page, in a sandbox with no way into the app. `/a/frame`:
  * the page that runs HTML from a reply, once someone taps Run, in the same sandbox. A published artifact (`/pub/:token`,
- * `public.ts`) serves the same page, to anyone with its address.
+ * `publicArtifactBundle`) serves the same page, to anyone with its address. A bundle's files come from its manifest
+ * (`artifactAssetResponse`).
  */
-import type { ServerResponse } from "node:http";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import type { ConversationId } from "@earendil-works/pi-durable";
 import { marked } from "marked";
 import { QUOTE_MAX } from "../../../web/quote-text.js";
 import type { PocketApp } from "../app.ts";
@@ -13,7 +15,8 @@ import type { ArtifactType } from "../docs.ts";
 import { HttpError } from "../errors.ts";
 import { ARTIFACT_INSPECT, withDeck } from "./artifact-inspect.ts";
 import { conversationId, escapeHtml, send } from "./io.ts";
-import { ARTIFACT_CSP, artifactAssetResponse, assetRoot, assetUser } from "./artifact-assets.ts";
+import { ARTIFACT_CSP, assetName, assetRoot, assetType, assetUser } from "./artifact-assets.ts";
+import { ARTIFACT_NAVIGATION, type ViewerDocument } from "./artifact-navigation.ts";
 
 /**
  * A Markdown artifact's look, from a few colors: the browser's light or dark by default, the app's theme when the
@@ -133,6 +136,9 @@ const BRIDGE_SELECTION = `
     };
 `;
 
+const viewerNavigation = (viewer: ViewerDocument) =>
+    `const visit = (${ARTIFACT_NAVIGATION})(toApp, listen, ${JSON.stringify(viewer).replaceAll("<", "\\u003c")});`;
+
 /**
  * The first script of every framed HTML artifact, and of the page a reply's HTML runs in (`RUN_FRAME`): it makes the
  * bridge (`web/artifact-bridge.js`) safe. Run in a frame, it opens a channel to the app and hands the app one end:
@@ -151,9 +157,10 @@ const BRIDGE_SELECTION = `
  * what a person picks or edits, the page's tweaks manifest, and a deck's slides. Only it can send them: the stand-in
  * `parent` passes the page's own messages for follow-ups and saved state, and nothing more down the line.
  */
-const ARTIFACT_BRIDGE = (withSelection: boolean) => `
+const ARTIFACT_BRIDGE = (withSelection: boolean, viewer?: ViewerDocument) => `
     ${BRIDGE_LINE}
     ${withSelection ? `${BRIDGE_SELECTION}watchSelection();` : ""}
+    ${viewer === undefined ? "" : viewerNavigation(viewer)}
     const clone = structuredClone;
     const fire = window.dispatchEvent.bind(window);
     const now = performance.now.bind(performance);
@@ -179,7 +186,7 @@ const ARTIFACT_BRIDGE = (withSelection: boolean) => `
     const design = (${ARTIFACT_INSPECT})(toApp, false);
 
     line.onmessage = (event) => {
-        if (!design.message(event.data)) {
+        if (${viewer === undefined ? "" : "!visit(event.data) && "}!design.message(event.data)) {
             tell(event.data);
         }
     };
@@ -218,23 +225,29 @@ const ARTIFACT_BRIDGE = (withSelection: boolean) => `
     };
 `;
 
-/** A framed Markdown artifact reports selections, but has no follow-ups, saved state, or Design mode. */
-const MARKDOWN_BRIDGE_TAG = `<script>(() => {${BRIDGE_LINE}${BRIDGE_SELECTION}watchSelection(); hello();})();</script>`;
-
-/** The bridge as a script tag, for the start of an HTML artifact. */
-const BRIDGE_TAG = `<script>(() => {${ARTIFACT_BRIDGE(true)}})();</script>`;
+/** Markdown reports selections. A viewer-opened bundle page gets navigation only, not the main page's powers. */
+const limitedBridge = (selection: boolean, viewer?: ViewerDocument) => `<script>(() => {
+    ${BRIDGE_LINE}
+    ${selection ? `${BRIDGE_SELECTION}watchSelection();` : ""}
+    ${viewer === undefined ? "" : `${viewerNavigation(viewer)} line.onmessage = (event) => visit(event.data);`}
+    hello();
+})();</script>`;
 
 /**
- * The artifact's HTML with `BRIDGE_TAG` first, before anything of the page can run. Only a doctype at the very start
+ * The artifact's HTML with the bridge first, before anything of the page can run. Only a doctype at the very start
  * (after a byte order mark and HTML's own white space) goes before it, so such a page keeps its mode: a doctype ends at
  * its first `>` for the browser too, so nothing in it can run. Comments are not skipped: a browser reads odd ones
  * (`<!-->`) otherwise than a pattern would, and a script that one hides would run before the bridge. A page with a
  * comment before its doctype so loads in quirks mode.
  */
-export function withBridge(html: string): string {
+export function withBridge(html: string, viewer?: ViewerDocument): string {
     const start = /^\uFEFF?[\t\n\f\r ]*(?:<!doctype[^>]*>)?/i.exec(html)![0];
+    const script =
+        viewer?.asset != null
+            ? limitedBridge(false, viewer)
+            : `<script>(() => {${ARTIFACT_BRIDGE(true, viewer)}})();</script>`;
 
-    return start + BRIDGE_TAG + html.slice(start.length);
+    return start + script + html.slice(start.length);
 }
 
 /**
@@ -285,6 +298,7 @@ export async function artifactResponse(
     bridge = true,
     /** A bundle root (or an HTML asset's directory), also used when the inline card fetches this page. */
     base?: string,
+    viewer?: ViewerDocument,
 ): Promise<void> {
     const headers = {
         "content-security-policy": ARTIFACT_CSP,
@@ -311,7 +325,8 @@ export async function artifactResponse(
 
     if (found.meta.type === "markdown") {
         const rendered = await marked.parse(found.content);
-        const script = bridge && dest !== "document" && dest !== "empty" ? MARKDOWN_BRIDGE_TAG : "";
+        const script =
+            bridge && dest !== "document" && dest !== "empty" ? limitedBridge(true, viewer) : "";
         const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escapeHtml(found.meta.title)}</title>${base === undefined ? "" : `<base href="${escapeHtml(base)}">`}<style>${MARKDOWN_STYLE}${markdownTheme(query)}</style>${script}</head><body>${rendered}</body></html>`;
 
         return send(response, 200, html, "text/html; charset=utf-8", headers);
@@ -328,7 +343,7 @@ export async function artifactResponse(
             ? found.content
             : !bridge || dest === "document"
               ? withDeck(found.content)
-              : withBridge(found.content);
+              : withBridge(found.content, viewer);
 
     return send(response, 200, content, "text/html; charset=utf-8", headers);
 }
@@ -387,6 +402,20 @@ export async function artifact(
             ? assetRoot(app, conv!, id, found.version, user)
             : `/a/${encodeURIComponent(conv!)}/${encodeURIComponent(id)}/${encodeURIComponent(version!)}/`;
 
+    const manifest = found.meta.versions.find((each) => each.version === found.version)!.assets;
+    const names = Object.keys(manifest ?? {});
+    const base = origin(response.req) + root;
+    // Pinned main pages keep their existing URLs. The viewer alone starts navigation on the first document's line.
+    // Only a viewer-opened, pinned bundle page uses the narrower bridge; signed URLs keep their old behavior.
+    const viewer =
+        version === String(found.version) && (name === "" || query.get("pocketViewer") === "1")
+            ? {
+                  root: names.length > 0 ? base : "",
+                  asset: name || null,
+                  pages: names.filter((each) => assetType(each).startsWith("text/html")),
+              }
+            : undefined;
+
     if (name !== "") {
         return artifactAssetResponse(
             app,
@@ -395,17 +424,108 @@ export async function artifact(
             id,
             found.version,
             name,
-            origin(response.req) + root + name.slice(0, name.lastIndexOf("/") + 1),
+            base + name.slice(0, name.lastIndexOf("/") + 1),
+            true,
+            viewer,
         );
     }
-
-    const manifest = found.meta.versions.find((each) => each.version === found.version)!.assets;
 
     await artifactResponse(
         response,
         found,
         query,
         true,
-        Object.keys(manifest ?? {}).length > 0 ? origin(response.req) + root : undefined,
+        names.length > 0 ? base : undefined,
+        viewer,
     );
+}
+
+/** A published bundle keeps its existing share token as the sole access capability. */
+export async function publicArtifactBundle(
+    app: PocketApp,
+    request: IncomingMessage,
+    response: ServerResponse,
+    token: string | undefined,
+    name = "",
+    query = new URLSearchParams(),
+): Promise<void> {
+    if (request.method !== "GET" && request.method !== "HEAD") {
+        response.setHeader("allow", "GET, HEAD");
+
+        throw new HttpError(405, "Published artifacts are only read");
+    }
+
+    const published = token === undefined ? undefined : await app.shares.open(token);
+
+    if (published === undefined) {
+        throw new HttpError(404, "No such page");
+    }
+
+    const root = `${origin(request)}/pub/${encodeURIComponent(token!)}/`;
+    const { found, share } = published;
+
+    if (name !== "") {
+        return artifactAssetResponse(
+            app,
+            response,
+            conversationId(share.conversation),
+            share.id,
+            found.version,
+            name,
+            root + name.slice(0, name.lastIndexOf("/") + 1),
+            false,
+        );
+    }
+
+    const manifest = found.meta.versions.find((each) => each.version === found.version)!.assets;
+
+    return artifactResponse(
+        response,
+        found,
+        query,
+        false,
+        Object.keys(manifest ?? {}).length > 0 ? root : undefined,
+    );
+}
+
+/** Resolve an asset only through the chosen version's manifest, never directly by a global hash. */
+export async function artifactAssetResponse(
+    app: PocketApp,
+    response: ServerResponse,
+    conversation: ConversationId,
+    artifact: string,
+    version: number,
+    name: string,
+    base: string,
+    bridge = true,
+    viewer?: ViewerDocument,
+): Promise<void> {
+    if (!assetName(name)) {
+        throw new HttpError(404, "No such asset");
+    }
+
+    const asset = await app.artifactAsset(conversation, artifact, version, name);
+    const type = assetType(name);
+
+    if (type.startsWith("text/html")) {
+        return artifactResponse(
+            response,
+            {
+                meta: { type: "html", title: asset.title },
+                content: asset.bytes.toString("utf8"),
+            },
+            new URLSearchParams(),
+            bridge,
+            base,
+            viewer,
+        );
+    }
+
+    return send(response, 200, asset.bytes, type, {
+        "content-security-policy": ARTIFACT_CSP,
+        "x-content-type-options": "nosniff",
+        "referrer-policy": "no-referrer",
+        // Sandboxed pages send an opaque Origin, including module and font requests.
+        "access-control-allow-origin": "*",
+    });
 }

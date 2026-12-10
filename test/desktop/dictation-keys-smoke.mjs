@@ -64,6 +64,7 @@ const routes = {
         <p><button id="open-pip">Open PiP</button> <button id="settings">Dictation settings</button></p>
         <textarea id="pip" aria-label="PiP draft" spellcheck="false" hidden></textarea>
         ${windows ? "" : '<p id="native-escape">Press Space in the PiP draft to start native capture.</p>'}
+        <p id="focus-status">No draft focused</p>
         <script type="module" src="/test.js"></script></body>`,
     ],
     "/test.js": ["text/javascript", script],
@@ -144,7 +145,15 @@ const learn = async () => {
 
 const edit = () => click(page, "Dictation settings");
 const back = () => click(settings, "Back to Pi Pocket");
-const focus = (target = "Draft") => gui("focus-field", page, target);
+
+async function focus(target = "Draft") {
+    await gui("focus-field", page, target);
+
+    if (!windows) {
+        // The Accessibility focus request can finish before WebKit gives the field DOM focus.
+        await shown(page, `${target} focused`);
+    }
+}
 
 async function until(description, predicate) {
     const end = performance.now() + 20_000;
@@ -444,6 +453,12 @@ try {
     await expect("the left Ctrl does not match a learned right Ctrl", () =>
         tap(keys.left, keys.shift, keys.f9),
     );
+
+    if (!windows) {
+        // The unbound chord goes to macOS. Restore the composer focus before testing the bound chord.
+        await focus();
+    }
+
     const combo = [keys.right, keys.shift, keys.f9];
 
     await expect(

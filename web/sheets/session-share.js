@@ -71,7 +71,7 @@ export function SessionShareSheet({ id }) {
 
     const title = session?.title ? `Share “${session.title}”` : "Share the session";
 
-    return html`<${Sheet} title=${title} onClose=${closeSheet}>
+    return html`<${Sheet} title=${title} size="dialog" onClose=${closeSheet}>
         ${error && html`<p class="runner-code-error" role="alert">${error}</p>`}
         ${!error && !data && html`<${Loader} label="Loading people" />`}
         ${

@@ -1,6 +1,7 @@
 // A run that gives up (`run.ended`, `linkedSessions.list`): extensions hear how it ended, and the failure line the
 // session list shows. A later run clears it, a stop is not a failure, and the line lasts across a restart.
 import {
+    addPerson,
     type App,
     cleanUp,
     context,
@@ -90,6 +91,49 @@ const row = (app: App, id: ConversationId) =>
 async function stored(app: App, id: ConversationId): Promise<string | undefined> {
     return (await app.harness.snapshot(RunFailureDoc, id, context))?.text;
 }
+
+test("access revocation stops the captured run even when its stop record fails", async () => {
+    const entered = Promise.withResolvers<AbortSignal>();
+    const isolated = await openApp(
+        scriptedModel(async (_request, options) => {
+            const signal = options!.signal!;
+
+            entered.resolve(signal);
+            signal.throwIfAborted();
+
+            return new Promise<never>((_, reject) =>
+                signal.addEventListener("abort", () => reject(signal.reason), { once: true }),
+            );
+        }),
+        join(root, "run-revoked-record-failed"),
+    );
+    let attempted = false;
+
+    try {
+        const { user } = await addPerson(isolated, "Lee", "guest");
+        const id = await newSession(isolated);
+
+        await isolated.commands.submit(id, user, { text: "wait here", requestId: "wait" });
+        const signal = await entered.promise;
+
+        isolated.noteStop = async (target, reason) => {
+            assert.equal(target, id);
+            assert.equal(reason.by, "access");
+            attempted = true;
+
+            throw new Error("stop record could not be saved");
+        };
+
+        isolated.config.giveRole(user.id, "viewer");
+        isolated.accessChanged();
+        await isolated.settle();
+
+        assert.equal(attempted, true);
+        assert.equal(signal.aborted, true);
+    } finally {
+        await isolated.close();
+    }
+});
 
 test("a run that gives up says so, and the failure lasts across a restart", async () => {
     const dir = join(root, "run-failure-restart");

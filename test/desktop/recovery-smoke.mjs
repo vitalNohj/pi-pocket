@@ -275,6 +275,7 @@ try {
 
     await gui("expect-text", extraTitle, "Open next fixture session");
     const mainVisits = visits(base).length;
+    const previousExtraVisits = visits(`${base}/s/7`).length;
     const beforeOutage = (await read(diagnosticsFile)).length;
 
     // Let the navigation start before the health poll can put a notice over the view.
@@ -287,10 +288,15 @@ try {
     );
     outage = false;
     trace("the app recorded reconnecting; restore the server response");
-    await until(
-        "same-server recovery retried the failed extra view",
-        () => visits(`${base}/s/8`).length === 2,
-    );
+    await until("same-server recovery retried the failed extra view", () => {
+        assert.equal(
+            visits(`${base}/s/7`).length,
+            previousExtraVisits,
+            "same-server recovery did not retry the previous extra session",
+        );
+
+        return visits(`${base}/s/8`).length === 2;
+    });
     assert.equal(
         visits(base).length,
         mainVisits,

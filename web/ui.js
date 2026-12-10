@@ -779,17 +779,44 @@ const FILE_TYPES = new Set(
 
 /**
  * Whether inline code names a file: `src/app.ts`, `./run.sh`, `~/notes.md`, `app.ts:42`, `package.json`. A path with
- * folders needs an extension of some kind; a bare name needs a common one.
+ * folders needs an extension of some kind; a bare name needs a common one. A folder can end in `/`
+ * (`reports/2026/`). A name can hold single spaces (`~/Documents/Q2 review/plan/`, `notes/Site visit.md`), as many
+ * folders people make do; then the path needs a `/`, so that a phrase in code (`npm run build`) or a slash command
+ * with words after it (`/compact keep the plan`) stays code. In inline code (not `linked`), a command with a path
+ * after it (`git diff src/app.ts`, `/model openai/gpt-5`) stays code too: no word is a flag, and the first name holds
+ * no space unless the path starts with `~/`, `./`, or `../`. A spaced path at the top (`/`) needs two names.
  */
-function looksLikePath(text) {
+function looksLikePath(text, linked = false) {
     if (text.length > 300) {
         return false;
     }
 
-    // Anchored at home, the top, or here: `~/.bashrc`, `/etc/hosts`, `./run`.
+    const spaced = text.includes(" ");
+
+    if (spaced && !linked) {
+        const first = /^(?:~|\.{1,2})\//.test(text) ? "" : text.replace(/^\//, "").split("/")[0];
+
+        // A path ends with its file's extension or a folder's `/`, and a name with an extension ends its path: so
+        // `./run.sh prod`, `/usr/bin/env node`, `src/a.ts and src/b.ts`, and `/etc/hosts (read-only)` stay code.
+        if (
+            first.includes(" ") ||
+            /(?:^| )--?\w/.test(text) ||
+            /\.[A-Za-z][A-Za-z0-9]*[,;]? /.test(text) ||
+            !/(?:\/|\.[A-Za-z0-9]{1,10}(?::\d+(?:-\d+)?)?)$/.test(text)
+        ) {
+            return false;
+        }
+    }
+
+    // A name: no space at its start or end, and never two in a row.
+    const name = spaced ? "[\\w@.+&(),-]+(?: [\\w@.+&(),-]+)*" : "[\\w@.+-]+";
+    const line = "(?::\\d+(?:-\\d+)?)?";
+
+    // Anchored at home, the top, or here: `~/.bashrc`, `/etc/hosts`, `./run`, `~/Documents/Q2 review/`.
     if (
-        /^(?:~|\.{1,2}|)\/[\w@.+-]+(?:\/[\w@.+-]+)*(?::\d+(?:-\d+)?)?$/.test(text) &&
-        text !== "/"
+        new RegExp(`^(?:~|\\.{1,2}|)\\/${name}(?:\\/${name})*(?:\\/|${line})$`).test(text) &&
+        text !== "/" &&
+        (!spaced || !text.startsWith("/") || text.replace(/\/$/, "").split("/").length > 2)
     ) {
         return true;
     }
@@ -798,10 +825,18 @@ function looksLikePath(text) {
         return true;
     }
 
-    const match =
-        /^((?:[\w@.+-]+\/)*)([\w@+-][\w@.+-]*\.([A-Za-z0-9]{1,10}))(?::\d+(?:-\d+)?)?$/.exec(text);
+    // A folder by its ending `/`, with a folder before it: `reports/Q2 review/plan/`.
+    if (new RegExp(`^${name}(?:\\/${name})+\\/$`).test(text)) {
+        return true;
+    }
 
-    return match !== null && (match[1] !== "" || FILE_TYPES.has(match[3].toLowerCase()));
+    const match = new RegExp(
+        `^((?:${name}\\/)*)(${spaced ? "[\\w@+&(),-]" : "[\\w@+-]"}${spaced ? "(?:[\\w@.+&(),-]| (?! ))*" : "[\\w@.+-]*"}\\.([A-Za-z0-9]{1,10}))${line}$`,
+    ).exec(text);
+
+    return (
+        match !== null && (match[1] !== "" || (!spaced && FILE_TYPES.has(match[3].toLowerCase())))
+    );
 }
 
 /** A local file link, using the same path recognition as inline code. App routes and URL schemes stay links. */
@@ -823,7 +858,7 @@ function linkedPath(href) {
         return null;
     }
 
-    return looksLikePath(path) ? path : null;
+    return looksLikePath(path, true) ? path : null;
 }
 
 /** The folder of the Markdown file being rendered (`Markdown`'s `base`): its relative links name its neighbors. */
@@ -1080,6 +1115,42 @@ export function formatTokens(count) {
     }
 
     return String(count);
+}
+
+/** How long ago `at` (ms) was, in words: "just now", "5 minutes ago", "3 hours ago", "2 days ago". */
+export function formatAgo(at) {
+    const minutes = Math.max(0, Math.round((Date.now() - at) / 60_000));
+
+    if (minutes < 1) {
+        return "just now";
+    }
+
+    if (minutes < 60) {
+        return `${minutes} minute${minutes === 1 ? "" : "s"} ago`;
+    }
+
+    const hours = Math.round(minutes / 60);
+
+    if (hours < 48) {
+        return `${hours} hour${hours === 1 ? "" : "s"} ago`;
+    }
+
+    return `${Math.round(hours / 24)} days ago`;
+}
+
+/** A span of time (ms), short: "18s", "2m 04s", "1h 02m". */
+export function formatDuration(ms) {
+    const seconds = Math.max(0, Math.round(ms / 1000));
+
+    if (seconds < 60) {
+        return `${seconds}s`;
+    }
+
+    if (seconds < 3600) {
+        return `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, "0")}s`;
+    }
+
+    return `${Math.floor(seconds / 3600)}h ${String(Math.floor(seconds / 60) % 60).padStart(2, "0")}m`;
 }
 
 export function formatBytes(bytes) {
@@ -1369,6 +1440,8 @@ const ICONS = {
     collapse: "M7 20l5-5 5 5M7 4l5 5 5-5",
     // Settings: three horizontal sliders.
     sliders: "M4 6h5M13 6h7M9 4v4M4 12h11M19 12h1M15 10v4M4 18h3M11 18h9M7 16v4",
+    // Minimize: an arrow into a small box in the corner.
+    minimize: "M4 4l9 9M13 7v6H7M15 15h5v5h-5z",
     // Taking turns: a steering wheel.
     wheel: "M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18zM12 10a2 2 0 1 0 0 4 2 2 0 1 0 0-4zM3.3 11.2l6.7.6M20.7 11.2l-6.7.6M12 14v6.9",
 };
@@ -2008,12 +2081,9 @@ export const BOTTOM_SHEETS = matchMedia("(max-width: 699px)");
  */
 export const WIDE = matchMedia("(min-width: 960px)");
 
-/** A session list, a working pane, and a navigation drawer fit side by side. */
-export const NAV_BESIDE = matchMedia("(min-width: 1200px)");
-
 // Each changing (a window resized, a phone turned, a mouse plugged in) draws the app again, with or without them: a sheet
 // open as the phone turns gets its drag to close, or lets go of it.
-for (const query of [WIDE, NAV_BESIDE, BOTTOM_SHEETS]) {
+for (const query of [WIDE, BOTTOM_SHEETS]) {
     query.addEventListener("change", () => store.set({}));
 }
 
@@ -2037,12 +2107,17 @@ export const scrimPress = (close) => (event) =>
     event.target === event.currentTarget &&
     close();
 
-/** A bottom sheet on phones, a centered dialog on wide screens. */
+/**
+ * A bottom sheet on phones, a centered dialog on wide screens. `size` is one of two (`style.css`, "Sheet sizes"):
+ * "standard", 860 by 720 px on a desktop (at least: a sheet whose content needs more keeps its own wider size) and
+ * 92% of a phone's height; or "dialog", 440 px wide and as tall as its content, for a short form or a question. The
+ * menu and the rail's pages take none: their navigation frame places them.
+ */
 export function Sheet({
     title,
     onClose,
     children,
-    wide = false,
+    size = "standard",
     actions = null,
     className = "",
     eyebrow = null,
@@ -2052,7 +2127,7 @@ export function Sheet({
     const onBack = useContext(SheetBack);
     const info = useContext(SheetInfo);
 
-    const beside = info?.navigation === "beside";
+    const beside = info?.navigation === "sidebar";
     const hosted = info !== null;
 
     useDragToClose(ref, { dir: "down", onClose, enabled: BOTTOM_SHEETS.matches });
@@ -2102,11 +2177,11 @@ export function Sheet({
         onMouseDown=${scrimPress(onClose)}
     >
         <section
-            class=${`sheet ${wide ? "wide" : ""} ${className}`}
+            class=${`sheet ${className}`}
             style=${style}
             data-part="sheet"
             data-sheet=${info?.type ?? undefined}
-            data-size=${wide ? "wide" : undefined}
+            data-size=${info?.navigation ? undefined : size}
             data-state=${info?.closing ? "closing" : undefined}
             ref=${ref}
             role=${beside ? "region" : "dialog"}

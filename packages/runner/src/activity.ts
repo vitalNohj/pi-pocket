@@ -3,9 +3,8 @@
  * option, and its warning on quit): whether sessions are working here, and in which folders. Only that: no commands,
  * tool names, or sessions.
  *
- * A file or command request of an approved session counts from when the runner sends it to the daemon until its result
- * (`request-gate.ts`). Listing folders for the folder picker, watching files, and network streams for the browser do
- * not count: they say nothing about work, and a page can keep a connection open while nothing runs.
+ * A session's file reads, writes, and commands count from when work starts until its result (`request-gate.ts`).
+ * Folder listings, metadata lookups, file watches, and browser network streams do not count.
  *
  * Smoothed, so a tray does not flicker: a folder shows once its work lasted `riseMs`, and stays `holdMs` after its last
  * request ended. Quick reads never show; the requests of one turn, one after another, show as one stretch of work.

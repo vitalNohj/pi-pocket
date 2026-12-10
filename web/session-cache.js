@@ -1,6 +1,6 @@
 /**
  * Sessions this browser keeps on the device (IndexedDB), for every tab of it: a session opened before shows at once after
- * a reload, a tab the system closed, or a restart of the server. `store.js` decides what goes in and checks whose copy
+ * a reload, a tab the system closed, or a restart of the server. `view-cache.js` decides what goes in and checks whose copy
  * comes out. The server's build tells whether to resume from the copy or check it against the new projection (`have`).
  * Every call here may fail (a private window, storage that is full or refused): the cache is only
  * ever a head start, so a failure counts as nothing kept.
@@ -14,59 +14,79 @@ const NAME = "pocket-sessions";
 /** How long an open may take before the cache counts as nothing kept: some browsers never answer. */
 const OPEN_MS = 1000;
 
-let opening;
+let opening = false;
+let connection;
+let waiting;
 
-function database() {
-    opening ??= new Promise((resolve, reject) => {
-        const request = indexedDB.open(NAME, 1);
-        let late = false;
-        const timer = setTimeout(() => {
-            late = true;
-            reject(new Error("The session cache did not open"));
-        }, OPEN_MS);
+function openDatabase() {
+    const request = indexedDB.open(NAME, 1);
 
-        request.onupgradeneeded = () => {
-            request.result.createObjectStore("views");
-            request.result.createObjectStore("info");
+    opening = true;
+
+    request.onupgradeneeded = () => {
+        request.result.createObjectStore("views");
+        request.result.createObjectStore("info");
+    };
+
+    request.onsuccess = () => {
+        const db = request.result;
+
+        opening = false;
+        connection = db;
+
+        db.onversionchange = () => {
+            db.close();
+            connection = undefined;
         };
 
-        request.onsuccess = () => {
-            const db = request.result;
+        waiting?.finish();
+    };
 
-            clearTimeout(timer);
+    request.onerror = () => {
+        opening = false;
+        waiting?.finish(request.error);
+    };
 
-            // It answered after the wait: nothing uses it, and a later call opens it again.
-            if (late) {
-                db.close();
+    // The same request can still succeed when the other tab closes.
+    request.onblocked = () =>
+        waiting?.finish(new Error("The session cache is open in an older tab"));
+}
 
-                return;
-            }
+async function database() {
+    if (connection !== undefined) {
+        return connection;
+    }
 
-            // Another tab deletes or upgrades it: let go, and open it again when next needed.
-            db.onversionchange = () => {
-                db.close();
-                opening = undefined;
+    // A caller can stop waiting, but IndexedDB cannot cancel an open. Keep its answer for later instead of
+    // queueing more opens and throwing their answers away. Only the current callers wait on the request.
+    if (!opening) {
+        openDatabase();
+    }
+
+    if (waiting === undefined) {
+        let finish;
+        const promise = new Promise((resolve, reject) => {
+            const timer = setTimeout(
+                () => finish(new Error("The session cache did not open")),
+                OPEN_MS,
+            );
+
+            finish = (error) => {
+                clearTimeout(timer);
+                waiting = undefined;
+
+                if (error === undefined) {
+                    resolve(connection);
+                } else {
+                    reject(error);
+                }
             };
+        });
 
-            resolve(db);
-        };
+        waiting = { promise, finish };
+    }
 
-        request.onerror = () => {
-            clearTimeout(timer);
-            reject(request.error);
-        };
-
-        request.onblocked = () => {
-            clearTimeout(timer);
-            reject(new Error("The session cache is open in an older tab"));
-        };
-    }).catch((error) => {
-        opening = undefined;
-
-        throw error;
-    });
-
-    return opening;
+    return waiting.promise;
 }
 
 const done = (transaction) =>
@@ -83,7 +103,7 @@ const result = (request) =>
     });
 
 /**
- * Keep a session's view: `record` is `{ view, place, seen }` as `store.js` keeps it in memory, `info` is
+ * Keep a session's view: `record` is `{ view, place, seen }` as `view-cache.js` keeps it in memory, `info` is
  * `{ owner, build, size }`. Then drop the sessions used longest ago until what is kept fits in `limit` (JSON characters,
  * as `size` counts them).
  */

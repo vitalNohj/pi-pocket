@@ -109,9 +109,14 @@ async function pull(
     const wanted: Inventory = new Map();
     let entries = 0;
 
-    const walk = async (rel: string, sources: boolean): Promise<void> => {
+    const walk = async (rel: string, sources: boolean, symlink = false): Promise<void> => {
         if (++entries > MIRROR_FILES * 2) {
             throw new Error(LIMIT);
+        }
+
+        // A source scan skips links. Use the directory entry: the runner refuses even a stat on an outside target.
+        if (sources && symlink) {
+            return;
         }
 
         const path = access.path.join(root, ...rel.split(sep));
@@ -154,7 +159,7 @@ async function pull(
                     continue;
                 }
 
-                await walk(join(rel, entry.name), sources);
+                await walk(join(rel, entry.name), sources, entry.symlink);
             }
         } else if (
             info.kind === "file" &&

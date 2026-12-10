@@ -239,6 +239,7 @@ static class WindowInput
                 case "expect-prefix": WaitForNamed(() => MatchingText(AutomationElement.FromHandle(window), args[3]), args[3]); break;
                 case "focus-field": FocusField(window, args[3]); break;
                 case "read-field": Console.Write(FieldValue(WaitForNamed(() => NamedEdit(window, args[3]), args[3]))); break;
+                case "set-field": SetField(window, args[3], args[4]); break;
                 case "press": ClickElement(WaitForNamed(() => Named(AutomationElement.FromHandle(window), args[3]), args[3])); break;
                 case "press-local": PressNamed(window, args[3]); break;
                 case "toggle-check": ClickElement(WaitForNamed(() => Named(AutomationElement.FromHandle(window), args[3], ControlType.CheckBox), args[3])); break;
@@ -436,10 +437,23 @@ static class WindowInput
         return Named(AutomationElement.FromHandle(window), name, ControlType.Edit);
     }
 
-    static void FocusField(IntPtr window, string name)
+    static AutomationElement FocusField(IntPtr window, string name)
     {
-        WaitForNamed(() => NamedEdit(window, name), name).SetFocus();
+        var field = WaitForNamed(() => NamedEdit(window, name), name);
+        field.SetFocus();
         Thread.Sleep(150);
+        return field;
+    }
+
+    static void SetField(IntPtr window, string name, string value)
+    {
+        var field = FocusField(window, name);
+        object pattern;
+        if (!field.TryGetCurrentPattern(ValuePattern.Pattern, out pattern))
+        {
+            throw new InvalidOperationException("Cannot edit the field '" + name + "'.");
+        }
+        ((ValuePattern)pattern).SetValue(value);
     }
 
     static AutomationElement MatchingText(AutomationElement root, string text, bool anywhere = false)

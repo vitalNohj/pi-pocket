@@ -2412,12 +2412,21 @@ test("a viewer's own page shows only their account essentials on a phone", real,
             assert.deepEqual([detail.width, detail.height], [390, 844]);
             assert.deepEqual(detail.wider, [], "nothing on the page is wider than the phone");
 
+            // The cookie ends before sign-out reloads the page. Finish that navigation before signing in again.
+            const signedInAt = await inPage<number>(
+                `return JSON.stringify(performance.timeOrigin)`,
+            );
+
             await tap("Sign out");
             await until(
                 () =>
-                    inPage<boolean>(
-                        `return JSON.stringify((await fetch("/api/me")).status === 401)`,
-                    ).catch(() => false),
+                    inPage<boolean>(`
+                        return JSON.stringify(
+                            performance.timeOrigin !== ${signedInAt} &&
+                                document.querySelector('[data-part="sign-in"]') !== null &&
+                                (await fetch("/api/me")).status === 401,
+                        );
+                    `).catch(() => false),
                 `${user.name} signed out`,
             );
         }
@@ -5677,9 +5686,25 @@ test(
                 await search("");
                 await until(async () => await says("All folders"), "All folders to come back");
 
+                // Select Val as soon as People is drawn. An older request for Bea must not undo this click.
+                const person = await inPage<string>(`
+                    const people = [...document.querySelectorAll(".ac-views [role=tab]")]
+                        .find((button) => button.textContent.trim() === "People");
+
+                    people.click();
+                    await Promise.resolve();
+                    const val = [...document.querySelectorAll(".view-person .pages-item")]
+                        .find((button) => button.querySelector(".pages-item-title")?.textContent === "Val");
+
+                    val.click();
+                    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+
+                    return JSON.stringify(document.querySelector(".sheet-page-title")?.textContent.trim() ?? null);
+                `);
+
+                assert.equal(person, "Val");
+
                 // A viewer is given folders to read: her menu has no Start sessions.
-                await view("People");
-                await show("Val");
                 await jump("Val");
                 await press("Open All folders of This server");
                 await until(

@@ -83,7 +83,8 @@ async function testLocalServer({ gui, prefs, shot, stateFolder, data, relaunch }
 
     const edit = async (label, value) => {
         if (windows) {
-            await gui("paste", settings, value, label);
+            // SendKeys can return before WebView2 processes a cross-process clipboard shortcut.
+            await gui("set-field", settings, label, value);
         } else {
             await gui("focus-field", settings, label);
             await gui("selectAll", settings);

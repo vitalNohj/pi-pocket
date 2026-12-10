@@ -1,5 +1,6 @@
 // Spend: what each session and person cost, and their limits.
 import { useEffect, useRef, useState } from "preact/hooks";
+import { personStorage } from "../person-storage.js";
 import { api, attempt, closeSheet, managesServer } from "../store.js";
 import { html, Icon, Loader, Sheet } from "../ui.js";
 
@@ -109,6 +110,67 @@ function SessionRow({ session, max, budget, lead, owner, save }) {
     </div>`;
 }
 
+const teamKey = (lead) => `spend.team.${lead}`;
+
+/** One team: its total row, and its members once opened (closed unless this person opened it before). */
+function TeamSpend({ team, budget, budgets, max, owner, save }) {
+    const [open, setOpen] = useState(() => personStorage.get(teamKey(team.lead)) === "open");
+    const title = team.members[0].title;
+    const id = `spend-team-${team.lead}`;
+    const count = `${team.members.length} ${team.members.length === 1 ? "session" : "sessions"}`;
+
+    const toggle = () => {
+        personStorage.set(teamKey(team.lead), open ? null : "open");
+        setOpen(!open);
+    };
+
+    return html`<section
+        class="sheet-list spend-team"
+        aria-label=${`Team led by ${title}`}
+    >
+        <div class="spend-row spend-team-total">
+            <h3 class="grow">
+                <button
+                    type="button"
+                    class="spend-team-toggle"
+                    aria-expanded=${open ? "true" : "false"}
+                    aria-controls=${id}
+                    onClick=${toggle}
+                >
+                    <${Icon} name="chevron" size=${14} class=${`chev ${open ? "open" : ""}`} />
+                    <span class="spend-team-name">Team total · ${title}</span>
+                    ${" "}
+                    <span class="muted small">${count}</span>
+                </button>
+            </h3>
+            <${Usage} row=${{ spent: team.spent, budget }} max=${max} />
+            <strong class="mono">${money(team.spent)}</strong>
+            <${SpendLimit}
+                budget=${budget}
+                editable=${owner}
+                save=${save({ session: team.lead })}
+                label=${`Change team limit for ${title}`}
+            />
+        </div>
+        <div id=${id} class="spend-team-members" hidden=${!open}>
+            ${
+                open &&
+                team.members.map(
+                    (member) => html`<${SessionRow}
+                        key=${member.id}
+                        session=${member}
+                        max=${max}
+                        budget=${member.id === team.lead ? undefined : budgets.get(member.id)}
+                        lead=${member.id === team.lead}
+                        owner=${owner}
+                        save=${save}
+                    />`,
+                )
+            }
+        </div>
+    </section>`;
+}
+
 function SessionSpend({ data, owner, save }) {
     const teams = data.teams ?? [];
     const members = new Set(teams.flatMap((team) => team.members.map((member) => member.id)));
@@ -121,41 +183,19 @@ function SessionSpend({ data, owner, save }) {
         html`<div class="group spend-teams">
             <div class="group-title">Teams</div>
             <p class="muted small">
-                Team totals cover the sessions you can see, including their subagents. The lead's limit applies to the whole team.
+                Includes visible subagents. The lead's limit applies to the whole team.
             </p>
-            ${teams.map((team) => {
-                const title = team.members[0].title;
-                const budget = budgets.get(team.lead);
-
-                return html`<section
-                    class="sheet-list spend-team"
+            ${teams.map(
+                (team) => html`<${TeamSpend}
                     key=${team.lead}
-                    aria-label=${`Team led by ${title}`}
-                >
-                    <div class="spend-row spend-team-total">
-                        <h3 class="grow">Team total</h3>
-                        <${Usage} row=${{ spent: team.spent, budget }} max=${max} />
-                        <strong class="mono">${money(team.spent)}</strong>
-                        <${SpendLimit}
-                            budget=${budget}
-                            editable=${owner}
-                            save=${save({ session: team.lead })}
-                            label=${`Change team limit for ${title}`}
-                        />
-                    </div>
-                    ${team.members.map(
-                        (member) => html`<${SessionRow}
-                            key=${member.id}
-                            session=${member}
-                            max=${max}
-                            budget=${member.id === team.lead ? undefined : budgets.get(member.id)}
-                            lead=${member.id === team.lead}
-                            owner=${owner}
-                            save=${save}
-                        />`,
-                    )}
-                </section>`;
-            })}
+                    team=${team}
+                    budget=${budgets.get(team.lead)}
+                    budgets=${budgets}
+                    max=${max}
+                    owner=${owner}
+                    save=${save}
+                />`,
+            )}
         </div>`
     }
     ${
@@ -204,7 +244,7 @@ export function SpendSheet() {
     const save = (target) => async (budget) => setData(await api("spend", { ...target, budget }));
     const peopleMax = largest(data?.people ?? []);
 
-    return html`<${Sheet} title="Spend" onClose=${closeSheet} wide=${true}>
+    return html`<${Sheet} title="Spend" onClose=${closeSheet}>
         ${
             error &&
             html`<div class="error-box small">
@@ -219,7 +259,7 @@ export function SpendSheet() {
             </p>`
         }
         <p class="muted small">
-            Spend goes to whoever asked for the work. Past a limit, Pi takes no new messages there, a run that crosses it stops, and subagents' reports wait until it is raised.
+            Billed to whoever requested the work. Past a limit, active runs stop, new messages are refused, and reports wait until the limit is raised.
         </p>
         ${
             data &&

@@ -1,7 +1,7 @@
 /**
  * OpenAI-compatible endpoints the owner adds from the Providers sheet. Each is a provider in Pi's `models.json`
- * (`~/.pi/agent/models.json`, made with its folder when missing), with `api: "openai-completions"`, a base URL, and
- * the models the owner chose. Its API key goes into Pi's sign-ins (`auth.json`), as an API-key sign-in does, never into
+ * (`~/.pi/agent/models.json`, made with its folder when missing), with its API format (Chat Completions or Responses),
+ * a base URL, and the models the owner chose. Its API key goes into Pi's sign-ins (`auth.json`), never into
  * `models.json`; an endpoint without a key gets the placeholder `none`, as Pi's docs do for Ollama.
  *
  * Pi Pocket rewrites `models.json` only when it is plain JSON that Pi accepts: a file with comments or trailing commas
@@ -27,8 +27,7 @@ import type { PocketApp } from "./app.ts";
 import { describe, HttpError } from "./errors.ts";
 import { MODELS_JSON_REFUSED } from "./model-refresh.ts";
 
-/** The API every endpoint here speaks. */
-const API = "openai-completions";
+const DEFAULT_API = "openai-completions";
 /** What an endpoint without a key sends: Pi needs some key to count the provider as signed in. */
 const NO_KEY = "none";
 const MAX_MODELS = 500;
@@ -102,10 +101,13 @@ export interface ListedModel {
     contextWindow?: number;
 }
 
+export type CustomProviderApi = "openai-completions" | "openai-responses";
+
 export interface CustomProvider {
     id: string;
     name: string;
     baseUrl: string;
+    api: CustomProviderApi;
     models: CustomModelInfo[];
     /** Where its key is: Pi's sign-ins, `models.json` (a hand-made entry), none (the placeholder), or nowhere. */
     key: "stored" | "file" | "none" | "missing";
@@ -114,6 +116,7 @@ export interface CustomProvider {
 export interface CustomProviderInput {
     name?: unknown;
     baseUrl?: unknown;
+    api?: unknown;
     apiKey?: unknown;
     noKey?: unknown;
     models?: unknown;
@@ -138,7 +141,19 @@ function text(value: unknown, name: string, max: number): string {
     return value.trim();
 }
 
-/** An http(s) URL without a trailing slash: Pi adds `/chat/completions` to it. */
+function isApiFormat(value: unknown): value is CustomProviderApi {
+    return value === "openai-completions" || value === "openai-responses";
+}
+
+function apiOf(value: unknown): CustomProviderApi {
+    if (!isApiFormat(value)) {
+        throw new HttpError(400, "Choose Chat Completions or Responses for the API format.");
+    }
+
+    return value;
+}
+
+/** An http(s) URL without a trailing slash: Pi adds the request path for the API format. */
 function baseUrlOf(value: unknown): string {
     const raw = text(value, "a base URL", MAX_URL);
     let url: URL;
@@ -495,6 +510,7 @@ export class CustomProviders {
                 id,
                 name: typeof entry.name === "string" ? entry.name : id,
                 baseUrl: entry.baseUrl as string,
+                api: entry.api as CustomProviderApi,
                 models: (Array.isArray(entry.models) ? (entry.models as (Json | null)[]) : [])
                     .filter((model): model is Json => typeof model?.id === "string")
                     .map((model) => ({
@@ -516,6 +532,7 @@ export class CustomProviders {
         return this.#serial(async () => {
             const name = text(input.name, "a name", MAX_NAME);
             const baseUrl = baseUrlOf(input.baseUrl);
+            const api = input.api === undefined ? DEFAULT_API : apiOf(input.api);
             const models = modelsOf(input.models ?? []);
             const key = this.#keyInput(input, true);
             const config = await this.#editable();
@@ -537,7 +554,7 @@ export class CustomProviders {
             providers[id] = {
                 name,
                 baseUrl,
-                api: API,
+                api,
                 ...(key === NO_KEY ? { apiKey: NO_KEY } : {}),
                 models: models.map(entryOf),
             };
@@ -552,7 +569,7 @@ export class CustomProviders {
         });
     }
 
-    /** Change an endpoint: its name, URL, models (each kept model keeps its metadata), and key, as given. */
+    /** Change an endpoint: its name, URL, API format, models, and key, as given. */
     update(id: string, input: CustomProviderInput): Promise<CustomProvider> {
         return this.#serial(async () => {
             const config = await this.#editable();
@@ -565,6 +582,10 @@ export class CustomProviders {
 
             if (input.name !== undefined) {
                 entry.name = text(input.name, "a name", MAX_NAME);
+            }
+
+            if (input.api !== undefined) {
+                entry.api = apiOf(input.api);
             }
 
             const key = this.#keyInput(input, false);
@@ -675,7 +696,7 @@ export class CustomProviders {
         id?: unknown;
     }): Promise<ListedModel[]> {
         const baseUrl = baseUrlOf(input.baseUrl);
-        const headers = new Headers({ accept: "application/json" });
+        const headers = new Headers();
         let key =
             typeof input.apiKey === "string" && input.apiKey.trim() !== ""
                 ? input.apiKey.trim()
@@ -708,11 +729,19 @@ export class CustomProviders {
             headers.set("authorization", `Bearer ${key}`);
         }
 
+        // Fetch can forward custom authentication headers to a redirect target on another origin.
+        const redirect = headers.keys().next().done ? "follow" : "manual";
+
+        if (!headers.has("accept")) {
+            headers.set("accept", "application/json");
+        }
+
         let response: Response;
 
         try {
             response = await fetch(`${baseUrl}/models`, {
                 headers,
+                redirect,
                 signal: AbortSignal.timeout(DISCOVER_MS),
             });
         } catch (error) {
@@ -727,6 +756,13 @@ export class CustomProviders {
 
         if (!response.ok) {
             await response.body?.cancel().catch(() => {});
+
+            if (redirect === "manual" && response.status >= 300 && response.status < 400) {
+                throw new HttpError(
+                    502,
+                    "The endpoint redirects its model list. Add model IDs by hand.",
+                );
+            }
 
             throw new HttpError(
                 502,
@@ -759,7 +795,7 @@ export class CustomProviders {
         return (
             typeof entry === "object" &&
             entry !== null &&
-            entry.api === API &&
+            isApiFormat(entry.api) &&
             typeof entry.baseUrl === "string" &&
             !getBuiltinProviders().includes(id as never)
         );

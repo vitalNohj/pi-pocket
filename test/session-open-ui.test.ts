@@ -85,12 +85,17 @@ before(async () => {
         /function renderParts\([^\n]+\) \{/,
         "$& globalThis.openProbe?.builds.push(text);",
     );
-    // Installed before the app's first render on every document. Disable idle read-ahead so the device-only switch
-    // really is device-only, not accidentally warmed into tab memory while the test waits.
+    // Installed before the app's first render on every document. Keep both types of idle reads off so that
+    // the device-only and cold switches exercise their intended paths. Read-ahead has its own suite.
     const probe = `
         const idle = requestIdleCallback;
 
         globalThis.requestIdleCallback = (callback, options) => options?.timeout === 1000 ? 0 : idle(callback, options);
+
+        if (navigator.connection !== undefined) {
+            Object.defineProperty(navigator.connection, 'saveData', { configurable: true, value: true });
+        }
+
         // Poll without importing modules while the browser is still loading a new document's import map.
         globalThis.openProbe = { boot: false, rows: false, state: () => store.state, builds: [], first: null };
         const watched = new WeakSet();
@@ -214,7 +219,7 @@ after(async () => {
     cleanUp();
 });
 
-async function ready(): Promise<void> {
+async function ready({ reloading = false } = {}): Promise<void> {
     const owner = app.config.users[0]!.id;
 
     await until(
@@ -223,7 +228,18 @@ async function ready(): Promise<void> {
                 const state = globalThis.openProbe?.state();
 
                 return JSON.stringify(state?.me?.id === ${JSON.stringify(owner)} && state.sessionsLoaded && state.connection === "open");
-            })()`),
+            })()`).catch((error) => {
+                // A read can land while the account-change reload replaces the document.
+                if (
+                    reloading &&
+                    error instanceof Error &&
+                    error.message === "Inspected target navigated or closed"
+                ) {
+                    return false;
+                }
+
+                throw error;
+            }),
         "the owner signed in and connected",
         20_000,
     );
@@ -698,14 +714,24 @@ test(
         await until(async () => (await shown(`${phrase} 47`)).rows, "warm return");
         closeTo((await first()).gap, 0, "bottom on the warm return");
 
+        const atBottom = await position();
+
         await inPage(`
         const box = document.querySelector('.pane > .scroller');
         box.scrollTop -= 680;
         box.dispatchEvent(new Event('scroll'));
         return 'null';
     `);
+        await until(
+            () =>
+                inPage<boolean>(
+                    `return JSON.stringify(document.querySelector('.scroller .jump') !== null);`,
+                ),
+            "the button back to the bottom",
+        );
         const reading = await position();
 
+        assert.equal(reading.height, atBottom.height, "the button does not extend the transcript");
         assert.ok(reading.top > 0 && reading.gap >= 650, "clearly neither end");
         await to(other);
         await until(
@@ -2092,7 +2118,7 @@ for (const changed of [false, true]) {
             }
 
             if (changed) {
-                await ready();
+                await ready({ reloading: true });
             }
 
             await leave();

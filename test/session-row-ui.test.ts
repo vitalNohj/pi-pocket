@@ -1,5 +1,14 @@
 // Session-row actions in a dedicated headless browser, with isolated app data and a scripted model.
-import { type App, cleanUp, newSession, openApp, root, scriptedModel, until } from "./helpers.ts";
+import {
+    type App,
+    cleanUp,
+    newSession,
+    openApp,
+    owner,
+    root,
+    scriptedModel,
+    until,
+} from "./helpers.ts";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync } from "node:fs";
 import { createServer, type Server } from "node:http";
@@ -10,7 +19,7 @@ import type { ConversationId } from "@earendil-works/pi-durable";
 import { Browsers } from "../src/server/browser.ts";
 import { findBrowser } from "../src/server/browser/discovery.ts";
 import type { BrowserPage } from "../src/server/browser/page.ts";
-import { VIEWPORTS } from "../src/server/browser/viewport.ts";
+import { type Viewport, VIEWPORTS } from "../src/server/browser/viewport.ts";
 import { ChatDoc, SessionsDoc } from "../src/server/docs.ts";
 import { createHandler } from "../src/server/http.ts";
 
@@ -59,9 +68,30 @@ async function selectTab(name: "Priority" | "Recent" | "Folders" | "Archived"): 
     );
 }
 
-async function fresh(mobile = false): Promise<void> {
+async function openAtViewport(viewport: Viewport): Promise<void> {
+    const current = page?.viewport;
+
+    if (
+        current?.width === viewport.width &&
+        current.height === viewport.height &&
+        current.scale === viewport.scale &&
+        current.mobile === viewport.mobile
+    ) {
+        return;
+    }
+
+    // Reapplying touch settings can remove the desktop mouse from headless Chromium's launch settings.
+    // Start each viewport in a new browser context instead of changing a loaded page's device.
+    await browsers.close(1);
+    page = await browsers.open(1, { viewport });
+    await page.navigate(`${base}/login?token=${encodeURIComponent(app.config.ownerToken)}`);
+}
+
+async function fresh(viewport = DESKTOP): Promise<void> {
+    const { mobile } = viewport;
+
     list = mobile ? ".home-list" : ".sidebar";
-    await page.setViewport(mobile ? VIEWPORTS.mobile : DESKTOP);
+    await openAtViewport(viewport);
     await page.navigate(`${base}/`);
     await until(
         async () =>
@@ -100,14 +130,12 @@ before(async () => {
         dataDir: mkdtempSync(join(root, "session-row-ui-")),
         load: async () => undefined,
         save: () => {},
-        // A mouse, whatever this machine has: headless Chromium without one says (hover: none), and rows show their
-        // buttons only where a pointer can hover. The phone size's touch emulation still makes it (hover: none).
+        // Headless Chromium without a mouse says (hover: none). Give the desktop a mouse even on that machine.
+        // The phone's touch emulation still makes it (hover: none).
         args: [
             "--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4",
         ],
     });
-    page = await browsers.open(1);
-    await page.navigate(`${base}/login?token=${encodeURIComponent(app.config.ownerToken)}`);
 });
 
 after(async () => {
@@ -214,7 +242,7 @@ test(
     "touch screens: a finger held on a row opens its actions, a tap still opens it, and a scroll is not a press",
     real,
     async () => {
-        await fresh(true);
+        await fresh(VIEWPORTS.mobile);
 
         // Past the opening tap guard: the lift's mousedown must not close the sheet before its click is caught.
         await finger(active, { ms: 1000 });
@@ -285,7 +313,7 @@ test(
     "a finger held on a row selects nothing, and the lift gives selection back",
     real,
     async () => {
-        await fresh(true);
+        await fresh(VIEWPORTS.mobile);
 
         const { held, stopped, after, free } = await heldSelection(active);
 
@@ -507,7 +535,7 @@ test(
 );
 
 test(
-    "pinned sessions keep the order they were pinned in, and Move to top changes it",
+    "pinned sessions keep the order they were pinned in, and Move pin to top changes it",
     real,
     async () => {
         const [other] = folderSessions as [ConversationId];
@@ -536,12 +564,14 @@ test(
         );
 
         assert.ok(
-            !(await menuOpens(other, "the first pin's menu")).shown.items.includes("Move to top"),
+            !(await menuOpens(other, "the first pin's menu")).shown.items.includes(
+                "Move pin to top",
+            ),
         );
         await page.press("Escape");
         await settled({ sheet: null }, "closed");
         await menuOpens(active, "the last pin's menu");
-        await menuChoose("Move to top");
+        await menuChoose("Move pin to top");
         await settled({ sheet: null, pinned: [Number(active), Number(other)] }, "moved to the top");
         await until(
             async () =>
@@ -559,8 +589,66 @@ test(
     },
 );
 
+/**
+ * A script for `inPage`: a row's title's weight, its color and the text color as sRGB bytes, and its contrast with the
+ * ground under it (the backgrounds of the row and what holds it, laid over one another).
+ */
+function linkedTitleLook(selector: string): string {
+    return `
+        const canvas = document.createElement("canvas");
+        const context = canvas.getContext("2d", { willReadFrequently: true });
+        canvas.width = canvas.height = 1;
+        const bytes = (color) => {
+            context.clearRect(0, 0, 1, 1);
+            context.fillStyle = "#000";
+            context.fillStyle = color;
+            context.fillRect(0, 0, 1, 1);
+
+            return [...context.getImageData(0, 0, 1, 1).data];
+        };
+        const title = document.querySelector(${JSON.stringify(selector)} + " .session-title");
+        const probe = document.createElement("span");
+        probe.style.color = "var(--text)";
+        title.append(probe);
+        const text = bytes(getComputedStyle(probe).color).slice(0, 3);
+        probe.remove();
+        const color = bytes(getComputedStyle(title).color).slice(0, 3);
+        const layers = [];
+        for (let at = title; at; at = at.parentElement) {
+            const layer = bytes(getComputedStyle(at).backgroundColor);
+            if (layer[3] > 0) {
+                layers.push(layer);
+            }
+            if (layer[3] === 255) {
+                break;
+            }
+        }
+        let ground = [0, 0, 0];
+        for (const [r, g, b, a] of layers.reverse()) {
+            ground = [r, g, b].map((each, index) => each * (a / 255) + ground[index] * (1 - a / 255));
+        }
+        const lum = (rgb) => {
+            const [r, g, b] = rgb.map((each) => {
+                const c = each / 255;
+
+                return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+            });
+
+            return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        };
+        const [hi, lo] = [lum(color), lum(ground)].sort((a, b) => b - a);
+
+        return JSON.stringify({
+            weight: getComputedStyle(title).fontWeight,
+            color,
+            text,
+            ratio: (hi + 0.05) / (lo + 0.05),
+        });
+    `;
+}
+
 test(
-    "a family opens in the index and only the selected child joins the sidebar",
+    "linked sessions start collapsed, expand and collapse inline with connectors, and reset collapsed on reload",
     real,
     async () => {
         const parent = await newSession(app);
@@ -581,26 +669,183 @@ test(
                 `return JSON.stringify(!document.querySelector(${JSON.stringify(row(kids[0]!))}))`,
             ),
             true,
+            "children start collapsed on load",
         );
-        await page.click({ selector: row(parent) + " .session-fold" });
-        await page.waitFor({ selector: ".family-explorer .session-row" });
         assert.equal(
-            await inPage<number>(
-                'return document.querySelectorAll(".family-explorer .session-row").length',
+            await inPage<string | null>(
+                `return JSON.stringify(document.querySelector(${JSON.stringify(row(parent) + " .session-fold")}).getAttribute("aria-expanded"))`,
             ),
-            2,
+            "false",
         );
-        const child = '.family-explorer .session-row[data-id="' + kids[0] + '"] .session';
 
-        await page.click({ selector: child });
-        await page.waitFor({ selector: ".family-context .lead-route" });
+        // Clicking the count button expands linked children inline with connector lines.
+        await page.click({ selector: row(parent) + " .session-fold" });
         await page.waitFor({ selector: row(kids[0]!) });
+        await page.waitFor({ selector: row(kids[1]!) });
+        const connectors = await inPage<{ expanded: string | null; branches: number }>(
+            `return JSON.stringify({
+                expanded: document.querySelector(${JSON.stringify(row(parent) + " .session-fold")}).getAttribute("aria-expanded"),
+                branches: document.querySelectorAll(${JSON.stringify(`${row(kids[0]!)} .session-branches, ${row(kids[1]!)} .session-branches`)}).length,
+            })`,
+        );
+
+        assert.equal(connectors.expanded, "true");
+        assert.equal(connectors.branches, 2, "each expanded child draws its connector line");
+
+        // Their titles read bold in the text color, in dark and light colors, at 4.5:1 or more on the list's ground.
+        for (const colors of ["pocket-neutral", "pocket-neutral-light"]) {
+            await page.evaluate(
+                `(await import("/theme.js")).setPrefs({ theme: ${JSON.stringify(colors)} })`,
+            );
+            await until(
+                async () =>
+                    (await inPage<string>(
+                        `return JSON.stringify(document.documentElement.dataset.colors ?? "")`,
+                    )) === colors,
+                `${colors} colors`,
+            );
+            type Look = { weight: string; color: number[]; text: number[]; ratio: number };
+            let look: Look | undefined;
+
+            // The title's color eases to the new one (`transition`): read it once it got there.
+            await until(async () => {
+                look = await inPage<Look>(linkedTitleLook(row(kids[0]!)));
+
+                return JSON.stringify(look.color) === JSON.stringify(look.text);
+            }, `${colors}: the title's color settled`).catch(() => {});
+            const seen = look!;
+
+            assert.equal(seen.weight, "600", `${colors}: a linked title is bold`);
+            assert.deepEqual(
+                seen.color,
+                seen.text,
+                `${colors}: a linked title is in the text color`,
+            );
+            assert.ok(
+                seen.ratio >= 4.5,
+                `${colors}: ${seen.ratio.toFixed(2)}:1 on the list's ground`,
+            );
+        }
+
+        await page.evaluate(`(await import("/theme.js")).setPrefs({ theme: "pocket-neutral" })`);
+
+        // Clicking again collapses them cleanly.
+        await page.click({ selector: row(parent) + " .session-fold" });
+        await until(
+            () =>
+                inPage<boolean>(
+                    `return JSON.stringify(!document.querySelector(${JSON.stringify(row(kids[0]!))}))`,
+                ),
+            "children collapsed again",
+        );
+
+        // Expand, then reload: starts collapsed cleanly again.
+        await page.click({ selector: row(parent) + " .session-fold" });
+        await page.waitFor({ selector: row(kids[0]!) });
+        await fresh();
         assert.equal(
             await inPage<boolean>(
-                `return JSON.stringify(!document.querySelector(${JSON.stringify(row(kids[1]!))}))`,
+                `return JSON.stringify(!document.querySelector(${JSON.stringify(row(kids[0]!))}))`,
             ),
             true,
+            "starts collapsed cleanly after reload",
         );
+    },
+);
+
+test(
+    "an expanded linked family draws its lines: a rail down from the parent and a rounded elbow into each child, with one child and with two",
+    real,
+    async () => {
+        const families: [ConversationId, ConversationId[]][] = [];
+
+        for (const count of [1, 2]) {
+            const parent = await newSession(app);
+            const kids: ConversationId[] = [];
+
+            for (let i = 0; i < count; i++) {
+                kids.push(await newSession(app));
+            }
+
+            families.push([parent, kids]);
+        }
+
+        await app.harness.commit(async (tx) => {
+            const sessions = (await tx.doc(SessionsDoc)).items;
+
+            for (const [parent, kids] of families) {
+                for (const kid of kids) {
+                    sessions[String(kid)]!.linkedFrom = { id: Number(parent) };
+                }
+            }
+        }, BACKGROUND_CONTEXT);
+
+        for (const mobile of [false, true]) {
+            await fresh(mobile ? VIEWPORTS.mobile : DESKTOP);
+
+            for (const [parent, kids] of families) {
+                await page.click({ selector: row(parent) + " .session-fold" });
+
+                for (const kid of kids) {
+                    await page.waitFor({ selector: row(kid) });
+                }
+
+                const lines = await inPage<
+                    {
+                        elbows: number;
+                        corner: { width: number; height: number; left: number; bottom: number };
+                        rail: boolean;
+                        top: number;
+                    }[]
+                >(`
+                    return JSON.stringify(${JSON.stringify(kids.map(row))}.map((selector) => {
+                        const elbows = document.querySelectorAll(selector + " .session-branches > .elbow");
+                        const elbow = elbows[0];
+                        const corner = getComputedStyle(elbow, "::after");
+                        const rail = getComputedStyle(elbow, "::before");
+
+                        return {
+                            elbows: elbows.length,
+                            corner: {
+                                width: parseFloat(corner.width),
+                                height: parseFloat(corner.height),
+                                left: parseFloat(corner.borderLeftWidth),
+                                bottom: parseFloat(corner.borderBottomWidth),
+                            },
+                            rail: rail.display !== "none" && parseFloat(rail.borderLeftWidth) >= 1,
+                            top: document.querySelector(selector).getBoundingClientRect().top,
+                        };
+                    }).sort((a, b) => a.top - b.top));
+                `);
+                const where = `${mobile ? "phone" : "desktop"}, ${kids.length} linked`;
+
+                for (const [index, line] of lines.entries()) {
+                    assert.equal(line.elbows, 1, `${where}: one elbow on each child`);
+                    assert.ok(
+                        line.corner.width > 0 && line.corner.height > 0,
+                        `${where}: the elbow has a size: ${JSON.stringify(line.corner)}`,
+                    );
+                    assert.ok(
+                        line.corner.left >= 1 && line.corner.bottom >= 1,
+                        `${where}: the elbow turns down and across in a visible line: ${JSON.stringify(line.corner)}`,
+                    );
+                    // In the list's order: a child with a sibling under it keeps the rail running on to it; the last one stops at its elbow.
+                    assert.equal(
+                        line.rail,
+                        index < lines.length - 1,
+                        `${where}: the rail on child ${index}`,
+                    );
+                }
+
+                await page.click({ selector: row(parent) + " .session-fold" });
+            }
+        }
+
+        for (const [parent, kids] of families) {
+            for (const id of [parent, ...kids]) {
+                await app.commands.updateSession(id, owner(app), { archived: true });
+            }
+        }
     },
 );
 
@@ -829,9 +1074,8 @@ test("another tab opens where the list was scrolled", real, async () => {
         await newSession(app);
     }
 
-    await fresh();
     // A short window: a screenful is a few rows, and the list scrolls past them.
-    await page.setViewport({ ...DESKTOP, height: 420 });
+    await fresh({ ...DESKTOP, height: 420 });
     const scrolled = (to = "") =>
         inPage<number>(
             `const list = document.querySelector(".sidebar .session-items"); ${to} return JSON.stringify(list.scrollTop)`,
@@ -918,7 +1162,7 @@ test(
         await settled({ sheet: null }, "closed");
 
         // A touch screen: the same row with no buttons, and the actions in the long press's sheet.
-        await fresh(true);
+        await fresh(VIEWPORTS.mobile);
         assert.equal((await buttons()).extra, 0, "no buttons on a phone's rows");
         await until(
             () =>
@@ -971,7 +1215,7 @@ test(
 
         for (const mobile of [false, true]) {
             for (const density of ["comfortable", "compact", "tight"]) {
-                await fresh(mobile);
+                await fresh(mobile ? VIEWPORTS.mobile : DESKTOP);
                 await page.evaluate(
                     `(await import("/theme.js")).setPrefs({ density: ${JSON.stringify(density)} })`,
                 );
@@ -1018,7 +1262,7 @@ test(
                 `);
 
                 assert.equal(report.count, "1,234", `${what}: the count shows`);
-                assert.equal(report.label, "Browse 1234 linked sessions", what);
+                assert.equal(report.label, "Expand 1234 linked sessions", what);
                 assert.ok(report.inside, `${what}: the count is inside the row's own line`);
                 assert.equal(report.height, report.plain, `${what}: one line, as a plain row is`);
                 assert.equal(report.second, false, `${what}: no second line`);
@@ -1035,9 +1279,17 @@ test(
             }
         }
 
-        // A tap on it opens the family's index, as it always has.
+        // A tap expands the first 12 inline with a "+1,222 more" row that opens the full family index.
         await fresh();
         await page.click({ selector: `${row(parent)} .session-fold` });
+        await page.waitFor({ selector: `${list} [data-family-open="more-${parent}"]` });
+        assert.equal(
+            await inPage<string>(
+                `return JSON.stringify(document.querySelector(${JSON.stringify(`${list} [data-family-open="more-${parent}"]`)}).textContent.trim())`,
+            ),
+            "+1,222 more",
+        );
+        await page.click({ selector: `${list} [data-family-open="more-${parent}"]` });
         await page.waitFor({ selector: ".family-explorer .session-row" });
         assert.equal(
             await inPage<string>(
@@ -1046,5 +1298,61 @@ test(
             "1–12 of 1,234",
         );
         await page.evaluate(`(await import("/theme.js")).setPrefs({ density: "comfortable" })`);
+    },
+);
+
+test(
+    "the desktop sidebar opens 312 px wide with one-line 36 px rows, also where 0.31 saved its 432, and a width dragged to still wins",
+    real,
+    async () => {
+        const long = await newSession(app);
+
+        await app.commands.updateSession(long, owner(app), {
+            title: "A session title long enough to need two lines in the sidebar, which rows no longer take",
+        });
+        await openAtViewport(DESKTOP);
+        await page.navigate(`${base}/`);
+        // A browser that changed any setting on 0.31 saved that version's usual width, 432, with it.
+        await page.evaluate(`
+            localStorage.setItem("pocket.appearance", JSON.stringify({ sidebarWidth: 432 }));
+            localStorage.setItem("pocket.softTiles", "1");
+            localStorage.removeItem("pocket.narrowSidebar");
+        `);
+        await fresh();
+        assert.equal(
+            await inPage<number>(
+                `return JSON.stringify(JSON.parse(localStorage.getItem("pocket.appearance")).sidebarWidth)`,
+            ),
+            312,
+            "0.31's usual width moves to today's",
+        );
+        await page.evaluate(`(await import("/theme.js")).setPrefs({ density: "comfortable" })`);
+        const measure = () =>
+            inPage<{ sidebar: number; rail: number; rows: number[]; lines: number }>(`
+                const rows = [...document.querySelectorAll(${JSON.stringify(`${list} .session-row:not(.with-chips, .needs-you)`)})];
+                const title = document.querySelector(${JSON.stringify(`${row(long)} .session-title`)});
+
+                return JSON.stringify({
+                    sidebar: Math.round(document.querySelector(".sidebar").getBoundingClientRect().width),
+                    rail: Math.round(document.querySelector(".desktop-rail").getBoundingClientRect().width),
+                    rows: [...new Set(rows.map((each) => Math.round(each.querySelector(":scope > .session").getBoundingClientRect().height)))],
+                    lines: Math.round(title.getBoundingClientRect().height / parseFloat(getComputedStyle(title).lineHeight)),
+                });
+            `);
+        let shown = await measure();
+
+        // The sidebar's width eases in: wait until it is there.
+        await until(async () => (shown = await measure()).sidebar === 312, "a 312 px sidebar");
+        assert.deepEqual(shown, { sidebar: 312, rail: 56, rows: [36], lines: 1 });
+
+        await page.evaluate(`(await import("/theme.js")).setPrefs({ sidebarWidth: 400 })`);
+        await until(async () => (shown = await measure()).sidebar === 400, "the saved width");
+        assert.deepEqual(shown.rows, [36], "rows keep one line in a wider sidebar too");
+        // The move is made once: a width chosen after it stays, also 432.
+        await page.evaluate(`(await import("/theme.js")).setPrefs({ sidebarWidth: 432 })`);
+        await fresh();
+        await until(async () => (shown = await measure()).sidebar === 432, "a chosen 432 kept");
+        await page.evaluate(`(await import("/theme.js")).setPrefs({ sidebarWidth: 312 })`);
+        await app.commands.updateSession(long, owner(app), { archived: true });
     },
 );

@@ -25,6 +25,7 @@ import type {
 } from "@earendil-works/pi-ai";
 import type { ProviderConfig, Skill } from "@earendil-works/pi-coding-agent";
 import type {
+    CompactionResult,
     ConversationId,
     DocumentReader,
     EntryId,
@@ -108,6 +109,13 @@ export interface Module {
      * @since 0.28.0
      */
     remoteSessions?: boolean;
+    /**
+     * True: the module's extensions also go to PiP's conversation, while the module is on. An extension with an
+     * `afterRun` hook cannot go there: the module is refused. An older Pi Pocket ignores it.
+     * @since 0.33.0
+     * @experimental
+     */
+    pip?: boolean;
 }
 
 /**
@@ -145,7 +153,7 @@ export interface WorkspaceProvider {
     readonly isolated?: boolean;
     /**
      * Called when no active session remains on `cwd` (after archive or removal) so the provider can stop or clean up
-     * resources for that workspace.
+     * resources for that workspace, and for each workspace in use when the server stops (it waits up to 5 s for those).
      * @experimental @since 0.31.0
      */
     disposeWorkspace?(cwd: string): Promise<void> | void;
@@ -463,6 +471,13 @@ export interface Host {
      */
     readonly sessions: Sessions;
     /**
+     * Compacts a session's context for the person Pi works for there, with the checks of a person's compaction.
+     * Check that it is there on an older server.
+     * @since 0.33.0
+     * @experimental
+     */
+    readonly compaction: Compaction;
+    /**
      * Makes text from other places safe for Pi to read.
      * @since 0.14.0
      */
@@ -645,6 +660,19 @@ export interface AppEvents {
          * @experimental
          */
         failure?: string;
+        /**
+         * Why a session's run was stopped, only when `outcome` is `aborted` and Pi Pocket knows: a person's Stop, its
+         * lead, a spend limit, an Interrupt, lost access, or the stall watch. `who` is the person, `note` the lead's
+         * reason, the limit, or how long it made no progress.
+         * @since 0.33.0
+         * @experimental
+         */
+        stop?: {
+            by: "person" | "lead" | "spend" | "interrupt" | "access" | "deadline";
+            who?: string;
+            note?: string;
+            at: number;
+        };
     };
 }
 
@@ -1215,6 +1243,11 @@ export interface InboxDelivery {
     sender?: { name: string; id?: string; trusted?: boolean };
     /** A cap of messages an hour for one source (`bucket`), counted in memory across every caller; at most 600. */
     limit?: { bucket: string; perHour: number };
+    /**
+     * How the message lands: `steer` joins the run that is going at its next tool round, and `followUp` waits for its
+     * end. Without one it is kept for Pi's next pause.
+     */
+    mode?: "steer" | "followUp";
 }
 
 /**
@@ -1241,12 +1274,26 @@ export interface InboxApi {
  */
 export interface LinkedSessions {
     /**
+     * 1 when the server supports extraFolders. The owner must also allow them for this extension.
+     * @since next
+     * @experimental
+     */
+    readonly extraFoldersVersion?: 1;
+    /**
+     * 1 when the server supports extraFiles. The same owner opt-in applies.
+     * @since next
+     * @experimental
+     */
+    readonly extraFilesVersion?: 1;
+    /**
      * Starts a session linked to `source`, in `cwd` or the source's folder, and sends it `message` as its first
      * message. `model` is `provider/modelId`; `thinking` is any level (since 0.25.0; before, no higher than the source's). `cwd` is since 0.19.0:
      * an older Pi Pocket ignores it, and starts the session in the source's folder. A blank `cwd` counts as none; a
      * relative one resolves against the server process's folder, not the source's. `answers` (since 0.29.0) says
      * whether its final answer comes back to the source by itself: false when the source turned its answers off with
-     * `reports`. An older Pi Pocket does not return it.
+     * `reports`. An older Pi Pocket does not return it. With `worktree` (since 0.33.0), it works in a git worktree of
+     * its own made from that folder, and `worktree` in the result names it; a folder outside a git repository, a
+     * remote workspace, or a sandbox is refused.
      * @since 0.14.0
      * @experimental
      */
@@ -1258,39 +1305,57 @@ export interface LinkedSessions {
             model?: string;
             thinking?: string;
             cwd?: string;
+            /** Up to 16 folders on the child's computer, with the same approval as a new session there. */
+            extraFolders?: readonly { path: string; access: "read" | "read-write" }[];
+            /** Up to 16 regular files. Each needs start approval for its real parent, but grants only the file. */
+            extraFiles?: readonly { path: string; access: "read" | "read-write" }[];
             /**
              * Automatic end-of-run reports to the source: all (default), or none. Kept across restarts.
              * @since 0.29.0
              * @experimental
              */
             report?: "all" | "none";
+            worktree?: boolean;
         },
         key: string,
-    ): Promise<{ session: ConversationId; address: string; answers?: boolean }>;
+    ): Promise<{
+        session: ConversationId;
+        address: string;
+        answers?: boolean;
+        worktree?: { path: string; branch: string };
+    }>;
     /**
      * Sends `message` to the linked session at the address `to`: at its next pause (since 0.28.0; before, only with
      * `steer: true`), or with `steer: false` after its run. `answers` (since 0.28.0) says whether its final answer comes
      * back to the source by itself, which it does when the source started it with reports on and did not turn its answers
      * off with `reports`; otherwise the message asks it to reply when an answer is needed, or, for a session started with
-     * `report: "none"`, follows the starting extension's return instructions. An older Pi Pocket does not return it.
+     * `report: "none"`, follows the starting extension's return instructions. An older Pi Pocket does not return it. `busy` says whether it was at work, and `queued` how many messages wait before this one (since 0.33.0).
      * @since 0.14.0
      * @experimental
      */
     send(
         source: ConversationId,
-        request: { to: string; message: string; steer?: boolean },
+        request: { to: string; message: string; steer?: boolean; interrupt?: boolean },
         key: string,
-    ): Promise<{ answers?: boolean }>;
+    ): Promise<{ answers?: boolean; busy?: boolean; queued?: number }>;
     /**
-     * Stops the run of the linked session at the address `to`, and withdraws what waits in its queue. When it is idle,
-     * it has no run to stop, and the call only withdraws the queue. `busy` says whether it was working.
+     * Stops the run of the linked session at the address `to`. Since 0.33.0 only the session that started it may, with
+     * no turn, plan mode off, or room under a spend limit needed; the messages that agents queued there are withdrawn
+     * (`withdrawn`), a person's own are held, and its background jobs stop too (`jobs`) unless `keepJobs`; no run-end
+     * report follows. `busy` says whether it was working. Before 0.33.0 any team member could stop it, with the checks
+     * of `send`, and agents' messages were held.
      * @since 0.28.0
      * @experimental
      */
-    stop(source: ConversationId, request: { to: string }, key: string): Promise<{ busy: boolean }>;
+    stop(
+        source: ConversationId,
+        request: { to: string; reason?: string; keepJobs?: boolean },
+        key: string,
+    ): Promise<{ busy: boolean; withdrawn?: number; jobs?: { id: string; command: string }[] }>;
     /**
      * Archives the linked session at the address `to`, or brings it back when `archived` is false. `archived` says
-     * whether it is archived now. `repeating` is how many of its repeating schedules keep running.
+     * whether it is archived now. `repeating` is how many of its repeating schedules keep running. Since 0.33.0 only
+     * the session that started it may.
      * @since 0.28.0
      * @experimental
      */
@@ -1350,6 +1415,27 @@ export interface Sessions {
 }
 
 /**
+ * Compaction of a session's context that an extension asks for. Each call acts as the person Pi works for in
+ * `source`, with the checks of that person's own compaction. One compaction runs at a time in a session. A call again
+ * with the same `key` returns what the first call returned, and starts nothing.
+ * @since 0.33.0
+ * @experimental
+ */
+export interface Compaction {
+    /**
+     * Starts compacting the context of `source`, with `instructions` for the summary. `"running"`: a compaction ran
+     * there already, and `taskId` is its task; nothing new starts. Wait for the task to know how it ended.
+     * @since 0.33.0
+     * @experimental
+     */
+    start(
+        source: ConversationId,
+        request: { instructions?: string },
+        key: string,
+    ): Promise<{ status: "started" | "running"; taskId: TaskId<CompactionResult> }>;
+}
+
+/**
  * A linked session, as `list` gives it to the session that asks.
  * @since 0.14.0
  * @experimental
@@ -1392,6 +1478,43 @@ export interface LinkedSession {
      * @experimental
      */
     failed?: string;
+    /**
+     * Why its last run was stopped, while it is idle after it, when Pi Pocket knows; with the same condition as
+     * `title`, as are the fields below.
+     * @since 0.33.0
+     * @experimental
+     */
+    stopped?: NonNullable<AppEvents["run.ended"]["stop"]>;
+    /**
+     * It waits for a person: an approval or a question.
+     * @since 0.33.0
+     * @experimental
+     */
+    waiting?: true;
+    /**
+     * How many messages wait in its queue.
+     * @since 0.33.0
+     * @experimental
+     */
+    queued?: number;
+    /**
+     * How many background jobs run there now.
+     * @since 0.33.0
+     * @experimental
+     */
+    jobs?: number;
+    /**
+     * While it works: when its run started.
+     * @since 0.33.0
+     * @experimental
+     */
+    since?: number;
+    /**
+     * While it works: what it waits on now, in words ("its bash call", "its model").
+     * @since 0.33.0
+     * @experimental
+     */
+    doing?: string;
 }
 
 /**
@@ -1635,6 +1758,9 @@ export interface ConversationWebRequest extends WebRequest {
 
 /**
  * Answers a route's requests. The value it returns goes back as JSON (`undefined` as `{}`).
+ * Since 0.32.0 (experimental), a handler can also return a Web `Response` to stream binary or chunked data; only
+ * `content-type`, `content-disposition`, `cache-control`, and `x-*` headers are forwarded and `3xx` statuses are
+ * refused with a `500`.
  * @since 0.14.0
  */
 export type WebHandler = (request: WebRequest) => unknown;
@@ -2574,7 +2700,8 @@ export interface SessionChipsSpec {
      */
     id: string;
     /**
-     * The chips for a session: up to 6 show. Keep it fast, and do not call `pocket` in it.
+     * The chips for a session: up to 10 show (6 before 0.33.0), wrapped onto as many lines as they need. Keep it fast,
+     * and do not call `pocket` in it.
      * @since 0.20.0
      * @experimental
      */
@@ -2609,8 +2736,8 @@ export type SessionActionSpec = (
      */
     access?: "steer" | "view";
     /**
-     * The name of one of the app's icons. Rows draw no buttons on hover (since 0.31.0): the action shows by its label
-     * in the row's menu, its long-press sheet, and the selection bar.
+     * The name of one of the app's icons. It draws on rows only with `row: true`: otherwise the action shows by its
+     * label in the row's menu, its long-press sheet, and the selection bar.
      * @since 0.20.0
      * @experimental
      */
@@ -2621,6 +2748,14 @@ export type SessionActionSpec = (
      * @experimental
      */
     iconPath?: string;
+    /**
+     * Also draws the action as a button with its icon at the right end of each session row, shown on hover or keyboard
+     * focus in the row (not on touch screens, where the long-press sheet has it). A row shows the first 2. Its `run`
+     * gets `[id]`, that row's session.
+     * @since 0.32.0
+     * @experimental
+     */
+    row?: boolean;
 };
 
 /**
@@ -2853,6 +2988,185 @@ export interface ComposerKeySpec {
      * @experimental
      */
     run: (box: ComposerBox) => unknown;
+}
+
+/**
+ * A recognizer for the mic in the message boxes, the session's and PiP's. While a module gives one, dictation uses it
+ * in place of the browser's own speech recognition, and the mic shows in browsers that have none.
+ * @since 0.32.0
+ * @experimental
+ */
+export interface DictationSpec {
+    /**
+     * The recognizer's id in the module.
+     * @since 0.32.0
+     * @experimental
+     */
+    id: string;
+    /**
+     * Its name, for the mic's tooltip: "Dictate with <label>".
+     * @since 0.32.0
+     * @experimental
+     */
+    label: string;
+    /**
+     * Makes a new recognizer for one dictation.
+     * @since 0.32.0
+     * @experimental
+     */
+    recognition: () => DictationRecognition;
+}
+
+/**
+ * The part of the Web Speech API's `SpeechRecognition` that dictation uses. The app sets `lang`, `continuous`, and
+ * `interimResults`, sets the handlers, then calls `start`. `stop` ends it and keeps what is heard until `onend`;
+ * `abort` ends it at once.
+ * @since 0.32.0
+ * @experimental
+ */
+export interface DictationRecognition {
+    /**
+     * The language the browser is set to, such as `"en-US"`.
+     * @since 0.32.0
+     * @experimental
+     */
+    lang: string;
+    /**
+     * Always `true`: it listens until it is stopped.
+     * @since 0.32.0
+     * @experimental
+     */
+    continuous: boolean;
+    /**
+     * Always `true`: give results that may still change.
+     * @since 0.32.0
+     * @experimental
+     */
+    interimResults: boolean;
+    /**
+     * Gets all the results so far, each settled (`isFinal`) or not; settled ones come first and do not change.
+     * @since 0.32.0
+     * @experimental
+     */
+    onresult: ((event: DictationResultEvent) => void) | null;
+    /**
+     * Optional normalized microphone level (`0` to `1`), called while listening so visuals such as Assistant mode can
+     * react to the voice without opening a second microphone stream.
+     * @since 0.32.0
+     * @experimental
+     */
+    onlevel?: ((level: number) => void) | null;
+    /**
+     * Gets an error: a Web Speech API code such as `"not-allowed"` or `"audio-capture"`, and words of its own if it
+     * wants. `"aborted"` shows nothing.
+     * @since 0.32.0
+     * @experimental
+     */
+    onerror: ((event: { error: string; message?: string }) => void) | null;
+    /**
+     * Called once when it stops listening, after the last results.
+     * @since 0.32.0
+     * @experimental
+     */
+    onend: (() => void) | null;
+    /**
+     * Starts listening.
+     * @since 0.32.0
+     * @experimental
+     */
+    start(): void;
+    /**
+     * Stops listening, and gives what is still coming as results before `onend`.
+     * @since 0.32.0
+     * @experimental
+     */
+    stop(): void;
+    /**
+     * Stops at once; results that come later are not used.
+     * @since 0.32.0
+     * @experimental
+     */
+    abort(): void;
+}
+
+/**
+ * The results a recognizer gives: each a list of alternatives, of which the app reads the first.
+ * @since 0.32.0
+ * @experimental
+ */
+export interface DictationResultEvent {
+    /**
+     * All results so far, as `SpeechRecognitionResultList` has them.
+     * @since 0.32.0
+     * @experimental
+     */
+    results: ArrayLike<{ readonly isFinal: boolean; readonly 0: { readonly transcript: string } }>;
+}
+
+/**
+ * A speech provider for Assistant mode's spoken replies. When several modules register one, the first in the server's
+ * order is used.
+ * @since 0.32.0
+ * @experimental
+ */
+export interface SpeechSpec {
+    /**
+     * The provider's id in the module.
+     * @since 0.32.0
+     * @experimental
+     */
+    id: string;
+    /**
+     * Its name, shown in App settings beside Spoken replies.
+     * @since 0.32.0
+     * @experimental
+     */
+    label: string;
+    /**
+     * Speaks plain text (Markdown stripped, code blocks replaced by "a code block", capped at about 2,000 characters).
+     * Resolves when playback finishes; aborting `options.signal` must stop playback at once. Reject with an error whose
+     * `name` is `"NotAllowedError"` when the device blocks sound until a tap: the app then keeps the words for a tap
+     * to play, with no error notice. Any other rejection (not an abort) shows an error notice.
+     * @since 0.32.0
+     * @experimental
+     */
+    speak: (text: string, options: SpeechOptions) => Promise<void>;
+    /**
+     * Optional hint called once when PiP's answer first starts streaming (with the plain text so far) so a
+     * server-backed speech engine can warm up, and with `{ prefetch: true }` when a second spoken part is ready
+     * while an earlier acknowledgement is still playing so playback can continue without a gap.
+     * @since 0.32.0
+     * @experimental
+     */
+    prepare?: (text: string, options?: { prefetch?: boolean }) => void;
+    /**
+     * Optional hook called synchronously inside user gestures (holding to talk or turning Spoken replies on) so a
+     * Web Audio provider can create and resume a shared `AudioContext` on mobile browsers.
+     * @since 0.32.0
+     * @experimental
+     */
+    unlock?: () => void;
+}
+
+/**
+ * Options passed to `SpeechSpec.speak`.
+ * @since 0.32.0
+ * @experimental
+ */
+export interface SpeechOptions {
+    /**
+     * Aborted when the user clicks Stop, presses Escape, closes Assistant mode, or starts a follow-up.
+     * @since 0.32.0
+     * @experimental
+     */
+    signal: AbortSignal;
+    /**
+     * Optional callback for the spoken output level (`0` to `1`, around 30 times a second) so Assistant mode's
+     * waveform follows the voice. Without it, the strands move in a gentle synthetic rhythm.
+     * @since 0.32.0
+     * @experimental
+     */
+    onlevel?: (level: number) => void;
 }
 
 /**
@@ -3250,6 +3564,19 @@ export interface Pocket {
      */
     readonly Switch: FunctionComponent<SwitchProps>;
     /**
+     * How long ago a time (ms since the epoch) was, as the app says it: "just now", "5 minutes ago", "3 hours ago",
+     * "2 days ago".
+     * @since 0.32.0
+     * @experimental
+     */
+    formatAgo(at: number): string;
+    /**
+     * A span of time in ms, short, as the app shows it: "18s", "2m 04s", "1h 02m".
+     * @since 0.32.0
+     * @experimental
+     */
+    formatDuration(ms: number): string;
+    /**
      * The person who uses this tab, or null before sign-in.
      * @since 0.14.0
      */
@@ -3263,10 +3590,14 @@ export interface Pocket {
      * Opens a conversation through normal navigation. The server still checks access. With `options.artifact`, it then
      * opens the app's viewer on that artifact of the conversation (at `options.version`, a positive integer, or the
      * latest). It does not say whether the artifact exists: a missing one fails as in the Artifacts sheet. A bad
-     * `artifact` or `version` is ignored.
+     * `artifact` or `version` is ignored. With `options.dictate` (since 0.32.0, experimental), it then starts dictation
+     * in the session's message box once the box shows; a notice says when it cannot.
      * @since 0.16.0
      */
-    openConversation(id: number | string, options?: { artifact?: string; version?: number }): void;
+    openConversation(
+        id: number | string,
+        options?: { artifact?: string; version?: number; dictate?: boolean },
+    ): void;
     /**
      * Hears which session the tab shows: the listener gets its id, or null, now and on each change. Returns how to stop.
      * @since 0.20.0
@@ -3421,6 +3752,18 @@ export interface Pocket {
      * @experimental
      */
     composerKey(spec: ComposerKeySpec): Added<ComposerKeySpec>;
+    /**
+     * Gives the mic a recognizer of the module's, in place of the browser's speech recognition.
+     * @since 0.32.0
+     * @experimental
+     */
+    dictation(spec: DictationSpec): Added<DictationSpec>;
+    /**
+     * Registers a speech provider for spoken replies in Assistant mode.
+     * @since 0.32.0
+     * @experimental
+     */
+    speech(spec: SpeechSpec): Added<SpeechSpec>;
     /**
      * Draws matching code fences with a Preact component.
      * @since 0.28.0

@@ -66,6 +66,8 @@ export const VENDOR: Record<string, string> = {
     "htm.mjs": vendor("htm", "dist", "htm.module.js"),
     "marked.mjs": vendor("marked", "lib", "marked.esm.js"),
     "purify.mjs": vendor("dompurify", "dist", "purify.es.mjs"),
+    // A regular expression engine in linear time: Surfaces tests Pi's TextField patterns with it.
+    "re2js.mjs": vendor("re2js", "build", "index.js"),
     // Loaded on demand by the diagrams extension (`extensions/diagrams/`), not by the app.
     "pele.mjs": vendor("pele", "dist", "pele.js"),
     "katex.mjs": vendor("katex", "dist", "katex.mjs"),

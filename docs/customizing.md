@@ -12,6 +12,12 @@ Use Menu → **Instructions for Pi**, or `/instructions use pnpm, not npm`.
 
 Use them for rules that belong to one piece of work. A tool cannot set them: tell the person what to put there.
 
+## Extra folders for one session
+
+In **New session**, or in Menu → **Session commands** → **Manage session** → **Extra folders**, choose **Read only** or **Read and write**, then **Add folder…**. The list shows what the session has. Remove a folder with the × next to it. You can add up to 16 folders that already exist on the session's computer and where you could start a session.
+
+A [linked computer](runners.md#what-a-session-can-reach-on-the-computer) checks this list for its file requests. **This server** saves and shows the same list but does not change what its sessions can read or write. Extra folders do not change the working folder, load project settings, or copy files between computers.
+
 ## AGENTS.md: rules for a project, or for all sessions
 
 Pi Pocket loads context files as Pi does:
@@ -65,7 +71,7 @@ Use a template for a message that people send often. Use a skill for steps that 
 
 ## Models and providers
 
-People sign in to providers in Menu → **Providers**, and pick a model for each session with the model chip in the message box. Pi Pocket uses Pi's sign-ins (`~/.pi/agent/auth.json`) and Pi's list of models. To add an OpenAI-compatible endpoint (LM Studio, Ollama, vLLM, a proxy), the owner taps **Add** on the **OpenAI Compatible** row in Providers: a name, a base URL, an API key (or **No key**), and models picked from the endpoint's list (**Find models**) or typed by hand, each with **Images**, its thinking levels, its context window and maximum output, and its price. Pi Pocket writes the endpoint into Pi's `models.json`, which it makes, with its folder, when missing, and keeps the key in `auth.json`. **Edit** and **Remove** change it later. A `models.json` with comments, or one Pi refuses, is left alone. To add another model or provider that Pi does not know, or the fields the form does not set (headers, compat, price tiers), add it to `models.json` as Pi's `models.md` says; the form keeps those fields when it edits the endpoint. A provider that needs code comes as a Pi Pocket drop-in that calls `host.registerModelProvider` ([host.md](extensions/reference/host.md#registermodelprovider)), not as a Pi extension: see [Pi's extensions and packages](#pis-extensions-and-packages).
+People sign in to providers in Menu → **Providers**, and pick a model for each session with the model chip in the message box. Pi Pocket uses Pi's sign-ins (`~/.pi/agent/auth.json`) and Pi's list of models. To add an OpenAI-compatible endpoint (LM Studio, Ollama, vLLM, a proxy), the owner taps **Add** on the **OpenAI Compatible** row in Providers: a name, a base URL, an API key (or **No key**), and models picked from the endpoint's list (**Find models**) or typed by hand, each with **Images**, its thinking levels, its context window and maximum output, and its price. **API format** defaults to **Chat Completions**. Choose **Responses** if the endpoint supports it, so Pi can send a prompt cache key for compatible gateways. Pi Pocket writes the endpoint into Pi's `models.json`, which it makes, with its folder, when missing, and keeps the key in `auth.json`. **Edit** and **Remove** change it later. A `models.json` with comments, or one Pi refuses, is left alone. To add another model or provider that Pi does not know, or the fields the form does not set (headers, compat, price tiers), add it to `models.json` as Pi's `models.md` says; the form keeps those fields when it edits the endpoint. A provider that needs code comes as a Pi Pocket drop-in that calls `host.registerModelProvider` ([host.md](extensions/reference/host.md#registermodelprovider)), not as a Pi extension: see [Pi's extensions and packages](#pis-extensions-and-packages).
 
 **A Claude subscription.** Sign in to Anthropic with it in Providers. Then turn on **Claude subscription billing** in Menu → Extensions → Installed, so that requests count against the plan. It is off by default, and it asks before it turns on. Without it, Anthropic can bill the requests as extra usage, and refuse them when that is used up.
 
@@ -101,7 +107,7 @@ Other models keep the general values. With no `compaction.reserveTokens` in Pi's
 
 ## Project model defaults for new sessions
 
-Menu → **Default model** sets the owner's model and thinking level for the whole app. This always wins. To use project defaults, open that menu and choose **Clear owner default: use project defaults, then last picked**.
+Menu → **Default model** sets the owner's model and thinking level for the whole app. This always wins. To use project defaults, open that menu and choose **Clear owner default**.
 
 In the session folder's `.pi/settings.json`, set both `defaultProvider` and `defaultModel`. You can also set `defaultThinkingLevel`; without it, the level is `off`. For example:
 
