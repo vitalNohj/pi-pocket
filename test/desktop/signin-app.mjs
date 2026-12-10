@@ -227,7 +227,7 @@ try {
     await gui("press", pageTitle, "Desktop Settings…");
     await gui("expect-prefix", settingsTitle, "Sign-in webpage · Another server");
     await shot(settingsTitle, "b4-settings-during-preview");
-    await pressWeb(settingsTitle, "← Back to Pi Pocket");
+    await pressWeb(settingsTitle, "Back to Pi Pocket"); // Its accessible name; the arrow is an icon.
     await gui("expect-text", pageTitle, previewNotice);
     await backToSignIn();
     console.log(
