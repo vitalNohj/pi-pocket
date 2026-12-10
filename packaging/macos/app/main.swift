@@ -274,8 +274,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     var settingsReturnItem: WKBackForwardListItem?
     var page: ShellPage?
     var pagePreview: Bool { page?.downloadVerified == false }
-    private lazy var previewIdentityScript = try? String(contentsOf:
-        assets.appendingPathComponent("controller/connection/preview-identity.js"), encoding: .utf8)
     var recoveries: [ObjectIdentifier: PageRecovery] = [:]
     weak var lastPageWindow: NSWindow?
     var pageStatus: String?
@@ -735,20 +733,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     func checkPreviewIdentity(_ view: WKWebView, _ recovery: PageRecovery) {
         let token = recovery.epoch
         guard !recovery.previewChecking, recovery.answered >= recovery.nextPreviewCheck,
-            isPreviewDocument(view, token), let address = page?.address, let origin = pageOrigin(address),
-            let script = previewIdentityScript else { return }
+            isPreviewDocument(view, token), let address = page?.address, let origin = pageOrigin(address) else { return }
         recovery.previewChecking = true
         recovery.nextPreviewCheck = recovery.answered + 5
-        // No message handler for previews. Only an isolated script in the main frame can reply.
-        view.callAsyncJavaScript(script + "\nreturn previewIdentity(address)",
-            arguments: ["address": address.absoluteString], in: nil, in: .defaultClient
-        ) { [weak self, weak view] result in
-            guard let self = self, let view = view, let current = self.recovery(for: view), current.epoch == token else { return }
-            current.previewChecking = false
-            if self.isPreviewDocument(view, token), case .success(let value) = result,
-                let bridge = value as? Int, (0...1000).contains(bridge) {
-                current.previewChecking = true
-                self.report("page.previewIdentity", ["generation": current.generation, "origin": origin, "bridge": bridge])
+        // No message handler for previews. The app asks the network itself with this view's cookies
+        // (PreviewIdentity.swift), so neither the page nor a service worker can answer.
+        view.configuration.websiteDataStore.httpCookieStore.getAllCookies { [weak self, weak view] cookies in
+            fetchPreviewIdentity(address, cookies: cookies) { bridge in
+                guard let self = self, let view = view, let current = self.recovery(for: view), current.epoch == token else { return }
+                current.previewChecking = false
+                if self.isPreviewDocument(view, token), let bridge = bridge {
+                    current.previewChecking = true
+                    self.report("page.previewIdentity", ["generation": current.generation, "origin": origin, "bridge": bridge])
+                }
             }
         }
     }
@@ -909,9 +906,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         guard let opener = recovery(for: webView), let page = page, let url = action.request.url else { return nil }
         if pagePreview {
             // A link with a target and a script's window.open() both need a window that a preview
-            // does not open. WebKit gives a script popup as .other, and blocks one without a click
-            // before it gets here (javaScriptCanOpenWindowsAutomatically is off), so each request
-            // that arrives shows the way out.
+            // does not open. A preview's configuration turns off javaScriptCanOpenWindowsAutomatically
+            // (`pageConfig`), so WebKit blocks a script popup without a click before it gets here,
+            // and each request that arrives shows the way out.
             if !opener.blocked {
                 opener.blocked = true // Keep the way out on screen until the next navigation.
                 presentPage(webView, opener, "failed", "This sign-in page needs a separate window. Use your browser.")

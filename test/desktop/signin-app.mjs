@@ -199,6 +199,14 @@ try {
     await shot(pageTitle, "b4-script-popup-refused");
     await backToSignIn();
 
+    // A popup that a page opens by itself, with no click, is blocked quietly. It must not
+    // take the page's way out or stop the identity check.
+    await pressPage("Open a page that tries a popup");
+    await gui("expect-text", pageTitle, "Fixture sign-in");
+    await delay(1000);
+    await gui("expect-text", pageTitle, previewNotice);
+    await backToSignIn();
+
     // A redirect to an origin that is not allowed stops in place.
     await pressPage("Follow denied redirect");
     await gui(
@@ -263,10 +271,31 @@ try {
         "A foreign origin, a frame, a redirected identity and a stale reply stayed a preview.",
     );
 
+    // A service worker of the gateway's page that answers the identity route is not Pi Pocket.
+    // The check asks the network, where the gateway says no.
+    gateway.setPhase("worker");
+    await pressPage("Continue to test Pi Pocket");
+    await gui("expect-text", pageTitle, "Cookie-gated Pi Pocket fixture");
+    await until("the gateway page registered its service worker", () =>
+        ["worker-controlled", "worker-unsupported", "worker-failed"].some(gateway.seen),
+    );
+    const workerControlled = gateway.seen("worker-controlled");
+
+    assert(workerControlled || !windows, "WebView2 runs the gateway page's service worker");
+    gateway.forget("worker-network-check");
+    await until("the in-view check asked the network", () => gateway.seen("worker-network-check"));
+    await stillPreview("an identity answer from a service worker");
+    assert(!gateway.seen("worker-answered"), "the identity check never reached the worker");
+    console.log(
+        workerControlled
+            ? "A service worker that answered for Pi Pocket stayed a preview: the check asked the network."
+            : "This web view runs no service worker here; the check still asked the network.",
+    );
+
     // The intended top-level document with the browser's cookie is Pi Pocket.
     gateway.setPhase("normal");
     gateway.forget("top-cookie");
-    await pressPage("Continue to test Pi Pocket");
+    await gui("reload", pageTitle); // Back to the confirmed entry: the gateway page.
     await until("the in-view check used the browser cookie", () => gateway.seen("top-cookie"));
     await gui("expect-text", pageTitle, "Desktop actions enabled");
     assert(gateway.seen("top-host"), "the promoted page received the desktop bridge");

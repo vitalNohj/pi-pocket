@@ -772,6 +772,9 @@ extension AppDelegate {
         configuration.websiteDataStore = page.local ? localStore : .default()
         configuration.applicationNameForUserAgent = "PiPocketMac/\(appVersion)"
         configuration.preferences.isElementFullscreenEnabled = true
+        // macOS lets scripts open windows without a click by default. A sign-in preview opens
+        // none, and a popup on load must not take the page's way out before the identity check.
+        if !page.downloadVerified { configuration.preferences.javaScriptCanOpenWindowsAutomatically = false }
         if page.bridge {
             sessionBridge.install(configuration, address: page.address, speechScript: dictation.script(for: page.address))
             if let origin = pageOrigin(page.address) {

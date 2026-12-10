@@ -40,12 +40,32 @@ namespace PiPocket
             int context = ShellWire.Number(world, "executionContextId");
             if (context == 0 || !current()) { return null; }
 
-            var result = json.DeserializeObject(await browser.CallDevToolsProtocolMethodAsync("Runtime.evaluate", json.Serialize(new {
-                expression = "(async () => {\n" + previewIdentityScript + "\nreturn previewIdentity(" + json.Serialize(address) + "); })()",
-                contextId = context,
-                awaitPromise = true,
-                returnByValue = true,
-            })));
+            // A service worker that the gateway's page installed could answer the page's fetch.
+            // Send this page's requests to the network for the check. Only a preview window runs it,
+            // and a promoted page opens in a new window.
+            // C# 5 has no await in finally, so the bypass is turned off after the result or the error.
+            await browser.CallDevToolsProtocolMethodAsync("Network.enable", "{}");
+            object result = null;
+            Exception failure = null;
+            try
+            {
+                await browser.CallDevToolsProtocolMethodAsync("Network.setBypassServiceWorker", "{\"bypass\":true}");
+                if (current())
+                {
+                    result = json.DeserializeObject(await browser.CallDevToolsProtocolMethodAsync("Runtime.evaluate", json.Serialize(new {
+                        expression = "(async () => {\n" + previewIdentityScript + "\nreturn previewIdentity(" + json.Serialize(address) + "); })()",
+                        contextId = context,
+                        awaitPromise = true,
+                        returnByValue = true,
+                    })));
+                }
+            }
+            catch (Exception error) { failure = error; }
+            // Nothing else uses the Network domain of this browser.
+            await browser.CallDevToolsProtocolMethodAsync("Network.setBypassServiceWorker", "{\"bypass\":false}");
+            await browser.CallDevToolsProtocolMethodAsync("Network.disable", "{}");
+            if (failure != null) { throw failure; }
+            if (result == null) { return null; }
             object bridge = ShellWire.Get(ShellWire.Get(result, "result"), "value");
             return bridge is int && (int)bridge >= 0 && (int)bridge <= 1000 ? (int?)bridge : null;
         }

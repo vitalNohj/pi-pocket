@@ -40,6 +40,32 @@ function redirect(response, location, headers = {}) {
     response.end();
 }
 
+// A gateway page's service worker that answers the identity route itself. The identity check
+// must ask the network, never this worker.
+const worker = `
+self.addEventListener('install', () => self.skipWaiting());
+self.addEventListener('activate', (event) => event.waitUntil(self.clients.claim()));
+self.addEventListener('fetch', (event) => {
+    if (new URL(event.request.url).pathname === '/gateway/api/pocket/info') {
+        fetch('/gateway/seen/worker-answered');
+        event.respondWith(new Response(${JSON.stringify(identity)}, {
+            headers: { 'content-type': 'application/json' },
+        }));
+    }
+});
+`;
+const workerPage = `
+    if (navigator.serviceWorker) {
+        const controlled = () => fetch('/gateway/seen/worker-controlled');
+        navigator.serviceWorker.addEventListener('controllerchange', controlled);
+        navigator.serviceWorker.register('/gateway/sw.js', { scope: '/' })
+            .then(() => navigator.serviceWorker.controller && controlled())
+            .catch(() => fetch('/gateway/seen/worker-failed'));
+    } else {
+        fetch('/gateway/seen/worker-unsupported');
+    }
+`;
+
 export async function previewGateway({ host = "127.0.0.1", tls, untrustedTls } = {}) {
     const session = `pp_preview=${randomBytes(16).toString("hex")}`;
     const notes = new Set();
@@ -73,7 +99,7 @@ export async function previewGateway({ host = "127.0.0.1", tls, untrustedTls } =
                 redirect(response, "/waiting", {
                     "set-cookie": `${session}; Path=/gateway; HttpOnly; SameSite=Lax${tls ? "; Secure" : ""}`,
                 });
-            } else if (path === "/login") {
+            } else if (path === "/login" || path === "/login?popup-on-load") {
                 send(
                     response,
                     200,
@@ -84,6 +110,8 @@ export async function previewGateway({ host = "127.0.0.1", tls, untrustedTls } =
                 <form method="post" action="/blocked"><button>Block embedded sign-in</button></form>
                 <p><a href="/login" target="_blank">Open sign-in popup</a></p>
                 <p><button type="button" onclick="window.open('/login', 'signin', 'width=480,height=640')">Open sign-in window</button></p>
+                <script>if (location.search === '?popup-on-load') window.open('/login', 'unasked')</script>
+                <p><a href="/login?popup-on-load">Open a page that tries a popup</a></p>
                 <p><a href="/denied">Follow denied redirect</a></p>
                 ${trap ? `<p><a href="${trap.origin}/">Open untrusted TLS fixture</a></p>` : ""}
                 <script>fetch('/seen/provider-' + (window.pocketHost ? 'host' : 'plain'))</script>
@@ -138,6 +166,10 @@ export async function previewGateway({ host = "127.0.0.1", tls, untrustedTls } =
                 } else if (phase === "other-origin") {
                     notes.add("identity-redirect");
                     redirect(response, provider.origin + info);
+                } else if (phase === "worker") {
+                    // Only the gateway page's service worker claims that this is Pi Pocket.
+                    notes.add("worker-network-check");
+                    send(response, 403, "text/plain", "Not Pi Pocket while the worker phase runs");
                 } else if (phase === "stale") {
                     held = response;
                     observed?.end("data: leave\n\n");
@@ -174,10 +206,18 @@ export async function previewGateway({ host = "127.0.0.1", tls, untrustedTls } =
                         `
                                 : ""
                         }
+                        ${phase === "worker" ? workerPage : ""}
                     </script>
                 `,
                     );
                 }
+            } else if (path === `${entry}/sw.js`) {
+                response.writeHead(200, {
+                    "content-type": "text/javascript",
+                    "cache-control": "no-store",
+                    "service-worker-allowed": "/",
+                });
+                response.end(worker);
             } else if (path === `${entry}/frame`) {
                 send(
                     response,
