@@ -298,6 +298,8 @@ try {
     await gui("reload", pageTitle); // Back to the confirmed entry: the gateway page.
     await until("the in-view check used the browser cookie", () => gateway.seen("top-cookie"));
     await gui("expect-text", pageTitle, "Desktop actions enabled");
+    // The gateway renewed its session in the identity reply and refuses the old cookie.
+    assert(gateway.renewed() > 0, "the identity reply renewed the gateway session");
     assert(gateway.seen("top-host"), "the promoted page received the desktop bridge");
     assert(!gateway.seen("provider-host"), "the sign-in provider never received the bridge");
     assert(!gateway.seen("frame-host"), "a frame never received the bridge");

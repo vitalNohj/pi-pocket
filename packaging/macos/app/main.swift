@@ -738,14 +738,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         recovery.nextPreviewCheck = recovery.answered + 5
         // No message handler for previews. The app asks the network itself with this view's cookies
         // (PreviewIdentity.swift), so neither the page nor a service worker can answer.
-        view.configuration.websiteDataStore.httpCookieStore.getAllCookies { [weak self, weak view] cookies in
-            fetchPreviewIdentity(address, cookies: cookies) { bridge in
-                guard let self = self, let view = view, let current = self.recovery(for: view), current.epoch == token else { return }
-                current.previewChecking = false
-                if self.isPreviewDocument(view, token), let bridge = bridge {
-                    current.previewChecking = true
-                    self.report("page.previewIdentity", ["generation": current.generation, "origin": origin, "bridge": bridge])
-                }
+        fetchPreviewIdentity(address, store: view.configuration.websiteDataStore.httpCookieStore) { [weak self, weak view] bridge in
+            guard let self = self, let view = view, let current = self.recovery(for: view), current.epoch == token else { return }
+            current.previewChecking = false
+            if self.isPreviewDocument(view, token), let bridge = bridge {
+                current.previewChecking = true
+                self.report("page.previewIdentity", ["generation": current.generation, "origin": origin, "bridge": bridge])
             }
         }
     }

@@ -67,7 +67,11 @@ const workerPage = `
 `;
 
 export async function previewGateway({ host = "127.0.0.1", tls, untrustedTls } = {}) {
-    const session = `pp_preview=${randomBytes(16).toString("hex")}`;
+    const newSession = () => `pp_preview=${randomBytes(16).toString("hex")}`;
+    const sessionCookie = (value) =>
+        `${value}; Path=/gateway; HttpOnly; SameSite=Lax${tls ? "; Secure" : ""}`;
+    let session = newSession();
+    let renewed = 0;
     const notes = new Set();
     const authenticated = (request) => request.headers.cookie?.split(/;\s*/).includes(session);
     const entry = "/gateway";
@@ -96,9 +100,7 @@ export async function previewGateway({ host = "127.0.0.1", tls, untrustedTls } =
             if (path === "/login" && request.method === "POST") {
                 // Cookies are not port-scoped. The provider can set this synthetic cookie, but
                 // its origin and a frame in its page must not be mistaken for the gateway tab.
-                redirect(response, "/waiting", {
-                    "set-cookie": `${session}; Path=/gateway; HttpOnly; SameSite=Lax${tls ? "; Secure" : ""}`,
-                });
+                redirect(response, "/waiting", { "set-cookie": sessionCookie(session) });
             } else if (path === "/login" || path === "/login?popup-on-load") {
                 send(
                     response,
@@ -174,8 +176,17 @@ export async function previewGateway({ host = "127.0.0.1", tls, untrustedTls } =
                     held = response;
                     observed?.end("data: leave\n\n");
                 } else {
+                    // The gateway renews its session in the identity reply and stops accepting the
+                    // old one. The promoted page loads only if the app kept the renewed cookie.
                     notes.add("top-cookie");
-                    send(response, 200, "application/json", identity);
+                    session = newSession();
+                    renewed++;
+                    response.writeHead(200, {
+                        "content-type": "application/json",
+                        "cache-control": "no-store",
+                        "set-cookie": sessionCookie(session),
+                    });
+                    response.end(identity);
                 }
             } else if (path === entry) {
                 if (!hasCookie) {
@@ -262,6 +273,7 @@ export async function previewGateway({ host = "127.0.0.1", tls, untrustedTls } =
         neverTrusted: () =>
             !notes.has("top-host") && !notes.has("provider-host") && !notes.has("frame-host"),
         pages: () => pages,
+        renewed: () => renewed,
         foreignIdentity: () => foreignIdentity,
         tlsPages: () => tlsPages,
         held: () => Boolean(held),
