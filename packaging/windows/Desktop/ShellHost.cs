@@ -69,6 +69,12 @@ namespace PiPocket
                 }));
             StartDictationKey();
             historyButtons = new WindowHistoryButtons(HistoryWindow, NavigateHistory);
+            // Without the mouse hook, page-drawn caption buttons cannot act: the windows get Windows' own back.
+            WindowFrame.ClicksLost += delegate
+            {
+                Log("The mouse hook stopped; the windows show Windows' own caption buttons.");
+                RefreshWindowPlatform();
+            };
             Task<object> subscribed = controller.Call("subscribe");
             StartUiHeartbeat();
             if (openWhenReady && fresh) { OpenSettings("home"); }
@@ -432,12 +438,14 @@ namespace PiPocket
             this.navigate = navigate;
             callback = OnMouse;
             hook = SetWindowsHookEx(14, callback, GetModuleHandle(null), 0); // WH_MOUSE_LL
+            WindowFrame.RecordMouse();
             WindowFrame.ClicksRecorded = hook != IntPtr.Zero;
         }
 
         IntPtr OnMouse(int code, IntPtr message, IntPtr data)
         {
             int kind = message.ToInt32();
+            if (code == 0) { WindowFrame.RecordMouse(); }
             if (code == 0 && (kind == LeftDown || kind == LeftUp))
             {
                 // The window that takes the press: the top-level window under the pointer. A press on a window in

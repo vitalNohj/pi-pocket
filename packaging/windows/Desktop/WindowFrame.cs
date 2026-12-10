@@ -75,6 +75,12 @@ namespace PiPocket
         // The hook is installed and records clicks. Without it no page-drawn button could act, so the windows keep
         // Windows' own buttons.
         internal static bool ClicksRecorded { get; set; }
+        // When the hook last saw any mouse input; it sees every move, so it is recent while the hook works.
+        static int mouseTick;
+        // Windows removed the hook (it does so, silently, when a hook takes too long): the windows lay out again.
+        internal static event Action ClicksLost;
+
+        internal static void RecordMouse() { mouseTick = Environment.TickCount; }
 
         internal static void RecordLeftButton(bool down, Point screen, IntPtr window)
         {
@@ -90,7 +96,16 @@ namespace PiPocket
             if (!PageButtons || !Seamless || GetForegroundWindow() != form.Handle) { return false; }
             bool zoomed = IsZoomed(form.Handle);
             int index = action == "minimize" ? 0 : action == (zoomed ? "restore" : "maximize") ? 1 : action == "close" ? 2 : -1;
-            if (index < 0 || !leftClick || unchecked(Environment.TickCount - leftUpTick) > 1000 ||
+            if (index < 0) { return false; }
+            // The page saw a real click, but the hook saw no mouse input at all for 2 seconds: Windows removed it.
+            // Give the buttons back to Windows. The page's word alone still moves nothing.
+            if (ClicksRecorded && unchecked(Environment.TickCount - mouseTick) > 2000)
+            {
+                ClicksRecorded = false;
+                if (ClicksLost != null) { form.BeginInvoke(ClicksLost); }
+                return false;
+            }
+            if (!leftClick || unchecked(Environment.TickCount - leftUpTick) > 1000 ||
                 leftDownWindow != form.Handle || leftUpWindow != form.Handle) { return false; }
             Rectangle buttons = PageButtonBounds();
             int left = buttons.Left + buttons.Width * index / 3, right = buttons.Left + buttons.Width * (index + 1) / 3;
