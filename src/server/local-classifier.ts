@@ -9,7 +9,6 @@
  * from the official release URL) and per-file SHA-256 digests in `manifest.json`, and run
  * completely offline on CPU.
  */
-import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
     existsSync,
@@ -32,26 +31,40 @@ import {
     type LocalHeadsIndex,
     validateLocalHeadsIndex,
 } from "./local-classifier/heads.ts";
-import { type LocalHeadName, matchLocalClassifyRequest } from "./local-classifier/serialize.ts";
-import { loadSharedOnnxRuntime } from "./onnx-runtime.ts";
+import { localInboundResult } from "./local-classifier/relay-inbound.ts";
+import {
+    cpLen,
+    cpSlice,
+    type LocalHeadName,
+    type LocalWindowSpec,
+    matchLocalClassifyRequest,
+} from "./local-classifier/serialize.ts";
+import {
+    HF_TOKENIZERS_VERSION,
+    installStagedNpmPackages,
+    loadSharedOnnxRuntime,
+    ONNX_RUNTIME_NODE_VERSION,
+    onnxPlatformUnsupportedReason,
+} from "./onnx-runtime.ts";
+import { compareReleases } from "./versions.ts";
 
 /** The classifier spec owners pick in Menu → Providers when Pulse Nano is installed. */
 export const LOCAL_CLASSIFIER_SPEC = "local/pulse-nano";
 
 /** Default release base URL hosting `manifest.json` and the verified bundle files. */
 export const DEFAULT_PULSE_NANO_URL =
-    "https://github.com/TannerMidd/pulse-nano/releases/download/v0.2.0";
+    "https://github.com/TannerMidd/pulse-nano/releases/download/v0.5.0";
 
-/** Pinned manifest digest for the default Pulse Nano v0.2.0 release so the host is a transport, not a trust root. */
+/** Pinned manifest digest for the default Pulse Nano v0.5.0 release so the host is a transport, not a trust root. */
 export const PINNED_PULSE_NANO_MANIFEST = Object.freeze({
-    version: "0.2.0",
-    bytes: 914,
-    sha256: "9b4732496b893381a91b5e221034ec721f1740f681960e581c2769ed2c91b4de",
+    version: "0.5.0",
+    bytes: 1028,
+    sha256: "17560b5d96667935ccc43688af54417027f9318471afe818bea325e14efaa719",
 });
 
 /** Pinned npm versions installed on demand into `<dataDir>/models/pulse-nano-runtime/`. */
-export const PULSE_NANO_ORT_VERSION = "1.31.1";
-export const PULSE_NANO_TOKENIZERS_VERSION = "0.1.3";
+export const PULSE_NANO_ORT_VERSION = ONNX_RUNTIME_NODE_VERSION;
+export const PULSE_NANO_TOKENIZERS_VERSION = HF_TOKENIZERS_VERSION;
 
 /**
  * Returns a human-readable reason if this OS/CPU has no prebuilt `onnxruntime-node` CPU binary,
@@ -61,19 +74,7 @@ export function pulseNanoPlatformUnsupportedReason(
     platform: NodeJS.Platform = process.platform,
     arch: string = process.arch,
 ): string | undefined {
-    if (platform === "linux" && (arch === "x64" || arch === "arm64")) {
-        return undefined;
-    }
-
-    if (platform === "darwin" && arch === "arm64") {
-        return undefined;
-    }
-
-    if (platform === "win32" && (arch === "x64" || arch === "arm64")) {
-        return undefined;
-    }
-
-    return `Pulse Nano's local ONNX runtime has prebuilt CPU binaries for Linux (x64/arm64), macOS Apple Silicon (arm64), and Windows (x64/arm64), not ${platform}/${arch}.`;
+    return onnxPlatformUnsupportedReason("Pulse Nano", platform, arch);
 }
 
 const REQUIRED_FILES = [
@@ -106,6 +107,8 @@ export interface LocalClassifierStatus {
     runtimeAvailable: boolean;
     state: "ready" | "missing" | "downloading" | "failed" | "unavailable";
     version?: string;
+    latestVersion?: string;
+    updateAvailable?: boolean;
     backbone?: string;
     sizeMb?: number;
     detail: string;
@@ -136,6 +139,179 @@ interface LoadedRuntime {
     heads: LocalHeadsIndex;
     weights: Float32Array;
     manifest: PulseNanoManifest;
+    generation: number;
+}
+
+const RELAY_SERVE_MAX_WINDOWS = 12;
+const RELAY_WINDOW_TARGET_TOKENS = 360;
+const MEMORY_SERVE_MAX_WINDOWS = 6;
+
+/** Format one relay/memory piece, prepending the opening line on later inbound windows. */
+function formatWindowPiece(spec: LocalWindowSpec, piece: string, index: number): string {
+    const body =
+        spec.opening !== undefined && index > 0 && !piece.startsWith(spec.opening)
+            ? `[opening: ${spec.opening}]\n…\n${piece}`
+            : piece;
+
+    return spec.wrap(body);
+}
+
+/** Order windows `[head, exactTail, ...middle]` so deadlines never miss either end. */
+function prioritizeEndpoints(windows: readonly string[], maxWindows: number): string[] {
+    if (windows.length <= 2) {
+        return [...windows];
+    }
+
+    const first = windows[0]!;
+    const last = windows[windows.length - 1]!;
+    const middle = windows.slice(1, -1);
+
+    if (windows.length <= maxWindows) {
+        return [first, last, ...middle];
+    }
+
+    const middleBudget = Math.max(0, maxWindows - 2);
+    const picked: string[] = [];
+
+    for (let i = 0; i < middleBudget; i += 1) {
+        const index = Math.floor(((i + 0.5) * middle.length) / middleBudget);
+        const item = middle[Math.min(middle.length - 1, index)]!;
+
+        if (!picked.includes(item)) {
+            picked.push(item);
+        }
+    }
+
+    return [first, last, ...picked];
+}
+
+/**
+ * Split a `LocalWindowSpec` into overlapping text windows guaranteed to encode to `<= maxLen`
+ * tokens (including wrapper tags and `[opening: ...]` framing), covering both start and exact tail.
+ */
+export function buildTokenWindows(
+    tokenizer: TokenizerLike,
+    spec: LocalWindowSpec,
+    maxLen: number,
+    maxWindows: number,
+    targetTokens = maxLen,
+): string[] {
+    const total = cpLen(spec.body);
+
+    if (total === 0) {
+        return [spec.wrap("")];
+    }
+
+    const effectiveMax = Math.max(64, Math.min(maxLen, targetTokens));
+    const full = spec.wrap(spec.body);
+    const fullTokens = tokenizer.encode(full).ids.length;
+
+    if (fullTokens <= effectiveMax) {
+        return [full];
+    }
+
+    const overhead = tokenizer.encode(
+        formatWindowPiece(spec, "", spec.opening === undefined ? 0 : 1),
+    ).ids.length;
+    const bodyBudget = Math.max(48, effectiveMax - overhead - 8);
+    const avgCharsPerToken = total / Math.max(1, fullTokens - overhead);
+    const initialSpan = Math.max(
+        32,
+        Math.min(total, Math.floor(bodyBudget * avgCharsPerToken * 0.92)),
+    );
+
+    const fitForward = (start: number, index: number): { end: number; wrapped: string } => {
+        let span = Math.min(total - start, initialSpan);
+        let wrapped = formatWindowPiece(spec, cpSlice(spec.body, start, start + span), index);
+
+        for (let attempt = 0; attempt < 6; attempt += 1) {
+            const tokens = tokenizer.encode(wrapped).ids.length;
+
+            if (tokens <= effectiveMax || span <= 16) {
+                break;
+            }
+
+            const ratio = Math.min(0.85, bodyBudget / Math.max(1, tokens - overhead));
+
+            span = Math.max(16, Math.floor(span * ratio));
+            wrapped = formatWindowPiece(spec, cpSlice(spec.body, start, start + span), index);
+        }
+
+        return { end: start + span, wrapped };
+    };
+
+    const fitTail = (index: number): string => {
+        let span = Math.min(total, initialSpan);
+        let wrapped = formatWindowPiece(spec, cpSlice(spec.body, total - span, total), index);
+
+        for (let attempt = 0; attempt < 6; attempt += 1) {
+            const tokens = tokenizer.encode(wrapped).ids.length;
+
+            if (tokens <= effectiveMax || span <= 16) {
+                break;
+            }
+
+            const ratio = Math.min(0.85, bodyBudget / Math.max(1, tokens - overhead));
+
+            span = Math.max(16, Math.floor(span * ratio));
+            wrapped = formatWindowPiece(spec, cpSlice(spec.body, total - span, total), index);
+        }
+
+        return wrapped;
+    };
+
+    const windows: string[] = [];
+    let start = 0;
+
+    while (start < total && windows.length < maxWindows * 2) {
+        const { end, wrapped } = fitForward(start, windows.length);
+
+        windows.push(wrapped);
+
+        if (end >= total) {
+            break;
+        }
+
+        const stride = Math.max(16, Math.floor((end - start) * 0.78));
+
+        start += stride;
+    }
+
+    const tailWrapped = fitTail(windows.length);
+
+    if (windows[windows.length - 1] !== tailWrapped) {
+        windows.push(tailWrapped);
+    }
+
+    return prioritizeEndpoints(windows, maxWindows);
+}
+
+/**
+ * Truncate token IDs to `maxLen` while preserving the closing special token (`[SEP]`).
+ * For `run_outcome`, keep both the start (25%) and tail (75%) so closing questions or blockers
+ * after long pasted output are never cut off.
+ */
+export function truncateTokenIds(
+    ids: readonly number[],
+    maxLen: number,
+    headName: LocalHeadName,
+): number[] {
+    if (ids.length <= maxLen) {
+        return [...ids];
+    }
+
+    if (maxLen <= 1) {
+        return ids.slice(0, Math.max(0, maxLen));
+    }
+
+    if (headName === "run_outcome" && maxLen >= 8) {
+        const headLen = Math.floor(maxLen * 0.25);
+        const tailLen = maxLen - headLen;
+
+        return [...ids.slice(0, headLen), ...ids.slice(ids.length - tailLen)];
+    }
+
+    return [...ids.slice(0, maxLen - 1), ids[ids.length - 1]!];
 }
 
 function sha256Of(buffer: Buffer): string {
@@ -360,131 +536,26 @@ function resolveOptional(pkg: string, searchDirs: readonly string[]): string | u
  * Install the pinned `onnxruntime-node` + `@huggingface/tokenizers` packages on demand into a
  * private staging directory with `--ignore-scripts`, verify they resolve, and swap into place.
  */
-async function installLocalRuntime(runtimeDir: string, signal: AbortSignal): Promise<void> {
-    const parent = dirname(runtimeDir);
-
-    mkdirSync(parent, { recursive: true, mode: 0o700 });
-
-    if (lstatSync(parent).isSymbolicLink()) {
-        throw new Error(
-            "The Pulse Nano models directory is a symbolic link; refusing to install into it.",
-        );
-    }
-
-    const staging = `${runtimeDir}.staging-${process.pid}-${Date.now()}`;
-    let retired: string | undefined;
-
-    try {
-        mkdirSync(staging, { recursive: true, mode: 0o700 });
-        writeFileSync(
-            join(staging, "package.json"),
-            JSON.stringify({ name: "pocket-pulse-nano-runtime", private: true }),
-            { flag: "wx", mode: 0o600 },
-        );
-
-        const bin = dirname(process.execPath);
-        const bundledNpmCli =
-            process.platform === "win32"
-                ? join(bin, "node_modules", "npm", "bin", "npm-cli.js")
-                : join(bin, "..", "lib", "node_modules", "npm", "bin", "npm-cli.js");
-        const installArgs = [
-            "install",
+function installLocalRuntime(runtimeDir: string, signal: AbortSignal): Promise<void> {
+    return installStagedNpmPackages({
+        target: runtimeDir,
+        packageName: "pocket-pulse-nano-runtime",
+        packages: [
             `onnxruntime-node@${PULSE_NANO_ORT_VERSION}`,
             `@huggingface/tokenizers@${PULSE_NANO_TOKENIZERS_VERSION}`,
-            "--save-exact",
-            "--ignore-scripts",
-            "--no-audit",
-            "--no-fund",
-            "--no-update-notifier",
-        ];
-        const env: NodeJS.ProcessEnv = {
-            ...process.env,
-            ONNXRUNTIME_NODE_INSTALL: "skip",
-            NPM_CONFIG_UPDATE_NOTIFIER: "false",
-            NPM_CONFIG_FUND: "false",
-            NPM_CONFIG_AUDIT: "false",
-        };
-        const pathKey = Object.keys(env).find((key) => key.toUpperCase() === "PATH") ?? "PATH";
+        ],
+        signal,
+        failure: "Installing local ONNX runtime",
+        parentIsLink:
+            "The Pulse Nano models directory is a symbolic link; refusing to install into it.",
+        targetIsLink: "The Pulse Nano runtime path is a symbolic link; refusing to replace it.",
+        verify(staging) {
+            const req = createRequire(join(staging, "package.json"));
 
-        env[pathKey] = `${bin}${process.platform === "win32" ? ";" : ":"}${env[pathKey] ?? ""}`;
-
-        const useBundled = existsSync(bundledNpmCli);
-        const command = useBundled
-            ? process.execPath
-            : process.platform === "win32"
-              ? "npm.cmd"
-              : "npm";
-        const args = useBundled ? [bundledNpmCli, ...installArgs] : installArgs;
-        const combined = AbortSignal.any([signal, AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS)]);
-
-        await new Promise<void>((resolveInstall, rejectInstall) => {
-            const child = spawn(command, args, {
-                cwd: staging,
-                env,
-                shell: !useBundled && process.platform === "win32",
-                stdio: ["ignore", "pipe", "pipe"],
-                signal: combined,
-            });
-            let tail = "";
-
-            const collect = (chunk: Buffer) => {
-                tail = (tail + chunk.toString("utf8")).slice(-2000);
-            };
-
-            child.stdout.on("data", collect);
-            child.stderr.on("data", collect);
-            child.once("error", rejectInstall);
-            child.once("close", (code) => {
-                if (code === 0) {
-                    resolveInstall();
-                } else {
-                    rejectInstall(
-                        new Error(
-                            `Installing local ONNX runtime failed (exit ${code ?? "unknown"})${tail.trim() ? `: ${tail.trim()}` : ""}`,
-                        ),
-                    );
-                }
-            });
-        });
-
-        const req = createRequire(join(staging, "package.json"));
-
-        req.resolve("onnxruntime-node");
-        req.resolve("@huggingface/tokenizers");
-
-        if (existsSync(runtimeDir)) {
-            if (lstatSync(runtimeDir).isSymbolicLink()) {
-                throw new Error(
-                    "The Pulse Nano runtime path is a symbolic link; refusing to replace it.",
-                );
-            }
-
-            retired = `${runtimeDir}.replaced-${process.pid}-${Date.now()}`;
-            renameSync(runtimeDir, retired);
-        }
-
-        renameSync(staging, runtimeDir);
-    } catch (error) {
-        rmSync(staging, { recursive: true, force: true });
-
-        if (retired !== undefined && !existsSync(runtimeDir)) {
-            try {
-                renameSync(retired, runtimeDir);
-            } catch {
-                // Best-effort rollback.
-            }
-        }
-
-        throw error;
-    } finally {
-        if (retired !== undefined && existsSync(retired) && existsSync(runtimeDir)) {
-            try {
-                rmSync(retired, { recursive: true, force: true });
-            } catch {
-                // Best-effort cleanup after successful swap.
-            }
-        }
-    }
+            req.resolve("onnxruntime-node");
+            req.resolve("@huggingface/tokenizers");
+        },
+    });
 }
 
 export class LocalClassifier {
@@ -492,14 +563,18 @@ export class LocalClassifier {
     readonly runtimeDir: string;
     readonly #managedBundle: boolean;
     readonly #baseUrl: string;
-    readonly #pinnedManifest: { bytes: number; sha256: string } | undefined;
+    readonly #pinnedManifest: { version?: string; bytes: number; sha256: string } | undefined;
     readonly #fetchImpl: typeof globalThis.fetch;
     readonly #extraResolveDirs: readonly string[];
     readonly #installRuntime: (runtimeDir: string, signal: AbortSignal) => Promise<void>;
     readonly #platform: NodeJS.Platform;
     readonly #arch: string;
     readonly #cache = new Map<string, ClassifierAnswer>();
-    #loaded: Promise<LoadedRuntime> | undefined;
+    #loaded: Promise<LoadedRuntime | undefined> | undefined;
+    #generation = 0;
+    #swapping: Promise<void> | undefined;
+    #activeCalls = 0;
+    #idleWaiters: (() => void)[] = [];
     #download: Promise<void> | undefined;
     #downloadAbort: AbortController | undefined;
     #step: string | undefined;
@@ -518,7 +593,7 @@ export class LocalClassifier {
             bundleDir?: string;
             runtimeDir?: string;
             baseUrl?: string;
-            pinnedManifest?: { bytes: number; sha256: string } | null;
+            pinnedManifest?: { version?: string; bytes: number; sha256: string } | null;
             fetch?: typeof globalThis.fetch;
             extraResolveDirs?: readonly string[];
             installRuntime?: (runtimeDir: string, signal: AbortSignal) => Promise<void>;
@@ -631,6 +706,14 @@ export class LocalClassifier {
         }
     }
 
+    #isUpdateAvailable(manifest: PulseNanoManifest): boolean {
+        return (
+            this.#managedBundle &&
+            this.#pinnedManifest?.version !== undefined &&
+            manifest.version !== this.#pinnedManifest.version
+        );
+    }
+
     /** True when both optional ONNX deps and a verified model bundle are present on disk. */
     isReady(): boolean {
         return this.#resolveDeps() !== undefined && this.#checkBundle().manifest !== undefined;
@@ -672,6 +755,8 @@ export class LocalClassifier {
                 0,
             );
             const sizeMb = Math.round((totalBytes / (1024 * 1024)) * 10) / 10;
+            const updateAvailable = this.#isUpdateAvailable(checked.manifest);
+            const latestVersion = this.#pinnedManifest?.version;
 
             return {
                 spec: LOCAL_CLASSIFIER_SPEC,
@@ -679,9 +764,13 @@ export class LocalClassifier {
                 runtimeAvailable: true,
                 state: "ready",
                 version: checked.manifest.version,
+                ...(latestVersion === undefined ? {} : { latestVersion }),
+                ...(updateAvailable ? { updateAvailable: true } : {}),
                 backbone: checked.manifest.backbone,
                 sizeMb,
-                detail: `Pulse Nano v${checked.manifest.version} is installed (${sizeMb} MB, offline CPU).`,
+                detail: updateAvailable
+                    ? `Pulse Nano v${checked.manifest.version} is installed (${sizeMb} MB, offline CPU). Update to v${latestVersion} available.`
+                    : `Pulse Nano v${checked.manifest.version} is installed (${sizeMb} MB, offline CPU).`,
             };
         }
 
@@ -712,7 +801,7 @@ export class LocalClassifier {
             state: "missing",
             detail:
                 checked.problem === "not downloaded"
-                    ? "Pulse Nano is not set up yet (installs local ONNX runtime + ~117 MB model on demand)."
+                    ? "Pulse Nano is not set up yet (installs local ONNX runtime + ~123 MB model on demand)."
                     : `Pulse Nano bundle is not usable: ${checked.problem}.`,
         };
     }
@@ -774,7 +863,9 @@ export class LocalClassifier {
                     }
                 }
 
-                if (this.#checkBundle(true).manifest !== undefined) {
+                const existing = this.#checkBundle(true).manifest;
+
+                if (existing !== undefined && !this.#isUpdateAvailable(existing)) {
                     return;
                 }
 
@@ -836,22 +927,24 @@ export class LocalClassifier {
                 changed();
                 verifyLocalBundle(staging, { pinnedManifest: this.#pinnedManifest });
 
-                await this.#unload();
+                const nextStaging = staging;
 
-                if (existsSync(this.directory)) {
-                    if (lstatSync(this.directory).isSymbolicLink()) {
-                        throw new Error(
-                            "The Pulse Nano model path is a symbolic link; refusing to replace it.",
-                        );
+                await this.#withSwapLock(() => {
+                    if (existsSync(this.directory)) {
+                        if (lstatSync(this.directory).isSymbolicLink()) {
+                            throw new Error(
+                                "The Pulse Nano model path is a symbolic link; refusing to replace it.",
+                            );
+                        }
+
+                        retired = `${this.directory}.replaced-${process.pid}-${Date.now()}`;
+                        renameSync(this.directory, retired);
                     }
 
-                    retired = `${this.directory}.replaced-${process.pid}-${Date.now()}`;
-                    renameSync(this.directory, retired);
-                }
-
-                renameSync(staging, this.directory);
-                this.#verified = undefined;
-                this.#checkBundle(true);
+                    renameSync(nextStaging, this.directory);
+                    this.#verified = undefined;
+                    this.#checkBundle(true);
+                });
             } catch (error) {
                 if (staging !== undefined) {
                     rmSync(staging, { recursive: true, force: true });
@@ -900,24 +993,71 @@ export class LocalClassifier {
             await this.#download.catch(() => {});
         }
 
-        await this.#unload();
-        this.#verified = undefined;
-        this.#failure = undefined;
+        await this.#withSwapLock(() => {
+            this.#verified = undefined;
+            this.#failure = undefined;
 
-        const targets = this.#managedBundle ? [this.directory, this.runtimeDir] : [this.runtimeDir];
+            const targets = this.#managedBundle
+                ? [this.directory, this.runtimeDir]
+                : [this.runtimeDir];
 
-        for (const target of targets) {
-            try {
-                if (!lstatSync(target).isSymbolicLink()) {
-                    rmSync(target, { recursive: true, force: true });
+            for (const target of targets) {
+                try {
+                    if (!lstatSync(target).isSymbolicLink()) {
+                        rmSync(target, { recursive: true, force: true });
+                    }
+                } catch {
+                    // Already absent.
                 }
-            } catch {
-                // Already absent.
+            }
+        });
+    }
+
+    async #waitForIdle(): Promise<void> {
+        if (this.#activeCalls === 0) {
+            return;
+        }
+
+        await new Promise<void>((resolve) => {
+            this.#idleWaiters.push(resolve);
+        });
+    }
+
+    async #withSwapLock(action: () => void): Promise<void> {
+        while (this.#swapping !== undefined) {
+            await this.#swapping;
+        }
+
+        let finish!: () => void;
+
+        this.#swapping = new Promise<void>((resolve) => {
+            finish = resolve;
+        });
+
+        try {
+            this.#generation += 1;
+            await this.#waitForIdle();
+            await this.#unload();
+            action();
+            this.#cache.clear();
+            this.#verified = undefined;
+        } finally {
+            this.#swapping = undefined;
+            finish();
+        }
+    }
+
+    #releaseRuntime(): void {
+        this.#activeCalls -= 1;
+
+        if (this.#activeCalls === 0 && this.#idleWaiters.length > 0) {
+            for (const wake of this.#idleWaiters.splice(0)) {
+                wake();
             }
         }
     }
 
-    async #load(): Promise<LoadedRuntime> {
+    async #loadOnce(): Promise<LoadedRuntime | undefined> {
         const deps = this.#resolveDeps();
 
         if (deps === undefined) {
@@ -938,7 +1078,10 @@ export class LocalClassifier {
             );
         }
 
-        this.#loaded = (async () => {
+        const generation = this.#generation;
+        let loading: Promise<LoadedRuntime | undefined> | undefined;
+
+        loading = (async () => {
             const ortMod = (await loadSharedOnnxRuntime(deps.ort)) as unknown as OrtModuleLike & {
                 default?: OrtModuleLike;
             };
@@ -986,6 +1129,19 @@ export class LocalClassifier {
                 },
             );
 
+            // If an update or removal bumped `#generation` while this load was in flight,
+            // release the stale session and return `undefined` without waiting on `#swapping`
+            // so `#unload()` unblocks immediately and the caller retries against the new bundle.
+            if (this.#generation !== generation) {
+                await session.release?.();
+
+                if (this.#loaded === loading) {
+                    this.#loaded = undefined;
+                }
+
+                return undefined;
+            }
+
             return {
                 ort,
                 session,
@@ -993,14 +1149,38 @@ export class LocalClassifier {
                 heads: headsRaw,
                 weights,
                 manifest: checked.manifest!,
+                generation,
             };
         })();
 
-        this.#loaded.catch(() => {
-            this.#loaded = undefined;
+        this.#loaded = loading;
+        loading.catch(() => {
+            if (this.#loaded === loading) {
+                this.#loaded = undefined;
+            }
         });
 
-        return this.#loaded;
+        return loading;
+    }
+
+    async #acquireRuntime(): Promise<LoadedRuntime> {
+        for (;;) {
+            while (this.#swapping !== undefined) {
+                await this.#swapping;
+            }
+
+            const loaded = await this.#loadOnce();
+
+            if (
+                loaded !== undefined &&
+                loaded.generation === this.#generation &&
+                this.#swapping === undefined
+            ) {
+                this.#activeCalls += 1;
+
+                return loaded;
+            }
+        }
     }
 
     async #unload(): Promise<void> {
@@ -1013,7 +1193,7 @@ export class LocalClassifier {
             try {
                 const loaded = await pending;
 
-                await loaded.session.release?.();
+                await loaded?.session.release?.();
             } catch {
                 // Ignore cleanup errors on already-failed loads.
             }
@@ -1026,45 +1206,227 @@ export class LocalClassifier {
             return;
         }
 
-        await this.#load();
+        const runtime = await this.#acquireRuntime();
+
+        void runtime;
+        this.#releaseRuntime();
     }
 
     /** Classify one Pi Pocket `host.classify` request locally on CPU. */
-    async classify(request: ClassifyRequest): Promise<Record<string, ClassifierAnswer>> {
+    async classify(
+        request: ClassifyRequest,
+        signal?: AbortSignal,
+    ): Promise<Record<string, ClassifierAnswer>> {
         const matched = matchLocalClassifyRequest(request);
 
         if (matched === undefined) {
             throw new Error(
-                `host.classify: ${LOCAL_CLASSIFIER_SPEC} (experimental) supports run outcomes, stall verdicts, memory suggestions, and PiP search; relay screening, images, and custom schemas need a cloud classifier.`,
+                `host.classify: ${LOCAL_CLASSIFIER_SPEC} (experimental) supports run outcomes, stall verdicts, memory suggestions, PiP search, and relay inbound/outbound screening; images and custom schemas need a cloud classifier.`,
             );
         }
 
-        if (matched.head === "relay_inbound" || matched.head === "relay_outbound") {
-            throw new Error(
-                `host.classify: ${LOCAL_CLASSIFIER_SPEC} (experimental) does not run relay inbound or outbound screening; choose a cloud classifier for Relay Triage.`,
+        const minVersion =
+            matched.head === "relay_inbound"
+                ? "0.4.0"
+                : matched.head === "relay_outbound"
+                  ? "0.3.0"
+                  : undefined;
+
+        if (minVersion !== undefined) {
+            const installed = this.#checkBundle().manifest;
+
+            if (
+                installed !== undefined &&
+                (compareReleases(installed.version, minVersion) ?? -1) < 0
+            ) {
+                throw new Error(
+                    `host.classify: ${LOCAL_CLASSIFIER_SPEC} v${installed.version} does not support ${matched.head === "relay_inbound" ? "relay inbound screening" : "relay screening"}; update Pulse Nano to v${minVersion} in Menu → Providers.`,
+                );
+            }
+        }
+
+        const runtime = await this.#acquireRuntime();
+
+        try {
+            if (minVersion !== undefined) {
+                if ((compareReleases(runtime.manifest.version, minVersion) ?? -1) < 0) {
+                    throw new Error(
+                        `host.classify: ${LOCAL_CLASSIFIER_SPEC} v${runtime.manifest.version} does not support ${matched.head === "relay_inbound" ? "relay inbound screening" : "relay screening"}; update Pulse Nano to v${minVersion} in Menu → Providers.`,
+                    );
+                }
+            }
+
+            const result: Record<string, ClassifierAnswer> = {};
+            const maxLen = runtime.heads.heads[matched.head].maxLength;
+
+            const resolveWindows = (
+                item: (typeof matched.items)[number],
+                maxWindows: number,
+                preferCharChunks: boolean,
+                targetTokens = maxLen,
+            ): string[] => {
+                const chunks = item.chunks ?? [];
+                const effectiveMax = Math.max(64, Math.min(maxLen, targetTokens));
+
+                if (chunks.length > 0 && preferCharChunks) {
+                    const oversized = chunks.some(
+                        (chunk) => runtime.tokenizer.encode(chunk).ids.length > effectiveMax,
+                    );
+
+                    if (!oversized) {
+                        return prioritizeEndpoints(chunks, maxWindows);
+                    }
+                }
+
+                if (
+                    item.windowing !== undefined &&
+                    (chunks.length > 0 ||
+                        runtime.tokenizer.encode(item.text).ids.length > effectiveMax)
+                ) {
+                    return buildTokenWindows(
+                        runtime.tokenizer,
+                        item.windowing,
+                        maxLen,
+                        maxWindows,
+                        effectiveMax,
+                    );
+                }
+
+                return [item.text];
+            };
+
+            if (matched.head === "memory_worthy") {
+                for (const item of matched.items) {
+                    const windows = resolveWindows(item, MEMORY_SERVE_MAX_WINDOWS, true);
+                    let best: ClassifierAnswer | undefined;
+                    let bestYes = -1;
+
+                    for (const windowText of windows) {
+                        if (signal?.aborted) {
+                            throw new Error("Local classifier request aborted.");
+                        }
+
+                        const [candidate] = await this.#predictBatch(
+                            runtime,
+                            matched.head,
+                            [windowText],
+                            signal,
+                        );
+                        const probYes =
+                            candidate!.type === "choice" ? (candidate!.probabilities.yes ?? 0) : 0;
+
+                        if (best === undefined || probYes > bestYes) {
+                            bestYes = probYes;
+                            best = candidate!;
+                        }
+                    }
+
+                    result[item.questionId] = best!;
+                }
+
+                return result;
+            }
+
+            if (matched.head === "relay_outbound") {
+                for (const item of matched.items) {
+                    const windows = resolveWindows(
+                        item,
+                        RELAY_SERVE_MAX_WINDOWS,
+                        true,
+                        RELAY_WINDOW_TARGET_TOKENS,
+                    );
+                    let best: ClassifierAnswer | undefined;
+                    let bestSecret = -1;
+
+                    for (const windowText of windows) {
+                        if (signal?.aborted) {
+                            throw new Error("Local classifier request aborted.");
+                        }
+
+                        const [candidate] = await this.#predictBatch(
+                            runtime,
+                            matched.head,
+                            [windowText],
+                            signal,
+                        );
+                        const probSecret =
+                            candidate!.type === "choice"
+                                ? (candidate!.probabilities.secret ?? 0)
+                                : 0;
+
+                        if (best === undefined || probSecret > bestSecret) {
+                            bestSecret = probSecret;
+                            best = candidate!;
+                        }
+                    }
+
+                    result[item.questionId] = best!;
+                }
+
+                return result;
+            }
+
+            if (matched.head === "relay_inbound") {
+                const value = request.state.confidenceThreshold;
+                const threshold = typeof value === "number" && Number.isFinite(value) ? value : 0;
+
+                for (const item of matched.items) {
+                    const windows = resolveWindows(
+                        item,
+                        RELAY_SERVE_MAX_WINDOWS,
+                        true,
+                        RELAY_WINDOW_TARGET_TOKENS,
+                    );
+                    const answers: ClassifierAnswer[] = [];
+
+                    for (const windowText of windows) {
+                        if (signal?.aborted) {
+                            throw new Error("Local classifier request aborted.");
+                        }
+
+                        const [candidate] = await this.#predictBatch(
+                            runtime,
+                            matched.head,
+                            [windowText],
+                            signal,
+                        );
+
+                        answers.push(candidate!);
+                    }
+
+                    result[item.questionId] = localInboundResult(answers, threshold)!;
+                }
+
+                return result;
+            }
+
+            const answers = await this.#predictBatch(
+                runtime,
+                matched.head,
+                matched.items.map((item) => item.text),
+                signal,
             );
+
+            for (let i = 0; i < matched.items.length; i += 1) {
+                result[matched.items[i]!.questionId] = answers[i]!;
+            }
+
+            return result;
+        } finally {
+            this.#releaseRuntime();
         }
-
-        const runtime = await this.#load();
-        const answers = await this.#predictBatch(
-            runtime,
-            matched.head,
-            matched.items.map((item) => item.text),
-        );
-        const result: Record<string, ClassifierAnswer> = {};
-
-        for (let i = 0; i < matched.items.length; i += 1) {
-            result[matched.items[i]!.questionId] = answers[i]!;
-        }
-
-        return result;
     }
 
     async #predictBatch(
         runtime: LoadedRuntime,
         headName: LocalHeadName,
         texts: readonly string[],
+        signal?: AbortSignal,
     ): Promise<ClassifierAnswer[]> {
+        if (signal?.aborted) {
+            throw new Error("Local classifier request aborted.");
+        }
+
         const head = runtime.heads.heads[headName];
         const results: (ClassifierAnswer | undefined)[] = new Array(texts.length);
         const missingIdx: number[] = [];
@@ -1086,12 +1448,32 @@ export class LocalClassifier {
             return results as ClassifierAnswer[];
         }
 
-        const maxLen = head.maxLength;
-        const encoded = missingTexts.map((text) => {
-            const ids = runtime.tokenizer.encode(text).ids;
+        // Score multi-item batches individually at batchSize = 1 so dynamic INT8 quantization
+        // scaling never drifts with batch neighbours and ONNX Runtime's arena stays bounded on long
+        // chunked inputs (session_route candidates and memory/relay windows).
+        if (missingTexts.length > 1) {
+            for (let i = 0; i < missingTexts.length; i += 1) {
+                if (signal?.aborted) {
+                    throw new Error("Local classifier request aborted.");
+                }
 
-            return ids.length > maxLen ? ids.slice(0, maxLen) : ids;
-        });
+                const [answer] = await this.#predictBatch(
+                    runtime,
+                    headName,
+                    [missingTexts[i]!],
+                    signal,
+                );
+
+                results[missingIdx[i]!] = answer!;
+            }
+
+            return results as ClassifierAnswer[];
+        }
+
+        const maxLen = head.maxLength;
+        const encoded = missingTexts.map((text) =>
+            truncateTokenIds(runtime.tokenizer.encode(text).ids, maxLen, headName),
+        );
 
         const batchSize = encoded.length;
         const seqLen = Math.max(1, ...encoded.map((ids) => ids.length));
@@ -1112,6 +1494,7 @@ export class LocalClassifier {
             input_ids: new runtime.ort.Tensor("int64", inputIds, [batchSize, seqLen]),
             attention_mask: new runtime.ort.Tensor("int64", attentionMask, [batchSize, seqLen]),
         });
+
         const pooled = outputs.pooled?.data;
         const pooledDim = runtime.heads.pooledDim;
 

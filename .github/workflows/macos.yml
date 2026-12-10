@@ -1,7 +1,7 @@
-# Checks Pi Pocket on macOS for each pull request. It publishes nothing.
-# - installer: on Apple silicon and on Intel, builds the package (packaging/macos) with the package of this checkout
-#   in it, then blocks npm, as a company network can: the install and Pi Pocket must work without it. It installs it
-#   for the current user without sudo, starts the console launcher without its menu, checks that it answers HTTP and
+# Checks Pi Pocket on macOS. It does not publish a release.
+# - build-installer: builds one universal test package from this checkout for both installer jobs.
+# - installer: on Apple silicon and on Intel, downloads that package and blocks npm, as a company network can.
+#   It installs for the current user without sudo, starts the console launcher without its menu, checks that it answers HTTP and
 #   that the sign-in link works, and uninstalls it while it runs, which must stop it and keep the data folder. Then it
 #   installs it again with the sign-in item and opens Pi Pocket.app: no Terminal, a server on this Mac only, a window
 #   that signed in with a one-time link, one instance only, and Quit that stops it all. An older package makes the app
@@ -14,18 +14,65 @@ name: macOS
 
 on:
     pull_request:
+        types: [opened, synchronize, reopened, labeled]
+        paths-ignore:
+            - "**/*.md"
+            - "docs/**"
+            - "docs-site/**"
+            - "LICENSE*"
+            - ".github/ISSUE_TEMPLATE/**"
+    push:
+        branches: [live]
     workflow_dispatch:
 
 permissions:
     contents: read
 
 concurrency:
-    group: macos-${{ github.event.pull_request.number || github.ref }}
+    group: macos-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
     cancel-in-progress: true
 
+env:
+    RUN_FULL_CHECKS: &full-checks >-
+        ${{ github.event_name != 'pull_request' || github.base_ref == 'desktop-native'
+            || vars.FULL_CHECKS == 'on'
+            || contains(github.event.pull_request.labels.*.name, 'full-checks') }}
+
 jobs:
+    build-installer:
+        name: Build the universal test package
+        if: *full-checks
+        runs-on: macos-15-intel
+        timeout-minutes: 20
+        outputs:
+            artifact-id: ${{ steps.upload.outputs.artifact-id }}
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
+
+            - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+              with:
+                  node-version: 26
+
+            - name: Build the package
+              run: |
+                  version="$(node -p "require('./package.json').version")"
+                  packaging/macos/build.sh "$version" "$RUNNER_TEMP/pkg" --test-status-menu
+
+            - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+              id: upload
+              with:
+                  name: macos-ci-test-package-${{ github.run_attempt }}
+                  path: ${{ runner.temp }}/pkg/Pi-Pocket-*.pkg
+                  compression-level: 0
+                  if-no-files-found: error
+                  retention-days: 7
+
     installer:
         name: Installer (${{ matrix.arch }})
+        needs: build-installer
+        if: *full-checks
         strategy:
             fail-fast: false
             matrix:
@@ -60,10 +107,18 @@ jobs:
                       echo "AGENT=$HOME/Library/LaunchAgents/io.github.tannermidd.pi-pocket.plist"
                   } >> "$GITHUB_ENV"
 
-            - name: Build the package
+            - name: Test native recovery addresses
               run: |
-                  packaging/macos/build.sh "$VERSION" "$RUNNER_TEMP/pkg" --test-status-menu
-                  echo "The package is $(du -h "$PKG" | cut -f 1)"
+                  swiftc -swift-version 5 -o "$RUNNER_TEMP/recovery-target-tests" \
+                      packaging/macos/app/desktop/PageRecoveryTarget.swift test/desktop/PageRecoveryTargetTests.swift
+                  "$RUNNER_TEMP/recovery-target-tests"
+
+            - name: Download the package built for this run
+              uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+              with:
+                  artifact-ids: ${{ needs.build-installer.outputs.artifact-id }}
+                  path: ${{ runner.temp }}/pkg
+                  digest-mismatch: error
 
             - name: Test native messages and notification actions
               run: |
@@ -707,6 +762,7 @@ jobs:
             # animations that the slower runner misses, and some browser tests not yet looked into. The last 4 passed in
             # one run and failed in the next: they are flaky on the runner.
             - name: Tests
+              if: env.RUN_FULL_CHECKS == 'true'
               timeout-minutes: 30
               # The browser tests time out at random on the macOS runner (a different 4 in each run), so they are left
               # out here, as on Windows: a browser path that does not exist makes each one skip itself.

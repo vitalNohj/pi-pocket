@@ -385,6 +385,49 @@ test("applyPatchToNewBranch commits onto a fresh branch without touching the liv
     }
 });
 
+test(
+    "applyPatchToNewBranch rejects, and does not stop the server, when git exits before it reads the patch",
+    { skip: process.platform === "win32" ? "the git stand-in is a shell script" : false },
+    async () => {
+        const repo = makeTempGitRepo();
+        const bin = mkdtempSync(join(tmpdir(), "pocket-gondolin-git-"));
+        const realGit = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+        const path = process.env.PATH;
+
+        // git applies nothing and stops before it reads stdin, as it does when it fails at startup or is killed.
+        writeFileSync(
+            join(bin, "git"),
+            `#!/bin/sh\nfor arg; do [ "$arg" = apply ] && { echo "apply stopped early" >&2; exit 1; }; done\nexec ${realGit} "$@"\n`,
+            { mode: 0o755 },
+        );
+        process.env.PATH = `${bin}:${path}`;
+
+        try {
+            // Well over a pipe's buffer, so the write is still going when git exits.
+            const added = Array.from({ length: 40_000 }, (_, n) => `+line ${n}`);
+            const patch = [
+                "diff --git a/README.md b/README.md",
+                "--- a/README.md",
+                "+++ b/README.md",
+                `@@ -1,2 +1,${2 + added.length} @@`,
+                " # Demo",
+                " hello",
+                ...added,
+                "",
+            ].join("\n");
+
+            await assert.rejects(
+                applyPatchToNewBranch({ repoPath: repo, branchName: "sandbox/early-exit", patch }),
+                /apply stopped early/,
+            );
+        } finally {
+            process.env.PATH = path;
+            rmSync(bin, { recursive: true, force: true });
+            rmSync(repo, { recursive: true, force: true });
+        }
+    },
+);
+
 test("validateSeedSource and validateGitUrl refuse sensitive roots and non-https URLs", () => {
     const dataDir = join(root, "fake-data");
 
@@ -454,6 +497,11 @@ test("SandboxManager seeds a repo one-way, persists workspace across stop/restar
 
         assert.equal(written.ok, true);
         assert.equal(readFileSync(join(repo, "README.md"), "utf8"), "# Demo\nhello\n");
+        assert.equal((await env.flushDir(".", BACKGROUND_CONTEXT)).ok, true);
+
+        const flushedFile = await env.flushDir("README.md", BACKGROUND_CONTEXT);
+
+        assert.equal(flushedFile.ok ? undefined : flushedFile.error.code, "not_directory");
 
         // Stop (snapshots /workspace) and verify persistence on next boot.
         await manager.stop(created.id, { saveSnapshot: true });
@@ -612,6 +660,85 @@ test("applyPatchToNewBranch disables configured Git clean/smudge filters", async
         rmSync(marker, { force: true });
         rmSync(repo, { recursive: true, force: true });
     }
+});
+
+test("a stopping server waits for a sandbox's slow snapshot, past the modules' 3 s cleanup limit", async () => {
+    const dataDir = join(root, "data-slow-stop");
+    const app = await openApp(scriptedModel(), dataDir);
+    const driver = new FakeDriver();
+    const start = driver.start.bind(driver);
+
+    // The archive of /workspace takes 4 s, longer than the modules' cleanups may take when the server stops.
+    driver.start = async (spec, signal, onRunner) => {
+        const vm = await start(spec, signal, onRunner);
+        const exec = vm.exec.bind(vm);
+
+        vm.exec = (argv, options) => {
+            const run = exec(argv, options);
+
+            return argv.some((arg) => arg.includes("tar -czf"))
+                ? {
+                      ...run,
+                      result: new Promise((done) => setTimeout(() => done(run.result), 4000)),
+                  }
+                : run;
+        };
+
+        return vm;
+    };
+
+    const routes = new Map<string, (req: Record<string, unknown>) => Promise<unknown>>();
+    const fakeHost = {
+        dataDir,
+        registerWorkspaceProvider: (
+            scheme: string,
+            provider: Parameters<typeof app.registerWorkspaceProvider>[1],
+        ) => app.registerWorkspaceProvider(scheme, provider),
+        notice: () => {},
+        text: { quoted: (t: string) => t, defang: (t: string) => t },
+    };
+    const fakeWeb = {
+        settings: () => {},
+        setting: () => undefined,
+        // The module's own cleanup never runs here: only the app's close saves the workspace.
+        onDispose: () => {},
+        client: () => {},
+        route: (
+            method: string,
+            path: string,
+            handler: (req: Record<string, unknown>) => Promise<unknown>,
+        ) => {
+            routes.set(`${method} ${path}`, handler);
+        },
+        send: () => {},
+        error: (status: number, message: string) => Object.assign(new Error(message), { status }),
+    };
+
+    createGondolin(fakeHost as never, fakeWeb as never, { driver });
+
+    let cwd = "";
+    const created = (await routes.get("POST sandboxes")!({
+        body: { title: "Slow stop", source: "empty" },
+        createSession: async (options: { cwd: string }) => {
+            cwd = options.cwd;
+
+            return { id: 1 };
+        },
+    })) as { sandbox: { id: string } };
+    const session = await app.commands.createSession(app.config.users[0]!, { cwd });
+
+    await app.envFor(session.id).writeFile("work.txt", "unsaved work\n", BACKGROUND_CONTEXT);
+    const started = Date.now();
+
+    await app.close();
+    const took = Date.now() - started;
+
+    assert.ok(took >= 3900 && took < 9000, `closed after ${took} ms`);
+    assert.equal(
+        existsSync(join(dataDir, "gondolin", "sandboxes", created.sandbox.id, "workspace.tar.gz")),
+        true,
+        "the workspace was saved before the server stopped",
+    );
 });
 
 test("stop keeps VM running when workspace snapshot fails", async () => {

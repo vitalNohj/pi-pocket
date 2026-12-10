@@ -211,8 +211,8 @@ export function TrustBar() {
         <span class="grow">
             <strong>Trust this project?</strong>${" "}${
                 info.settings
-                    ? `Its .pi/settings.json can set the model and thinking level of later new sessions. This session will not change.${info.skills.length > 0 ? ` Its skills in .agents/skills (${skillNames(info.skills)}) also need trust.` : ""}`
-                    : `Its skills in .agents/skills (${skillNames(info.skills)}) load only in a project Pi trusts.`
+                    ? `.pi/settings.json sets model/thinking for new sessions only.${info.skills.length > 0 ? ` Also unlocks .agents/skills (${skillNames(info.skills)}).` : ""}`
+                    : `Trust to load .agents/skills (${skillNames(info.skills)}).`
             }
         </span>
         <span class="trust-actions">
@@ -319,7 +319,7 @@ export function TrustSheet() {
     const wait = trustWait();
 
     if (wait) {
-        return html`<${Sheet} title="Project trust" onClose=${closeSheet}>
+        return html`<${Sheet} title="Project trust" size="dialog" onClose=${closeSheet}>
             <p>
                 ${wait.by} is in charge of this computer, and decides which projects Pi trusts on it.
                 ${wait.waiting ? ` This project waits for that: until then, its own skills and model defaults stay off.` : ""}
@@ -328,7 +328,7 @@ export function TrustSheet() {
     }
 
     if (!info) {
-        return html`<${Sheet} title="Project trust" onClose=${closeSheet}>
+        return html`<${Sheet} title="Project trust" size="dialog" onClose=${closeSheet}>
             <${Loader} label="Loading" />
         <//>`;
     }
@@ -340,7 +340,7 @@ export function TrustSheet() {
         });
     const saved = (path, trusted) => info.saved?.path === path && info.saved.trusted === trusted;
 
-    return html`<${Sheet} title="Project trust" onClose=${closeSheet}>
+    return html`<${Sheet} title="Project trust" size="dialog" onClose=${closeSheet}>
         <p class="mono small">${short(info.folder)}</p>
         <p>${status(info, short)}</p>
         ${ownSkillsText(info).map((text) => html`<p>${text}</p>`)}

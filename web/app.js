@@ -1,6 +1,17 @@
 // Pi Pocket web app. No build step: edit a file under web/ and every open browser reloads.
 import { render } from "preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
+import {
+    AssistantHost,
+    assistantEnabled,
+    closeAssistant,
+    handleAssistantBlur,
+    handleAssistantKeyDown,
+    handleAssistantKeyUp,
+    isAssistantOpen,
+    isAssistantShortcut,
+    openAssistant,
+} from "./assistant-mode.js";
 import { folderColor } from "./avatar.js";
 import { canGoBack, goBack, replaceAddress, startHistory, useBack } from "./back.js";
 import { BrowserButton, BrowserPanel } from "./browser-panel.js";
@@ -48,7 +59,8 @@ import { SessionTabs } from "./session-tabs.js";
 import "./rich.js";
 import { takeShare } from "./share.js";
 import { QuoteReplyButton } from "./quote-reply.js";
-import { Sheets } from "./sheets.js";
+import { PinnedRailShortcuts } from "./rail-pins.js";
+import { isRailNavigation, Sheets, SidebarNavigation, ViewerHost } from "./sheets.js";
 import { defineItem, slotItems } from "./slots.js";
 import { BranchBoard, headLabel, prefetchBranches, workAvailable } from "./branch-board.js";
 import { SignIn } from "./signin.js";
@@ -582,6 +594,7 @@ function App() {
     // The sidebar and the splash show only on wide screens (style.css): narrower, they are not drawn at all. A phone
     // drew the sidebar's session list beside its own, hidden, on each change and each Back.
     const sidebar = WIDE.matches;
+    const sidebarNav = sidebar && !rail && isRailNavigation(state.sheet);
     // The subagents board, or an extension's page, takes the conversation's place, and the panels beside it give it
     // their room.
     const board = state.board;
@@ -608,7 +621,10 @@ function App() {
                 sidebar &&
                 html`<div class="sidebar-clip">
                         <${RailNav} folded=${rail} />
-                        ${!rail && html`<${SessionList} />`}
+                        ${
+                            !rail &&
+                            (sidebarNav ? html`<${SidebarNavigation} />` : html`<${SessionList} />`)
+                        }
                     </div>
                     ${!rail && html`<${ResizeHandle} />`}`
             }
@@ -652,6 +668,7 @@ function App() {
                               : sidebar
                                 ? html`<${Splash} />`
                                 : html`<div class="home-list" data-part="home-list">
+                                  <${PinnedRailShortcuts} compact=${true} />
                                   <${SessionList} />
                               </div>`
             }
@@ -679,17 +696,21 @@ function App() {
             inConversation &&
             html`<${PeopleHost} shown=${people} replaced=${browsing || filing || paneling} />`
         }
-        ${!sidebar && html`<${RailNav} mobile=${true} />`}
+        ${
+            // A phone's bottom bar is for the lists: a session (or what shows in its place) has the whole screen, and
+            // the top bar's back arrow leads out of it.
+            !sidebar && !inConversation && html`<${RailNav} mobile=${true} />`
+        }
         <${Drawer} />
         <${PipHost} />
-        <${Sheets}
-            sideOccupied=${browsing || filing || paneling || people || peekColumn || state.pipOpen}
-        />
+        <${ViewerHost} />
+        <${Sheets} sidebarOpen=${sidebar && !rail} />
         <${QuoteReplyButton} />
         <${LauncherHost} />
         <${FolderRequests} />
-        <${Notices} />
-    </div>`;
+    </div>
+    <${AssistantHost} />
+    <${Notices} />`;
 }
 
 // ─── Windows and keys ───────────────────────────────────────────────────────────
@@ -729,6 +750,13 @@ document.addEventListener("pointerover", focusWindow, true);
 document.addEventListener("pointerdown", focusWindow, true);
 document.addEventListener("focusin", focusWindow, true);
 
+/** What Option+1…9 types on a Mac's US and ABC layouts. */
+const OPTION_DIGITS = ["¡", "™", "£", "¢", "∞", "§", "¶", "•", "ª"];
+/**
+ * Whether an Option digit here typed another sign than `OPTION_DIGITS`: a layout such as British shares some signs
+ * (`¡`) but not others (`#`), so from then on a session opened by number leaves its message box unfocused.
+ */
+let otherOptionDigits = false;
 const typingIn = (target) =>
     target instanceof HTMLElement &&
     (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName));
@@ -750,6 +778,43 @@ function step(by) {
     navigate(next);
 }
 
+/** Whether the keys go to App settings' Shortcut field, which records them instead. */
+const recordingKeys = (event) => event.target?.closest?.('[data-recording="true"]') != null;
+
+// Assistant mode's shortcut, before any field, button, or list sees the keys (capture): a combination it allows, such
+// as Alt+Enter or Ctrl+Alt+J, must not send a message or move a selection. Its own keys never go further.
+addEventListener(
+    "keydown",
+    (event) => {
+        if (event.isComposing || recordingKeys(event)) {
+            return;
+        }
+
+        if (!store.state.me) {
+            if (isAssistantShortcut(event)) {
+                console.debug("Assistant shortcut ignored: not signed in");
+            }
+
+            return;
+        }
+
+        if (handleAssistantKeyDown(event)) {
+            event.stopPropagation();
+        }
+    },
+    true,
+);
+
+addEventListener(
+    "keyup",
+    (event) => {
+        if (!recordingKeys(event) && handleAssistantKeyUp(event)) {
+            event.stopPropagation();
+        }
+    },
+    true,
+);
+
 addEventListener("keydown", (event) => {
     if (event.isComposing) {
         return;
@@ -764,6 +829,19 @@ addEventListener("keydown", (event) => {
     const key = event.key.toLowerCase();
 
     if (event.defaultPrevented || !store.state.me) {
+        return;
+    }
+
+    // Esc always closes Assistant mode first (cancelling listening or stopping spoken replies).
+    if (event.key === "Escape" && isAssistantOpen()) {
+        event.preventDefault();
+        closeAssistant();
+
+        return;
+    }
+
+    // While Assistant mode is open, ignore the app's other global shortcuts (Esc ran above, its shortcut in capture).
+    if (isAssistantOpen()) {
         return;
     }
 
@@ -803,25 +881,49 @@ addEventListener("keydown", (event) => {
         return;
     }
 
-    // Option types characters on Apple keyboards, and AltGr does on many layouts: no Alt shortcuts there while typing.
-    const altTypes = event.getModifierState?.("AltGraph") || (APPLE && typingIn(event.target));
+    // Option types characters on Apple keyboards, and AltGr does on many layouts.
+    const altShortcut =
+        event.altKey && !event.ctrlKey && !event.metaKey && !event.getModifierState?.("AltGraph");
+    const altTypes = APPLE && typingIn(event.target);
+    const digit = altShortcut && /^Digit([1-9])$/.exec(event.code);
+    const inBox =
+        event.target === document.activeElement &&
+        event.target instanceof HTMLTextAreaElement &&
+        event.target.matches(".composer textarea");
 
-    if (event.altKey && !event.ctrlKey && !event.metaKey && !altTypes) {
-        const digit = /^Digit([1-9])$/.exec(event.code);
+    // In the Mac message box, take only an unshifted Option digit that names a session, and only where it types the
+    // US or ABC layout's sign (`OPTION_DIGITS`): other layouts type `#`, `@`, `[`, or `{` with it.
+    if (
+        digit &&
+        (!altTypes ||
+            (inBox &&
+                !event.shiftKey &&
+                event.keyCode !== 229 &&
+                event.key === OPTION_DIGITS[Number(digit[1]) - 1]))
+    ) {
+        const session = workspaceOrder()[Number(digit[1]) - 1];
 
-        if (digit) {
-            const session = workspaceOrder()[Number(digit[1]) - 1];
-
+        if (session || !altTypes) {
             event.preventDefault();
 
             if (session) {
-                openingByAlt(session.id);
+                // Where Option+digit types another sign, the box cannot take the next one: leave it unfocused.
+                if (event.key !== OPTION_DIGITS[Number(digit[1]) - 1] && !event.shiftKey) {
+                    otherOptionDigits = true;
+                }
+
+                if (otherOptionDigits) {
+                    openingByAlt(session.id);
+                }
+
                 navigate(session.id);
             }
 
             return;
         }
+    }
 
+    if (altShortcut && !altTypes) {
         if (event.code === "ArrowDown" || event.code === "ArrowUp") {
             event.preventDefault();
             step(event.code === "ArrowDown" ? 1 : -1);
@@ -983,8 +1085,15 @@ function stopOnSecondEscape() {
 
 const altUp = () => delete document.documentElement.dataset.alt;
 
-addEventListener("keyup", (event) => event.key === "Alt" && altUp());
-addEventListener("blur", altUp);
+addEventListener("keyup", (event) => {
+    if (event.key === "Alt") {
+        altUp();
+    }
+});
+addEventListener("blur", () => {
+    altUp();
+    handleAssistantBlur();
+});
 
 // The whole tree re-renders from the store; Preact's diff keeps that cheap. Batched per microtask.
 startTheme();
@@ -1069,6 +1178,37 @@ if (new URLSearchParams(location.search).has("pip")) {
             openPip();
         }
     });
+}
+
+// Home-screen shortcut: `/?assistant=1` opens Assistant mode ready (never listening without a gesture), then cleans
+// the parameter from the URL with `history.replaceState`.
+{
+    const params = new URLSearchParams(location.search);
+
+    if (params.has("assistant")) {
+        params.delete("assistant");
+        const nextSearch = params.toString();
+
+        replaceAddress(location.pathname + (nextSearch ? `?${nextSearch}` : "") + location.hash);
+
+        const openWhenReady = () => {
+            if (store.state.me && store.state.server) {
+                stop();
+
+                if (assistantEnabled()) {
+                    openAssistant();
+                } else if (pipAvailable()) {
+                    notify("info", "Assistant mode is turned off in App settings.");
+                } else {
+                    notify("info", "Assistant mode needs PiP.");
+                }
+            }
+        };
+
+        const stop = store.subscribe(openWhenReady);
+
+        openWhenReady();
+    }
 }
 
 // The worker shows notifications and receives what other apps share; it needs a secure page (https or localhost).

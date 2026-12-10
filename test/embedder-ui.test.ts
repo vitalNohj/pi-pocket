@@ -19,6 +19,7 @@ import {
     scriptedModel,
     until,
 } from "./helpers.ts";
+import { publishDesign } from "./design-fixtures.ts";
 
 const chromium = findBrowser();
 const real = {
@@ -185,6 +186,14 @@ test(
         );
         assert.ok(groups.includes("Preferences"));
         await page.evaluate(`(await import("/store.js")).closeSheet()`);
+        // Finish closing the settings sheet before simulating the host's next open event.
+        await until(
+            () =>
+                inPage<boolean>(`
+                    return JSON.stringify(!document.querySelector(".sheet") && history.state?.pocket?.layers === 0);
+                `),
+            "App settings and its history layer to close",
+        );
         assert.equal(
             await inPage(`return JSON.stringify(embedderTest.pinned.at(-1)[0].state)`),
             "seen",
@@ -458,6 +467,65 @@ test(
 );
 
 test(
+    "the artifact viewer's head keeps its title in the middle and Close clear of the window's buttons",
+    real,
+    async () => {
+        await publishDesign(app, session, {
+            id: "caption",
+            title: "Caption check",
+            content: "<!doctype html><p>caption</p>",
+        });
+        await page.navigate(`${base}/s/${session}`);
+        await until(
+            () =>
+                inPage<boolean>(
+                    `return JSON.stringify((await import("/store.js")).store.state.view.artifacts?.some((each) => each.id === "caption") === true)`,
+                ),
+            "the artifact",
+        );
+        await page.evaluate(`
+            (await import("/store.js")).openSheet({ type: "viewer", id: "caption" });
+            overlayTest.visible = true;
+            overlayTest.side = "right";
+            overlayTest.height = 32;
+            overlayTest.dispatchEvent(new Event("geometrychange"));
+        `);
+        await until(
+            () =>
+                inPage<boolean>(`
+                const head = document.querySelector(".viewer-head");
+                const viewer = document.querySelector(".viewer");
+                if (!head || head.dataset.underControls !== "bar" || viewer.getAnimations().length > 0) {
+                    return JSON.stringify(false);
+                }
+                const box = viewer.getBoundingClientRect();
+                const title = document.querySelector(".viewer-title").getBoundingClientRect();
+                const close = document.querySelector(".viewer-close").getBoundingClientRect();
+                const region = (selector) => getComputedStyle(document.querySelector(selector)).appRegion;
+                return JSON.stringify(
+                    Math.abs(title.left + title.width / 2 - (box.left + box.width / 2)) <= 1.5 &&
+                        close.right <= innerWidth - 140 &&
+                        region(".viewer-head") === "drag" &&
+                        region(".viewer-picker") === "no-drag" &&
+                        region(".viewer-close") === "no-drag",
+                );
+            `),
+            "a centered title, and Close beside the window's buttons, not under them",
+        );
+        await page.evaluate(`
+            overlayTest.visible = false;
+            overlayTest.dispatchEvent(new Event("geometrychange"));
+            (await import("/store.js")).closeSheet();
+        `);
+        // Closing the viewer traverses history. Finish that traversal before the next test navigates.
+        await until(
+            () => inPage<boolean>(`return JSON.stringify(history.state?.pocket?.layers === 0)`),
+            "the viewer's history layer to close",
+        );
+    },
+);
+
+test(
     "a native secondary page cannot ask for notices; promotion and sign-out replace its feed",
     real,
     async () => {
@@ -521,5 +589,67 @@ test(
         `),
             [session, false, [], 0],
         );
+    },
+);
+
+test(
+    "Browser viewport: a docked toolbar leaves room for the desktop's controls and tabs",
+    real,
+    async () => {
+        await page.setViewport({ width: 1440, height: 900, scale: 1, mobile: false });
+        await page.evaluate(`
+        localStorage.setItem("pocket.appearance", JSON.stringify({ sessionTabs: true, sidebar: "rail", tiling: true }));
+    `);
+        const browserSession = await newSession(app);
+
+        await page.navigate(`${base}/s/${browserSession}`);
+        assert.ok(await page.waitFor({ selector: ".tabstrip button" }));
+        await page.evaluate(`
+        overlayTest.visible = true;
+        overlayTest.side = "right";
+        overlayTest.dispatchEvent(new Event("geometrychange"));
+    `);
+
+        try {
+            await page.press("Alt+b");
+            const bar = '.browser:not(.leaving) .browser-bar[data-under-controls="bar"]';
+            const tablet = `${bar} [aria-label="Tablet"]`;
+
+            assert.ok(await page.waitFor({ selector: `${tablet}:not(:disabled)` }));
+            const layout = await inPage<{
+                addressWidth: number;
+                blocked: string[];
+                overflow: number;
+            }>(`
+            const bar = document.querySelector('${bar}');
+            const address = bar.querySelector("input");
+            const boxes = [address, ...bar.querySelectorAll("button:not(:disabled)"),
+                document.querySelector(".tabstrip button")];
+            const blocked = boxes.filter((control) => {
+                const box = control.getBoundingClientRect();
+                const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+                return !control.contains(hit) || getComputedStyle(control).appRegion !== "no-drag" ||
+                    (box.top < overlayTest.height && box.right > innerWidth - 140);
+            });
+            return JSON.stringify({ addressWidth: address.clientWidth, overflow: bar.scrollWidth - bar.clientWidth,
+                blocked: blocked.map((node) => node.getAttribute("aria-label") ?? node.className) });
+        `);
+
+            assert.ok(
+                layout.addressWidth >= 80 && layout.overflow === 0 && !layout.blocked.length,
+                JSON.stringify(layout),
+            );
+            await page.click({ selector: tablet });
+            assert.ok(await page.waitFor({ selector: `${tablet}[aria-pressed="true"]` }));
+            await page.click({ selector: `${bar} [aria-label="Close the browser"]` });
+            await until(
+                () => inPage<boolean>(`return JSON.stringify(!document.querySelector('${bar}'))`),
+                "the Browser panel closed under the window controls",
+            );
+        } finally {
+            await page.evaluate(
+                `overlayTest.visible = false; overlayTest.dispatchEvent(new Event("geometrychange"));`,
+            );
+        }
     },
 );

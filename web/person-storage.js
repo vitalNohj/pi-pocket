@@ -119,6 +119,42 @@ export function createPersonStorage(storage = () => localStorage) {
                 return null;
             }
         },
+        /** The keys of this person's values that start with `prefix`, without it: on disk, or only in this page. */
+        keys(prefix, account = person) {
+            const start = scoped(prefix, account);
+
+            if (start === null) {
+                return [];
+            }
+
+            const found = new Set();
+
+            try {
+                const disk = storage();
+
+                for (let index = 0; index < disk.length; index++) {
+                    const key = disk.key(index);
+
+                    if (key?.startsWith(start)) {
+                        found.add(key);
+                    }
+                }
+            } catch {
+                // Storage can be denied: what this page kept still counts.
+            }
+
+            for (const [name, value] of pending) {
+                if (name.startsWith(start)) {
+                    if (value === null) {
+                        found.delete(name);
+                    } else {
+                        found.add(name);
+                    }
+                }
+            }
+
+            return [...found].map((name) => name.slice(start.length));
+        },
         /** null removes a value. Return whether it also reached disk. */
         set(key, value, account = person) {
             const name = scoped(key, account);

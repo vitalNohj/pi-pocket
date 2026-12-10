@@ -82,7 +82,8 @@ for (const report of [undefined, "all", "none"] as const) {
 
                 if (outcome === "aborted") {
                     await until(() => app.isBusy(child.session), "the run to start");
-                    await app.linkedSessions.stop(lead, { to: child.address }, "stop");
+                    // A person stopping a worker gets a report. A stop sent by the lead suppresses it.
+                    await app.commands.abort(child.session, owner(app));
                 }
 
                 await until(
@@ -146,10 +147,12 @@ for (const report of [undefined, "all", "none"] as const) {
 test("report policy survives a restart and a repeated start keeps the first policy", async (t) => {
     const data = join(root, "restart");
     let app = await openApp(model(), data);
+    const leadTitle = "Lead for report restart";
 
     try {
         const lead = await newSession(app);
 
+        await app.commands.updateSession(lead, owner(app), { title: leadTitle });
         await say(app, lead, "hello");
         const silent = await app.linkedSessions.start(
             lead,
@@ -204,7 +207,7 @@ test("report policy survives a restart and a repeated start keeps the first poli
                 { to: silent.address, message: "more work" },
                 "silent-again",
             ),
-            { answers: false },
+            { answers: false, busy: false, queued: 0 },
         );
         assert.deepEqual(
             await app.linkedSessions.send(
@@ -212,7 +215,7 @@ test("report policy survives a restart and a repeated start keeps the first poli
                 { to: automatic.address, message: "more work" },
                 "automatic-again",
             ),
-            { answers: true },
+            { answers: true, busy: false, queued: 0 },
         );
 
         for (const child of [silent, automatic]) {
@@ -250,17 +253,23 @@ test("report policy survives a restart and a repeated start keeps the first poli
                     ),
             ),
         );
-        const [origin] = await app.linkedSessions.list(silent.session);
+        // The report's input can appear while the lead is still answering it. Check the manual reply in a fresh run.
+        await until(() => !app.isBusy(lead), "the lead to finish processing the report");
+        // A newer sibling can be first in the family list. Send the result to the lead that assigned the work.
+        const origin = (await app.linkedSessions.list(silent.session)).find(
+            (peer) => peer.title === leadTitle,
+        );
 
         assert.ok(origin);
-        assert.deepEqual(
-            await app.linkedSessions.send(
-                silent.session,
-                { to: origin.address, message: "an explicit result" },
-                "manual-result",
-            ),
-            { answers: false },
+        const sent = await app.linkedSessions.send(
+            silent.session,
+            { to: origin.address, message: "an explicit result" },
+            "manual-result",
         );
+
+        assert.equal(sent.answers, false);
+        assert.equal(typeof sent.busy, "boolean");
+        assert.ok(Number.isSafeInteger(sent.queued) && sent.queued >= 0);
         await until(
             async () =>
                 (await modelTexts(app, lead)).some(

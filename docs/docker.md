@@ -24,7 +24,7 @@ The link is printed again on every start. Open it once per browser. The launcher
 
 In `lan` mode the printed link names the container's own address (often `172.x.x.x`), which other devices cannot reach. Keep its path and token, and change the address to the host's: `http://localhost:8787/login?token=…` on the host, or the host's address on the local network for a phone. Invite links use the address the app is open at, so open it at the host's network address before you invite someone.
 
-Stop it with `docker compose down` or `podman compose down`. `down -v` is not needed for anything here: the state is in the host folders, not in an anonymous volume.
+Stop it with `docker compose down` or `podman compose down`. Avoid `down -v` if you want to keep in-app updates stored in the `pi-pocket-app` volume (your database and workspace live in host bind mounts either way).
 
 The container's entrypoint clears Chromium's stale `Singleton*` locks in `./data/browser/profile`. Without that, a recreated container can refuse to start the embedded browser, because the old locks name the previous container.
 
@@ -81,14 +81,35 @@ On an SELinux host, add `:Z` to bind mounts, or run `chcon` on the folders yours
 
 ## Updating
 
-The source is copied into the image, so rebuild after pulling:
+**From the app (Menu → Update Pi Pocket).** At startup, the container syncs its bundled package (`/opt/pi-pocket`) into the persistent `pi-pocket-app` volume mounted at `/app` (`/app/node_modules/pi-pocket`). Because `PI_POCKET_NPM_ROOT=/app/node_modules`, Pi Pocket uses its built-in atomic `npm-global` updater (with crash rollback and no dev dependencies), and updates survive container restarts and recreations.
+
+**Rebuilding the image.** In-app updates move only Pi Pocket's code and npm dependencies; Node.js, Chromium, `gh`, `ripgrep`, and `cloudflared` stay as the image was built. When `/app` is ahead of the image, the entrypoint logs a reminder at startup. Rebuild when you want newer system tools or a fresh image:
 
 ```bash
 git pull
 docker compose up -d --build
 ```
 
-The external folders and the database are untouched. Extensions are live-edited without a rebuild only once they are mounted; the built-in code and the web app are read from the image, so a rebuild is needed for changes to `src/` and `web/`.
+A rebuilt image refreshes `/app` automatically when its version is the same (new build) or newer, and never overwrites an in-app update that moved `/app` ahead of the image or an update in flight. The external folders and the database are untouched.
+
+**Optional: run a host git checkout.** Add the checkout override to bind-mount the clone at `/app`:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.checkout.yml up -d --build
+```
+
+Use both Compose files for later commands too. The override mounts separate volumes at `/app/node_modules` and `/app/packages/runner/node_modules` so `npm ci` cannot clear or load dependencies from the host. It installs runtime dependencies from the checkout's lockfile on first start and again when the lockfile or Node version changes. If you already set `PI_POCKET_APP=.`, add the override before the next start. For plain Docker or Podman, mount separate volumes at both paths with volume copy-up disabled. Run only one server per checkout.
+
+If you set a non-root `user` in Compose, initialize the fresh dependency volumes before you start Pi Pocket. Use the same UID and GID as `user` in place of `1000:1000`. This command changes the owner of the two named volume roots, not files in the checkout:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.checkout.yml build
+docker compose -f docker-compose.yml -f docker-compose.checkout.yml run --rm --no-deps \
+  --user 0:0 --entrypoint chown pi-pocket 1000:1000 \
+  /app/node_modules /app/packages/runner/node_modules
+```
+
+In-app updates can move a host checkout forward only if the runtime dependencies do not change. For an update that changes them, stop the checkout container, update the clone with Git on the host, and start the container again. Startup installs the new dependencies in the volumes. This limit does not apply to the default container mode.
 
 ## Security
 

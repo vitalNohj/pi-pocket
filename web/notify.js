@@ -188,7 +188,7 @@ function blocker() {
 }
 
 const KINDS = [
-    ["done", "Pi finished", "when a run you took part in ends"],
+    ["done", "Pi finished", "Runs you took part in"],
     [
         "approval",
         "Approvals",
@@ -292,7 +292,7 @@ export function NotificationsPage() {
     const test = () =>
         attempt(async () => {
             await api("push/test", {});
-            notify("info", "Test sent. It shows as a system notification.");
+            notify("info", "Test notification sent.");
         });
 
     const on = Boolean(subscription && subscription.endpoint === info?.endpoint);
@@ -300,9 +300,7 @@ export function NotificationsPage() {
     const owner = isOwner(store.state.me);
     const kinds = info?.kinds ?? { security: owner, folders: owner ? "requests" : false };
 
-    return html`<p class="muted small">
-            Get a notification on this device when you are not looking at the session: Pi finished, Pi needs approval, or someone wrote to you.
-        </p>
+    return html`
         ${problem && html`<div class="error-box small">${problem}</div>`}
         ${
             !info || subscription === undefined
@@ -311,9 +309,12 @@ export function NotificationsPage() {
                     <div class="extension">
                         <div class="extension-main">
                             <div class="extension-title">This device</div>
-                            <div class="muted small">
-                                ${on ? "Notifications are on." : "Notifications are off."} ${info.devices > 0 ? `${info.devices} device${info.devices === 1 ? "" : "s"} of yours ${info.devices === 1 ? "gets" : "get"} them.` : ""}
-                            </div>
+                            ${
+                                info.devices > 0 &&
+                                html`<div class="muted small">
+                                    ${info.devices} of your ${info.devices === 1 ? "device" : "devices"} subscribed
+                                </div>`
+                            }
                         </div>
                         <div class="extension-actions">
                             <${Switch}

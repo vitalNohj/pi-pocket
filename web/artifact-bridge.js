@@ -9,8 +9,17 @@
 // reports come down the line from the app's script in the frame, not through the page's `parent.postMessage`. The app
 // checks their shape and length (`checkPageMessage`) before it hands them on as data.
 import { useLayoutEffect, useRef } from "preact/hooks";
+import { viewerReport, viewerVisit } from "./artifact-navigation.js";
 import { QUOTE_MAX } from "./quote-text.js";
-import { api, canSteer, insertIntoComposer, notify, store } from "./store.js";
+import {
+    api,
+    canSteer,
+    insertIntoComposer,
+    minimizeViewer,
+    notify,
+    store,
+    viewerSheet,
+} from "./store.js";
 
 /** The most a follow-up's text and its selection (as JSON) may take, and how often a frame may send one. */
 const TEXT_MAX = 2000;
@@ -110,6 +119,7 @@ export const LIMITS = {
     tweakValues: 100,
     pins: 100,
     slides: 1000,
+    scroll: 20_000,
 };
 const STYLE_KEYS = [
     "color",
@@ -305,6 +315,17 @@ export function checkPageMessage(data) {
             // 0: the page was too big to measure.
             return isCount(data.height, 100_000) ? { type: data.type, height: data.height } : null;
 
+        case "pocket-scroll":
+            // A move of the canvas around the frame, in pixels: a wheel the page cannot use, or a drag.
+            return [data.dx, data.dy].every(
+                (value) => Number.isInteger(value) && Math.abs(value) <= LIMITS.scroll,
+            )
+                ? { type: data.type, dx: data.dx, dy: data.dy }
+                : null;
+
+        case "pocket-space":
+            return typeof data.down === "boolean" ? { type: data.type, down: data.down } : null;
+
         case "pocket-deck":
             return isCount(data.slides, LIMITS.slides) &&
                 isCount(data.current, Math.max(data.slides - 1, 0))
@@ -407,6 +428,11 @@ export function checkAppMessage(raw) {
             return { message: { type: raw.type, targets } };
         }
 
+        case "pocket-pan":
+            return typeof raw.wheel === "boolean" && typeof raw.drag === "boolean"
+                ? { message: { type: raw.type, wheel: raw.wheel, drag: raw.drag } }
+                : { error: "`wheel` and `drag` are true or false" };
+
         case "pocket-goto":
             return isCount(raw.slide, LIMITS.slides)
                 ? { message: { type: raw.type, slide: raw.slide } }
@@ -436,10 +462,11 @@ function queue(frame, message) {
  * for the line to open (the frame has not loaded a page yet); false when it is refused or nobody can hear it.
  */
 export function sendToFrame(frame, message, { wait = true } = {}) {
-    const { message: clean } = checkAppMessage(message);
     const hook = frame && hookOf(frame);
+    const visit = message?.type === "pocket-viewer-visit";
+    const clean = visit ? viewerVisit(message) : checkAppMessage(message).message;
 
-    if (!clean || !hook || hook.selectionOnly) {
+    if (!clean || !hook || (visit ? !hook.navigation : hook.selectionOnly || hook.navigationOnly)) {
         return false;
     }
 
@@ -509,10 +536,46 @@ addEventListener("message", (event) => {
 
 /** How many messages from one page the app hears in a second: the inspector sends when a person acts, so this is plenty. */
 const RATE = 60;
+/**
+ * The canvas's own messages have budgets apart from the reports, so one cannot crowd out another: a pan sends a move once a
+ * frame (up to a 240 Hz screen), and Space only when it goes down or up.
+ */
+const BUDGETS = { "pocket-scroll": 250, "pocket-space": RATE };
+
+/**
+ * A page's message budget: `hear(data, now)` says whether the app hears a message of the page now. Reports share one
+ * budget of `RATE` a second; a pan's moves and Space each have their own; Space coming up is always heard, as it only
+ * takes the canvas's layer away (a layer left up would take the page's clicks).
+ */
+export function messageBudget() {
+    const budgets = new Map();
+
+    return {
+        hear: (data, now = Date.now()) => {
+            if (data?.type === "pocket-space" && data.down === false) {
+                return true;
+            }
+
+            const kind = Object.hasOwn(BUDGETS, data?.type) ? data.type : "report";
+            const budget = budgets.get(kind) ?? { start: -Infinity, heard: 0 };
+
+            if (now - budget.start > 1000) {
+                budget.start = now;
+                budget.heard = 0;
+            }
+
+            budget.heard += 1;
+            budgets.set(kind, budget);
+
+            return budget.heard <= (BUDGETS[kind] ?? RATE);
+        },
+    };
+}
 
 /**
  * Hear the first page of the frame `ref`: follow-ups always, saved state only for an artifact (`artifact`, its id).
- * `source` names the page in the box ("the artifact “Plan”"). `selectionOnly` hears only selections (Markdown).
+ * `source` names the page in the box ("the artifact “Plan”"). `selectionOnly` limits the ordinary bridge to
+ * selections (Markdown). `navigationOnly` accepts no ordinary bridge messages (a viewer-opened bundle page).
  * The page asks with `parent.postMessage`, as a page does, but the frame page it starts with (`ARTIFACT_BRIDGE`)
  * takes the call, checks that a person tapped the page (a real tap, which the page cannot make), and sends it down the
  * line. A follow-up so reaches us only after a tap; a frame inside PiP's panel adds nothing to the session's box.
@@ -521,16 +584,22 @@ const RATE = 60;
  * - `onMessage(message, frame)`: a checked selection or Design mode report (`checkPageMessage`). Not for a viewer's
  *   frame in PiP's panel, nor once the session is another.
  * - `onReady(frame)`: the frame's page opened its line. Its page has just started: say the modes again.
+ * - `onNavigation(message, frame)`: opt into the viewer's checked location reports, only on this same line.
  *
  * Returns `{ send(message), ready(), detach() }`. `send` is `sendToFrame` for this frame (see there); `ready` is true
  * once the page opened its line. Use it in a component with `useArtifactBridge`.
  */
 export function attachBridge(ref, settings = {}) {
-    const { artifact = null, source = "the page", selectionOnly = false } = settings;
+    const {
+        artifact = null,
+        source = "the page",
+        selectionOnly = false,
+        navigationOnly = false,
+    } = settings;
+    const navigation = typeof settings.onNavigation === "function";
     const conversationId = store.state.conversationId;
     let lastFollowUp = 0;
-    let windowStart = 0;
-    let heard = 0;
+    const budget = messageBudget();
 
     const reply = (frame, fields) => ports.get(frame)?.postMessage(fields);
 
@@ -547,6 +616,11 @@ export function attachBridge(ref, settings = {}) {
             return answer({ ok: false, error: "Not in this session" });
         }
 
+        // A frame nobody can reach (the artifact viewer, minimized) offers nothing, even within a tap made before.
+        if (frame.closest("[inert]")) {
+            return answer({ ok: false, error: "Not shown" });
+        }
+
         if (now - lastFollowUp < FOLLOW_UP_MS) {
             return answer({ ok: false, error: "Too soon" });
         }
@@ -557,6 +631,12 @@ export function attachBridge(ref, settings = {}) {
             notify("info", `${capital(source)} offered a message, but you can only view here.`);
 
             return answer({ ok: false, error: "View only" });
+        }
+
+        // The artifact viewer shrinks to its preview in the corner, as for a Reply, so the box shows and the page waits
+        // there as it was; any other sheet closes (`insertIntoComposer`).
+        if (frame.closest(".viewer") && viewerSheet(store.state.sheet)) {
+            minimizeViewer();
         }
 
         insertIntoComposer(followUpText(data.text.trim(), data.selection, source));
@@ -612,16 +692,7 @@ export function attachBridge(ref, settings = {}) {
     };
 
     const design = (frame, data) => {
-        const now = Date.now();
-
-        if (now - windowStart > 1000) {
-            windowStart = now;
-            heard = 0;
-        }
-
-        heard += 1;
-
-        const message = heard <= RATE ? checkPageMessage(data) : null;
+        const message = budget.hear(data) ? checkPageMessage(data) : null;
 
         if (
             message &&
@@ -635,8 +706,27 @@ export function attachBridge(ref, settings = {}) {
     const hook = {
         ref,
         selectionOnly,
+        navigationOnly,
+        navigation,
         handle: (frame, data) => {
-            if (selectionOnly && data.type !== "pocket-selection") {
+            const report = navigation ? viewerReport(data) : null;
+
+            if (report) {
+                if (
+                    store.state.conversationId === conversationId &&
+                    !frame.closest(".pip-panel") &&
+                    // A visit confirmation and a departure must not be lost to the scroll report budget.
+                    (report.type === "pocket-viewer-arrived" ||
+                        report.type === "pocket-viewer-away" ||
+                        budget.hear(report))
+                ) {
+                    settings.onNavigation?.(report, frame);
+                }
+
+                return;
+            }
+
+            if (navigationOnly || (selectionOnly && data.type !== "pocket-selection")) {
                 return;
             }
 
@@ -686,7 +776,14 @@ export function useArtifactBridge(ref, settings) {
         };
     }
 
-    const { artifact = null, source, enabled = true, selectionOnly = false } = settings;
+    const {
+        artifact = null,
+        source,
+        enabled = true,
+        selectionOnly = false,
+        navigationOnly = false,
+    } = settings;
+    const navigation = typeof settings.onNavigation === "function";
 
     useLayoutEffect(() => {
         if (!enabled) {
@@ -698,6 +795,10 @@ export function useArtifactBridge(ref, settings) {
             artifact,
             source,
             selectionOnly,
+            navigationOnly,
+            get onNavigation() {
+                return navigation ? live.current.onNavigation : undefined;
+            },
             get onMessage() {
                 return live.current.onMessage;
             },
@@ -712,7 +813,7 @@ export function useArtifactBridge(ref, settings) {
             control.current.attached.current = null;
             bridge.detach();
         };
-    }, [artifact, source, enabled, selectionOnly]);
+    }, [artifact, source, enabled, selectionOnly, navigationOnly, navigation]);
 
     return control.current.api;
 }

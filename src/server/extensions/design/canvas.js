@@ -26,6 +26,16 @@ const NO_VALUES = {};
 /** The bridge takes at most 100 values in one message. */
 const BATCH = 100;
 const num = (value) => typeof value === "number" && Number.isFinite(value);
+/** `.dsn-scroll`'s padding round the stage: 16 on each side, and room for the zoom bar below. */
+const PAD_X = 32;
+const PAD_Y = 16 + 56;
+
+/** Where Space is typed or presses something, not held to pan: a button of the canvas itself (the zoom bar) pans. */
+const typing = (target, room) =>
+    target instanceof Element &&
+    (target.isContentEditable ||
+        target.closest("input, textarea, select, [contenteditable]") !== null ||
+        (target.closest("button, summary, a[href]") !== null && !room?.contains(target)));
 
 export function createCanvas(env) {
     const { pocket, store, data, parts } = env;
@@ -85,10 +95,10 @@ export function createCanvas(env) {
                 class="dsn-zoom-value"
                 title=${
                     zoom === "width"
-                        ? "The width of the room, the page scrolls. Tap for the whole page."
+                        ? "Fit width (tap for fit page)"
                         : zoom === "fit"
-                          ? "The whole page in the room. Tap for 100%."
-                          : "Tap to fit the room"
+                          ? "Fit page (tap for 100%)"
+                          : "Tap to fit"
                 }
                 onClick=${() => env.setZoom(nextZoom(following ? zoom : 1, narrow))}
             >
@@ -114,6 +124,147 @@ export function createCanvas(env) {
         </div>`;
     }
 
+    /**
+     * Moving round a page that is bigger than the room, in Preview: a drag on the canvas round it, or with Space held or
+     * the middle button anywhere. Over the frame, a layer takes the drag while Space is held or a drag goes on, so the
+     * page's own links and buttons keep their clicks. `pan` says the page is bigger than the room, in Preview.
+     */
+    function usePan(room, pan) {
+        const [space, setSpace] = useState(false);
+        const [drag, setDrag] = useState(false);
+        const held = useRef(null);
+        const live = useRef(pan);
+        const spaced = useRef(false);
+
+        live.current = pan;
+
+        const box = () => room.current?.querySelector(".dsn-scroll");
+
+        const begin = (event) => {
+            const target = event.currentTarget;
+
+            event.preventDefault();
+            held.current = { id: event.pointerId, x: event.clientX, y: event.clientY };
+            target.setPointerCapture?.(event.pointerId);
+            setDrag(true);
+        };
+
+        const move = (event) => {
+            const at = held.current;
+
+            if (at === null || event.pointerId !== at.id) {
+                return;
+            }
+
+            box()?.scrollBy(at.x - event.clientX, at.y - event.clientY);
+            at.x = event.clientX;
+            at.y = event.clientY;
+        };
+
+        const end = (event) => {
+            if (held.current !== null && event.pointerId === held.current.id) {
+                held.current = null;
+                setDrag(false);
+            }
+        };
+
+        // On the canvas round the page (not its scrollbars): a left or middle drag, with a mouse or a pen.
+        const onBoxDown = (event) => {
+            const scroller = event.currentTarget;
+            const edge = scroller.getBoundingClientRect();
+            const inside =
+                event.clientX - edge.left - scroller.clientLeft < scroller.clientWidth &&
+                event.clientY - edge.top - scroller.clientTop < scroller.clientHeight;
+
+            if (
+                live.current &&
+                event.pointerType !== "touch" &&
+                (event.button === 1 || (event.button === 0 && event.target === scroller && inside))
+            ) {
+                begin(event);
+            }
+        };
+
+        // Space from this window: when the canvas is under the pointer and nothing takes the key as text.
+        useEffect(() => {
+            const down = (event) => {
+                if (
+                    event.key === " " &&
+                    live.current &&
+                    !event.ctrlKey &&
+                    !event.metaKey &&
+                    !event.altKey &&
+                    !typing(event.target, room.current) &&
+                    room.current?.matches(":hover")
+                ) {
+                    event.preventDefault();
+                    spaced.current = true;
+                    setSpace(true);
+                }
+            };
+
+            const up = (event) => {
+                if (event.key === " ") {
+                    // A button that Space went down on is not pressed when it comes up.
+                    if (spaced.current) {
+                        event.preventDefault();
+                    }
+
+                    spaced.current = false;
+                    setSpace(false);
+                }
+            };
+
+            const lost = () => {
+                spaced.current = false;
+                setSpace(false);
+            };
+
+            window.addEventListener("keydown", down);
+            window.addEventListener("keyup", up);
+            window.addEventListener("blur", lost);
+
+            return () => {
+                window.removeEventListener("keydown", down);
+                window.removeEventListener("keyup", up);
+                window.removeEventListener("blur", lost);
+            };
+        }, []);
+
+        useEffect(() => {
+            if (!pan) {
+                setSpace(false);
+            }
+        }, [pan]);
+
+        const state = drag ? "drag" : pan && space ? "space" : pan ? "ready" : null;
+
+        return {
+            state,
+            setSpace,
+            onBoxDown,
+            // No middle-button autoscroll while the middle button pans.
+            onBoxMouseDown: (event) => event.button === 1 && live.current && event.preventDefault(),
+            layer:
+                state === "drag" || state === "space"
+                    ? html`<div
+                          class="dsn-pan"
+                          aria-hidden="true"
+                          onPointerDown=${(event) =>
+                              event.pointerType !== "touch" &&
+                              (event.button === 0 || event.button === 1) &&
+                              begin(event)}
+                          onPointerMove=${move}
+                          onPointerUp=${end}
+                          onPointerCancel=${end}
+                          onMouseDown=${(event) => event.preventDefault()}
+                      ></div>`
+                    : null,
+            move,
+            end,
+        };
+    }
+
     /** The design's page, in the frame with the bridge, scaled to the room. */
     function CanvasView({ s, design, version, size, readOnly }) {
         const room = useRef(null);
@@ -134,6 +285,12 @@ export function createCanvas(env) {
             { w: size.w, h: shownHeight(size, crop) },
             { w: roomSize.w, h: roomSize.h - 40 },
         );
+        // Bigger than the room: across (a sideways wheel the page cannot use comes to the canvas), or either way (Preview pans).
+        const wide = roomSize.w > 0 && Math.round(size.w * scale) + PAD_X > roomSize.w;
+        const big =
+            wide ||
+            (roomSize.h > 0 && Math.round(shownHeight(size, crop) * scale) + PAD_Y > roomSize.h);
+        const pan = usePan(room, big && s.mode === "view" && s.dock === null);
         const src = frameUrl(s.conversation, design.id, version);
         const key = `${src}#${s.reload}`;
         const notes = s.notes[design.id];
@@ -224,6 +381,10 @@ export function createCanvas(env) {
                         });
                     }
                 }
+            } else if (message.type === "pocket-scroll") {
+                room.current?.querySelector(".dsn-scroll")?.scrollBy(message.dx, message.dy);
+            } else if (message.type === "pocket-space") {
+                pan.setSpace(message.down);
             } else if (message.type === "pocket-tweaks") {
                 store.set({ knobs: normalizeKnobs(message.knobs), knobsKey: key });
             } else if (
@@ -285,6 +446,13 @@ export function createCanvas(env) {
             send({ type: "pocket-inspect", on: s.mode === "comment" && !readOnly });
             send({ type: "pocket-edit-text", on: s.mode === "edit" && !readOnly });
         }, [ready, s.mode, readOnly]);
+
+        // What the page passes on to the canvas: a sideways wheel it cannot use, and Space and the middle button to pan.
+        const panDrag = pan.state !== null;
+
+        useEffect(() => {
+            send({ type: "pocket-pan", wheel: wide, drag: panDrag });
+        }, [ready, wide, panDrag]);
 
         // Numbered pins on the elements that have open comments on this version.
         // (a tap on a finding again asks again: the key has the moment of it)
@@ -379,8 +547,17 @@ export function createCanvas(env) {
             ref=${room}
             data-backdrop=${s.backdrop}
             data-mode=${s.mode}
+            data-pan=${pan.state ?? undefined}
         >
-            <div class="dsn-scroll" data-no-swipe>
+            <div
+                class="dsn-scroll"
+                data-no-swipe
+                onPointerDown=${pan.onBoxDown}
+                onMouseDown=${pan.onBoxMouseDown}
+                onPointerMove=${pan.move}
+                onPointerUp=${pan.end}
+                onPointerCancel=${pan.end}
+            >
                 <${Stage} size=${size} scale=${scale} label=${design.title} crop=${crop}>
                     <iframe
                         ref=${frame}
@@ -395,6 +572,7 @@ export function createCanvas(env) {
                     ></iframe>
                 <//>
             </div>
+            ${pan.layer}
             ${!loaded && html`<div class="dsn-loading"><${pocket.Spinner} label="Loading the design" /></div>`}
             ${
                 s.mode === "comment" &&

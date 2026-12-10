@@ -8,11 +8,14 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import type { ConversationId } from "@earendil-works/pi-durable";
+import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import { err, FileError, type FileInfo, ok } from "@earendil-works/pi-durable/env";
-import { Runner } from "../packages/runner/src/runner.ts";
+import { Runner, type RunnerOptions } from "../packages/runner/src/runner.ts";
+import { RunnerLinkSocket } from "../packages/runner/src/secure-link.ts";
+import type { LinkedSessionsApi, PocketHost } from "../src/server/host.ts";
 import { HttpError } from "../src/server/errors.ts";
 import {
     addPerson,
@@ -21,6 +24,7 @@ import {
     openApp,
     owner,
     root,
+    say,
     scriptedModel,
     until,
 } from "./helpers.ts";
@@ -28,7 +32,7 @@ import {
 /** The remote computer's repository, and a file beside it that a guest must not reach. */
 const there = join(root, "there");
 const outside = join(root, "outside.txt");
-/** The computer's file manager: a fake `gdbus` first on its PATH records what it was asked to show. */
+/** A fake file manager first on the runner's PATH records what it was asked to show. */
 const fakeBin = join(root, "fake-bin");
 const revealed = join(root, "revealed.txt");
 /** The first bytes of a PNG, which is all the image route checks. */
@@ -38,7 +42,16 @@ let app: App;
 let server: Server;
 let port = 0;
 let runner: Runner;
+let runnerOptions: RunnerOptions;
 let id: ConversationId;
+let extension: LinkedSessionsApi;
+const extensionFile = "exact-files.ts";
+
+Object.assign(globalThis, {
+    captureExactFileHost(host: PocketHost) {
+        extension = host.linkedSessions;
+    },
+});
 
 const git = (...args: string[]) =>
     execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=t@example.com", ...args], {
@@ -81,13 +94,26 @@ before(async () => {
     git("update-index", "--add", "sub/out.txt");
     git("commit", "-q", "-m", "link");
 
+    const fileManager = process.platform === "darwin" ? "open" : "gdbus";
+
     mkdirSync(fakeBin, { recursive: true });
-    writeFileSync(join(fakeBin, "gdbus"), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${revealed}'\n`, {
+    writeFileSync(join(fakeBin, fileManager), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${revealed}'\n`, {
         mode: 0o755,
     });
-    // The runner's daemon starts with this PATH: its commands find the fake first.
-    process.env.PATH = `${fakeBin}:${process.env.PATH ?? ""}`;
+    // Do not open the real file manager: Finder can add .DS_Store to the test repository.
+    process.env.PATH = `${fakeBin}${delimiter}${process.env.PATH ?? ""}`;
 
+    const dropIns = join(root, "data", "extensions");
+
+    mkdirSync(dropIns, { recursive: true });
+    writeFileSync(
+        join(dropIns, extensionFile),
+        `/**
+ * Starts linked sessions with exact-file grants on a runner.
+ * @pocketExtraPaths
+ */
+export default (host) => { globalThis.captureExactFileHost(host); return []; };`,
+    );
     app = await openApp(scriptedModel());
     app.config.lastModel ??= { provider: "faux", modelId: "faux-1", thinkingLevel: "off" };
 
@@ -107,13 +133,14 @@ before(async () => {
     const { code } = app.runners.makeCode("Laptop", owner(app).id);
     const linked = linkInProcess((request) => app.runners.redeem(request), code);
 
-    runner = new Runner({
+    runnerOptions = {
         link: { server: `http://127.0.0.1:${port}`, ...linked },
         version: "test",
         cwd: there,
         log: () => {},
         retryMs: [50, 100, 200],
-    });
+    };
+    runner = new Runner(runnerOptions);
     runner.start();
     await until(() => app.runners.list()[0]?.online === true, "the runner to connect");
     id = (await app.commands.createSession(owner(app), { cwd: there, runner: linked.id })).id;
@@ -138,8 +165,15 @@ describe("a session's folder on another computer", () => {
 
         const lines = readFileSync(revealed, "utf8").trim().split("\n");
 
-        assert.match(lines[0]!, /FileManager1\.ShowItems \['file:\/\/[^']*\/there\/sub\/b\.txt'\]/);
-        assert.match(lines[1]!, /FileManager1\.ShowFolders \['file:\/\/[^']*\/there\/sub'\]/);
+        if (process.platform === "darwin") {
+            assert.deepEqual(lines, [`-R ${join(there, "sub/b.txt")}`, join(there, "sub")]);
+        } else {
+            assert.match(
+                lines[0]!,
+                /FileManager1\.ShowItems \['file:\/\/[^']*\/there\/sub\/b\.txt'\]/,
+            );
+            assert.match(lines[1]!, /FileManager1\.ShowFolders \['file:\/\/[^']*\/there\/sub'\]/);
+        }
 
         const missing = await failure(app.workspace.reveal(owner(app), id, "nope.txt"));
 
@@ -424,6 +458,118 @@ describe("a session's folder on another computer", () => {
         } finally {
             await app.removeUser(owner(app), guest.id);
         }
+    });
+
+    it("sends extra folders after the runner reconnects, and drops them from live sessions when removed", async () => {
+        const extra = join(root, "reference");
+        const file = join(extra, "note.txt");
+        const computer = app.runnerOf(id)!;
+        const env = app.runners.env(computer, there, app.runnerScope(id));
+
+        mkdirSync(extra);
+        writeFileSync(file, "on the runner");
+        assert.equal((await env.readTextFile(file, context)).ok, false);
+        const { extraFolders } = await app.commands.extraFolders(id, owner(app), {
+            add: { path: extra, access: "read" },
+        });
+
+        assert.equal(extraFolders[0]?.access, "read");
+        const read = await env.readTextFile(file, context);
+
+        assert.ok(read.ok);
+        assert.equal(read.value, "on the runner");
+        assert.equal((await env.writeFile(file, "not allowed", context)).ok, false);
+        await runner.stop();
+        await until(() => !app.runners.link(computer).online, "the runner to disconnect");
+        runner = new Runner(runnerOptions);
+        runner.start();
+        await app.runners.link(computer).whenOnline();
+        assert.equal((await env.readTextFile(file, context)).ok, true);
+        assert.equal((await env.writeFile(file, "still not allowed", context)).ok, false);
+        assert.equal(readFileSync(file, "utf8"), "on the runner");
+        await app.commands.extraFolders(id, owner(app), { remove: extraFolders[0]!.path });
+        assert.equal((await env.readTextFile(file, context)).ok, false);
+    });
+
+    it("keeps a linked session's exact-file grants after reconnect, and refuses a runner without support", async (t) => {
+        const read = join(root, "runner-reference.txt");
+        const write = join(root, "runner-report.txt");
+        const computer = app.runnerOf(id)!;
+        const link = app.runners.link(computer);
+
+        writeFileSync(read, "reference");
+        writeFileSync(write, "before");
+        await app.setExtensionEnabled(owner(app), extensionFile, true);
+        app.setExtensionExtraFolders(owner(app), extensionFile, true);
+        await say(app, id, "hello");
+        const request = {
+            message: "use only the exact files",
+            // The file checks do not need a report that starts another turn on the lead.
+            report: "none",
+            extraFiles: [
+                { path: read, access: "read" },
+                { path: write, access: "read-write" },
+            ],
+        } as const;
+        const { session } = await extension.start(id, request, "exact-files");
+        const env = app.runners.env(computer, there, app.runnerScope(session));
+        const source = app.runners.env(computer, there, app.runnerScope(id));
+
+        assert.deepEqual(await env.readTextFile(read, context), ok("reference"));
+        assert.equal((await env.writeFile(read, "not permitted", context)).ok, false);
+        assert.equal((await env.writeFile(write, "report", context)).ok, true);
+        assert.equal((await env.readTextFile(outside, context)).ok, false);
+        assert.equal((await source.readTextFile(read, context)).ok, false);
+
+        const restart = async () => {
+            await runner.stop();
+            await until(() => !link.online, "the runner to disconnect");
+            runner = new Runner(runnerOptions);
+            runner.start();
+            await link.whenOnline();
+        };
+
+        await restart();
+        assert.deepEqual(await env.readTextFile(read, context), ok("reference"));
+        assert.equal((await env.appendFile(write, " after reconnect", context)).ok, true);
+        assert.equal(readFileSync(write, "utf8"), "report after reconnect");
+        assert.equal((await env.readTextFile(outside, context)).ok, false);
+
+        // Emulate the previous runner's hello: it supports extra folders but does not know exact-file grants.
+        const send = RunnerLinkSocket.prototype.send;
+
+        t.mock.method(
+            RunnerLinkSocket.prototype,
+            "send",
+            function (
+                this: RunnerLinkSocket,
+                data: Parameters<typeof send>[0],
+                done?: Parameters<typeof send>[1],
+            ) {
+                if (typeof data === "string") {
+                    const message = JSON.parse(data);
+
+                    if (message.type === "hello") {
+                        delete message.extraFiles;
+                        data = JSON.stringify(message);
+                    }
+                }
+
+                send.call(this, data, done);
+            },
+        );
+        await restart();
+        assert.equal(link.supportsExtraFolders, true);
+        assert.equal(link.supportsExtraFiles, false);
+        const unsupported = await env.readTextFile(read, context);
+
+        assert.ok(!unsupported.ok);
+        assert.match(unsupported.error.message, /Update the runner.*extra files/);
+        assert.equal((await source.readTextFile(join(there, "a.txt"), context)).ok, true);
+        await assert.rejects(
+            extension.start(id, request, "new-exact-files"),
+            /Update the runner.*extra files/,
+        );
     });
 
     it("says the computer is offline, and never reads this server's disk instead", async () => {

@@ -1,12 +1,24 @@
 // Artifacts and images, each in a viewer of its own; and sharing an artifact to anyone with a link.
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { useArtifactBridge } from "../artifact-bridge.js";
 import { browserModuleState, openExtPanel } from "../extension-ui.js";
 import { reportFrameSelection } from "../quote-reply.js";
-import { api, attempt, closeSheet, notify, openSheet, store } from "../store.js";
+import { api, attempt, closeSheet, minimizeViewer, notify, openSheet, store } from "../store.js";
 import { modeOf, paletteOf, themeVars } from "../theme.js";
-import { copyText, formatBytes, formatWhen, html, Icon, Loader, Sheet, timeAgo } from "../ui.js";
+import {
+    copyText,
+    formatBytes,
+    formatWhen,
+    html,
+    Icon,
+    Loader,
+    Sheet,
+    SheetBack,
+    timeAgo,
+} from "../ui.js";
 import { prompts } from "../roles.js";
+import { useArtifactHistory } from "./artifact-history.js";
+import { ArtifactPicker, ArtifactPickerButton, viewableArtifacts } from "./artifact-picker.js";
 
 /**
  * The app's theme for a Markdown artifact's page, in its address: in its sandbox, the page cannot see the app's look,
@@ -61,11 +73,11 @@ export function ArtifactsSheet() {
         (a, b) => (b.versions.at(-1)?.createdAt ?? 0) - (a.versions.at(-1)?.createdAt ?? 0),
     );
 
-    return html`<${Sheet} title="Artifacts" onClose=${closeSheet} wide=${true}>
+    return html`<${Sheet} title="Artifacts" onClose=${closeSheet}>
         ${
             items.length === 0 &&
             html`<p class="muted">
-                No artifacts yet. Ask Pi to build something you can look at: a chart, a demo, a game.
+                No artifacts yet. Ask Pi to create a chart, demo, or page.
             </p>`
         }
         <div class="artifact-grid">
@@ -106,20 +118,153 @@ export function ArtifactsSheet() {
     <//>`;
 }
 
-export function ArtifactViewer({ id, version }) {
+/** The least room the title takes beside the head's buttons before they move to a row of their own. */
+const TITLE_ROOM = 240;
+
+/**
+ * Lay the head out by what its parts measure, so the title is in the middle of the viewer whatever stands on either side
+ * of it (the window's own buttons too, where they lie over the head): `row` when the picker, the title, and every button
+ * fit on one line, else `stack`, with the title between the picker and Close and the other buttons on a second row.
+ * `--viewer-start` and `--viewer-end` are the side columns, as wide as it takes to make both sides of the viewer equal.
+ * A button added to `.viewer-tools` is measured with the rest.
+ */
+function useHeadLayout(ref, title) {
+    const measure = useRef(null);
+
+    useLayoutEffect(() => {
+        const bar = ref.current;
+
+        if (!bar) {
+            return undefined;
+        }
+
+        // Layout sizes, not drawn ones: the viewer scales in as it opens.
+        const width = (element) => element?.offsetWidth ?? 0;
+        const gapOf = (element) => parseFloat(getComputedStyle(element).columnGap) || 0;
+
+        measure.current = () => {
+            const viewer = bar.closest(".viewer");
+            const gap = gapOf(bar);
+            const tools = bar.querySelector(".viewer-tools");
+            const items = tools ? [...tools.children] : [];
+            const toolsWidth =
+                items.reduce((sum, each) => sum + width(each), 0) +
+                Math.max(0, items.length - 1) * (tools ? gapOf(tools) : 0);
+            const picker = width(bar.querySelector(".viewer-picker"));
+            const close = width(bar.querySelector(".viewer-close"));
+            const name = bar.querySelector(".viewer-title");
+            const style = getComputedStyle(name);
+            const wanted =
+                Math.max(0, ...[...name.children].map((each) => each.scrollWidth)) +
+                parseFloat(style.paddingLeft) +
+                parseFloat(style.paddingRight);
+            // What lies between the bar and the viewer's edges: padding, and the window's buttons.
+            const left = bar.offsetLeft;
+            const right = (viewer?.clientWidth ?? bar.offsetWidth) - left - bar.offsetWidth;
+
+            const sides = (end) => {
+                const reach = Math.max(picker + left, end + right);
+
+                return [Math.ceil(reach - left), Math.ceil(reach - right)];
+            };
+
+            const wide = sides(toolsWidth + (items.length > 0 ? gap : 0) + close);
+            const row =
+                bar.clientWidth - wide[0] - wide[1] - 2 * gap >= Math.min(TITLE_ROOM, wanted);
+            const [start, end] = row ? wide : sides(close);
+
+            bar.dataset.layout = row ? "row" : "stack";
+            bar.style.setProperty("--viewer-start", `${start}px`);
+            bar.style.setProperty("--viewer-end", `${end}px`);
+        };
+
+        const watch = new ResizeObserver(() => measure.current());
+
+        for (const each of [
+            bar,
+            ...bar.querySelectorAll(".viewer-picker, .viewer-tools, .viewer-close"),
+        ]) {
+            watch.observe(each);
+        }
+
+        measure.current();
+
+        return () => watch.disconnect();
+    }, []);
+
+    // A new title (Pi renamed it) may fit where the old one did not, or the other way round.
+    useLayoutEffect(() => measure.current?.(), [title]);
+}
+
+/** When the picker last opened another artifact: that viewer takes focus on its picker, and does not scale in. */
+let pickedAt = -Infinity;
+
+/**
+ * An artifact, full screen. With `mini`, it is minimized (`minimizeViewer`): `ViewerHost` in `sheets.js` shows it as a
+ * small picture in the corner, and it takes no tap, key, or focus. It stays mounted, with its frame, so it shows again
+ * as it was: the same version, and the page as the person left it.
+ *
+ * `sheet` is the one that asked for it, and owns its history (`useArtifactHistory`). Showing it again from the corner
+ * gives the same one, which changes nothing; a new one (a link, a card's Open) starts again at the version it names, or
+ * the newest, even after the person picked another here.
+ */
+export function ArtifactViewer({ sheet, mini = false }) {
+    const { id, version } = sheet;
     const { view, me } = store.state;
     const artifact = view.artifacts.find((each) => each.id === id);
     const title = artifact?.title ?? id;
     const frame = useRef(null);
-    const [shown, setShown] = useState(version ?? artifact?.versions.at(-1)?.version);
-    const [nonce, setNonce] = useState(0);
+    const bar = useRef(null);
+    const pickerButton = useRef(null);
+    const [picking, setPicking] = useState(false);
+    const [fromPicker] = useState(() => performance.now() - pickedAt < 1000);
+    const choices = viewableArtifacts(view.artifacts);
+    const latest = artifact?.versions.at(-1)?.version;
+    const tracking = artifact?.type === "html" || artifact?.type === "markdown";
+    const history = useArtifactHistory(sheet, frame, {
+        conversationId: view.conversation.id,
+        version: version ?? latest,
+        theme: artifact?.type === "markdown" ? themeQuery() : "",
+        tracking,
+    });
+    const { version: shown, asset } = history.location;
 
-    // HTML and Markdown report selections. Only HTML can ask for a follow-up or its saved state.
-    useArtifactBridge(frame, {
+    useHeadLayout(bar, title);
+
+    useEffect(() => {
+        if (fromPicker) {
+            pickedAt = -Infinity;
+            pickerButton.current?.focus({ preventScroll: true });
+        }
+    }, []);
+
+    // Shown again from the corner: keys go to the viewer, at the button that minimizes it again.
+    const wasMini = useRef(mini);
+
+    useEffect(() => {
+        if (wasMini.current && !mini) {
+            bar.current?.querySelector(".viewer-minimize")?.focus({ preventScroll: true });
+        }
+
+        wasMini.current = mini;
+    }, [mini]);
+
+    // Another artifact opens as a link to it does: its newest version, never this one's number.
+    const chooseArtifact = (other) => {
+        pickedAt = performance.now();
+        setPicking(false);
+        openSheet({ type: "viewer", id: other });
+    };
+
+    // Main pages keep their selection and HTML bridge. Bundle pages have only the viewer's navigation bridge.
+    const bridge = useArtifactBridge(frame, {
         artifact: id,
         source: `the artifact “${title}”`,
-        enabled: artifact?.type === "html" || artifact?.type === "markdown",
+        enabled: tracking,
         selectionOnly: artifact?.type === "markdown",
+        navigationOnly: asset !== null,
+        onReady: (element) => history.ready(element, bridge.send),
+        onNavigation: (message, element) => history.report(message, element, bridge.send),
         onMessage(message, from) {
             if (message.type === "pocket-selection" && store.state.sheet?.type === "viewer") {
                 // Use the viewer's title and version, not the page's. Escape @ in a title: it names no file.
@@ -132,9 +277,14 @@ export function ArtifactViewer({ id, version }) {
             }
         },
     });
-    const latest = artifact?.versions.at(-1)?.version;
-    const theme = artifact?.type === "markdown" ? themeQuery() : "";
-    const src = `/a/${view.conversation.id}/${encodeURIComponent(id)}/${shown ?? "latest"}${theme}`;
+
+    const chooseVersion = (version) => {
+        if (artifact?.versions.some((each) => each.version === version)) {
+            history.choose(version);
+        }
+    };
+
+    const navigable = !history.blocked && artifact && (tracking || artifact.versions.length > 1);
     // A published page is out of the reach of an invite to one session, so only those who see every session publish.
     const shareable = prompts(me) && me.sessions === undefined;
     // The Design canvas (a built-in module) shows an HTML page with its versions, comments, and tweaks.
@@ -155,80 +305,161 @@ export function ArtifactViewer({ id, version }) {
         openExtPanel("design", "design");
     };
 
-    return html`<div class="viewer">
+    return html`<div
+        class=${`viewer ${fromPicker ? "picked" : ""} ${mini ? "mini" : ""}`}
+        inert=${mini}
+        aria-hidden=${mini ? "true" : undefined}
+    >
         <header class="viewer-head">
-            <div class="viewer-title">
-                <strong>${title}</strong>
-                <span class="muted small">
-                    ${artifact?.type ?? ""} · version ${shown}
-                    ${latest && shown !== latest ? html` · <button class="link" onClick=${() => setShown(latest)}>latest is v${latest}</button>` : ""}
-                </span>
+            <div class="viewer-bar" ref=${bar}>
+                <div class="viewer-start">
+                    <${ArtifactPickerButton}
+                        count=${choices.length}
+                        open=${picking}
+                        onOpen=${() => setPicking(true)}
+                        buttonRef=${pickerButton}
+                    />
+                </div>
+                <div class="viewer-title" title=${title}>
+                    <strong>${title}</strong>
+                    <span class="muted small">
+                        ${artifact?.type ?? ""} · version ${shown}
+                        ${latest && shown !== latest ? html` · <button class="link" onClick=${() => chooseVersion(latest)}>latest is v${latest}</button>` : ""}
+                    </span>
+                </div>
+                <div class="viewer-end">
+                    <div class="viewer-tools">
+                        ${
+                            artifact &&
+                            artifact.versions.length > 1 &&
+                            html`<select
+                                aria-label="Version"
+                                value=${shown}
+                                onChange=${(event) => chooseVersion(Number(event.currentTarget.value))}
+                            >
+                                ${[...artifact.versions]
+                                    .reverse()
+                                    .map(
+                                        (each) =>
+                                            html`<option value=${each.version}>v${each.version}</option>`,
+                                    )}
+                            </select>`
+                        }
+                        <button
+                            class="icon-button"
+                            title="Reload"
+                            aria-label="Reload"
+                            onClick=${history.reload}
+                        >
+                            <${Icon} name="reload" size=${18} />
+                        </button>
+                        ${
+                            designable &&
+                            html`<button
+                                class="button small viewer-tool"
+                                title="Open it in the Design canvas"
+                                onClick=${openInDesign}
+                            >
+                                <${Icon} name="palette" size=${16} />
+                                <span class="viewer-tool-label">Open in Design</span>
+                            </button>`
+                        }
+                        ${
+                            shareable &&
+                            artifact &&
+                            html`<button
+                                class="button small viewer-tool"
+                                title="Publish it to anyone with a link"
+                                onClick=${() => openSheet({ type: "artifact-share", id, version: shown })}
+                            >
+                                <${Icon} name="globe" size=${16} />
+                                <span class="viewer-tool-label">Share</span>
+                            </button>`
+                        }
+                        <a
+                            class="button small viewer-tool"
+                            href=${history.tab}
+                            target="_blank"
+                            rel="noopener"
+                            title="Open it in a tab of its own"
+                        >
+                            <${Icon} name="external" size=${16} />
+                            <span class="viewer-tool-label">Open tab</span>
+                        </a>
+                        ${
+                            mayDelete(me) &&
+                            artifact &&
+                            html`<button
+                                class="icon-button danger"
+                                title="Delete this artifact"
+                                aria-label="Delete this artifact"
+                                onClick=${remove}
+                            >
+                                <${Icon} name="trash" />
+                            </button>`
+                        }
+                        <button
+                            class="icon-button viewer-minimize"
+                            title="Minimize: keep it in a corner while you write"
+                            aria-label="Minimize"
+                            onClick=${minimizeViewer}
+                        >
+                            <${Icon} name="minimize" size=${18} />
+                        </button>
+                    </div>
+                    <button
+                        class="icon-button viewer-close"
+                        onClick=${closeSheet}
+                        aria-label="Close"
+                    >
+                        <${Icon} name="close" />
+                    </button>
+                </div>
             </div>
-            ${
-                artifact &&
-                artifact.versions.length > 1 &&
-                html`<select
-                    aria-label="Version"
-                    value=${shown}
-                    onChange=${(event) => setShown(Number(event.currentTarget.value))}
-                >
-                    ${[...artifact.versions]
-                        .reverse()
-                        .map(
-                            (each) => html`<option value=${each.version}>v${each.version}</option>`,
-                        )}
-                </select>`
-            }
-            <button class="icon-button" title="Reload" onClick=${() => setNonce(nonce + 1)}>
-                ↻
-            </button>
-            ${
-                designable &&
-                html`<button
-                    class="button small"
-                    title="Open it in the Design canvas"
-                    onClick=${openInDesign}
-                >
-                    Open in Design
-                </button>`
-            }
-            ${
-                shareable &&
-                artifact &&
-                html`<button
-                    class="button small"
-                    title="Publish it to anyone with a link"
-                    onClick=${() => openSheet({ type: "artifact-share", id, version: shown })}
-                >
-                    Share
-                </button>`
-            }
-            <a class="button small" href=${src} target="_blank" rel="noopener">Open tab</a>
-            ${
-                mayDelete(me) &&
-                artifact &&
-                html`<button
-                    class="icon-button danger"
-                    title="Delete this artifact"
-                    aria-label="Delete this artifact"
-                    onClick=${remove}
-                >
-                    <${Icon} name="trash" />
-                </button>`
-            }
-            <button class="icon-button viewer-close" onClick=${closeSheet} aria-label="Close">
-                <${Icon} name="close" />
-            </button>
         </header>
+        ${
+            picking &&
+            html`<${ArtifactPicker}
+                artifacts=${choices}
+                current=${id}
+                onChoose=${chooseArtifact}
+                onClose=${() => setPicking(false)}
+                opener=${pickerButton}
+            />`
+        }
+        ${
+            navigable &&
+            html`<div class="viewer-history" role="group" aria-label="Artifact navigation">
+                <button
+                    type="button"
+                    class="button"
+                    disabled=${!history.back}
+                    onClick=${() => history.step(-1, bridge.send)}
+                >
+                    Back
+                </button>
+                <button
+                    type="button"
+                    class="button"
+                    disabled=${!history.forward}
+                    onClick=${() => history.step(1, bridge.send)}
+                >
+                    Forward
+                </button>
+            </div>`
+        }
         ${
             deleted
                 ? html`<p class="muted viewer-gone">This artifact was deleted.</p>`
                 : html`<iframe
                       ref=${frame}
-                      key=${`${src}#${nonce}`}
-                      src=${src}
-                      onLoad=${(event) =>
-                          reportFrameSelection(event.currentTarget, { text: "", rect: null })}
+                      key=${history.key}
+                      data-viewer-mount=${history.key}
+                      src=${history.src}
+                      onLoad=${(event) => {
+                          history.loaded(event.currentTarget);
+                          reportFrameSelection(event.currentTarget, { text: "", rect: null });
+                      }}
                       sandbox="allow-scripts allow-forms allow-modals allow-popups allow-pointer-lock allow-downloads"
                       allow="fullscreen; clipboard-write; accelerometer; gyroscope"
                       title=${title}
@@ -283,8 +514,12 @@ function ShareRow({ share, base, fresh, canEnd, onRevoke }) {
 export function ArtifactShareSheet({ id, version }) {
     const { view, me } = store.state;
     const artifact = view.artifacts.find((each) => each.id === id);
-    // Opened from the Design canvas, closing it goes back there, not to the viewer.
+    // Return to the original viewer sheet, which owns its location and history. Design closes back to its canvas.
     const fromDesign = store.state.sheet?.back === "design";
+    const sheetBack = useContext(SheetBack);
+    const close = fromDesign
+        ? closeSheet
+        : (sheetBack ?? (() => openSheet({ type: "viewer", id, version })));
     const [list, setList] = useState(null);
     const [base, setBase] = useState(null);
     const [life, setLife] = useState(0);
@@ -341,14 +576,9 @@ export function ArtifactShareSheet({ id, version }) {
             await load();
         });
 
-    return html`<${Sheet}
-        title=${`Share ${artifact?.title ?? id}`}
-        onClose=${() => (fromDesign ? closeSheet() : openSheet({ type: "viewer", id, version }))}
-        wide=${true}
-    >
+    return html`<${Sheet} title=${`Share ${artifact?.title ?? id}`} onClose=${close}>
         <p class="muted small">
-            A published page needs no sign-in: anyone with its address can open it. It is the artifact's own sandboxed
-            page, which still cannot reach this app or its cookies.
+            Anyone with the link can view this page without signing in. It runs sandboxed with no access to Pi Pocket.
         </p>
         ${
             steer &&
@@ -372,7 +602,7 @@ export function ArtifactShareSheet({ id, version }) {
                         </button>
                     </div>
                     <div class="muted small">
-                        ${pin ? "Stays at this version, whatever you publish after." : "Follows the artifact: every new version shows here too."}
+                        ${pin ? "Pinned to this version." : "Always shows the latest version."}
                     </div>
                 </div>
                 <div class="field">
@@ -395,10 +625,7 @@ export function ArtifactShareSheet({ id, version }) {
             </div>`
         }
         ${!list && html`<${Loader} label="Reading the links" />`}
-        ${
-            list?.length === 0 &&
-            html`<p class="muted small">No link yet. A published page stays out of the app, and out of everything an invite to this session gave.</p>`
-        }
+        ${list?.length === 0 && html`<p class="muted small">No published links yet.</p>`}
         ${list?.map((share) =>
             ShareRow({
                 share,
@@ -408,7 +635,7 @@ export function ArtifactShareSheet({ id, version }) {
                 onRevoke: () => revoke(share),
             }),
         )}
-        ${base ? "" : html`<p class="muted small">Links start at ${location.origin}, so whoever opens one must be able to reach it: a tunnel's address works for anyone.</p>`}
+        ${base ? "" : html`<p class="muted small">Links use ${location.origin} and require network access to this server.</p>`}
     <//>`;
 }
 

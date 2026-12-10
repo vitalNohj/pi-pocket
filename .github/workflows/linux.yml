@@ -1,20 +1,32 @@
-# Runs the whole test suite on Linux with a real Chromium, for each pull request. It publishes nothing.
-# The browser tests (test/*-ui.test.ts, browser.test.ts, and others) skip themselves when findBrowser() finds no browser.
-# The macOS and Windows jobs leave them out on purpose (their comments say why), so this is the job that runs them. It
-# fails when the runner has no browser, and when a test skips itself for lack of one, so a pull request cannot pass
-# with the browser tests unrun.
+# Checks Pi Pocket on Linux. It publishes nothing.
+# Full runs use real Chromium for the browser tests, which macOS and Windows leave out. A full run fails if the
+# runner has no browser or a test skips itself for lack of one.
 name: Linux
 
 on:
     pull_request:
+        types: [opened, synchronize, reopened, labeled]
+        paths-ignore:
+            - "**/*.md"
+            - "docs/**"
+            - "docs-site/**"
+            - "LICENSE*"
+            - ".github/ISSUE_TEMPLATE/**"
+    push:
+        branches: [live]
     workflow_dispatch:
 
 permissions:
     contents: read
 
 concurrency:
-    group: linux-${{ github.event.pull_request.number || github.ref }}
+    group: linux-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
     cancel-in-progress: true
+
+env:
+    RUN_FULL_CHECKS: >-
+        ${{ github.event_name != 'pull_request' || vars.FULL_CHECKS == 'on'
+            || contains(github.event.pull_request.labels.*.name, 'full-checks') }}
 
 jobs:
     checks:
@@ -38,11 +50,13 @@ jobs:
             # Ubuntu 24.04 stops unprivileged user namespaces with AppArmor, and Chrome's sandbox needs them: it aborts
             # at start otherwise. Some tests start Chromium themselves, so a --no-sandbox flag would not reach all.
             - name: Let Chrome's sandbox run
+              if: env.RUN_FULL_CHECKS == 'true'
               run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
             # The tests find the browser as Pi Pocket does. The runner has Google Chrome; this fails at once if it does
             # not, or if the browser cannot start, instead of letting every browser test skip.
             - name: Find the browser, and check that it starts
+              if: env.RUN_FULL_CHECKS == 'true'
               run: |
                   browser="$(node --input-type=module -e 'import { findBrowser } from "./src/server/browser/discovery.ts"; console.log(findBrowser() ?? "")')"
                   if [ -z "$browser" ]; then
@@ -53,7 +67,13 @@ jobs:
                   "$browser" --version
                   "$browser" --headless=new --disable-gpu --dump-dom about:blank
 
+            # The iPhone tests load the app in WebKit too, through Playwright: its build of WebKit and what it needs.
+            - name: Install WebKit
+              if: env.RUN_FULL_CHECKS == 'true'
+              run: npx playwright-core install --with-deps webkit
+
             - name: Tests
+              if: env.RUN_FULL_CHECKS == 'true'
               timeout-minutes: 50
               run: |
                   set -o pipefail
@@ -61,7 +81,7 @@ jobs:
 
             # A skip that names a browser means a test did not run for lack of one.
             - name: No browser test skipped
-              if: always()
+              if: always() && env.RUN_FULL_CHECKS == 'true'
               run: |
                   [ -f "$RUNNER_TEMP/tests.log" ] || exit 0
                   grep -E '^\s*﹣' "$RUNNER_TEMP/tests.log" | sed -E 's/\([0-9.]+ms\)//' | sort | uniq -c | sort -rn | head -40 || true

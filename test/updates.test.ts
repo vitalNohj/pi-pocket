@@ -17,6 +17,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import {
+    clearPending,
     keptNote,
     readOutcome,
     readPending,
@@ -352,6 +353,30 @@ test("a release whose notes GitHub did not give is treated as one that warns", a
     assert.equal(readPending(app)?.oneWay, true);
     assert.match(rollBackUpdate(app) ?? "", /did not go back/);
     assert.equal(run(app, ["rev-parse", "HEAD"]), next);
+});
+
+test("a checkout with a node_modules mount can update code but must update runtime packages at container restart", async () => {
+    const { upstream, app } = setUp();
+    const codeOnly = release(upstream, "1.1.0");
+    const { updates } = updater(app, upstream, () => releaseOf("1.1.0"), {
+        isMountPoint: (path: string) => path === join(app, "node_modules"),
+    });
+
+    await updates.apply();
+    assert.equal(run(app, ["rev-parse", "HEAD"]), codeOnly);
+    clearPending(app);
+    release(upstream, "1.2.0", { license: "MIT" });
+    const next = updater(app, upstream, () => releaseOf("1.2.0"), {
+        isMountPoint: (path: string) => path === join(app, "node_modules"),
+    }).updates;
+    const status = await next.check();
+
+    assert.equal(status.packages, true);
+    assert.match(status.blockers.join("\n"), /host checkout.*restart the container/i);
+    await assert.rejects(next.apply(), /host checkout.*restart the container/i);
+    assert.equal(run(app, ["rev-parse", "HEAD"]), codeOnly);
+    assert.equal(readPending(app), undefined);
+    assert.equal(existsSync(join(app, "node_modules", "old.txt")), true);
 });
 
 test("new packages install beside the checkout, and the launcher puts the old ones back with the old version", async () => {
@@ -1008,6 +1033,15 @@ test("updates order pre-releases, and the API version compare keeps treating the
     assert.deepEqual(versionParts("0.27.0-beta.1"), [0, 27, 0]);
     assert.equal(atLeast("0.27.0-beta.1", "0.27.0"), true);
     assert.equal(atLeast("0.27.0", "0.27.0-beta.1"), true);
+});
+
+test("release comparison orders large numeric prerelease identifiers exactly", () => {
+    const older = "1.2.3-9007199254740992";
+    const newer = "1.2.3-9007199254740993";
+
+    assert.equal(compareReleases(older, newer), -1);
+    assert.equal(compareReleases(newer, older), 1);
+    assert.equal(compareReleases(newer, newer), 0);
 });
 
 test("the beta channel reads GitHub's list, version tags, and npm's dist-tags", () => {

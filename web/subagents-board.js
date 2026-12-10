@@ -9,8 +9,9 @@ import { AgentTile } from "./agent-tile.js";
 import { folderColor } from "./avatar.js";
 import { useBack } from "./back.js";
 import { useOnScreen } from "./peeks.js";
+import { receiverName } from "./report-names.js";
 import { fromServer } from "./seen.js";
-import { api, attempt, canSteer, navigate, notify, store } from "./store.js";
+import { api, attempt, canSteer, navigate, notify, sessionReadEvents, store } from "./store.js";
 import {
     dismiss,
     elapsed,
@@ -310,7 +311,13 @@ function Detail({ agent, title }) {
         </div>
         <div class="board-facts">
             <span>Session</span>
-            <button class="board-link" onClick=${() => openSession(agent.id)}>${title}</button>
+            <button
+                class="board-link"
+                ...${sessionReadEvents(agent.id)}
+                onClick=${() => openSession(agent.id)}
+            >
+                ${title}
+            </button>
             ${
                 agent.runsOn &&
                 html`<span>Model</span>
@@ -334,9 +341,18 @@ function Detail({ agent, title }) {
                 html`<span>Error</span><span class="board-error">${agent.error}</span>`
             }
         </div>
-        ${agent.reporting && html`<span class="agent-chip">report on its way to Pi</span>`}
+        ${
+            agent.reporting &&
+            html`<span class="agent-chip agent-way">
+                report on its way to ${receiverName(store.state.sessions, agent.id)}
+            </span>`
+        }
         <div class="board-actions">
-            <button class="button primary" onClick=${() => open(agent)}>
+            <button
+                class="button primary"
+                ...${sessionReadEvents(agent.conversationId, { root: agent.id })}
+                onClick=${() => open(agent)}
+            >
                 ${state === "waiting" ? "Review the approval" : "Open"}
             </button>
             ${
@@ -368,7 +384,7 @@ function StatusLine({ agent }) {
                       >
                           ${lineOf(agent)}
                       </span>`
-                : html`<span class="board-status-line">Hover a square to see what it is doing</span>`
+                : html`<span class="board-status-line"></span>`
         }
         <span class="board-keys">←→↑↓ move · Enter opens</span>
     </div>`;
@@ -393,7 +409,11 @@ function DetailBar({ agent, title, onClose }) {
         </div>
         <div class=${`board-bar-line ${state}`}>${lineOf(agent)}</div>
         <div class="board-bar-actions">
-            <button class="button primary" onClick=${() => open(agent)}>
+            <button
+                class="button primary"
+                ...${sessionReadEvents(agent.conversationId, { root: agent.id })}
+                onClick=${() => open(agent)}
+            >
                 ${state === "waiting" ? "Review the approval" : "Open"}
             </button>
             ${
@@ -782,9 +802,7 @@ export function SubagentsBoard() {
         boardAgents === null
             ? html`<div class="board-empty">Loading subagents…</div>`
             : agents.length === 0
-              ? html`<div class="board-empty">
-                    No subagents yet. Pi starts them when a task splits into parts that can run at once.
-                </div>`
+              ? html`<div class="board-empty">No subagents yet.</div>`
               : null;
 
     return html`<section

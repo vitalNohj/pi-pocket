@@ -5,6 +5,7 @@
  * and the A2UI adapter all end here.
  */
 import type { JsonValue } from "@earendil-works/chord/json";
+import { RE2JS } from "re2js";
 import { checkExpr, isExpr, pointer } from "../../../web/surfaces-expr.js";
 import { extensionComponent, propsOf } from "./components.ts";
 import { type Component, type JsonObject, LIMITS, type Surface, WHO, type Who } from "./types.ts";
@@ -540,10 +541,15 @@ function checkComponent(id: string, component: Component, known: ReadonlySet<str
                     );
                 }
 
+                // The browser tests it with RE2 (`fitsPattern` in web/surfaces.js), in linear time: no lookaround,
+                // no back-references, no \u escapes. Only compiled here, never run.
                 try {
-                    new RegExp(pattern, "u");
+                    RE2JS.compile(pattern);
                 } catch {
-                    fail(at("pattern"), "is not a valid regular expression");
+                    fail(
+                        at("pattern"),
+                        "is not a valid RE2 regular expression (no lookaround, back-references, or \\u escapes)",
+                    );
                 }
             }
 

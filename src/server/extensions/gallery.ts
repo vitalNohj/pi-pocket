@@ -91,7 +91,14 @@ export default function createGallery(host: PocketHost, web: ExtensionWeb) {
     web.route(
         "POST",
         "install/:name",
-        handle((request) => gallery.install(name(request), request.body.pin, request.signal)),
+        handle((request) =>
+            gallery.install(
+                name(request),
+                request.body.pin,
+                request.signal,
+                request.body.turnOn === true ? request.user : undefined,
+            ),
+        ),
     );
     web.route(
         "GET",

@@ -1,5 +1,6 @@
 // The open sheet: which component shows it. The sheets themselves are in web/sheets/, and a few beside their features
 // (chat.js, share.js).
+import { useLayoutEffect, useRef } from "preact/hooks";
 import { isOwner } from "./roles.js";
 import { ChatSheet } from "./chat.js";
 import { ComposerMoreSheet } from "./composer-more.js";
@@ -7,7 +8,6 @@ import { ExtensionSheet, onExtensionsGone } from "./extension-ui.js";
 import { RailPage } from "./places-rail.js";
 import { ShareSheet } from "./share.js";
 import { AppearanceSheet } from "./sheets/appearance.js";
-import { AllArtifactsSheet } from "./sheets/all-artifacts.js";
 import { BackgroundSheet } from "./sheets/background.js";
 import { ExtensionsContent, ExtensionsSheet } from "./sheets/extensions.js";
 import { FileSheet } from "./sheets/file.js";
@@ -21,11 +21,13 @@ import {
 } from "./sheets/gallery.js";
 import { ForkSessionSheet } from "./sheets/copy.js";
 import { CwdSheet } from "./sheets/folder.js";
+import { ExtraFoldersSheet } from "./sheets/extra-folders.js";
 import { KeepWarmSheet } from "./sheets/keep-warm.js";
 import { MemorySheet } from "./sheets/memory.js";
 import { MenuSheet, PlacesSheet } from "./sheets/menu.js";
 import { MessageSheet } from "./sheets/message.js";
 import { ModelPicker } from "./sheets/model.js";
+import { ModelsSheet } from "./sheets/models.js";
 import { OwnerSetupSheet } from "./sheets/owner-setup.js";
 import { InviteSheet } from "./sheets/people.js";
 import { AccessSheet } from "./sheets/access-sheet.js";
@@ -48,16 +50,29 @@ import { PiSessionSheet, PiSessionsSheet, piSessionsAvailable } from "./sheets/p
 import { WorktreeSheet } from "./sheets/worktree.js";
 import { TrustSheet } from "./trust.js";
 import { addLayer, goBack, removeLayer } from "./back.js";
-import { actions, openSheet, store } from "./store.js";
-import { Boundary, html, NAV_BESIDE, SheetBack, SheetInfo, usePresence } from "./ui.js";
+import { actions, openSheet, restoreViewer, store } from "./store.js";
+import { viewerMiniGone, viewerSheet } from "./panel-state.js";
+import { Boundary, html, SheetBack, SheetInfo, usePresence } from "./ui.js";
 
 // ─── Back ─────────────────────────────────────────────────────────────────────────
 
 // Identity must not change when Installed turns the gallery module on or off.
 const isHubDetail = (sheet) => ["gallery-entry", "extension-detail"].includes(sheet.type);
 const isNavigation = (sheet) => ["menu", "activity", "tools", "account"].includes(sheet.type);
+const isRailDestination = (sheet) => ["activity", "tools", "account"].includes(sheet.type);
 const isExtensionHub = (sheet) =>
     ["extensions", "gallery"].includes(sheet.type) || isHubDetail(sheet);
+
+/** True when `sheet` is a navigation view rooted in a left-rail destination (Activity, Tools, Account). */
+export function isRailNavigation(sheet) {
+    if (!sheet || !isNavigation(sheet)) {
+        return false;
+    }
+
+    const navRoot = trail.find((step) => isNavigation(step.sheet))?.sheet ?? sheet;
+
+    return isRailDestination(navRoot);
+}
 
 /** A hub selection is one step back, even when desktop browsing changes the selected entry. */
 const sheetKey = (sheet) =>
@@ -138,7 +153,7 @@ let focusRoot = null;
 let lastFocus = null;
 
 addEventListener("focusin", (event) => {
-    if (!event.target.closest?.(".sheet-host, .launcher-overlay")) {
+    if (!event.target.closest?.(".sheet-host, .launcher-overlay, .assistant-overlay")) {
         lastFocus = event.target;
     }
 });
@@ -177,11 +192,51 @@ store.subscribe(({ sheet, launcher }) => {
 });
 
 /**
+ * Rail-rooted navigation (Activity, Tools, Account, and sub-sections opened from them) docked inside
+ * the open left sidebar in place of the session list.
+ */
+export function SidebarNavigation() {
+    const sheet = store.state.sheet;
+
+    if (!isRailNavigation(sheet)) {
+        return null;
+    }
+
+    const key = `${sheet.type}:${sheet.section ?? sheet.entryId ?? sheet.id ?? sheet.pipId ?? ""}`;
+    const navigationTrail = trail.some((step) => isNavigation(step.sheet));
+
+    return html`<div
+        class="sheet-host"
+        data-navigation="sidebar"
+        data-navigation-side="left"
+        data-navigation-trail=${navigationTrail || undefined}
+    >
+        <${SheetBack.Provider} value=${trail.length > 1 ? goBack : null}>
+            <${SheetInfo.Provider}
+                value=${{
+                    type: sheet.type,
+                    navigation: "sidebar",
+                    navigationSide: "left",
+                    navigationTrail,
+                    closing: false,
+                }}
+            >
+                <${Boundary} key=${key} reset=${sheet}>${sheetBody(sheet)}<//>
+            <//>
+        <//>
+    </div>`;
+}
+
+/**
  * The open sheet, if any. A sheet that closes stays a moment longer, marked as leaving, so it can animate out; one sheet
  * replacing another swaps at once.
  */
-export function Sheets({ sideOccupied }) {
-    const [sheet, leaving] = usePresence(store.state.sheet, 200);
+export function Sheets({ sidebarOpen = false }) {
+    const open = store.state.sheet;
+    // The artifact viewer has a host of its own (`ViewerHost`), which keeps it when it is minimized.
+    const activeSheet = (sidebarOpen && isRailNavigation(open)) || viewerSheet(open) ? null : open;
+    const [sheet, leaving] = usePresence(activeSheet, 200);
+    const lastNavSide = useRef(undefined);
     const auth = store.state.auth && sheet?.type !== "providers" ? html`<${AuthDialog} />` : null;
 
     if (!sheet) {
@@ -192,15 +247,26 @@ export function Sheets({ sideOccupied }) {
         ? "extension-hub"
         : `${sheet.type}:${sheet.section ?? sheet.entryId ?? sheet.id ?? sheet.pipId ?? ""}`;
     const navigationTrail = trail.some((step) => isNavigation(step.sheet));
-    const navigation = isNavigation(sheet)
-        ? NAV_BESIDE.matches && !sideOccupied
-            ? "beside"
-            : "over"
+    // Navigation floats over the app and never takes the layout's width: the session menu as a dropdown under its button
+    // on a desktop (`navigation-layout.css`), a drawer or a bottom sheet on narrower screens.
+    const navigation = isNavigation(sheet) ? "over" : undefined;
+    const navRoot = trail.find((step) => isNavigation(step.sheet))?.sheet ?? sheet;
+    const navigationSide = navigation
+        ? leaving
+            ? (lastNavSide.current ?? (isRailDestination(navRoot) ? "left" : "right"))
+            : isRailDestination(navRoot)
+              ? "left"
+              : "right"
         : undefined;
+
+    if (navigationSide !== undefined && !leaving) {
+        lastNavSide.current = navigationSide;
+    }
 
     return html`<div
         class=${`sheet-host ${leaving ? "leaving" : ""}`}
         data-navigation=${navigation}
+        data-navigation-side=${navigationSide}
         data-navigation-trail=${navigationTrail || undefined}
         inert=${leaving}
     >
@@ -209,6 +275,7 @@ export function Sheets({ sideOccupied }) {
                 value=${{
                     type: sheet.type,
                     navigation,
+                    navigationSide,
                     navigationTrail,
                     closing: Boolean(leaving),
                 }}
@@ -218,6 +285,126 @@ export function Sheets({ sideOccupied }) {
         <//>
     </div>
     ${auth}`;
+}
+
+/** How wide the minimized viewer's preview is: on a phone, and on a wider screen. */
+const MINI_WIDTH = { narrow: 120, wide: 200 };
+const MINI_RATIO = 1.25;
+
+/**
+ * The artifact viewer, open (its sheet, `type: "viewer"`) or minimized (`viewerMini`, `minimizeViewer`). One host for
+ * both, so minimizing keeps the same viewer and frame: it shrinks, as it is, to a small picture in the corner under the
+ * top bar, with the conversation and its message box free around it. The picture is one button that shows it again; the
+ * viewer under it takes no tap, key, or focus (`inert`). Its version, and the page in its frame (scroll, a place in it),
+ * stay as they were, and so does its Back and Forward history, which belongs to its sheet. A viewer for another artifact
+ * takes its place, and a link to this one starts again at the version it names (a new sheet); leaving the session drops
+ * it.
+ */
+export function ViewerHost() {
+    const state = store.state;
+    const { sheet, view } = state;
+    const open = viewerSheet(sheet);
+    const mini = !open && !viewerMiniGone(state) ? (state.viewerMini?.sheet ?? null) : null;
+    const [shown, leaving] = usePresence(open ?? mini, 200);
+    const host = useRef(null);
+    const wasMini = useRef(false);
+
+    if (!leaving) {
+        wasMini.current = mini !== null;
+    }
+
+    const minimized = leaving ? wasMini.current : mini !== null;
+
+    // Its size full screen, and what the preview shows of it: the page's top, the head left out. The viewer keeps that
+    // size while it is small, so the page in its frame lays out as it did. Measured again when the window gets wider
+    // or narrower, not when only its height changes (a phone's keyboard comes up for the message box).
+    useLayoutEffect(() => {
+        const element = host.current;
+
+        if (!minimized || !element) {
+            return undefined;
+        }
+
+        const root = document.documentElement;
+        let measured = -1;
+
+        const measure = () => {
+            const width = root.clientWidth;
+
+            if (width === measured) {
+                return;
+            }
+
+            measured = width;
+
+            const height = root.clientHeight;
+            // Everything above the page: its head, and Back and Forward under it when it has them.
+            const page = element.querySelector(".viewer > iframe, .viewer-gone");
+            const head =
+                page?.offsetTop ?? element.querySelector(".viewer-head")?.offsetHeight ?? 0;
+            const box = width < 700 ? MINI_WIDTH.narrow : MINI_WIDTH.wide;
+            const scale = box / width;
+            const tall = Math.round(Math.min((height - head) * scale, box * MINI_RATIO));
+
+            for (const [name, value] of [
+                ["--mini-w", `${box}px`],
+                ["--mini-h", `${Math.max(48, tall)}px`],
+                ["--mini-s", String(scale)],
+                ["--mini-vw", `${width}px`],
+                ["--mini-vh", `${height}px`],
+                ["--mini-head", `${head}px`],
+            ]) {
+                element.style.setProperty(name, value);
+            }
+        };
+
+        measure();
+        addEventListener("resize", measure);
+
+        return () => removeEventListener("resize", measure);
+    }, [minimized]);
+
+    if (!shown || !view.conversation || (leaving && minimized)) {
+        return null;
+    }
+
+    const title = view.artifacts.find((each) => each.id === shown.id)?.title ?? shown.id;
+
+    // Keys go on to the message box where a keyboard is at hand; on a touch screen, nowhere, so none pops up. Either way
+    // the viewer's sheet does not take the preview's button for what to focus when it closes.
+    const show = () => {
+        const box = document.querySelector('[data-part="composer"] textarea');
+
+        if (box && !matchMedia("(pointer: coarse)").matches) {
+            box.focus({ preventScroll: true });
+        } else {
+            document.activeElement?.blur?.();
+        }
+
+        restoreViewer();
+    };
+
+    return html`<div
+        class=${`sheet-host viewer-host ${minimized ? "minimized" : ""} ${leaving ? "leaving" : ""}`}
+        data-part="viewer-host"
+        inert=${leaving}
+        ref=${host}
+    >
+        <${Boundary} key=${`viewer:${view.conversation.id}:${shown.id}`} reset=${shown}>
+            <${ArtifactViewer} sheet=${shown} mini=${minimized} />
+        <//>
+        ${
+            minimized &&
+            html`<button
+                type="button"
+                class="viewer-mini"
+                data-part="viewer-mini"
+                aria-label=${`Show “${title}” again`}
+                title=${title}
+                onClick=${show}
+            ></button>`
+        }
+    </div>`;
 }
 
 function sheetBody(sheet) {
@@ -243,16 +430,14 @@ function sheetBody(sheet) {
                 title=${sheet.title ?? null}
             />`;
             break;
+        case "extra-folders":
+            body =
+                view.conversation?.id === sheet.id
+                    ? html`<${ExtraFoldersSheet} key=${sheet.id} conversation=${view.conversation} />`
+                    : null;
+            break;
         case "artifacts":
             body = html`<${ArtifactsSheet} />`;
-            break;
-        case "all-artifacts":
-            body = html`<${AllArtifactsSheet} />`;
-            break;
-        case "viewer":
-            body = view.conversation
-                ? html`<${ArtifactViewer} id=${sheet.id} version=${sheet.version} />`
-                : null;
             break;
         case "artifact-share":
             body = view.conversation
@@ -262,6 +447,10 @@ function sheetBody(sheet) {
         case "providers":
             body = html`<${ProvidersSheet} />`;
             break;
+        case "models":
+            body = html`<${ModelsSheet} focus=${sheet.focus ?? null} />`;
+            break;
+        // Only the owner has any: the menu's Providers is theirs too.
         case "keep-warm":
             body = html`<${KeepWarmSheet} />`;
             break;
@@ -455,7 +644,7 @@ function sheetBody(sheet) {
         case "reset":
             body = html`<${TextSheet}
                 title="New context"
-                hint="Pi starts fresh: it no longer sees the messages so far, though everyone here still does."
+                hint="Pi starts without prior messages; chat history stays visible."
                 label="Handoff note (optional)"
                 placeholder="e.g. We fixed the login bug; next is the signup form."
                 multiline=${true}
@@ -466,7 +655,7 @@ function sheetBody(sheet) {
         case "instructions":
             body = html`<${TextSheet}
                 title="Instructions for Pi"
-                hint="Pi gets these with every message in this session, after its own instructions. Everyone here can see them. Leave empty for none."
+                hint="Sent with every message in this session. Visible to everyone here."
                 label="Instructions"
                 initial=${view.agent?.instructions ?? ""}
                 placeholder="e.g. Use pnpm, not npm. Ask before adding dependencies."

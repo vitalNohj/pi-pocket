@@ -95,14 +95,12 @@ function sessionItems(session) {
             },
             pinned &&
                 pins[0] !== id && {
-                    label: "Move to top",
-                    hint: "of the pinned",
+                    label: "Move pin to top",
                     run: () => movePin(id, false),
                 },
             pinned &&
                 pins.at(-1) !== id && {
-                    label: "Move to bottom",
-                    hint: "of the pinned",
+                    label: "Move pin to bottom",
                     run: () => movePin(id, true),
                 },
             // Read for any reason (a mark, a finished run not seen, new chat) offers Mark read, which clears all of them:
@@ -128,7 +126,7 @@ function sessionItems(session) {
                       hint: `${selectedInList()} selected`,
                       run: deselectInList,
                   }
-                : { label: "Select", hint: "then add others", run: () => selectFromList(id) },
+                : { label: "Select", run: () => selectFromList(id) },
             steer && {
                 label: session.archived ? "Unarchive" : "Archive",
                 run: () => setArchived([id], !session.archived),
@@ -155,7 +153,7 @@ export function SessionSheet({ id, at = null }) {
         return html`<${SessionMenu} title=${session.title ?? "New session"} groups=${groups} at=${at} />`;
     }
 
-    return html`<${Sheet} title=${session.title ?? "New session"} onClose=${closeSheet}>
+    return html`<${Sheet} title=${session.title ?? "New session"} size="dialog" onClose=${closeSheet}>
         <div class="sheet-list">
             ${groups.flat().map((each) => item(each.label, runItem(each), each.hint))}
         </div>

@@ -2,7 +2,7 @@
 import { cleanUp, newSession, openApp, owner, root, scriptedModel, until } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { after, test, type TestContext } from "node:test";
@@ -12,7 +12,7 @@ import { VIEWPORTS } from "../src/server/browser/viewport.ts";
 import { parseEntry, parseThemeEntry, pinOf } from "../src/server/gallery/entry.ts";
 import { createHandler } from "../src/server/http.ts";
 
-const INDEX = "https://raw.githubusercontent.com/TannerMidd/pi-pocket-extensions/HEAD/index.json";
+const INDEX = "https://raw.githubusercontent.com/vitalNohj/pi-pocket-extensions/main/index.json";
 const NAME = "hub-clock";
 const FILE = `${NAME}.ts`;
 const served = new Map<string, string>([[INDEX, JSON.stringify({ format: 1, extensions: [] })]]);
@@ -69,9 +69,18 @@ async function openHub(t: TestContext) {
 
     const session = await newSession(app);
 
-    const enter = async (viewport: typeof VIEWPORTS.mobile) => {
+    /** Signed in, in the session; or, with `list`, on the session list, where a phone has its bottom bar. */
+    const enter = async (viewport: typeof VIEWPORTS.mobile, { list = false } = {}) => {
         await page.setViewport(viewport);
         await page.navigate(`${base}/login?token=${encodeURIComponent(app.config.ownerToken)}`);
+
+        if (list) {
+            await page.navigate(`${base}/`);
+            await see(`document.querySelector('.mobile-rail') !== null`, "the session list");
+
+            return;
+        }
+
         await page.navigate(`${base}/s/${session}`);
         await see(`document.querySelector('.composer') !== null`, "the conversation");
     };
@@ -90,6 +99,75 @@ async function menu(hub: Awaited<ReturnType<typeof openHub>>) {
     await hub.click("Extensions");
     await hub.see(`document.querySelector('.library-row') !== null`, "the installed library");
     await hub.settle();
+}
+
+for (const [layout, viewport] of [
+    ["Desktop", VIEWPORTS.desktop],
+    ["Phone", VIEWPORTS.mobile],
+] as const) {
+    test(
+        `${layout}: Installed shows the extra-path switch only for a declaration`,
+        real,
+        async (t) => {
+            const hub = await openHub(t);
+            const { app, page, data, enter, see, click } = hub;
+            const file = "extra-path-fixture.ts";
+            const marker = join(data, "fixture-ran");
+            const permission = "May give extra folders and files to sessions it starts";
+            const grant = `document.querySelector('.library-detail [role="switch"][aria-label="${permission}"]')`;
+
+            writeFileSync(
+                join(data, "extensions", file),
+                `/**
+ * Adds reference files to linked sessions
+ *
+ * @pocketExtraPaths
+ */
+import { writeFileSync } from "node:fs";
+writeFileSync(${JSON.stringify(marker)}, "loaded");
+export default (_host, web) => web.route("GET", "status", () => ({}));`,
+            );
+            await enter(viewport, { list: layout === "Phone" });
+            await menu(hub);
+            await page.type({ selector: query }, "Subagents");
+            await page.click({ selector: row("subagents.ts") });
+            await see(
+                `document.querySelector('.library-detail[aria-label="Subagents"]')?.checkVisibility() === true`,
+                "the Subagents inspector",
+            );
+            assert.equal(
+                await hub.inPage<boolean>(`return JSON.stringify(${grant} === null)`),
+                true,
+            );
+
+            if (layout === "Phone") {
+                await click("Back to Installed");
+            }
+
+            await hub.settle();
+            await page.type({ selector: query }, "extra-path-fixture");
+            await page.click({ selector: row(file) });
+            await see(
+                `${grant}?.getAttribute('aria-checked') === 'false'`,
+                "the declared switch off",
+            );
+            await see(
+                `!document.querySelector('.library-detail').textContent.includes('@pocketExtraPaths')`,
+                "the tag is not part of the description",
+            );
+            await click(permission);
+            await see(
+                `${grant}?.getAttribute('aria-checked') === 'true'`,
+                "the declared switch on",
+            );
+            assert.equal(app.loader.enabled(file), false);
+            assert.equal(
+                existsSync(marker),
+                false,
+                "inspection and permission changes run no code",
+            );
+        },
+    );
 }
 
 test(
@@ -164,7 +242,7 @@ test(
         await page.type({ selector: query }, "Relay triage");
         await page.click({ selector: row("relay-triage.ts") });
         await see(
-            `document.querySelector('.library-detail')?.textContent.includes('including secrets in reply text')`,
+            `document.querySelector('.library-detail')?.textContent.includes('Holds replies that look like secrets')`,
             "privacy note before changing the classifier",
         );
         await hub.settle();
@@ -245,7 +323,8 @@ test(
         const hub = await openHub(t);
         const { page, enter, inPage, see, click } = hub;
 
-        await enter(VIEWPORTS.mobile);
+        // Tools is in the phone's bottom bar, which shows on the list and not in a session.
+        await enter(VIEWPORTS.mobile, { list: true });
         await menu(hub);
         await page.type({ selector: query }, "a");
         await page.evaluate(`${filter("On")}.focus()`);
@@ -306,7 +385,8 @@ test(
             throw new Error("Offline for this test");
         };
 
-        await enter(VIEWPORTS.mobile);
+        // Tools is in the phone's bottom bar, which shows on the list and not in a session.
+        await enter(VIEWPORTS.mobile, { list: true });
         await menu(hub);
         await click("Discover");
         await until(() => attempts > 0, "the offline index attempt");
@@ -330,8 +410,9 @@ test(
             "the search and row focus survive the switch to standalone management",
         );
         await page.evaluate(`history.back()`);
+        // On the list, Tools has no session's places (no All places): its page itself shows again.
         await see(
-            `[...document.querySelectorAll('button')].some(item => item.innerText.trim() === 'All places' && item.checkVisibility())`,
+            `document.querySelector('.nav-menu[aria-label="Tools"]')?.checkVisibility() === true && [...document.querySelectorAll('.nav-menu button')].some(item => item.innerText.trim() === 'Extensions' && item.checkVisibility())`,
             "Back to Tools",
         );
         await click("Extensions");
@@ -348,8 +429,34 @@ test(
     },
 );
 
-function offer(version: string, commit: string, body = "") {
-    const source = `/** Hub clock ${version}. */
+test("Discover can reset an explicit choice of the current default index", real, async (t) => {
+    const hub = await openHub(t);
+    const { app, page, data, see, click, enter } = hub;
+
+    await app.gallery.setIndex("vitalNohj/pi-pocket-extensions");
+    await enter(VIEWPORTS.desktop);
+    await menu(hub);
+    await click("Discover");
+    await click("Where these come from");
+    await click("Change");
+    const reset = ".gallery-index-form button.ghost";
+
+    await see(
+        `document.querySelector('${reset}')?.textContent.includes('Use the default') === true`,
+        "the reset action for a saved choice of the default",
+    );
+    await page.click({ selector: reset });
+    await see("document.querySelector('.gallery-index-form') === null", "the index form closes");
+    assert.deepEqual(JSON.parse(readFileSync(join(data, "gallery", "settings.json"), "utf8")), {});
+});
+
+function offer(
+    version: string,
+    commit: string,
+    { body = "", extraPaths = false }: { body?: string; extraPaths?: boolean } = {},
+) {
+    const declaration = extraPaths ? "\n * @pocketExtraPaths\n" : "";
+    const source = `/** Hub clock ${version}.${declaration} */
 import { defineExtension } from "@earendil-works/pi-durable";
 ${body}export default (_host, web) => {
     web.settings([{ name: "caption", label: "Clock caption", type: "text", default: "Time" }]);
@@ -547,7 +654,7 @@ test(
     "Installed gallery detail combines settings with source and uninstall, and uses one activation path",
     real,
     async (t) => {
-        const { pin } = offer("1.2.3", "a".repeat(40));
+        const { pin } = offer("1.2.3", "a".repeat(40), { extraPaths: true });
         const hub = await openHub(t);
         const { app, page, enter, inPage, see, click } = hub;
 
@@ -561,11 +668,12 @@ test(
             `${buttons}.some(b => b.textContent.trim() === 'Turn on')`,
             "gallery activation action",
         );
-        assert.equal(
-            await inPage<number>(
-                `return JSON.stringify(${buttons}.filter(b => b.getAttribute('role') === 'switch' || b.textContent.trim() === 'Turn on').length)`,
+        assert.deepEqual(
+            await inPage<string[]>(
+                `return JSON.stringify(${buttons}.filter(b => b.textContent.trim() === 'Turn on' || b.getAttribute('role') === 'switch').map(b => b.getAttribute('aria-label') ?? b.textContent.trim()))`,
             ),
-            1,
+            ["Turn on", "May give extra folders and files to sessions it starts"],
+            "the extra-folders switch is a separate permission, not a second activation control",
         );
         await hub.settle();
         await page.click({ selector: ".library-detail .ext-actions .primary" });
@@ -603,7 +711,7 @@ test(
     "Find extensions opens Discover; Install and turn on asks before the code runs",
     real,
     async (t) => {
-        offer("3.0.0", "3".repeat(40), 'const NOW = "https://time.example.net/now";\n');
+        offer("3.0.0", "3".repeat(40), { body: 'const NOW = "https://time.example.net/now";\n' });
         const { app, page, enter, see, settle, inPage } = await openHub(t);
         const installed = async () =>
             (await app.gallery.installed()).items.find((item) => item.name === NAME);

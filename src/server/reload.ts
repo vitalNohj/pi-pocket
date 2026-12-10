@@ -51,6 +51,7 @@ const ORDER = [
     "agent-teams.ts",
     "schedules.ts",
     "background.ts",
+    "antigravity.ts",
     "goals.ts",
     "plan.ts",
     "anthropic-subscription.ts",
@@ -74,6 +75,8 @@ const ORDER = [
     "design.ts",
     "tool-search.ts",
     "gondolin.ts",
+    "hush.ts",
+    "pippen-voice.ts",
 ];
 
 /** The built-in modules' names (their files' without `.ts`): a drop-in with one of them is never loaded. */
@@ -94,6 +97,9 @@ const OFF_BY_DEFAULT = new Set([
     "relay-triage.ts",
     "run-outcomes.ts",
     "gondolin.ts",
+    "hush.ts",
+    "pippen-voice.ts",
+    "antigravity.ts",
 ]);
 const TITLES: Record<string, string> = {
     "prompt.ts": "System prompt",
@@ -104,6 +110,7 @@ const TITLES: Record<string, string> = {
     "agent-teams.ts": "Agent Teams",
     "schedules.ts": "Scheduled messages",
     "background.ts": "Background tasks",
+    "antigravity.ts": "Antigravity",
     "goals.ts": "Done when",
     "plan.ts": "Plan mode",
     "anthropic-subscription.ts": "Claude subscription billing",
@@ -127,6 +134,8 @@ const TITLES: Record<string, string> = {
     "design.ts": "Design",
     "tool-search.ts": "Tool search",
     "gondolin.ts": "Gondolin sandboxes",
+    "hush.ts": "Hush",
+    "pippen-voice.ts": "Pippen voice",
 };
 
 /**
@@ -150,6 +159,7 @@ export const BUILT_IN_TOOLS: ReadonlySet<string> = new Set([
     "team",
     "schedule",
     "background",
+    "antigravity",
     "codemode",
     "tool_search",
     "memory",
@@ -187,6 +197,8 @@ export interface ExtensionInfo {
     summary: string;
     enabled: boolean;
     required: boolean;
+    /** Its extensions also go to PiP's conversation: the module says so (`export const pip = true`). */
+    pip?: boolean;
     /**
      * What the module installed: each extension's tools (and which of them say they only read), the hooks' handlers,
      * prompt sections, and the tools and sections it wraps (`tool bash`).
@@ -218,6 +230,11 @@ export interface ExtensionInfo {
 }
 
 type Module = { file: string; directory: string; source: ModuleSource };
+type InstalledModule = {
+    module: Module;
+    extensions: Extension[];
+    declaresExtraPaths: boolean;
+};
 
 /** Extension modules in a folder: `.ts` files, except tests and files starting with `_`. A missing folder has none. */
 function moduleFiles(directory: string): string[] {
@@ -366,13 +383,13 @@ function keepLink(link: string, target: string, type: "dir" | "file" | "junction
 
 export class ExtensionLoader {
     readonly #registry: Registry;
-    readonly #host: PocketHost;
+    readonly #hostFor: (file: string, mayGiveExtraPaths: () => boolean) => PocketHost;
     readonly #builtIn: string;
     readonly #dropIn: string | undefined;
     readonly #choice: (file: string) => boolean | undefined;
     readonly #webs: ExtensionWebs;
-    /** Extension names each file installed, to uninstall the ones a new version no longer provides. */
-    readonly #installed = new Map<string, Extension[]>();
+    /** The accepted version of each module, including what it installed and what its header declares. */
+    readonly #installed = new Map<string, InstalledModule>();
     /** Files whose installed version says it works in sessions on another computer (`remoteSessions`). */
     readonly #remote = new Set<string>();
     /** Told after a module's extensions were installed or taken away. */
@@ -396,6 +413,9 @@ export class ExtensionLoader {
     readonly #stamps = new Map<string, string | undefined>();
     /** How to end each load still waiting for its module: the server stopping ends them. */
     readonly #waiting = new Set<() => void>();
+    /** The files whose installed extensions also go to PiP (`export const pip = true`). */
+    readonly #pip = new Set<string>();
+    readonly #pipChanged: () => void;
     #closed = false;
 
     /**
@@ -411,15 +431,19 @@ export class ExtensionLoader {
         choice: (file: string) => boolean | undefined = () => undefined,
         options: {
             webs?: ExtensionWebs;
+            /** Binds core permissions to the module version the loader actually runs. */
+            hostFor?: (file: string, mayGiveExtraPaths: () => boolean) => PocketHost;
             notify?: (level: "info" | "warning" | "error", message: string) => void;
             /** How long a load may take; tests make it short. */
             loadLimitMs?: number;
             /** Told after a module's extensions were installed or taken away, which may change `remoteNames`. */
             onChange?: () => void;
+            /** Called after a module whose extensions go to PiP installs, goes, or stops sending them there. */
+            pipChanged?: () => void;
         } = {},
     ) {
         this.#registry = registry;
-        this.#host = host;
+        this.#hostFor = options.hostFor ?? (() => host);
         this.#builtIn = folders.builtIn;
         this.#dropIn = folders.dropIn;
         this.#choice = choice;
@@ -427,6 +451,7 @@ export class ExtensionLoader {
         this.#notify = options.notify ?? ((level, message) => host.notice(level, message));
         this.#loadLimitMs = options.loadLimitMs ?? LOAD_LIMIT_MS;
         this.#onChange = options.onChange ?? (() => {});
+        this.#pipChanged = options.pipChanged ?? (() => {});
         this.#stopDocumentImports =
             this.#dropIn === undefined
                 ? () => {}
@@ -566,7 +591,7 @@ export class ExtensionLoader {
         this.#generation(file);
         this.#sources.delete(file);
 
-        for (const extension of this.#installed.get(file) ?? []) {
+        for (const extension of this.#installed.get(file)?.extensions ?? []) {
             try {
                 this.#registry.uninstall(extension);
             } catch (error) {
@@ -587,6 +612,10 @@ export class ExtensionLoader {
 
         this.#errors.delete(file);
         this.#stamps.delete(file);
+
+        if (this.#pip.delete(file)) {
+            this.#pipChanged();
+        }
     }
 
     /**
@@ -594,7 +623,7 @@ export class ExtensionLoader {
      * one, it installs nothing and answers what is installed: the newer one reports for itself.
      */
     async reload(file: string): Promise<Extension[]> {
-        return (await this.#reload(file)) ?? this.#installed.get(file) ?? [];
+        return (await this.#reload(file)) ?? this.#installed.get(file)?.extensions ?? [];
     }
 
     /** `reload`, answering nothing when a newer load overtook this one. */
@@ -633,9 +662,26 @@ export class ExtensionLoader {
         }
     }
 
-    list(): ExtensionInfo[] {
+    /** A host from an old or failed load cannot use the current version's declaration. */
+    #mayGiveExtraPaths(module: Module): boolean {
+        const installed = this.#installed.get(module.file);
+
+        if (this.#closed || installed?.module !== module || !installed.declaresExtraPaths) {
+            return false;
+        }
+
+        const current = this.#module(module.file);
+
+        return current?.directory === module.directory && this.#isOn(current);
+    }
+
+    list(): (ExtensionInfo & { declaresExtraPaths: boolean })[] {
         return this.#modules().map((module) => {
             const { file } = module;
+            const path = join(module.directory, file);
+            const header = moduleHeader(path);
+            const installed = this.#installed.get(file);
+            const enabled = this.#isOn(module);
             const error = this.#errors.get(file);
             const web = this.#webs.describe(file);
 
@@ -643,11 +689,17 @@ export class ExtensionLoader {
                 file,
                 title: titleOf(file),
                 source: module.source,
-                ...(module.source === "drop-in" ? { path: join(module.directory, file) } : {}),
-                summary: summary(join(module.directory, file)),
-                enabled: this.#isOn(module),
+                ...(module.source === "drop-in" ? { path } : {}),
+                summary: header.summary,
+                // Inspect a module that is off without running it. A failed edit does not change a running version.
+                declaresExtraPaths:
+                    enabled && installed?.module.directory === module.directory
+                        ? installed.declaresExtraPaths
+                        : header.declaresExtraPaths,
+                enabled,
                 required: REQUIRED.has(file),
-                extensions: (this.#installed.get(file) ?? []).map(declared),
+                ...(this.#pip.has(file) ? { pip: true } : {}),
+                extensions: (installed?.extensions ?? []).map(declared),
                 ...(web === undefined ? {} : { web }),
                 ...(error === undefined ? {} : { error }),
             };
@@ -655,7 +707,9 @@ export class ExtensionLoader {
     }
 
     extensionNames(): string[] {
-        return [...this.#installed.values()].flat().map((extension) => extension.name);
+        return [...this.#installed.values()].flatMap(({ extensions }) =>
+            extensions.map((extension) => extension.name),
+        );
     }
 
     /**
@@ -665,7 +719,17 @@ export class ExtensionLoader {
     remoteNames(): string[] {
         return [...this.#installed]
             .filter(([file]) => this.#remote.has(file))
-            .flatMap(([, extensions]) => extensions.map((extension) => extension.name));
+            .flatMap(([, { extensions }]) => extensions.map((extension) => extension.name));
+    }
+
+    /**
+     * The extensions that also go to PiP, as their modules say, in the order the modules installed. From what is
+     * installed, not from the folders: a file an editor removes for a moment while it saves keeps its place.
+     */
+    pipExtensions(): string[] {
+        return [...this.#installed].flatMap(([file, { extensions }]) =>
+            this.#pip.has(file) ? extensions.map((extension) => extension.name) : [],
+        );
     }
 
     async #load(file: string, cacheBust: boolean, until?: number): Promise<Extension[]> {
@@ -712,12 +776,15 @@ export class ExtensionLoader {
         deadline: number,
     ): Promise<Extension[]> {
         const { file } = module;
+        const path = join(module.directory, file);
+        const stamp = this.#stamps.get(file);
+        const { declaresExtraPaths } = moduleHeader(path);
         // A load waits for the module (its import, and an async default export), but not forever: one that never settles
         // would hold up the server's start, and every load after it.
         const url =
-            pathToFileURL(join(module.directory, file)).href +
-            // Each load its own address, or a second load in the same millisecond would get the first one's module.
-            (cacheBust ? `?v=${Date.now()}-${++imports}` : "");
+            pathToFileURL(path).href +
+            // Never pair a declaration read from disk with a cached import, even at startup.
+            (cacheBust || declaresExtraPaths ? `?v=${Date.now()}-${++imports}` : "");
         const loaded = (await this.#within(import(url), deadline, file)) as ExtensionModule;
 
         // The import can take a while (a module may wait at its top level): the module may be off by now, or edited.
@@ -744,13 +811,20 @@ export class ExtensionLoader {
             );
         }
 
+        const pip: unknown = loaded.pip;
+
+        if (pip !== undefined && typeof pip !== "boolean") {
+            throw new Error("the module's `pip` export must be true or false");
+        }
+
         // What it adds to the app counts only once it installed; a version that fails leaves the one before in place,
         // and what it set up (its cleanups) goes. The new version starts before the old one's cleanups run.
         const { part, web } = this.#webs.stage(file, module.directory, titleOf(file));
         let committed = false;
 
         try {
-            const returned = loaded.default(this.#host, web) as unknown;
+            const host = this.#hostFor(file, () => this.#mayGiveExtraPaths(module));
+            const returned = loaded.default(host, web) as unknown;
             // An async default export: it may register until it settles.
             const built = isThenable(returned)
                 ? await this.#within(Promise.resolve(returned), deadline, file)
@@ -789,13 +863,26 @@ export class ExtensionLoader {
                 this.#checkNames(file, extensions);
             }
 
+            // PiP's runs end in the commit that settles their inputs, which assistant mode's `seenAt` needs (`pip.ts`).
+            const late = extensions.find((extension) =>
+                (extension.hooks ?? []).some((each) => "afterRun" in each.handlers),
+            );
+
+            if (pip === true && late !== undefined) {
+                throw new Error(
+                    `the module sends its extensions to PiP, but ${late.name} has an afterRun hook, which PiP's runs cannot have`,
+                );
+            }
+
             // A new array, so that one the module froze or keeps is not changed.
             const installed =
                 module.source === "drop-in" ? extensions.map(keepsContent) : extensions;
 
             this.#webs.check(part);
-            this.#replace(installed, this.#installed.get(file) ?? []);
-            this.#installed.set(file, installed);
+            this.#replace(installed, this.#installed.get(file)?.extensions ?? []);
+            const version = { module, extensions: installed, declaresExtraPaths: false };
+
+            this.#installed.set(file, version);
 
             if (loaded.remoteSessions === true) {
                 this.#remote.add(file);
@@ -808,8 +895,20 @@ export class ExtensionLoader {
                 part,
                 installed.flatMap((extension) => declared(extension).tools),
             );
+            // If the file changed during its load, only a later load can accept its declaration.
+            version.declaresExtraPaths =
+                declaresExtraPaths && stamp !== undefined && stamp === stampOf(path);
             committed = true;
             this.#announce();
+
+            // PiP's list changes when this version sends its extensions there, or the one before did.
+            if (this.#pip.delete(file) || pip === true) {
+                if (pip === true) {
+                    this.#pip.add(file);
+                }
+
+                this.#pipChanged();
+            }
 
             return installed;
         } finally {
@@ -932,7 +1031,7 @@ export class ExtensionLoader {
         const owners = new Map<string, string>();
         const tools = new Map<string, string>();
 
-        for (const [other, installed] of this.#installed) {
+        for (const [other, { extensions: installed }] of this.#installed) {
             if (other === file) {
                 continue;
             }
@@ -1224,18 +1323,26 @@ function titleOf(file: string): string {
     return TITLES[file] ?? file.replace(/\.ts$/, "");
 }
 
-/** The first sentence of a module's doc comment: its description in the Extensions sheet. */
-function summary(path: string): string {
+/** Read the description and the standalone extra-path tag from the leading doc comment, without importing. */
+function moduleHeader(path: string): { summary: string; declaresExtraPaths: boolean } {
     try {
         const comment = /^\s*\/\*\*([\s\S]*?)\*\//.exec(readFileSync(path, "utf8"))?.[1] ?? "";
-        const text = comment
-            .replace(/^\s*\* ?/gm, "")
+        const tag = "@pocketExtraPaths";
+        const lines = comment
+            .split(/\r\n?|\n/)
+            .map((line) => line.trim().replace(/^\*/, "").trim());
+        const text = lines
+            .filter((line) => line !== tag)
+            .join(" ")
             .replace(/\s+/g, " ")
             .trim();
 
-        return /^(.*?[.!?])(\s|$)/.exec(text)?.[1] ?? text;
+        return {
+            summary: /^(.*?[.!?])(\s|$)/.exec(text)?.[1] ?? text,
+            declaresExtraPaths: lines.includes(tag),
+        };
     } catch {
-        return "";
+        return { summary: "", declaresExtraPaths: false };
     }
 }
 

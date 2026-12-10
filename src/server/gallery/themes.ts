@@ -21,6 +21,8 @@ const STAGED = /^\.gallery-([a-z0-9][a-z0-9-]{1,47})-[0-9a-f-]{36}\.part$/;
 
 export interface ThemeProvenance {
     index: string;
+    /** The index that gave the installed pin, when it is not `index`. */
+    pinIndex?: string;
     installedAt: number;
     entry: ThemeEntry;
 }
@@ -93,16 +95,18 @@ export async function themeProvenance(
     try {
         const value = JSON.parse(Buffer.from(bytes).toString("utf8")) as Record<string, unknown>;
         const entry = parseThemeEntry(value.entry);
+        const { index, pinIndex, installedAt } = value;
 
         if (
             entry.name !== id ||
-            typeof value.index !== "string" ||
-            typeof value.installedAt !== "number"
+            typeof index !== "string" ||
+            (pinIndex !== undefined && typeof pinIndex !== "string") ||
+            typeof installedAt !== "number"
         ) {
             throw new EntryError("it is not one the gallery wrote");
         }
 
-        return { index: value.index, installedAt: value.installedAt, entry };
+        return { index, ...(pinIndex === undefined ? {} : { pinIndex }), installedAt, entry };
     } catch (error) {
         throw new HttpError(
             409,

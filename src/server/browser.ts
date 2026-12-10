@@ -58,6 +58,8 @@ type ContextInfo = { kind: Kind; incoming: string; proxyKey?: string };
 export type OpenOptions = {
     /** The size of a page that has no saved size. */
     viewport?: Viewport;
+    /** The initial viewport is the measured Browser panel, not a fixed size. */
+    fit?: true;
     /** Open the saved address again (default), or (false) start blank. */
     restore?: boolean;
     /** Wait for the saved address to load (default), or (false) only start loading it. */
@@ -527,6 +529,8 @@ export class Browsers {
                 await this.#prime(connection, sessionId, credentials);
             }
 
+            const restoredViewport = viewportFrom(saved?.viewport);
+
             page = new BrowserPage({
                 conversationId,
                 connection,
@@ -535,8 +539,12 @@ export class Browsers {
                 context: browserContextId,
                 userAgent: chromium.userAgent,
                 brand: { name: chromium.brand, version: chromium.version },
-                viewport: viewportFrom(saved?.viewport) ??
-                    options.viewport ?? { ...VIEWPORTS.desktop },
+                viewport: restoredViewport ?? options.viewport ?? { ...VIEWPORTS.desktop },
+                // A size read from an older saved page has no provenance. Keep it rather than guessing.
+                autoFit:
+                    restoredViewport === undefined
+                        ? options.viewport === undefined || options.fit === true
+                        : saved?.autoFit === true,
                 changed: () => this.#changed(conversationId),
                 saved: (value) => this.#options.save?.(conversationId, value),
                 download: (params) =>

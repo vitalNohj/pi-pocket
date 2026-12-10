@@ -6,7 +6,22 @@ const draft = document.querySelector("#draft");
 const pip = document.querySelector("#pip");
 const listening = document.querySelector("#listening");
 const settings = document.querySelector("#settings");
+const focusStatus = document.querySelector("#focus-status");
 let sent = Promise.resolve();
+
+function showFocus() {
+    const active = document.hasFocus() && !document.hidden ? document.activeElement : null;
+    const label = active === draft ? "Draft" : active === pip ? "PiP draft" : undefined;
+
+    focusStatus.textContent = label ? `${label} focused` : "No draft focused";
+}
+
+for (const type of ["focus", "blur"]) {
+    window.addEventListener(type, () => queueMicrotask(showFocus), true);
+}
+
+document.addEventListener("visibilitychange", showFocus);
+showFocus();
 
 const report = (signal) => {
     sent = sent.then(() => fetch(`/signal/${signal}`, { method: "POST" }));
