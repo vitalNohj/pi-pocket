@@ -82,7 +82,7 @@ jobs:
                     - runner: macos-15-intel
                       arch: x86_64
         runs-on: ${{ matrix.runner }}
-        timeout-minutes: 40
+        timeout-minutes: 50
         steps:
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
               with:
@@ -330,6 +330,20 @@ jobs:
                   path: ${{ runner.temp }}/macos-recovery/
                   if-no-files-found: ignore
                   retention-days: 7
+
+            - name: Test the sign-in preview behind a cookie-gated gateway in the installed app
+              timeout-minutes: 6
+              run: |
+                  node test/desktop/signin-app.mjs "$BUNDLE/Contents/MacOS/Pi Pocket" \
+                      "$RUNNER_TEMP/desktop-input" "$RUNNER_TEMP/macos-signin"
+
+            - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+              if: always()
+              with:
+                  name: macos-signin-preview-${{ matrix.arch }}
+                  path: ${{ runner.temp }}/macos-signin/*.png
+                  if-no-files-found: ignore
+                  retention-days: 14
 
             - name: Test desktop diagnostics and log bounds in the installed app
               timeout-minutes: 4

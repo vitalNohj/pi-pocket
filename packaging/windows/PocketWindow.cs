@@ -26,6 +26,13 @@ namespace PiPocket
         readonly int generation;
         readonly bool bridgeEnabled;
         readonly string[] allowed;
+        const string PreviewNotice = "Sign in here, or use your browser.";
+        internal const string CertificateNotice = "This computer does not trust this page's certificate.";
+        bool certificateRefused;
+        string pendingAddress;
+        long nextPreviewCheck;
+        bool previewChecking;
+        internal bool IsPreview { get; private set; }
         BridgeView bridge;
 
         // One reload and one fresh view per incident. Finishing a navigation is not proof of recovery.
@@ -60,6 +67,7 @@ namespace PiPocket
             this.boundsFile = boundsFile;
             generation = host.PageGeneration;
             bridgeEnabled = host.PageBridge;
+            IsPreview = host.PagePreview;
             allowed = host.OtherOrigins;
             Text = "Pi Pocket";
 #if DESKTOP_RECOVERY_SMOKE
@@ -81,6 +89,11 @@ namespace PiPocket
             shellStrip.ForeColor = remoteNotice.ForeColor = SystemColors.ControlText;
             retryPage = new ToolStripButton("Reload", null, delegate { ReloadPage(); }) { Available = false };
             shellStrip.Items.Insert(1, retryPage);
+            if (IsPreview)
+            {
+                shellStrip.Items.Insert(1, new ToolStripButton("Open in browser", null, delegate { host.OpenInDefaultBrowser(entryAddress); }));
+                ShowPageNotice(PreviewNotice);
+            }
             recoveryTimer.Tick += delegate { WatchPage(); };
             view.KeyDown += delegate (object sender, KeyEventArgs args)
             {
@@ -108,6 +121,12 @@ namespace PiPocket
             CoreWebView2 core = Browser;
             core.Settings.AreHostObjectsAllowed = false;
             core.Settings.AreDevToolsEnabled = host.NativeDeveloperTools;
+            core.ServerCertificateErrorDetected += delegate (object sender, CoreWebView2ServerCertificateErrorDetectedEventArgs args)
+            {
+                // Keep strict TLS. A canceled request can end as OperationCanceled, so remember why.
+                args.Action = CoreWebView2ServerCertificateErrorAction.Cancel;
+                if (args.RequestUri == pendingAddress) { certificateRefused = true; }
+            };
             core.NavigationStarting += Navigate;
             core.ContentLoading += delegate (object sender, CoreWebView2ContentLoadingEventArgs args)
             {
@@ -120,7 +139,15 @@ namespace PiPocket
             core.NavigationCompleted += delegate (object sender, CoreWebView2NavigationCompletedEventArgs args)
             {
                 if (!IsCurrent || args.NavigationId != navigation) { return; }
-                if (args.IsSuccess && args.HttpStatusCode < 500 ||
+                if (!args.IsSuccess && certificateRefused && !blocked)
+                {
+                    DetachDictation();
+                    ResetWindowPage();
+                    host.RecordView("failed", Role);
+                    blocked = true;
+                    PresentRecovery("failed", CertificateNotice);
+                }
+                else if (args.IsSuccess && args.HttpStatusCode < 500 ||
                     args.WebErrorStatus == CoreWebView2WebErrorStatus.OperationCanceled && IsAppAddress(core.Source))
                 {
                     documentReady = true;
@@ -133,7 +160,8 @@ namespace PiPocket
                     if (args.WebErrorStatus != CoreWebView2WebErrorStatus.OperationCanceled)
                     {
                         host.RecordView("failed", Role);
-                        PresentRecovery(RecoveryState, "Could not load this server. Check the address or try again.");
+                        if (IsPreview) { blocked = true; }
+                        PresentRecovery(IsPreview ? "failed" : RecoveryState, "Could not load this server. Check the address or try again.");
                     }
                 }
             };
@@ -162,7 +190,16 @@ namespace PiPocket
             core.HistoryChanged += delegate { if (IsCurrent) { host.PageHistoryChanged(this); } };
             core.NewWindowRequested += delegate (object sender, CoreWebView2NewWindowRequestedEventArgs args)
             {
-                host.NewWindowRequested(this, args);
+                if (IsCurrent && !IsPreview) { host.NewWindowRequested(this, args); }
+                else
+                {
+                    args.Handled = true;
+                    if (IsCurrent && args.IsUserInitiated)
+                    {
+                        blocked = true; // Keep the way out on screen until the next navigation.
+                        PresentRecovery("failed", "This sign-in page needs a separate window. Use your browser.");
+                    }
+                }
             };
             core.WindowCloseRequested += delegate { if (IsCurrent) { BeginInvoke((MethodInvoker)Close); } };
 
@@ -253,7 +290,7 @@ namespace PiPocket
             if (!IsAppAddress(args.Uri) || downgrade)
             {
                 args.Cancel = true;
-                if (args.IsUserInitiated && !args.IsRedirected) { host.OpenInDefaultBrowser(args.Uri); }
+                if (!IsPreview && args.IsUserInitiated && !args.IsRedirected) { host.OpenInDefaultBrowser(args.Uri); }
                 else
                 {
                     blocked = true;
@@ -262,8 +299,10 @@ namespace PiPocket
                 return;
             }
 
+            pendingAddress = args.Uri; // The document request, including each redirect.
             if (navigation != args.NavigationId)
             {
+                certificateRefused = false;
                 BeginAttempt();
                 PrepareRecoveryAddress(args.Uri);
             }
@@ -281,6 +320,8 @@ namespace PiPocket
             attemptAt = answeredAt = clock.ElapsedMilliseconds;
             readyAt = -1;
             documentReady = sawReady = checkPending = processExited = blocked = false;
+            nextPreviewCheck = 0;
+            previewChecking = false;
             PresentRecovery(attempt == 0 ? "loading" : "recovering", attempt == 0 ? null : "Trying to recover the page…");
         }
 
@@ -303,6 +344,7 @@ namespace PiPocket
             bool changed = RecoveryState != state;
             RecoveryState = state;
             retryPage.Available = state == "hung" || state == "failed";
+            if (IsPreview && notice == null) { notice = PreviewNotice; }
             if (remoteNotice.Text != (notice ?? "")) { ShowPageNotice(notice); }
             if (changed)
             {
@@ -410,6 +452,8 @@ namespace PiPocket
             catch (COMException) { answer = null; }
             if (!IsCurrent || token != epoch) { return; }
             checkPending = false;
+            // A failure shown while the check ran (a refused popup) stays until the next navigation.
+            if (blocked) { return; }
 #if DESKTOP_RECOVERY_SMOKE
             if (answer == "\"exit\"")
             {
@@ -432,6 +476,31 @@ namespace PiPocket
             if (readyAt < 0) { readyAt = answeredAt; }
             if (answeredAt - readyAt >= StableTime) { attempt = 0; }
             ShowReadyNotice();
+            if (!previewChecking && answeredAt >= nextPreviewCheck && IsPreviewDocument(token)) { CheckPreviewIdentity(token); }
+        }
+
+        bool IsPreviewDocument(int token)
+        {
+            return IsCurrent && IsMain && IsPreview && token == epoch && documentReady && committed && !blocked &&
+                Browser != null && IsServerAddress(Browser.Source, origin);
+        }
+
+        async void CheckPreviewIdentity(int token)
+        {
+            previewChecking = true;
+            nextPreviewCheck = clock.ElapsedMilliseconds + 5000;
+            int? identity = null;
+            // Any failure only means no promotion. An async void method must not throw to the UI thread.
+            try { identity = await host.PreviewIdentity(Browser, entryAddress, () => IsPreviewDocument(token)); }
+            catch (Exception) { identity = null; }
+
+            if (token != epoch || !IsCurrent) { return; }
+            previewChecking = false;
+            if (identity.HasValue && IsPreviewDocument(token))
+            {
+                previewChecking = true;
+                host.Report("page.previewIdentity", new { generation = generation, origin = origin, bridge = identity.Value });
+            }
         }
 
 #if DESKTOP_RECOVERY_SMOKE
@@ -447,7 +516,7 @@ namespace PiPocket
 #endif
             PresentRecovery("ready", host.PageReconnecting
                 ? "Connection lost. Pi Pocket will retry. Open Desktop Settings to retry now."
-                : !bridgeEnabled || !committed ? "Sign in on this page to use Pi Pocket" : null);
+                : IsPreview ? PreviewNotice : !bridgeEnabled || !committed ? "Sign in on this page to use Pi Pocket" : null);
 #if DESKTOP_RECOVERY_SMOKE
             if (fixtureReady) { host.WriteWebViewLog("Recovery fixture (" + Role + "): ready."); }
 #endif

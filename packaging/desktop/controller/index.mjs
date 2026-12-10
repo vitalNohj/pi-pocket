@@ -14,6 +14,7 @@ import {
 import { choice, initialState, materials, preferenceRules } from "../protocol/state.mjs";
 import {
     allowedOrigins,
+    bridgeIdentity,
     connectionError,
     probeServer,
     serverAddress,
@@ -647,6 +648,8 @@ export class DesktopController {
             await this.#rememberTheme(mode, address, data.palette);
 
             return true;
+        } else if (event === "page.previewIdentity") {
+            return this.#promotePreview(data);
         } else if (isRecord(data) && this.#state.home.active?.generation === data.generation) {
             if (
                 event === "page" &&
@@ -989,7 +992,38 @@ export class DesktopController {
         return this.#openConnection(mode, address, match);
     }
 
-    #openConnection(mode, address, { kind, bridge }) {
+    #promotePreview(data) {
+        const { active, check } = this.#state.home;
+        const match = bridgeIdentity(data?.bridge);
+
+        // Only the native host can report this result. Its isolated check is bound to one main
+        // document; the generation here also fences late reports during a connection switch.
+        if (
+            this.#closed ||
+            active?.mode !== "remote" ||
+            active.kind !== "preview" ||
+            !onlyKeys(data, ["generation", "origin", "bridge"]) ||
+            data.generation !== active.generation ||
+            data.origin !== new URL(active.address).origin ||
+            !match
+        ) {
+            return false;
+        }
+
+        if (check?.address === active.address && check.status === "preview") {
+            this.#state.home.check = {
+                address: active.address,
+                status: match.kind,
+                message: match.message,
+            };
+        }
+
+        this.#openConnection("remote", active.address, match, active.allowedOrigins);
+
+        return true;
+    }
+
+    #openConnection(mode, address, { kind, bridge }, verifiedOrigins) {
         this.#clearDictationHistory();
         this.#failures = 0;
         this.#state.home.active = {
@@ -1000,7 +1034,10 @@ export class DesktopController {
             status: "connected",
             generation: ++this.#generation,
             allowedOrigins:
-                mode === "remote" ? [...this.#state.preferences.home.allowedOrigins] : [],
+                mode === "remote"
+                    ? [...(verifiedOrigins ?? this.#state.preferences.home.allowedOrigins)]
+                    : [],
+            ...(verifiedOrigins ? { verifiedInView: true } : {}),
         };
         this.#state.window.theme = kind === "pocket" ? this.#themeFor(mode, address) : null;
         Object.assign(this.#state.page, {
@@ -1436,28 +1473,19 @@ export class DesktopController {
                 return;
             }
 
-            if (match.kind === "preview" && active.kind !== "preview") {
+            if (match.kind === "preview" && active.kind !== "preview" && !active.verifiedInView) {
                 throw connectionError("identity", "The server no longer identifies as Pi Pocket.");
             }
 
             this.#failures = 0;
+            active.status = "connected";
 
-            if (active.kind === "preview" && match.kind !== "preview") {
-                const generation = ++this.#generation;
-
-                this.#clearDictationHistory();
-                Object.assign(active, { kind: match.kind, bridge: match.bridge, generation });
-                this.#state.window.theme = this.#themeFor(active.mode, active.address);
-                Object.assign(this.#state.page, {
-                    generation,
-                    committedOrigin: null,
-                    hung: false,
-                    recovery: "none",
-                });
+            // A reachability probe has no cookies. It neither promotes a preview nor treats an
+            // expected anonymous sign-in page as connection loss after the in-view check.
+            if (active.kind !== "preview" && match.kind !== "preview") {
+                active.message = match.message;
             }
 
-            active.status = "connected";
-            active.message = match.message;
             this.#publish();
         } catch (error) {
             if (!current()) {

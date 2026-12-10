@@ -491,6 +491,12 @@ async function verifyDownloads(exe, input, out, panelDriver) {
 
         await connect(fixture.legacy);
         await gui("expect-text", page, "Download fixture legacy");
+
+        if (windows) {
+            // As for the preview below: the native notice moves the page down after it first paints.
+            await gui("expect-text", page, "Sign in on this page to use Pi Pocket");
+        }
+
         await direct("legacy");
         await press("Sign-in origin");
         await gui("expect-text", page, "Fixture sign-in origin");
@@ -499,6 +505,10 @@ async function verifyDownloads(exe, input, out, panelDriver) {
         await press("Return to legacy page");
         await gui("expect-text", page, "Download fixture legacy");
 
+        if (windows) {
+            await gui("expect-text", page, "Sign in on this page to use Pi Pocket");
+        }
+
         await press("Wait for file");
         await until("start the old server's delayed request", () => fixture.seen.has("stale"));
         await connect(fixture.preview, true);
@@ -506,8 +516,8 @@ async function verifyDownloads(exe, input, out, panelDriver) {
 
         if (windows) {
             fixture.release("stale");
-            // The native notice moves the preview page down after it first paints. Wait before clicking its link.
-            await gui("expect-text", page, "Sign in on this page to use Pi Pocket");
+            // The native preview notice moves the page down after it first paints. Wait before clicking its link.
+            await gui("expect-text", page, "Sign in here, or use your browser.");
         } else {
             // WebKit presents the old request in a detached Save panel. Close it before starting the next one.
             await dialog("the file from the old connection", "stale", () =>

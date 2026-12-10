@@ -273,6 +273,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     weak var settingsPage: WKWebView?
     var settingsReturnItem: WKBackForwardListItem?
     var page: ShellPage?
+    var pagePreview: Bool { page?.downloadVerified == false }
     var recoveries: [ObjectIdentifier: PageRecovery] = [:]
     weak var lastPageWindow: NSWindow?
     var pageStatus: String?
@@ -691,7 +692,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             return
         }
         if action.targetFrame?.isMainFrame != false && !inApp(url, from: webView.url) {
-            if action.navigationType == .linkActivated, let url = url { openExternalLink(url) }
+            if !pagePreview, action.navigationType == .linkActivated, let url = url { openExternalLink(url) }
             else { blockedPage(webView, recovery) }
             decisionHandler(.cancel)
             return
@@ -715,6 +716,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         let disposition = http?.value(forHTTPHeaderField: "Content-Disposition") ?? ""
 
         decisionHandler(!response.canShowMIMEType || disposition.lowercased().hasPrefix("attachment") ? .download : .allow)
+    }
+
+    @objc func openPreviewInBrowser() {
+        // Use the confirmed entry, not a provider URL that can contain a temporary sign-in code.
+        if pagePreview, let address = page?.address { NSWorkspace.shared.open(address) }
+    }
+
+    private func isPreviewDocument(_ view: WKWebView, _ token: Int) -> Bool {
+        guard view === webView, pagePreview, let recovery = recovery(for: view),
+            recovery.epoch == token, recovery.loaded, !recovery.blocked, !view.isLoading,
+            let committed = recovery.committedOrigin else { return false }
+        return committed == pageOrigin(page?.address) && sameOrigin(view.url)
+    }
+
+    func checkPreviewIdentity(_ view: WKWebView, _ recovery: PageRecovery) {
+        let token = recovery.epoch
+        guard !recovery.previewChecking, recovery.answered >= recovery.nextPreviewCheck,
+            isPreviewDocument(view, token), let address = page?.address, let origin = pageOrigin(address) else { return }
+        recovery.previewChecking = true
+        recovery.nextPreviewCheck = recovery.answered + 5
+        // No message handler for previews. The app asks the network itself with this view's cookies
+        // (PreviewIdentity.swift), so neither the page nor a service worker can answer.
+        fetchPreviewIdentity(address, store: view.configuration.websiteDataStore.httpCookieStore) { [weak self, weak view] bridge in
+            guard let self = self, let view = view, let current = self.recovery(for: view), current.epoch == token else { return }
+            current.previewChecking = false
+            if self.isPreviewDocument(view, token), let bridge = bridge {
+                current.previewChecking = true
+                self.report("page.previewIdentity", ["generation": current.generation, "origin": origin, "bridge": bridge])
+            }
+        }
     }
 
     private func blockedPage(_ view: WKWebView, _ recovery: PageRecovery) {
@@ -758,9 +789,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             // A cancelled download can leave the previous page in place.
             recovery.loaded = true
             recovery.answered = ProcessInfo.processInfo.systemUptime
+        } else if (error as NSError).domain == NSURLErrorDomain,
+            [NSURLErrorServerCertificateHasBadDate, NSURLErrorServerCertificateUntrusted,
+             NSURLErrorServerCertificateHasUnknownRoot, NSURLErrorServerCertificateNotYetValid]
+                .contains((error as NSError).code) {
+            // WebKit keeps strict TLS. Say why the page stopped, and keep the way out on screen.
+            recordView("failed", view)
+            recovery.blocked = true
+            presentPage(view, recovery, "failed", "This computer does not trust this page's certificate.")
         } else {
             recordView("failed", view)
-            pageNotice("Could not load this server. Check the address or try again.", in: view)
+            if pagePreview {
+                recovery.blocked = true
+                presentPage(view, recovery, "failed", "Could not load this server. Check the address or try again.")
+            } else { pageNotice("Could not load this server. Check the address or try again.", in: view) }
         }
     }
 
@@ -859,7 +901,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         _ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
         for action: WKNavigationAction, windowFeatures: WKWindowFeatures
     ) -> WKWebView? {
-        guard recovery(for: webView) != nil, let page = page, let url = action.request.url else { return nil }
+        guard let opener = recovery(for: webView), let page = page, let url = action.request.url else { return nil }
+        if pagePreview {
+            // A link with a target and a script's window.open() both need a window that a preview
+            // does not open. A preview's configuration turns off javaScriptCanOpenWindowsAutomatically
+            // (`pageConfig`), so WebKit blocks a script popup without a click before it gets here,
+            // and each request that arrives shows the way out.
+            if !opener.blocked {
+                opener.blocked = true // Keep the way out on screen until the next navigation.
+                presentPage(webView, opener, "failed", "This sign-in page needs a separate window. Use your browser.")
+            }
+            return nil
+        }
         if inApp(url, from: webView.url), !sameOrigin(url) || !windowPrefs.externalPages || isSessionLink(url, on: page) {
             let view = popup(configuration, page: page)
             if let recovery = recovery(for: view) {
