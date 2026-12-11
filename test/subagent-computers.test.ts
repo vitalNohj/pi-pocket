@@ -49,8 +49,14 @@ import {
 const there = join(root, "there");
 /** A second folder there, given to nobody. */
 const thereToo = join(root, "there-too");
-/** A folder on this server outside the one every added person is given (`root`). */
-const apart = join(home, "apart");
+/**
+ * A folder on this server outside the one every added person is given (`root`). Under the real path of `home`, as the
+ * app gives a session's folder: on macOS the temporary folder is behind a link (`/var` to `/private/var`).
+ */
+const apart = join(realpathSync.native(home), "apart");
+/** This server's system, in the word a linked computer's has (`OWN_SYSTEM` in `agent-computers.ts`). */
+const ownSystem =
+    process.platform === "darwin" ? "macos" : process.platform === "win32" ? "windows" : "linux";
 let app: App;
 let server: Server;
 let runner: Runner;
@@ -847,7 +853,9 @@ describe("the computers in the tool's status", () => {
         assert.equal(lines.length, 2);
         assert.match(
             lines[0]!,
-            new RegExp(`^This server · this one · online · linux · ${stats} · home ${app.home}$`),
+            new RegExp(
+                `^This server · this one · online · ${ownSystem} · ${stats} · home ${app.home}$`,
+            ),
         );
         assert.match(
             lines[1]!,

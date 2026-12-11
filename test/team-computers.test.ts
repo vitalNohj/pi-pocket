@@ -7,7 +7,7 @@
 // PiP has the same for its person, without a switch (`src/server/pip.ts`): a `computers` tool, `computer` of its
 // session_start, and the line in its prompt, only while its person has two computers or more.
 import assert from "node:assert/strict";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, realpathSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
@@ -55,8 +55,14 @@ import {
 const there = join(root, "there");
 /** A second folder there, given to nobody. */
 const thereToo = join(root, "there-too");
-/** A folder on this server outside the one every added person is given (`root`). */
-const apart = join(home, "apart");
+/**
+ * A folder on this server outside the one every added person is given (`root`). Under the real path of `home`, as the
+ * app gives a session's folder: on macOS the temporary folder is behind a link (`/var` to `/private/var`).
+ */
+const apart = join(realpathSync.native(home), "apart");
+/** This server's system, in the word a linked computer's has (`OWN_SYSTEM` in `agent-computers.ts`). */
+const ownSystem =
+    process.platform === "darwin" ? "macos" : process.platform === "win32" ? "windows" : "linux";
 let app: App;
 let server: Server;
 let runner: Runner;
@@ -815,7 +821,9 @@ describe("the computers the team tool lists", () => {
         assert.equal(said.length, 2);
         assert.match(
             said[0]!,
-            /^This server · this one · online · linux · \d+ working · load \d+\.\d of \d+ · [\d.]+ GB memory free · [\d.]+ GB disk free · home /,
+            new RegExp(
+                `^This server · this one · online · ${ownSystem} · \\d+ working · load \\d+\\.\\d of \\d+ · [\\d.]+ GB memory free · [\\d.]+ GB disk free · home `,
+            ),
         );
         assert.match(said[1]!, new RegExp(`^Laptop · online · ${system()} · \\d+ working · `));
     });
@@ -829,15 +837,13 @@ describe("the computers the team tool lists", () => {
 });
 
 describe("the Computers line of the system prompt", () => {
-    const own = process.platform === "darwin" ? "macos" : process.platform;
-
     it("names the computers of the session's starter, with this one marked, only while the switch is on", async () => {
         const on = await sourceOf(owner(app));
         const off = await sourceOf(owner(app), { on: false });
 
         assert.equal(
             await lineOf(on, owner(app)),
-            `Computers: This server (${own}, this one), Laptop (${system()})`,
+            `Computers: This server (${ownSystem}, this one), Laptop (${system()})`,
         );
         assert.equal(app.computersLine(on), await lineOf(on, owner(app)));
         assert.equal(await lineOf(off, owner(app)), offLine);
@@ -850,7 +856,7 @@ describe("the Computers line of the system prompt", () => {
         // From a session there, that computer is "this one".
         assert.equal(
             await lineOf(await sourceOf(owner(app), { computer: laptop }), owner(app)),
-            `Computers: This server (${own}), Laptop (${system()}, this one)`,
+            `Computers: This server (${ownSystem}), Laptop (${system()}, this one)`,
         );
     });
 
@@ -912,7 +918,7 @@ describe("the Computers line of the system prompt", () => {
 
         assert.equal(
             await lineOf(source, gale),
-            `Computers: This server (${own}, this one), Laptop (${system()})`,
+            `Computers: This server (${ownSystem}, this one), Laptop (${system()})`,
         );
 
         // Shared with Sam, who is not told of the other computer: one computer is left, so there is no line at all.
@@ -949,8 +955,7 @@ describe("the Computers line in a session that someone else writes in", () => {
 
             // The owner sees every session on this server, so they read what Pi is told in Gale's.
             const source = await sourceOf(gale);
-            const own = process.platform === "darwin" ? "macos" : process.platform;
-            const hers = `Computers: This server (${own}, this one), Laptop (${system()}), Tablet`;
+            const hers = `Computers: This server (${ownSystem}, this one), Laptop (${system()}), Tablet`;
 
             assert.equal(app.policy.lists(owner(app), linked.id), true);
             assert.equal(app.policy.mayUse(owner(app), linked.id), false);
@@ -1052,7 +1057,7 @@ describe("PiP and its person's computers", () => {
         // Its person's computers, with this server as where a start without a computer goes.
         assert.equal(
             lineIn(marker, "pip_environment"),
-            `Computers: This server (${process.platform === "darwin" ? "macos" : process.platform}, this one), Laptop (${system()})`,
+            `Computers: This server (${ownSystem}, this one), Laptop (${system()})`,
         );
 
         // No session gets PiP's part, with its switch on or off.
@@ -1068,7 +1073,10 @@ describe("PiP and its person's computers", () => {
         const said = (await pipCall("computers")).split("\n");
 
         assert.equal(said.length, 2);
-        assert.match(said[0]!, /^This server · this one · online · linux · \d+ working · /);
+        assert.match(
+            said[0]!,
+            new RegExp(`^This server · this one · online · ${ownSystem} · \\d+ working · `),
+        );
         assert.match(said[1]!, new RegExp(`^Laptop · online · ${system()} · \\d+ working · `));
     });
 
