@@ -216,6 +216,58 @@ test("a sweep leaves the files of the other session's tasks, and removes a file 
     assert.equal(await output(source, started[1]!.id), "two");
 });
 
+test("a sweep leaves a task that the other session starts while it looks, whatever the computer's clock says", async (t) => {
+    const [source, linked] = await pair();
+    const folder = await tasksFolder(source);
+    const link = app.runners.link(computer);
+    const request = link.request.bind(link);
+    let armed = false;
+    let late: string | undefined;
+
+    // As a sweep lists their folder, the linked session starts a task. Its files are two minutes old by this server's
+    // clock: the computer's clock is that far behind.
+    t.mock.method(link, "request", async (...args: Parameters<typeof request>) => {
+        if (armed && args[0] === "opendir" && String(args[1].path) === folder) {
+            armed = false;
+
+            const task = await start(linked, "printf late");
+
+            late = task.id;
+            await until(
+                async () =>
+                    (await tasks(linked)).some(
+                        (each) => each.id === task.id && each.status === "exited",
+                    ),
+                "the late task to end",
+            );
+
+            const old = new Date(Date.now() - 120_000);
+
+            for (const name of readdirSync(folder)) {
+                utimesSync(join(folder, name), old, old);
+            }
+        }
+
+        return request(...args);
+    });
+
+    // No sweep is under way, and only a sweep lists the folder: neither session has a task yet.
+    await app.background.remoteSwept();
+    armed = true;
+    await app.background.sweep();
+    await app.background.remoteSwept();
+    assert.equal(armed, false, "a sweep listed the folder");
+    assert.ok(late !== undefined, "and the task started then");
+
+    const left = readdirSync(folder);
+
+    assert.ok(
+        left.some((name) => name.startsWith(`${late}.log.`)),
+        `the task's log is still there: ${left.join(" ")}`,
+    );
+    assert.equal(await output(linked, late), "late");
+});
+
 test("archiving one of them keeps the attached files while the other is not archived", async (t) => {
     const [source, linked] = await pair();
     const link = app.runners.link(computer);

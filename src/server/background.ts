@@ -2025,13 +2025,17 @@ export class BackgroundTasks {
             return;
         }
 
+        // The files first, then the records, as for the folders here (`sweep`): a task has its record before its first
+        // file (`start`), so a file listed here that is a task's has that task in what is read after it. Read the other
+        // way round, a task started in between has files and no record here, and only their age keeps them: an age by
+        // this server's clock against the computer's, which may be minutes behind.
+        const files = await remote.files();
         const items =
             (await this.#app.harness.snapshot(BackgroundDoc, conversationId, context))?.items ?? {};
-        // Read before the files: a task another session starts after this has files too new to go.
         const theirs = await this.#theirs(conversationId);
         const ids = new Set<string>();
 
-        for (const file of await remote.files()) {
+        for (const file of files) {
             const id = /^(\w+)\.(?:log(?:\.[a-z]{6})?|exit)$/.exec(file.name)?.[1];
 
             if (id === undefined) {
