@@ -413,7 +413,14 @@ test("plain archive keeps the team until the owner adopts a worker explicitly", 
     await assert.rejects(adopt(other.session, request, "worker cannot adopt"), { status: 409 });
     const shared = await lead();
 
-    await addPerson(app, "Destination only", "viewer", [String(shared)]);
+    // Access to both leads is not access to the worker or its reports from after the archive.
+    const { user: reader } = await addPerson(app, "Both leads only", "viewer", [
+        String(a),
+        String(shared),
+    ]);
+
+    assert.ok(app.canSee(reader, a) && app.canSee(reader, shared));
+    assert.equal(app.canSee(reader, worker.session), false);
     await assert.rejects(adopt(shared, request, "keep the worker private"), { status: 403 });
     const result = await adopt(b, request, "adopt worker");
 

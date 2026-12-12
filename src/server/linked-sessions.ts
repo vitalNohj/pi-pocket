@@ -3006,13 +3006,10 @@ export class LinkedSessions implements LinkedSessionsApi {
                 );
             }
 
-            // A move can send new reports to the destination's readers. Do not expose a worker to a new audience.
+            // The destination may receive reports the old lead never got. Its readers must see the worker.
             if (
                 app.config.users.some(
-                    (person) =>
-                        app.canSee(person, to) &&
-                        !app.canSee(person, from) &&
-                        !app.canSee(person, worker),
+                    (person) => app.canSee(person, to) && !app.canSee(person, worker),
                 )
             ) {
                 throw new HttpError(403, "Someone who can see the new lead cannot see the worker.");
