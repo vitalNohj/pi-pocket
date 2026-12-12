@@ -205,6 +205,14 @@ function ModuleSettings({ module, onChanged }) {
                 : secret && shown.set.includes(field.name)
                   ? "Set: type to replace"
                   : (field.placeholder ?? "");
+            // Only a field that declares a default has one to put back: any other just loses its saved value.
+            const reset =
+                secret || field.default === undefined
+                    ? {
+                          label: "Clear",
+                          title: secret ? "Put its default back" : "Clear the saved value",
+                      }
+                    : { label: "Default", title: "Put its default back" };
 
             return html`<div class="setting wrap" key=${field.name}>
                 <div class="grow">
@@ -260,11 +268,11 @@ function ModuleSettings({ module, onChanged }) {
                           </button>`
                         : html`<button
                               class="button small"
-                              title="Put its default back"
+                              title=${reset.title}
                               disabled=${busy}
                               onClick=${() => set(field.name, null)}
                           >
-                              ${secret ? "Clear" : "Default"}
+                              ${reset.label}
                           </button>`)
                 }
             </div>`;
