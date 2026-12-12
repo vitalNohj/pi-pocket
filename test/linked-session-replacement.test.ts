@@ -4,6 +4,7 @@ import {
     cleanUp,
     context,
     lastText,
+    modelTexts,
     newSession,
     openApp,
     owner,
@@ -19,6 +20,9 @@ import { setTimeout } from "node:timers/promises";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai/providers/faux";
 import type { AppEvents } from "../src/server/app-events.ts";
+import type { User } from "../src/server/config.ts";
+import { LinkedSessionReportsDoc } from "../src/server/docs.ts";
+import { HttpError } from "../src/server/errors.ts";
 
 let app: App;
 let data: string;
@@ -128,6 +132,115 @@ test("Undo moves the linked team to the replacement, including through a second 
         [address, second.address].sort(),
     );
     await exercise(c, session, address);
+});
+
+test("Undo in the worker keeps the lead's existing address for it", async () => {
+    const id = await lead();
+    const worker = await start(id);
+
+    await until(() => !app.isBusy(worker.session), "the first run to finish");
+    await say(app, worker.session, "Undo this message in the worker");
+    const replacement = await undo(worker.session);
+
+    assert.equal(app.sessionMeta(worker.session)?.archived, true);
+    assert.equal(app.sessionMeta(replacement)?.linkedFrom?.id, id);
+    await exercise(id, replacement, worker.address);
+});
+
+test("Undo retries the owed report at the new lead and recovers it once after a restart", async (t) => {
+    const a = await lead();
+    const { session } = await start(a, "Worker with reports", "all");
+    const reports = async (id: ConversationId) =>
+        (await modelTexts(app, id)).filter(
+            (text) => text.startsWith('"') && /Linked session \S+ finished its run/.test(text),
+        );
+
+    await until(async () => (await reports(a)).length === 1, "the first report");
+    await until(() => !app.isBusy(a), "the lead to finish");
+    // A delivery from before the worker kept receipts still has its submission to the old lead.
+    await app.harness.commit(async (tx) => {
+        (await tx.doc(LinkedSessionReportsDoc, session)).sent = [];
+    }, context);
+    await say(app, a, "Undo this, not the first report");
+
+    const check = app.spend.check.bind(app.spend);
+    const attempts = new Set<ConversationId>();
+    const notices = t.mock.method(app, "notice");
+
+    t.mock.method(app.spend, "check", (user: User, id: ConversationId) => {
+        if (id === a || app.sessionMeta(id)?.forkedFrom?.id === Number(a)) {
+            attempts.add(id);
+
+            throw new HttpError(409, "Test: the lead cannot take the report yet.");
+        }
+
+        return check(user, id);
+    });
+
+    await say(app, session, "This result must follow the lead");
+    await until(
+        () =>
+            notices.mock.calls.some(
+                ({ arguments: [, text] }) =>
+                    typeof text === "string" && text.includes("its report waits"),
+            ),
+        "the second report to be owed",
+    );
+    const b = await undo(a);
+
+    await until(() => attempts.has(b), "the owed report to retry at the new lead");
+    assert.equal((await reports(b)).length, 1, "only the inherited report is present so far");
+    await app.close();
+    app = await openApp(model(), data);
+    await until(async () => (await reports(b)).length >= 2, "the owed report after recovery");
+    const delivered = await reports(b);
+
+    assert.equal(delivered.length, 2);
+    assert.ok(delivered[1]!.includes("This result must follow the lead"));
+});
+
+test("adoption waits for the old lead's claimed stop to finish", async (t) => {
+    const a = await lead();
+    const b = await lead();
+    const worker = await start(a);
+    const linked = app.linkedSessions;
+
+    await until(() => !app.isBusy(worker.session), "the first run to finish");
+    await linked.send(a, { to: worker.address, message: "Long task" }, "long task before move");
+    await until(() => app.isBusy(worker.session), "the old run to start");
+    await app.commands.updateSession(a, owner(app), { archived: true });
+    const afterClaim = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const list = app.background.list.bind(app.background);
+
+    t.mock.method(app.background, "list", async (id: ConversationId) => {
+        if (id === worker.session) {
+            afterClaim.resolve();
+            await finish.promise;
+        }
+
+        return list(id);
+    });
+
+    const stopping = linked.stop(a, { to: worker.address }, "old lead's stop");
+    const request = { from: a, address: worker.address };
+
+    try {
+        await Promise.race([
+            afterClaim.promise,
+            stopping.then(() => assert.fail("stop finished too early")),
+        ]);
+        await assert.rejects(
+            linked.adopt(b, request, "adopt after stop"),
+            /Wait for the linked stop/,
+        );
+    } finally {
+        finish.resolve();
+    }
+
+    assert.equal((await stopping).busy, true);
+    await linked.adopt(b, request, "adopt after stop");
+    await exercise(b, worker.session, worker.address);
 });
 
 test("plain archive keeps the team until the owner adopts a worker explicitly", async () => {

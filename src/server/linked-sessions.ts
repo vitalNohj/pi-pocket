@@ -19,6 +19,7 @@ import {
     LiveDoc,
     type LiveRun,
     type ModelRef,
+    type TaskId,
     type Tx,
 } from "@earendil-works/pi-durable";
 import type { PocketApp } from "./app.ts";
@@ -34,6 +35,7 @@ import {
     type BackgroundTask,
     LinkedSessionCallsDoc,
     LinkedSessionPeersDoc,
+    LinkedSessionReportsDoc,
     PlanDoc,
     RunFailureDoc,
     type RunStop,
@@ -132,6 +134,7 @@ type CallRecord = {
     by?: string;
     at: number;
     interruptRun?: string | null;
+    stopTask?: TaskId | null;
     result?: CallOutcome;
 };
 
@@ -182,6 +185,8 @@ const SWEEP_MS = 24 * 60 * 60 * 1000;
 const SWEEP_ENTRIES = 512;
 /** How many of a session's newest runs the sweep reports at most. */
 const MAX_SWEPT = 5;
+/** Bound the delivery receipts independently of the team and its call receipts. */
+const KEEP_REPORTS = 1000;
 
 /**
  * What a run-end report says, and the entries that name it: `anchor` keys it. For the sweep, `latest` is the newest entry,
@@ -196,6 +201,8 @@ type RunEnd = {
     latest?: number;
 };
 
+const reportKey = (end: RunEnd) => `run-end:${end.outcome}:${String(end.anchor)}`;
+
 /** How long a change to a file counts for the same-file note, and how many changes and folders memory keeps. */
 const CHANGED_MS = 60 * 60 * 1000;
 const KEEP_CHANGES = 2000;
@@ -204,6 +211,7 @@ const KEEP_CHANGES = 2000;
 const places = new Map<string, { repo?: string; top: string }>();
 
 class ReportsDisabled extends Error {}
+class ReportAlreadySent extends Error {}
 
 /** The main `.git` folder of a repository: `.git` itself, or the one a worktree's `.git` file points into. */
 async function repoOf(dotGit: string): Promise<string> {
@@ -451,6 +459,8 @@ export class LinkedSessions implements LinkedSessionsApi {
     readonly extraFoldersVersion = 1;
     readonly extraFilesVersion = 1;
     readonly #app: PocketApp;
+    /** In-process stop effects (including jobs) must finish before the target moves to a new lead. */
+    readonly #stopping = new Set<ConversationId>();
     /** Run-end reports a lead could not take yet, by worker and report key: tried again (`watch`). */
     readonly #owed = new Map<string, { id: ConversationId; lead: ConversationId; end: RunEnd }>();
     #retrying = false;
@@ -828,6 +838,7 @@ export class LinkedSessions implements LinkedSessionsApi {
         };
 
         const offLimits = app.spend.onLimitsChanged(retry);
+        const offMoved = app.events.on("session.reparented", retry);
         const timer = setInterval(retry, OWED_RETRY_MS);
 
         timer.unref();
@@ -835,6 +846,7 @@ export class LinkedSessions implements LinkedSessionsApi {
         return () => {
             offEnded();
             offLimits();
+            offMoved();
             clearInterval(timer);
         };
     }
@@ -922,73 +934,32 @@ export class LinkedSessions implements LinkedSessionsApi {
         }, context);
     }
 
-    /**
-     * For the sweep: the reports of `id`'s newest completed runs of the last day that `lead` does not have yet, oldest
-     * first. While a run is in flight (`live.run`), only earlier completed runs are checked; if the newest run was
-     * stopped by its lead, that run alone is skipped while earlier missed runs still report.
-     */
-    async #swept(
-        id: ConversationId,
-        lead: ConversationId,
-        failure: string | undefined,
-        stop: RunStop | undefined,
-    ): Promise<RunEnd[]> {
+    /** Recent completed runs, oldest first, in the same bounded window for recovery and a lead change. */
+    async #completedIn(tx: Tx, id: ConversationId): Promise<RunEnd[]> {
         const app = this.#app;
-        const user = this.#person(id);
+        const failure = app.runFailure(id);
+        const stop = failure === undefined ? app.runStop(id) : undefined;
+        const latest = await tx.latestEntryId(id);
 
-        return app.harness.commit(async (tx) => {
-            const latest = await tx.latestEntryId(id);
+        if (latest === undefined) {
+            return [];
+        }
 
-            if (latest === undefined) {
-                return [];
-            }
-
-            const live = await tx.doc(LiveDoc, id);
-            const suppressed = new Set((await tx.doc(RunFailureDoc, id)).suppressed ?? []);
-            const activeFirst = live.run?.first === undefined ? undefined : Number(live.run.first);
-            const runs = await recentRuns(tx, id, app.now() - SWEEP_MS, MAX_SWEPT);
-            const ends = runs.flatMap((run, at) => {
-                // Skip the in-flight run (its own `run.ended` will report it), but still check earlier completed runs.
-                if (live.run !== undefined) {
-                    if (
-                        run.input === undefined ||
-                        (activeFirst !== undefined && run.input >= activeFirst)
-                    ) {
-                        return [];
-                    }
-
-                    const end = endOf(run, undefined, undefined, undefined, Number(latest), false);
-
-                    if (
-                        end === undefined ||
-                        (end.outcome === "aborted" && suppressed.has(end.anchor))
-                    ) {
-                        return [];
-                    }
-
-                    return [end];
-                }
-
-                // Skip only the lead-stopped newest run; earlier runs before it still report if missed.
-                if (at === 0 && stop?.by === "lead") {
+        const live = await tx.doc(LiveDoc, id);
+        const suppressed = new Set((await tx.doc(RunFailureDoc, id)).suppressed ?? []);
+        const activeFirst = live.run?.first === undefined ? undefined : Number(live.run.first);
+        const runs = await recentRuns(tx, id, app.now() - SWEEP_MS, MAX_SWEPT);
+        const ends = runs.flatMap((run, at) => {
+            // Skip the in-flight run (its own `run.ended` will report it), but still check earlier completed runs.
+            if (live.run !== undefined) {
+                if (
+                    run.input === undefined ||
+                    (activeFirst !== undefined && run.input >= activeFirst)
+                ) {
                     return [];
                 }
 
-                const end =
-                    at === 0
-                        ? endOf(
-                              run,
-                              failure !== undefined
-                                  ? "failed"
-                                  : stop !== undefined
-                                    ? "aborted"
-                                    : undefined,
-                              failure,
-                              stop,
-                              Number(latest),
-                              true,
-                          )
-                        : endOf(run, undefined, undefined, undefined, Number(latest), false);
+                const end = endOf(run, undefined, undefined, undefined, Number(latest), false);
 
                 if (
                     end === undefined ||
@@ -998,27 +969,85 @@ export class LinkedSessions implements LinkedSessionsApi {
                 }
 
                 return [end];
-            });
+            }
+
+            // Skip only the lead-stopped newest run; earlier runs before it still report if missed.
+            if (at === 0 && stop?.by === "lead") {
+                return [];
+            }
+
+            const end =
+                at === 0
+                    ? endOf(
+                          run,
+                          failure !== undefined
+                              ? "failed"
+                              : stop !== undefined
+                                ? "aborted"
+                                : undefined,
+                          failure,
+                          stop,
+                          Number(latest),
+                          true,
+                      )
+                    : endOf(run, undefined, undefined, undefined, Number(latest), false);
+
+            if (end === undefined || (end.outcome === "aborted" && suppressed.has(end.anchor))) {
+                return [];
+            }
+
+            return [end];
+        });
+        const after = app.sessionMeta(id)?.linkedReportsAfter ?? 0;
+
+        return ends.filter((end) => end.anchor > after).reverse();
+    }
+
+    /** Recover only the reports not yet delivered. */
+    async #swept(id: ConversationId, lead: ConversationId): Promise<RunEnd[]> {
+        const app = this.#app;
+        const user = this.#person(id);
+
+        return app.harness.commit(async (tx) => {
             const missing: RunEnd[] = [];
 
-            const through = app.sessionMeta(id)?.linkedMove?.through;
-
-            for (const end of ends) {
-                if (
-                    (through !== undefined && end.anchor <= through) ||
-                    (await this.#sentIn(tx, id, lead, user.id, end))
-                ) {
-                    continue;
+            for (const end of await this.#completedIn(tx, id)) {
+                if (!(await this.#sentIn(tx, id, lead, user.id, end))) {
+                    missing.push(end);
                 }
-
-                missing.unshift(end);
             }
 
             return missing;
         }, context);
     }
 
-    /** Whether `lead` has `id`'s report `end` already in `tx`: under its key, or (`latest`) the key before 0.33.0. */
+    /** Save receipts for deliveries from before workers kept their own, before changing the lead. */
+    async #keepLegacyReportsIn(tx: Tx, id: ConversationId, lead: ConversationId): Promise<void> {
+        const userId = this.#app.attribution.requesterOf(id);
+
+        if (userId !== undefined) {
+            for (const end of await this.#completedIn(tx, id)) {
+                if (await this.#sentIn(tx, id, lead, userId, end)) {
+                    await this.#rememberReportIn(tx, id, end);
+                }
+            }
+        }
+    }
+
+    async #rememberReportIn(tx: Tx, id: ConversationId, end: RunEnd): Promise<void> {
+        const { sent } = await tx.doc(LinkedSessionReportsDoc, id);
+        const key = reportKey(end);
+
+        if (!sent.includes(key)) {
+            sent.push(key);
+
+            if (sent.length > KEEP_REPORTS) {
+                sent.splice(0, sent.length - KEEP_REPORTS);
+            }
+        }
+    }
+
+    /** The worker's receipt, or for an older report, a submission to the lead under either report key. */
     async #sentIn(
         tx: Tx,
         id: ConversationId,
@@ -1026,8 +1055,12 @@ export class LinkedSessions implements LinkedSessionsApi {
         userId: string,
         end: RunEnd,
     ): Promise<boolean> {
+        if ((await tx.doc(LinkedSessionReportsDoc, id)).sent.includes(reportKey(end))) {
+            return true;
+        }
+
         const keys = [
-            `run-end:${end.outcome}:${String(end.anchor)}`,
+            reportKey(end),
             ...(end.latest === undefined ? [] : [`run-end:${end.outcome}:${String(end.latest)}`]),
         ];
 
@@ -1052,7 +1085,7 @@ export class LinkedSessions implements LinkedSessionsApi {
     ): Promise<void> {
         const app = this.#app;
         const user = this.#person(id);
-        const token = callKey(id, `run-end:${end.outcome}:${String(end.anchor)}`);
+        const token = callKey(id, reportKey(end));
 
         app.requireSee(user, lead);
 
@@ -1139,9 +1172,9 @@ export class LinkedSessions implements LinkedSessionsApi {
             end.outcome === "aborted" ? { stopped: stoppedWords(end.stop) } : end.outcome,
             label,
             worktreeNote,
-            { skipExistingCheck: true },
+            { skipExistingCheck: true, report: end },
         ).catch((error: unknown) => {
-            if (!(error instanceof ReportsDisabled)) {
+            if (!(error instanceof ReportAlreadySent)) {
                 throw error;
             }
         });
@@ -1177,6 +1210,22 @@ export class LinkedSessions implements LinkedSessionsApi {
             return;
         }
 
+        const current = this.#reportsTo(id);
+
+        if (end !== undefined && current !== undefined && current !== lead) {
+            const key = `${String(id)}:${callKey(id, reportKey(end))}`;
+
+            this.#owed.set(key, { id, lead: current, end });
+            this.#app.scheduleRoom?.(lead);
+            void this.#retryOwed();
+
+            return;
+        }
+
+        if (error instanceof ReportsDisabled) {
+            return;
+        }
+
         const what = outcome === "done" ? "finished" : outcome;
 
         if ((error as { status?: unknown } | null)?.status !== 409 || end === undefined) {
@@ -1189,7 +1238,7 @@ export class LinkedSessions implements LinkedSessionsApi {
             return;
         }
 
-        const key = `${String(id)}:${callKey(id, `run-end:${end.outcome}:${String(end.anchor)}`)}`;
+        const key = `${String(id)}:${callKey(id, reportKey(end))}`;
 
         const had = this.#owed.has(key);
 
@@ -1225,17 +1274,26 @@ export class LinkedSessions implements LinkedSessionsApi {
             do {
                 this.#again = false;
 
-                for (const [key, { id, lead, end }] of [...this.#owed]) {
-                    if (this.#reportsTo(id) !== lead) {
+                for (const [key, { id, lead: previous, end }] of [...this.#owed]) {
+                    const lead = this.#reportsTo(id);
+
+                    if (lead === undefined) {
                         this.#owed.delete(key);
                         continue;
+                    }
+
+                    if (lead !== previous) {
+                        this.#owed.set(key, { id, lead, end });
+                        this.#app.scheduleRoom?.(previous);
+                        this.#app.scheduleRoom?.(lead);
                     }
 
                     await this.#report(id, lead, end).catch((error: unknown) => {
                         if ((error as { status?: unknown } | null)?.status !== 409) {
                             this.#owed.delete(key);
-                            this.#refused(id, lead, end.outcome, error);
                         }
+
+                        this.#refused(id, lead, end.outcome, error, end);
                     });
                 }
             } while (this.#again);
@@ -1261,11 +1319,8 @@ export class LinkedSessions implements LinkedSessionsApi {
                 continue;
             }
 
-            const failure = app.runFailure(id);
-            const stop = failure === undefined ? app.runStop(id) : undefined;
-
             // Undelivered runs in the bounded sweep window, oldest first, even if a newer run already delivered.
-            const missing = await this.#swept(id, lead, failure, stop).catch(() => []);
+            const missing = await this.#swept(id, lead).catch(() => []);
 
             for (const end of missing) {
                 await this.#report(id, lead, end).catch((error: unknown) =>
@@ -2485,66 +2540,71 @@ export class LinkedSessions implements LinkedSessionsApi {
                 await app.requireDriver(id, user);
                 app.spend.check(user, id);
 
-                // Snapshot the intended run once before aborting so a crash after abort cannot cancel newer work.
-                const handoff = await app.commit(async (tx) => {
-                    const { items } = await app.sessionsIn(tx);
+                await this.#whileStopping(id, async () => {
+                    // Snapshot the intended run once before aborting so a crash after abort cannot cancel newer work.
+                    const handoff = await app.commit(async (tx) => {
+                        const { items } = await app.sessionsIn(tx);
 
-                    this.#requireLead(source, items[String(id)]?.linkedFrom?.id);
-                    const existing = await tx.submissionByRequest(id, requestId);
-                    const record = recordOf(
-                        await tx.doc(LinkedSessionCallsDoc, source),
-                        token,
-                        app.now(),
-                    );
-
-                    if (record.conversationId !== undefined && record.conversationId !== target) {
-                        throw new HttpError(
-                            409,
-                            "This call already refers to another linked session.",
+                        this.#requireLead(source, items[String(id)]?.linkedFrom?.id);
+                        const existing = await tx.submissionByRequest(id, requestId);
+                        const record = recordOf(
+                            await tx.doc(LinkedSessionCallsDoc, source),
+                            token,
+                            app.now(),
                         );
-                    }
 
-                    record.conversationId = target;
-                    record.by ??= user.id;
+                        if (
+                            record.conversationId !== undefined &&
+                            record.conversationId !== target
+                        ) {
+                            throw new HttpError(
+                                409,
+                                "This call already refers to another linked session.",
+                            );
+                        }
 
-                    if (existing !== undefined) {
+                        record.conversationId = target;
+                        record.by ??= user.id;
+
+                        if (existing !== undefined) {
+                            return {
+                                alreadySent: true as const,
+                                targetRun: record.interruptRun ?? null,
+                            };
+                        }
+
+                        const live = await tx.doc(LiveDoc, id);
+                        const currentTask = live.run?.taskId ?? null;
+                        const currentRun = currentTask === null ? null : `t:${currentTask}`;
+                        const inbox = (await tx.doc(InboxDoc, id)).items.some(
+                            (item) => item.mode !== "write",
+                        );
+
+                        if (record.interruptRun === undefined) {
+                            record.interruptRun = currentRun;
+                        }
+
                         return {
-                            alreadySent: true as const,
-                            targetRun: record.interruptRun ?? null,
+                            alreadySent: false as const,
+                            targetRun: record.interruptRun,
+                            currentTask,
+                            matches: matchesInterrupt(live.run, record.interruptRun),
+                            inbox,
                         };
+                    }, context);
+
+                    busy = handoff.targetRun !== null;
+
+                    if (!handoff.alreadySent) {
+                        if (handoff.matches && (handoff.currentTask !== null || handoff.inbox)) {
+                            await app.commands.abort(id, user, {
+                                by: "lead",
+                                note: "replaced by new order",
+                                task: handoff.currentTask,
+                            });
+                        }
                     }
-
-                    const live = await tx.doc(LiveDoc, id);
-                    const currentTask = live.run?.taskId ?? null;
-                    const currentRun = currentTask === null ? null : `t:${currentTask}`;
-                    const inbox = (await tx.doc(InboxDoc, id)).items.some(
-                        (item) => item.mode !== "write",
-                    );
-
-                    if (record.interruptRun === undefined) {
-                        record.interruptRun = currentRun;
-                    }
-
-                    return {
-                        alreadySent: false as const,
-                        targetRun: record.interruptRun,
-                        currentTask,
-                        matches: matchesInterrupt(live.run, record.interruptRun),
-                        inbox,
-                    };
-                }, context);
-
-                busy = handoff.targetRun !== null;
-
-                if (!handoff.alreadySent) {
-                    if (handoff.matches && (handoff.currentTask !== null || handoff.inbox)) {
-                        await app.commands.abort(id, user, {
-                            by: "lead",
-                            note: "replaced by new order",
-                            task: handoff.currentTask,
-                        });
-                    }
-                }
+                });
             }
         }
 
@@ -2679,15 +2739,45 @@ export class LinkedSessions implements LinkedSessionsApi {
         }, context);
     }
 
-    /** Move one worker and its addresses on adoption, or the whole team and its addresses on Undo. */
-    async reparentIn(
+    /** Prepare the team move before Undo writes the fork. The returned function finishes it in that same save. */
+    async prepareReplaceIn(
         tx: Tx,
         from: ConversationId,
-        to: ConversationId,
+        user: User,
+    ): Promise<(to: ConversationId) => Promise<void>> {
+        const move = await this.#prepareReparentIn(tx, from, user.id);
+
+        return async (to) => {
+            this.#requireNotStopping(from);
+
+            // Keep incoming addresses too. The family index shows the old links until the catalogue publishes.
+            for (const peer of this.#app.linkedFamilyIds(from, user)) {
+                if (peer === Number(from)) {
+                    continue;
+                }
+
+                const { peers } = await tx.doc(LinkedSessionPeersDoc, peer as ConversationId);
+
+                for (const [address, target] of Object.entries(peers)) {
+                    if (target === Number(from)) {
+                        peers[address] = Number(to);
+                    }
+                }
+            }
+
+            await move(to);
+        };
+    }
+
+    /** Read legacy delivery records before any table writes; then move the workers and their addresses. */
+    async #prepareReparentIn(
+        tx: Tx,
+        from: ConversationId,
         by: string,
         only?: ConversationId,
-    ): Promise<void> {
+    ): Promise<(to: ConversationId) => Promise<void>> {
         const { items } = await this.#app.sessionsIn(tx);
+        const moving: string[] = [];
 
         for (const key of only === undefined ? Object.keys(items) : [String(only)]) {
             const meta = items[key];
@@ -2697,39 +2787,48 @@ export class LinkedSessions implements LinkedSessionsApi {
                 continue;
             }
 
-            // The new lead should not get completed runs again on restart. An in-flight run still reports.
             const id = Number(key) as ConversationId;
-            const live = await tx.doc(LiveDoc, id);
-            const through =
-                live.run?.first === undefined
-                    ? Number((await tx.latestEntryId(id)) ?? 0)
-                    : Number(live.run.first) - 1;
 
-            link.id = Number(to);
-            meta.linkedMove = { by, through };
-        }
+            this.#requireNotStopping(id);
 
-        // Keep addresses in the lead’s records and the inherited transcript valid. The old lead still has the
-        // addresses in its history, but can no longer use them for workers outside its family.
-        const { peers } = await tx.doc(LinkedSessionPeersDoc, from);
-        const addresses = Object.entries(peers).filter(
-            ([, target]) => only === undefined || target === Number(only),
-        );
-
-        if (addresses.length > 0) {
-            const destination = (await tx.doc(LinkedSessionPeersDoc, to)).peers;
-
-            for (const [address, target] of addresses) {
-                if (Object.hasOwn(destination, address) && destination[address] !== target) {
-                    throw new HttpError(
-                        409,
-                        "That address already names another session in the destination.",
-                    );
-                }
-
-                destination[address] = target;
+            if (link.report !== "none") {
+                await this.#keepLegacyReportsIn(tx, id, from);
             }
+
+            moving.push(key);
         }
+
+        return async (to) => {
+            for (const key of moving) {
+                const meta = items[key]!;
+
+                this.#requireNotStopping(Number(key) as ConversationId);
+                meta.linkedFrom!.id = Number(to);
+                meta.linkedMove = { by };
+            }
+
+            // Keep addresses in the lead’s records and the inherited transcript valid. The old lead still has the
+            // addresses in its history, but can no longer use them for workers outside its family.
+            const { peers } = await tx.doc(LinkedSessionPeersDoc, from);
+            const addresses = Object.entries(peers).filter(
+                ([, target]) => only === undefined || target === Number(only),
+            );
+
+            if (addresses.length > 0) {
+                const destination = (await tx.doc(LinkedSessionPeersDoc, to)).peers;
+
+                for (const [address, target] of addresses) {
+                    if (Object.hasOwn(destination, address) && destination[address] !== target) {
+                        throw new HttpError(
+                            409,
+                            "That address already names another session in the destination.",
+                        );
+                    }
+
+                    destination[address] = target;
+                }
+            }
+        };
     }
 
     /** The owner's active lead can adopt a direct worker from another, archived lead of the owner. */
@@ -2836,7 +2935,9 @@ export class LinkedSessions implements LinkedSessionsApi {
                 );
             }
 
-            await this.reparentIn(tx, from, to, user.id, worker);
+            await (
+                await this.#prepareReparentIn(tx, from, user.id, worker)
+            )(to);
             requireOwner(user.id);
             app.spend.check(user, to);
 
@@ -2868,6 +2969,23 @@ export class LinkedSessions implements LinkedSessionsApi {
 
             return { session: worker, address };
         }, context);
+    }
+
+    #requireNotStopping(target: ConversationId): void {
+        if (this.#stopping.has(target)) {
+            throw new HttpError(409, "Wait for the linked stop to finish first.");
+        }
+    }
+
+    async #whileStopping<T>(target: ConversationId, stop: () => Promise<T>): Promise<T> {
+        this.#requireNotStopping(target);
+        this.#stopping.add(target);
+
+        try {
+            return await stop();
+        } finally {
+            this.#stopping.delete(target);
+        }
     }
 
     /**
@@ -2902,51 +3020,46 @@ export class LinkedSessions implements LinkedSessionsApi {
             throw new HttpError(403, "The person Pi works for cannot steer that session.");
         }
 
-        // The receipt is stored with the busy state, marked `stopping`, before the run stops, and marked done after.
-        // A repeat that finds it done stops nothing. One that finds `stopping` (a crash came between) stops again,
-        // which is safe, and finishes it. A key for another session is refused here.
-        const claimed = await this.#claim(source, token, id, user, {
-            busy: app.isBusy(id),
-            stopping: true,
-        });
+        return this.#whileStopping(id, async () => {
+            // A retry targets only the run claimed before any job was stopped. It cannot stop the next run.
+            const { result, task } = await this.#claimStop(source, token, id, user);
 
-        if (!("busy" in claimed.result)) {
-            throw new HttpError(409, "This call already did something else.");
-        }
-
-        if (!claimed.fresh && claimed.result.stopping !== true) {
-            return done(claimed.result);
-        }
-
-        const { busy } = claimed.result;
-        const reason = request.reason?.replace(/\s+/g, " ").trim().slice(0, 200);
-        // Stop background jobs BEFORE aborting the run so a job finishing in between cannot re-wake the stopped worker.
-        const jobs: StoppedJob[] = [];
-
-        if (request.keepJobs !== true) {
-            for (const job of (await app.background.list(id)).filter(running)) {
-                await app.background.stop(id, job.id, "pi");
-                jobs.push({ id: job.id, command: snippet(job.command, 120) });
+            if (!("busy" in result)) {
+                throw new HttpError(409, "This call already did something else.");
             }
-        }
 
-        // The stop a person gets, then awaited, so the caller sees the run stopped.
-        const { withdrawn } = await app.commands.abort(id, user, {
-            by: "lead",
-            ...(reason ? { note: reason } : {}),
+            if (result.stopping !== true) {
+                return done(result);
+            }
+
+            const { busy } = result;
+            const reason = request.reason?.replace(/\s+/g, " ").trim().slice(0, 200);
+            // Stop background jobs before the run so a job finishing in between cannot wake the worker again.
+            const jobs: StoppedJob[] = [];
+
+            if (request.keepJobs !== true) {
+                for (const job of (await app.background.list(id)).filter(running)) {
+                    await app.background.stop(id, job.id, "pi");
+                    jobs.push({ id: job.id, command: snippet(job.command, 120) });
+                }
+            }
+
+            const { withdrawn } = await app.commands.abort(id, user, {
+                by: "lead",
+                task,
+                ...(reason ? { note: reason } : {}),
+            });
+
+            await app.harness.commit(async (tx) => {
+                recordOf(await tx.doc(LinkedSessionCallsDoc, source), token, app.now()).result = {
+                    busy,
+                    withdrawn,
+                    jobs,
+                };
+            }, context);
+
+            return { busy, withdrawn, jobs };
         });
-
-        await (await app.conversation(id)).abort(context);
-
-        await app.harness.commit(async (tx) => {
-            recordOf(await tx.doc(LinkedSessionCallsDoc, source), token, app.now()).result = {
-                busy,
-                withdrawn,
-                jobs,
-            };
-        }, context);
-
-        return { busy, withdrawn, jobs };
     }
 
     /** Only the current lead may stop or archive a worker: not the worker itself, nor a sibling. */
@@ -3087,18 +3200,13 @@ export class LinkedSessions implements LinkedSessionsApi {
         };
     }
 
-    /**
-     * Take `token` for `target` before the action, when the action itself cannot share the receipt's commit. A repeat
-     * that already has a result returns it. A key for another session is refused, and two calls at once cannot both
-     * take it.
-     */
-    async #claim(
+    /** Claim a stop and its run in one save. A later retry must not claim a different run. */
+    async #claimStop(
         source: ConversationId,
         token: string,
         target: ConversationId,
         user: User,
-        result: CallOutcome,
-    ): Promise<{ fresh: boolean; result: CallOutcome }> {
+    ): Promise<{ result: CallOutcome; task: TaskId | null }> {
         const app = this.#app;
 
         return app.commit(async (tx) => {
@@ -3112,14 +3220,21 @@ export class LinkedSessions implements LinkedSessionsApi {
             }
 
             if (record.result !== undefined) {
-                return { fresh: false, result: { ...record.result } as CallOutcome };
+                return {
+                    result: { ...record.result } as CallOutcome,
+                    task: record.stopTask ?? null,
+                };
             }
+
+            const task = (await tx.doc(LiveDoc, target)).run?.taskId ?? null;
+            const result = { busy: task !== null, stopping: true };
 
             record.conversationId = Number(target);
             record.by ??= user.id;
             record.result = result;
+            record.stopTask = task;
 
-            return { fresh: true, result };
+            return { result, task };
         }, context);
     }
 
@@ -3141,7 +3256,7 @@ export class LinkedSessions implements LinkedSessionsApi {
         ended?: "done" | "failed" | { stopped: string },
         outcomeLabel?: string,
         note?: string,
-        fast?: { skipExistingCheck?: boolean; replyTo?: string },
+        fast?: { skipExistingCheck?: boolean; replyTo?: string; report?: RunEnd },
     ): Promise<void> {
         const app = this.#app;
 
@@ -3280,6 +3395,15 @@ export class LinkedSessions implements LinkedSessionsApi {
                           }
 
                           await app.requireDriver(target, user, how === "report", tx);
+
+                          if (fast?.report !== undefined) {
+                              if (await this.#sentIn(tx, source, target, user.id, fast.report)) {
+                                  throw new ReportAlreadySent();
+                              }
+
+                              // The receipt and the message are stored together. A failed admission writes neither.
+                              await this.#rememberReportIn(tx, source, fast.report);
+                          }
                       }
                     : undefined,
             );

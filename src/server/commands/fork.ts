@@ -519,6 +519,7 @@ export class Forks {
                 throw new HttpError(400, "Only sessions can be forked");
             }
 
+            const moveLinked = await app.linkedSessions.prepareReplaceIn(tx, id, user);
             const agent = await tx.doc(AgentDoc, id);
             const cwd = agent.cwd ?? source.cwd;
             const ownership = { kind: "ownerless" } as const;
@@ -606,7 +607,7 @@ export class Forks {
             // When Undo replaces a worker, transfer its own place too. The archived copy is not a second worker.
             if (source.linkedFrom !== undefined) {
                 replacement.linkedFrom = { ...source.linkedFrom };
-                replacement.linkedMove = { by: user.id, through: Number(previous?.id ?? 0) };
+                replacement.linkedReportsAfter = Number(previous?.id ?? 0);
                 delete source.linkedFrom;
                 delete source.linkedMove;
             }
@@ -615,7 +616,7 @@ export class Forks {
                 replacement.linkedReports = false;
             }
 
-            await app.linkedSessions.reparentIn(tx, id, fork.id, user.id);
+            await moveLinked(fork.id);
 
             return { forked: fork.id, entry, wasArchived };
         }, saving);

@@ -85,8 +85,10 @@ export type SessionMeta = {
         /** Automatic end-of-run reports to the lead. Omission keeps all reports. */
         report?: "all" | "none";
     };
-    /** Set on a move: who moved it and the last entry before the runs the new lead should hear about. */
-    linkedMove?: { by: string; through: number };
+    /** Set on a move: who moved it. */
+    linkedMove?: { by: string };
+    /** When Undo replaces a worker, the inherited runs belong to the original, not the replacement. */
+    linkedReportsAfter?: number;
     /**
      * False: this session, as a lead, takes no run-end answers from the sessions it started (`linked-sessions.ts`,
      * `reports`), and a message from it asks the target to send its answer. Absent: it takes them.
@@ -276,6 +278,17 @@ export const LinkedSessionPeersDoc = defineDoc<{ peers: Record<string, number> }
     history: "latest",
     fork: "initial",
     initial: () => ({ peers: {} }),
+});
+
+/** Reports already delivered by a worker, independent of who its lead is now. Written with the delivery. */
+export const LinkedSessionReportsDoc = defineDoc<{ sent: string[] }>({
+    kind: "pocket.linked-session-reports",
+    version: 1,
+    ...rebased,
+    scope: "conversation",
+    history: "latest",
+    fork: "initial",
+    initial: () => ({ sent: [] }),
 });
 
 /**
