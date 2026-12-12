@@ -32,6 +32,8 @@ import type {
 } from "./host.ts";
 import type { RequestActor } from "./extension-request.ts";
 import {
+    AuthorsDoc,
+    BackgroundDoc,
     type BackgroundTask,
     LinkedSessionCallsDoc,
     LinkedSessionPeersDoc,
@@ -122,8 +124,9 @@ function tooLong(message: string): void {
  */
 type Acting = "send" | "stop" | "report";
 type StoppedJob = { id: string; command: string };
+type StopReceipt = { busy: boolean; stopping?: boolean; withdrawn?: number; jobs?: StoppedJob[] };
 type CallOutcome =
-    | { busy: boolean; stopping?: boolean; withdrawn?: number; jobs?: StoppedJob[] }
+    | StopReceipt
     | { archived: boolean; repeating: number }
     | { adopted: { from: number; address: string } }
     | { take: boolean }
@@ -202,6 +205,7 @@ type RunEnd = {
 };
 
 const reportKey = (end: RunEnd) => `run-end:${end.outcome}:${String(end.anchor)}`;
+const owedKey = (id: ConversationId, end: RunEnd) => `${String(id)}:${callKey(id, reportKey(end))}`;
 
 /** How long a change to a file counts for the same-file note, and how many changes and folders memory keeps. */
 const CHANGED_MS = 60 * 60 * 1000;
@@ -838,7 +842,9 @@ export class LinkedSessions implements LinkedSessionsApi {
         };
 
         const offLimits = app.spend.onLimitsChanged(retry);
-        const offMoved = app.events.on("session.reparented", retry);
+        const offMoved = app.events.on("session.reparented", ({ conversationId }) =>
+            this.#recoverMoved(conversationId as ConversationId),
+        );
         const timer = setInterval(retry, OWED_RETRY_MS);
 
         timer.unref();
@@ -859,8 +865,8 @@ export class LinkedSessions implements LinkedSessionsApi {
         await this.#sweep();
     }
 
-    /** The lead that takes `id`'s run-end reports now: none when it has no lead, or the lead is gone, archived, or off. */
-    #reportsTo(id: ConversationId): ConversationId | undefined {
+    /** The destination, even if temporarily archived. A disabled or missing link has no destination. */
+    #reportLead(id: ConversationId): ConversationId | undefined {
         const link = this.#app.sessionMeta(id)?.linkedFrom;
 
         if (link?.report === "none") {
@@ -870,8 +876,14 @@ export class LinkedSessions implements LinkedSessionsApi {
         const lead = link?.id as ConversationId | undefined;
         const meta = lead === undefined ? undefined : this.#app.sessionMeta(lead);
 
-        // A lead removed from the app (`session-cleanup.ts`) has no entry: it takes no reports, as an archived one.
-        return meta === undefined || meta.archived === true || meta.linkedReports === false
+        return meta === undefined || meta.linkedReports === false ? undefined : lead;
+    }
+
+    /** The lead that can take reports now. An archived lead cannot take one. */
+    #reportsTo(id: ConversationId): ConversationId | undefined {
+        const lead = this.#reportLead(id);
+
+        return lead === undefined || this.#app.sessionMeta(lead)?.archived === true
             ? undefined
             : lead;
     }
@@ -923,7 +935,7 @@ export class LinkedSessions implements LinkedSessionsApi {
                 return undefined;
             }
 
-            const sent = await this.#sentIn(tx, id, lead, user.id, end);
+            const sent = await this.#sentIn(tx, id, lead, [user.id], end);
             const answer =
                 sent || end.answer === undefined
                     ? undefined
@@ -1012,7 +1024,7 @@ export class LinkedSessions implements LinkedSessionsApi {
             const missing: RunEnd[] = [];
 
             for (const end of await this.#completedIn(tx, id)) {
-                if (!(await this.#sentIn(tx, id, lead, user.id, end))) {
+                if (!(await this.#sentIn(tx, id, lead, [user.id], end))) {
                     missing.push(end);
                 }
             }
@@ -1022,16 +1034,30 @@ export class LinkedSessions implements LinkedSessionsApi {
     }
 
     /** Save receipts for deliveries from before workers kept their own, before changing the lead. */
-    async #keepLegacyReportsIn(tx: Tx, id: ConversationId, lead: ConversationId): Promise<void> {
-        const userId = this.#app.attribution.requesterOf(id);
-
-        if (userId !== undefined) {
-            for (const end of await this.#completedIn(tx, id)) {
-                if (await this.#sentIn(tx, id, lead, userId, end)) {
-                    await this.#rememberReportIn(tx, id, end);
-                }
+    async #keepLegacyReportsIn(
+        tx: Tx,
+        id: ConversationId,
+        lead: ConversationId,
+        requesters: readonly string[],
+    ): Promise<void> {
+        for (const end of await this.#completedIn(tx, id)) {
+            if (await this.#sentIn(tx, id, lead, requesters, end)) {
+                await this.#rememberReportIn(tx, id, end);
             }
         }
+    }
+
+    /** Older deliveries used the worker's requester at send time, not necessarily its current one. */
+    async #legacyRequestersIn(tx: Tx, lead: ConversationId): Promise<string[]> {
+        const { requesters } = await tx.doc(AuthorsDoc, lead);
+
+        // The lead's recorded agent authors include historical users. Present users can also have queued messages.
+        return [
+            ...new Set([
+                ...Object.values(requesters ?? {}),
+                ...this.#app.config.users.map((user) => user.id),
+            ]),
+        ];
     }
 
     async #rememberReportIn(tx: Tx, id: ConversationId, end: RunEnd): Promise<void> {
@@ -1052,7 +1078,7 @@ export class LinkedSessions implements LinkedSessionsApi {
         tx: Tx,
         id: ConversationId,
         lead: ConversationId,
-        userId: string,
+        requesters: readonly string[],
         end: RunEnd,
     ): Promise<boolean> {
         if ((await tx.doc(LinkedSessionReportsDoc, id)).sent.includes(reportKey(end))) {
@@ -1065,11 +1091,12 @@ export class LinkedSessions implements LinkedSessionsApi {
         ];
 
         for (const key of keys) {
-            if (
-                (await tx.submissionByRequest(lead, requestFor(userId, callKey(id, key)))) !==
-                undefined
-            ) {
-                return true;
+            const token = callKey(id, key);
+
+            for (const userId of requesters) {
+                if ((await tx.submissionByRequest(lead, requestFor(userId, token))) !== undefined) {
+                    return true;
+                }
             }
         }
 
@@ -1089,7 +1116,7 @@ export class LinkedSessions implements LinkedSessionsApi {
 
         app.requireSee(user, lead);
 
-        const owed = `${String(id)}:${token}`;
+        const owed = owedKey(id, end);
 
         if (!app.steeringUser(id, user.id) || !app.steeringUser(lead, user.id)) {
             this.#owed.delete(owed);
@@ -1100,7 +1127,7 @@ export class LinkedSessions implements LinkedSessionsApi {
         const { sent, answer } =
             loaded ??
             (await app.harness.commit(async (tx) => {
-                const already = await this.#sentIn(tx, id, lead, user.id, end);
+                const already = await this.#sentIn(tx, id, lead, [user.id], end);
                 const message =
                     already || end.answer === undefined
                         ? undefined
@@ -1210,14 +1237,16 @@ export class LinkedSessions implements LinkedSessionsApi {
             return;
         }
 
-        const current = this.#reportsTo(id);
+        const current = this.#reportLead(id);
+        const archived = current !== undefined && this.#app.sessionMeta(current)?.archived === true;
 
-        if (end !== undefined && current !== undefined && current !== lead) {
-            const key = `${String(id)}:${callKey(id, reportKey(end))}`;
-
-            this.#owed.set(key, { id, lead: current, end });
+        if (end !== undefined && current !== undefined && (current !== lead || archived)) {
+            this.#owed.set(owedKey(id, end), { id, lead: current, end });
             this.#app.scheduleRoom?.(lead);
-            void this.#retryOwed();
+
+            if (!archived) {
+                void this.#retryOwed();
+            }
 
             return;
         }
@@ -1238,7 +1267,7 @@ export class LinkedSessions implements LinkedSessionsApi {
             return;
         }
 
-        const key = `${String(id)}:${callKey(id, reportKey(end))}`;
+        const key = owedKey(id, end);
 
         const had = this.#owed.has(key);
 
@@ -1258,8 +1287,8 @@ export class LinkedSessions implements LinkedSessionsApi {
     }
 
     /**
-     * Try the owed reports again, one try at a time: a call while one runs makes it go round again. One whose lead no
-     * longer takes reports is dropped.
+     * Try the owed reports again, one try at a time. A call during a try makes it go round again. Hold reports while
+     * their lead is archived, but drop them if there is no lead or it turned reports off.
      */
     async #retryOwed(): Promise<void> {
         if (this.#retrying) {
@@ -1275,10 +1304,15 @@ export class LinkedSessions implements LinkedSessionsApi {
                 this.#again = false;
 
                 for (const [key, { id, lead: previous, end }] of [...this.#owed]) {
-                    const lead = this.#reportsTo(id);
+                    const lead = this.#reportLead(id);
 
                     if (lead === undefined) {
                         this.#owed.delete(key);
+                        continue;
+                    }
+
+                    // Adoption is only possible after archive. Hold pending reports until a lead can take them.
+                    if (this.#app.sessionMeta(lead)?.archived === true) {
                         continue;
                     }
 
@@ -1300,6 +1334,25 @@ export class LinkedSessions implements LinkedSessionsApi {
         } finally {
             this.#retrying = false;
         }
+    }
+
+    /** Recover runs that ended while the old lead was archived, and retry any older reports already owed. */
+    async #recoverMoved(id: ConversationId): Promise<void> {
+        const lead = this.#reportsTo(id);
+
+        if (lead !== undefined && this.#app.sessionMeta(id)?.archived !== true) {
+            const missing = await this.#swept(id, lead).catch(() => []);
+
+            for (const end of missing) {
+                const key = owedKey(id, end);
+
+                if (!this.#owed.has(key)) {
+                    this.#owed.set(key, { id, lead, end });
+                }
+            }
+        }
+
+        await this.#retryOwed();
     }
 
     /**
@@ -2778,6 +2831,7 @@ export class LinkedSessions implements LinkedSessionsApi {
     ): Promise<(to: ConversationId) => Promise<void>> {
         const { items } = await this.#app.sessionsIn(tx);
         const moving: string[] = [];
+        let requesters: string[] | undefined;
 
         for (const key of only === undefined ? Object.keys(items) : [String(only)]) {
             const meta = items[key];
@@ -2792,7 +2846,8 @@ export class LinkedSessions implements LinkedSessionsApi {
             this.#requireNotStopping(id);
 
             if (link.report !== "none") {
-                await this.#keepLegacyReportsIn(tx, id, from);
+                requesters ??= await this.#legacyRequestersIn(tx, from);
+                await this.#keepLegacyReportsIn(tx, id, from, requesters);
             }
 
             moving.push(key);
@@ -3002,7 +3057,7 @@ export class LinkedSessions implements LinkedSessionsApi {
     ): Promise<{ busy: boolean; withdrawn: number; jobs: StoppedJob[] }> {
         const app = this.#app;
         const { id, user, token, repeat } = await this.#addressed(source, request.to, key);
-        const done = (result: { busy: boolean; withdrawn?: number; jobs?: StoppedJob[] }) => ({
+        const done = (result: StopReceipt) => ({
             busy: result.busy,
             withdrawn: result.withdrawn ?? 0,
             jobs: result.jobs ?? [],
@@ -3021,34 +3076,38 @@ export class LinkedSessions implements LinkedSessionsApi {
         }
 
         return this.#whileStopping(id, async () => {
-            // A retry targets only the run claimed before any job was stopped. It cannot stop the next run.
-            const { result, task } = await this.#claimStop(source, token, id, user);
-
-            if (!("busy" in result)) {
-                throw new HttpError(409, "This call already did something else.");
-            }
+            const { result, task } = await this.#claimStop(
+                source,
+                token,
+                id,
+                user,
+                request.keepJobs === true,
+            );
 
             if (result.stopping !== true) {
                 return done(result);
             }
 
-            const { busy } = result;
+            const { busy, jobs = [] } = result;
             const reason = request.reason?.replace(/\s+/g, " ").trim().slice(0, 200);
-            // Stop background jobs before the run so a job finishing in between cannot wake the worker again.
-            const jobs: StoppedJob[] = [];
 
-            if (request.keepJobs !== true) {
-                for (const job of (await app.background.list(id)).filter(running)) {
-                    await app.background.stop(id, job.id, "pi");
-                    jobs.push({ id: job.id, command: snippet(job.command, 120) });
-                }
+            // Stop only the claimed jobs, before stopping the run, so they cannot wake the worker again.
+            for (const job of jobs) {
+                await app.background.stop(id, job.id, "pi");
             }
 
-            const { withdrawn } = await app.commands.abort(id, user, {
+            const { withdrawn, stale } = await app.commands.abort(id, user, {
                 by: "lead",
                 task,
                 ...(reason ? { note: reason } : {}),
             });
+
+            if (stale === true) {
+                throw new HttpError(
+                    409,
+                    "The linked session's run changed before the stop finished.",
+                );
+            }
 
             await app.harness.commit(async (tx) => {
                 recordOf(await tx.doc(LinkedSessionCallsDoc, source), token, app.now()).result = {
@@ -3200,13 +3259,14 @@ export class LinkedSessions implements LinkedSessionsApi {
         };
     }
 
-    /** Claim a stop and its run in one save. A later retry must not claim a different run. */
+    /** Claim the run and job ids at once. A retry cannot add newer jobs or stop a different run. */
     async #claimStop(
         source: ConversationId,
         token: string,
         target: ConversationId,
         user: User,
-    ): Promise<{ result: CallOutcome; task: TaskId | null }> {
+        keepJobs: boolean,
+    ): Promise<{ result: StopReceipt; task: TaskId | null }> {
         const app = this.#app;
 
         return app.commit(async (tx) => {
@@ -3219,22 +3279,44 @@ export class LinkedSessions implements LinkedSessionsApi {
                 throw new HttpError(409, "This call already refers to another linked session.");
             }
 
-            if (record.result !== undefined) {
+            const task = (await tx.doc(LiveDoc, target)).run?.taskId ?? null;
+            const result = record.result;
+
+            if (result !== undefined) {
+                if (!("busy" in result)) {
+                    throw new HttpError(409, "This call already did something else.");
+                }
+
+                if (
+                    result.stopping === true &&
+                    (record.stopTask !== task || result.jobs === undefined)
+                ) {
+                    throw new HttpError(
+                        409,
+                        "The linked session's run changed before the stop finished.",
+                    );
+                }
+
+                // Return a copy: this transaction's document and its nested job list expire when it saves.
                 return {
-                    result: { ...record.result } as CallOutcome,
-                    task: record.stopTask ?? null,
+                    result: { ...result, jobs: result.jobs?.map((job) => ({ ...job })) ?? [] },
+                    task,
                 };
             }
 
-            const task = (await tx.doc(LiveDoc, target)).run?.taskId ?? null;
-            const result = { busy: task !== null, stopping: true };
+            const jobs = keepJobs
+                ? []
+                : Object.values((await tx.doc(BackgroundDoc, target)).items)
+                      .filter(running)
+                      .map((job) => ({ id: job.id, command: snippet(job.command, 120) }));
+            const claimed = { busy: task !== null, stopping: true, jobs };
 
             record.conversationId = Number(target);
             record.by ??= user.id;
-            record.result = result;
+            record.result = claimed;
             record.stopTask = task;
 
-            return { result, task };
+            return { result: claimed, task };
         }, context);
     }
 
@@ -3397,7 +3479,7 @@ export class LinkedSessions implements LinkedSessionsApi {
                           await app.requireDriver(target, user, how === "report", tx);
 
                           if (fast?.report !== undefined) {
-                              if (await this.#sentIn(tx, source, target, user.id, fast.report)) {
+                              if (await this.#sentIn(tx, source, target, [user.id], fast.report)) {
                                   throw new ReportAlreadySent();
                               }
 

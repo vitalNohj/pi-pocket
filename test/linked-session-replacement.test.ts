@@ -72,6 +72,21 @@ function start(id: ConversationId, title = "Worker", report: "all" | "none" = "n
     );
 }
 
+async function promptAs(id: ConversationId, user: User, text: string): Promise<void> {
+    const { submissionId } = await app.commands.submit(id, user, {
+        text,
+        requestId: crypto.randomUUID(),
+    });
+
+    await (await app.harness.submission(submissionId, context))!.wait(context);
+}
+
+async function reports(id: ConversationId): Promise<string[]> {
+    return (await modelTexts(app, id)).filter(
+        (text) => text.startsWith('"') && /Linked session \S+ finished its run/.test(text),
+    );
+}
+
 async function exercise(id: ConversationId, worker: ConversationId, address: string) {
     const linked = app.linkedSessions.forExtension(() => false);
 
@@ -150,17 +165,15 @@ test("Undo in the worker keeps the lead's existing address for it", async () => 
 test("Undo retries the owed report at the new lead and recovers it once after a restart", async (t) => {
     const a = await lead();
     const { session } = await start(a, "Worker with reports", "all");
-    const reports = async (id: ConversationId) =>
-        (await modelTexts(app, id)).filter(
-            (text) => text.startsWith('"') && /Linked session \S+ finished its run/.test(text),
-        );
 
     await until(async () => (await reports(a)).length === 1, "the first report");
     await until(() => !app.isBusy(a), "the lead to finish");
-    // A delivery from before the worker kept receipts still has its submission to the old lead.
+    // A legacy delivery has only its submission to the old lead, under the requester at that time.
     await app.harness.commit(async (tx) => {
         (await tx.doc(LinkedSessionReportsDoc, session)).sent = [];
     }, context);
+    const { user: guest } = await addPerson(app, "Next requester", "guest");
+
     await say(app, a, "Undo this, not the first report");
 
     const check = app.spend.check.bind(app.spend);
@@ -177,7 +190,8 @@ test("Undo retries the owed report at the new lead and recovers it once after a 
         return check(user, id);
     });
 
-    await say(app, session, "This result must follow the lead");
+    await promptAs(session, guest, "This result must follow the lead");
+    assert.equal(app.attribution.requesterOf(session), guest.id);
     await until(
         () =>
             notices.mock.calls.some(
@@ -199,6 +213,48 @@ test("Undo retries the owed report at the new lead and recovers it once after a 
     assert.ok(delivered[1]!.includes("This result must follow the lead"));
 });
 
+test("adoption delivers reports owed before archive and runs that finish while archived", async (t) => {
+    const a = await lead();
+    const b = await lead();
+    const worker = await start(a, "Worker with reports", "all");
+
+    await until(async () => (await reports(a)).length === 1, "the initial report");
+    await until(() => !app.isBusy(a), "the first lead to finish");
+    const check = app.spend.check.bind(app.spend);
+    const notices = t.mock.method(app, "notice");
+
+    t.mock.method(app.spend, "check", (user: User, id: ConversationId) => {
+        if (id === a) {
+            throw new HttpError(409, "Test: the lead cannot take the report yet.");
+        }
+
+        return check(user, id);
+    });
+    await say(app, worker.session, "Owed before archive");
+    await until(
+        () =>
+            notices.mock.calls.some(
+                ({ arguments: [, text] }) =>
+                    typeof text === "string" && text.includes("its report waits"),
+            ),
+        "the first undelivered report to wait",
+    );
+    await app.commands.updateSession(a, owner(app), { archived: true });
+    // A limit change retries the owed reports while the old lead is archived.
+    await app.spend.setSessionBudget(owner(app), a, null);
+    await say(app, worker.session, "Finished while archived");
+    assert.equal((await reports(a)).length, 1);
+
+    await app.linkedSessions.adopt(b, { from: a, address: worker.address }, "receive reports");
+    await until(async () => (await reports(b)).length >= 2, "both undelivered reports");
+    assert.deepEqual(
+        (await reports(b)).map(
+            (text) => /Owed before archive|Finished while archived/.exec(text)?.[0],
+        ),
+        ["Owed before archive", "Finished while archived"],
+    );
+});
+
 test("adoption waits for the old lead's claimed stop to finish", async (t) => {
     const a = await lead();
     const b = await lead();
@@ -211,15 +267,15 @@ test("adoption waits for the old lead's claimed stop to finish", async (t) => {
     await app.commands.updateSession(a, owner(app), { archived: true });
     const afterClaim = Promise.withResolvers<void>();
     const finish = Promise.withResolvers<void>();
-    const list = app.background.list.bind(app.background);
+    const abort = app.commands.abort.bind(app.commands);
 
-    t.mock.method(app.background, "list", async (id: ConversationId) => {
-        if (id === worker.session) {
+    t.mock.method(app.commands, "abort", async (...args: Parameters<typeof abort>) => {
+        if (args[0] === worker.session && args[2]?.by === "lead") {
             afterClaim.resolve();
             await finish.promise;
         }
 
-        return list(id);
+        return abort(...args);
     });
 
     const stopping = linked.stop(a, { to: worker.address }, "old lead's stop");
@@ -241,6 +297,96 @@ test("adoption waits for the old lead's claimed stop to finish", async (t) => {
     assert.equal((await stopping).busy, true);
     await linked.adopt(b, request, "adopt after stop");
     await exercise(b, worker.session, worker.address);
+});
+
+test("retrying a linked stop only stops the jobs it first claimed", async (t) => {
+    const a = await lead();
+    const worker = await start(a);
+    const linked = app.linkedSessions;
+    const request = { to: worker.address };
+    const startJob = () =>
+        app.background.start(worker.session, {
+            command: "exec tail -f /dev/null",
+            notify: false,
+            requestedBy: owner(app).id,
+            quietMinutes: 0,
+        });
+
+    await until(() => !app.isBusy(worker.session), "the worker to finish");
+    const first = await startJob();
+    const stop = app.background.stop.bind(app.background);
+
+    t.mock.method(
+        app.background,
+        "stop",
+        async () => {
+            throw new Error("Test: stopping the first job failed.");
+        },
+        { times: 1 },
+    );
+
+    try {
+        await assert.rejects(
+            linked.stop(a, request, "retry stop"),
+            /stopping the first job failed/,
+        );
+        const later = await startJob();
+
+        try {
+            const result = await linked.stop(a, request, "retry stop");
+
+            assert.deepEqual(
+                result.jobs.map((job) => job.id),
+                [first.id],
+            );
+            assert.equal(
+                (await app.background.list(worker.session)).find((job) => job.id === later.id)
+                    ?.status,
+                "running",
+            );
+        } finally {
+            await stop(worker.session, later.id);
+        }
+    } finally {
+        await stop(worker.session, first.id);
+    }
+});
+
+test("a linked stop fails if its run changes before the abort", async (t) => {
+    const a = await lead();
+    const worker = await start(a);
+    const linked = app.linkedSessions;
+    const request = { to: worker.address };
+    const abort = app.commands.abort.bind(app.commands);
+    const atAbort = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+
+    await until(() => !app.isBusy(worker.session), "the worker to finish");
+    await linked.send(a, { ...request, message: "Long task A" }, "task A");
+    await until(() => app.isBusy(worker.session), "the first long run to start");
+    t.mock.method(app.commands, "abort", async (...args: Parameters<typeof abort>) => {
+        atAbort.resolve();
+        await finish.promise;
+
+        return abort(...args);
+    });
+    const stopping = linked.stop(a, request, "stop task A");
+    const failure = assert.rejects(stopping, { status: 409, message: /run changed/ });
+
+    try {
+        await Promise.race([atAbort.promise, stopping]);
+        await abort(worker.session, owner(app));
+        await until(() => !app.isBusy(worker.session), "the first long run to end");
+        await linked.send(a, { ...request, message: "Long task B" }, "task B");
+        await until(() => app.isBusy(worker.session), "the second long run to start");
+    } finally {
+        finish.resolve();
+    }
+
+    await failure;
+    await assert.rejects(linked.stop(a, request, "stop task A"), { status: 409 });
+    assert.ok(app.isBusy(worker.session));
+    await abort(worker.session, owner(app));
 });
 
 test("plain archive keeps the team until the owner adopts a worker explicitly", async () => {
@@ -292,15 +438,6 @@ test("Undo does not give a guest access to a worker, and a guest who sees both t
     const worker = await start(a);
     const { user: scoped } = await addPerson(app, "Lead only", "guest", [String(a)]);
     const linked = app.linkedSessions.forExtension(() => false);
-
-    const promptAs = async (id: ConversationId, user: typeof scoped, text: string) => {
-        const { submissionId } = await app.commands.submit(id, user, {
-            text,
-            requestId: crypto.randomUUID(),
-        });
-
-        await (await app.harness.submission(submissionId, context))!.wait(context);
-    };
 
     await promptAs(a, scoped, "Work for me");
     assert.deepEqual(await linked.list(a), []);

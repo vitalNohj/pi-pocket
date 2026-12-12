@@ -323,10 +323,11 @@ export const LinkedSessionCallsDoc = defineDoc<{
              * a crash never cancels newer work or the replacement order itself.
              */
             interruptRun?: string | null;
+            /** A linked stop's claimed run (`null` when idle). Its claimed jobs are in `result.jobs`. */
+            stopTask?: TaskId | null;
             /**
-             * What a stop, an archive, a reports switch, or an extension's compaction (`extension-compaction.ts`)
-             * returned, so a repeat gives that and changes nothing again. `stopping`: the stop has not finished. A
-             * reports switch names its own session in `conversationId`.
+             * A linked session action's result, so a repeat gives that and changes nothing again. `stopping` means
+             * the stop has not finished. A reports switch names its own session in `conversationId`.
              */
             result?:
                 | {
@@ -336,6 +337,7 @@ export const LinkedSessionCallsDoc = defineDoc<{
                       jobs?: { id: string; command: string }[];
                   }
                 | { archived: boolean; repeating: number }
+                | { adopted: { from: number; address: string } }
                 | { take: boolean }
                 | { sent: { busy: boolean; queued: number } }
                 | { compaction: { status: "started" | "running"; taskId: number } };
