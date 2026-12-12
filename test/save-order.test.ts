@@ -213,9 +213,11 @@ test("8. Only the helpers, new session initializers, and read-only checks take r
     const source = fileURLToPath(new URL("../src/server/", import.meta.url));
     // A raw take that writes would change who sees what unrecorded (`app.ts` `sessionsIn`, `turnsIn`). The ones here
     // write a new session's record, or only read: the wheel inside a caller's save (`app.ts` `requireTurn`), and the
-    // record of the fork a message is sent again in (`resend.ts`), for the uploads it inherited.
+    // record of the fork a message is sent again in (`resend.ts`), for the uploads it inherited; and which sessions
+    // have one permission on a computer (`background.ts` `#shared`), to number their tasks as one series.
     const expected = new Map([
         ["app.ts", [1, 2]], // turnsIn and requireTurn; the latter reads the wheel inside a caller's transaction.
+        ["background.ts", [1, 0]], // Reads the catalogue only; what it writes is each session's task records.
         ["commands/fork.ts", [1, 0]], // New fork initializer.
         ["commands/sessions.ts", [3, 0]], // New session initializers.
         ["pip.ts", [1, 0]],
