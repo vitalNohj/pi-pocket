@@ -24,6 +24,7 @@ import {
     NotesDoc,
     PinsDoc,
     PlanDoc,
+    type SessionMeta,
     SessionsDoc,
 } from "../docs.ts";
 import {
@@ -105,6 +106,30 @@ type Destination = {
     /** The source session's computer and folder, when the copy runs elsewhere: Pi is told. */
     from?: { runner: string | undefined; cwd: string };
 };
+
+/**
+ * What a session that takes another's place (Undo) keeps of that one's record: when it was made, whose it is and who
+ * has it (its starter, the people it is shared with, who made each share, when each person used it), and what was set
+ * for it (its extra folders and files, its spend limit, its keep warm, its repository). Not kept: what names the old
+ * session from elsewhere (`linkedFrom`, `linkedReports`), and what it said of itself (`step`, `fromPi`).
+ *
+ * When it was made is part of who has it: a person with a folder at Current sessions or New sessions sees a session in
+ * it by that time (`access.ts` `seesFolder`). Made anew, the one in its place would leave the first and come to the
+ * second, with the history they could not read.
+ */
+type Kept = Pick<
+    SessionMeta,
+    | "createdAt"
+    | "createdBy"
+    | "sharedWith"
+    | "sharedBy"
+    | "usedBy"
+    | "extraFolders"
+    | "extraFiles"
+    | "budget"
+    | "keepWarm"
+    | "repo"
+>;
 
 /** Check the shape of a request's `place`: every field optional, each of its type. */
 function checkPlace(place: unknown): CopyPlaceRequest | undefined {
@@ -417,7 +442,12 @@ export class Forks {
         return { id: forked };
     }
 
-    /** Replace the session with a fork just before its newest message to Pi, and give the message back as a draft. */
+    /**
+     * Replace the session with a fork just before its newest message to Pi, and give the message back as a draft. The
+     * fork takes the session's place: where it runs (this server, or its computer, with its permission there, so its
+     * worktree and its attached files there stay its own), whose it is, and what was set for it. One commit here, and
+     * nothing on its computer: it works while that computer is offline.
+     */
     async undo(
         id: ConversationId,
         user: User,
@@ -432,23 +462,24 @@ export class Forks {
 
         this.#requireForkable(id, user);
 
-        // The copy is made in one commit here: one on another computer would need that computer's permission first.
-        if (app.runnerOf(id) !== undefined) {
-            throw new HttpError(
-                400,
-                `Undo works for sessions on ${app.computerName(THIS_SERVER)} only.`,
-            );
-        }
+        const computer = app.runnerOf(id);
 
-        // It is made as a fork is: only who may start sessions here undoes, not a person invited to one session.
-        const starts = () => app.policy.requireStart(user, THIS_SERVER);
+        // It is made as a fork is: only who may start sessions where the session runs undoes, not a person invited to
+        // one session. And nothing takes a place on a computer that was removed, or is blocked.
+        const starts = () => {
+            if (computer !== undefined) {
+                app.requireRun(computer, [], undefined, user);
+            }
+
+            app.policy.requireStart(user, computer ?? THIS_SERVER);
+        };
 
         starts();
         await app.requireDriver(id, user);
         const entryId = entryIdOf(request.entryId);
 
         // Where it is saved: the session is still theirs to steer, with the wheel, its approval live, and they may
-        // still start sessions here.
+        // still start sessions where it runs.
         const saving = app.admission(id, user, { also: starts });
         // The uploads the history before the message refers to, which the fork may pass on as a copy does
         // (`#forkUploads`): a second Undo restores the files of an earlier message from them. Read before the save:
@@ -520,17 +551,49 @@ export class Forks {
                 title: source.title,
                 cwd,
                 worktree: source.worktree === undefined ? undefined : { ...source.worktree },
-                // It takes the session's place, so it stays its starter's, shared with the same people.
-                keeps: {
-                    createdBy: source.createdBy,
-                    sharedWith:
-                        source.sharedWith === undefined ? undefined : [...source.sharedWith],
-                    sharedBy: source.sharedBy === undefined ? undefined : { ...source.sharedBy },
-                    usedBy: source.usedBy === undefined ? undefined : { ...source.usedBy },
-                },
+                // It takes the session's place, so it stays its starter's, shared with the same people, with what was
+                // set for the session: its extra folders and files, its spend limit, its keep warm, its repository.
+                keeps: copyJson(
+                    {
+                        createdAt: source.createdAt,
+                        createdBy: source.createdBy,
+                        sharedWith: source.sharedWith,
+                        sharedBy: source.sharedBy,
+                        usedBy: source.usedBy,
+                        extraFolders: source.extraFolders,
+                        extraFiles: source.extraFiles,
+                        budget: source.budget,
+                        keepWarm: source.keepWarm,
+                        repo: source.repo,
+                    },
+                    { omitUndefinedProperties: true },
+                ) as Kept,
+                // On its computer it keeps the session's permission (a session from before permissions had ids: its
+                // number): its worktree and its attached files there are that permission's alone.
+                ...(source.runner === undefined
+                    ? {}
+                    : {
+                          runner: source.runner,
+                          runnerPermission: source.runnerPermission ?? String(id),
+                      }),
                 // A session that starts again from nothing has no history to refer to them.
                 ...(previous === undefined ? {} : { inheritedUploadContent }),
             });
+
+            // After `#initFork`, which gives a copy on a computer the plain list: the extensions in use now, with the
+            // session's switch for work on other computers as a person left it.
+            if (agent.extensions === undefined) {
+                delete next.extensions;
+            } else {
+                next.extensions = copyJson(agent.extensions) as typeof agent.extensions;
+            }
+
+            // With the session's permission it has the session's folder for its tasks' files there: it counts its
+            // tasks on from the session's (`background.ts` `joinShared`).
+            if (source.runner !== undefined) {
+                await app.background.joinShared(tx, fork.id);
+            }
+
             const wasArchived = source.archived === true;
 
             source.archived = true;
@@ -1193,16 +1256,11 @@ export class Forks {
             /** Whom it starts shared with (`SessionMeta.sharedWith`); absent: no one. */
             sharedWith?: string[];
             /**
-             * It takes the place of session `id` (Undo), and is no new session of `user`'s: it keeps that session's
-             * starter (none: the owner's, as any session without one) and the people it is shared with.
+             * It takes the place of session `id` (Undo), and is no new session of `user`'s: it keeps when that session
+             * was made, its starter (none: the owner's, as any session without one), the people it is shared with, and
+             * what was set for it (`Kept`).
              */
-            keeps?: {
-                createdBy: string | undefined;
-                sharedWith: string[] | undefined;
-                /** Who made each of those shares, and when each person used it (`SessionMeta`). */
-                sharedBy?: Record<string, string> | undefined;
-                usedBy?: Record<string, number> | undefined;
-            };
+            keeps?: Kept;
             /** The computer it runs on, with its permission there; absent: this server. */
             runner?: string;
             runnerPermission?: string;
@@ -1226,18 +1284,19 @@ export class Forks {
         // This initializer only adds the new session's record.
         const sessions = await tx.doc(SessionsDoc);
         const now = Date.now();
-        const starter = fork.keeps === undefined ? user.id : fork.keeps.createdBy;
-        const sharedWith = fork.keeps === undefined ? fork.sharedWith : fork.keeps.sharedWith;
+        // A copy is a new session, made now: its maker's, shared with whom its maker chose, with nothing else of the
+        // session's record.
+        const kept: Kept =
+            fork.keeps ??
+            (fork.sharedWith === undefined
+                ? { createdAt: now, createdBy: user.id }
+                : { createdAt: now, createdBy: user.id, sharedWith: fork.sharedWith });
 
         sessions.items[String(forked)] = {
             cwd,
             ...(title === undefined ? {} : { title }),
-            createdAt: now,
             updatedAt: now,
-            ...(starter === undefined ? {} : { createdBy: starter }),
-            ...(sharedWith === undefined ? {} : { sharedWith }),
-            ...(fork.keeps?.sharedBy === undefined ? {} : { sharedBy: fork.keeps.sharedBy }),
-            ...(fork.keeps?.usedBy === undefined ? {} : { usedBy: fork.keeps.usedBy }),
+            ...kept,
             forkedFrom: { id: Number(id), ...(at === undefined ? {} : { entryId: at }) },
             ...(fork.inheritedUploadContent === undefined
                 ? {}

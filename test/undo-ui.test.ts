@@ -1,4 +1,5 @@
-// Undo from a prompt's sheet, in a real Chromium against an isolated server.
+// Undo from a prompt's sheet, in a real Chromium against an isolated server, with one real runner linked to it.
+import { linkInProcess } from "../src/server/runner-link/secure-link.ts";
 import {
     type App,
     cleanUp,
@@ -20,6 +21,7 @@ import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import type { ConversationId } from "@earendil-works/pi-durable";
+import { Runner } from "../packages/runner/src/runner.ts";
 import { Browsers } from "../src/server/browser.ts";
 import { SubagentsDoc } from "../src/server/docs.ts";
 import { findBrowser } from "../src/server/browser/discovery.ts";
@@ -39,6 +41,10 @@ let server: Server;
 let browsers: Browsers;
 let page: BrowserPage;
 let base: string;
+/** A linked computer, "Laptop", that the owner linked, and the folder its sessions work in. */
+let runner: Runner;
+let laptop: string;
+let there: string;
 
 const inPage = async <T>(expression: string): Promise<T> =>
     JSON.parse(await page.evaluate(`return JSON.stringify(${expression});`)) as T;
@@ -125,8 +131,30 @@ before(async () => {
     server = createServer(
         createHandler({ app, listen: { host: "127.0.0.1", port: 0 }, restart: () => {} }),
     );
+    server.on("upgrade", (request, socket, head) => {
+        if (!app.runners.upgrade(request, socket, head)) {
+            socket.destroy();
+        }
+    });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    there = mkdtempSync(join(root, "undo-ui-laptop-"));
+
+    const linked = linkInProcess(
+        (request) => app.runners.redeem(request),
+        app.runners.makeCode("Laptop", owner(app).id).code,
+    );
+
+    laptop = linked.id;
+    runner = new Runner({
+        link: { server: base, ...linked },
+        version: "test",
+        cwd: there,
+        log: () => {},
+        retryMs: [50, 100, 200],
+    });
+    runner.start();
+    await until(() => app.runners.link(laptop).online, "Laptop to connect");
     browsers = new Browsers({
         dataDir: mkdtempSync(join(root, "undo-ui-")),
         load: async () => undefined,
@@ -139,6 +167,7 @@ before(async () => {
 
 after(async () => {
     await browsers?.closeAll({ final: true });
+    await runner?.stop();
     await app?.close();
     server?.closeAllConnections();
     await new Promise<void>((resolve) => (server ? server.close(() => resolve()) : resolve()));
@@ -279,17 +308,102 @@ test("In a subagent, the last message's Retry shows greyed out and says why", re
     assert.equal(await inPage<string>("location.pathname"), `/s/${helper}`);
 });
 
-test("On a linked computer, Undo shows greyed out and says why", real, async () => {
-    const id = await newSession(app);
+test(
+    "On a linked computer, Undo is offered to who may start sessions there, and to nobody else",
+    real,
+    async () => {
+        const id = await newSession(app);
 
-    await say(app, id, "far away");
-    await open(id);
-    await page.evaluate(
-        `import("/store.js").then(({ store }) => store.set({ view: { ...store.state.view, conversation: { ...store.state.view.conversation, runner: "test-runner" } } }))`,
-    );
-    await openPrompt("far away");
-    assert.equal(await greyed(undoButton), "Not on a linked computer");
-});
+        await say(app, id, "far away");
+        await open(id);
+        /** The session as one on a linked computer, with that computer as this person's list has it. */
+        const onComputer = (listed: Record<string, unknown> | undefined) =>
+            page.evaluate(
+                `return import("/store.js").then(({ store }) => { store.set({ runners: ${JSON.stringify(
+                    listed === undefined ? [] : [{ id: "test-runner", name: "Laptop", ...listed }],
+                )}, view: { ...store.state.view, conversation: { ...store.state.view.conversation, runner: "test-runner" } } }); return null; })`,
+            );
+        const close = `${sheet} button[aria-label="Close"]`;
+
+        // They may start sessions there: Undo can be pressed, as on this server.
+        await onComputer({ online: true });
+        await openPrompt("far away");
+        assert.equal(await greyed(undoButton), null);
+        await click(close);
+        await until(async () => !(await shown(sheet)), "the sheet to close");
+
+        // Offline, it is still offered: the session in its place is made here, and waits for the computer.
+        await onComputer({ online: false });
+        await openPrompt("far away");
+        assert.equal(await greyed(undoButton), null);
+        await click(close);
+        await until(async () => !(await shown(sheet)), "the sheet to close");
+
+        // They may not start sessions there (a blocked computer, or one they are not chosen for): not offered.
+        await onComputer({ online: true, mayStart: false });
+        await openPrompt("far away");
+        assert.equal(await shown(undoButton), false);
+        await click(close);
+        await until(async () => !(await shown(sheet)), "the sheet to close");
+
+        // A computer their list does not have: not offered.
+        await onComputer(undefined);
+        await openPrompt("far away");
+        assert.equal(await shown(undoButton), false);
+    },
+);
+
+test(
+    "In a session on a linked computer, Undo opens the session in its place there, and the message is sent again",
+    real,
+    async () => {
+        const boss = owner(app);
+        const onComputer = '.title-open[aria-label*=" on Laptop"]';
+
+        app.config.lastModel ??= { provider: "faux", modelId: "faux-1", thinkingLevel: "off" };
+        const { id } = await app.commands.createSession(boss, { cwd: there, runner: laptop });
+
+        await app.commands.configure(id, boss, {
+            model: { provider: "faux", modelId: "faux-1" },
+            thinkingLevel: "off",
+        });
+        await say(app, id, "the first one there");
+        await say(app, id, "take this one back");
+        await open(id);
+        await until(() => shown(onComputer), "the top bar to name the computer");
+        await openPrompt("take this one back");
+        // The page has the computer from the server, with nothing set by hand: Undo can be pressed.
+        assert.equal(await greyed(undoButton), null);
+        await click(undoButton);
+
+        const next = await draftInNewSession(id, "take this one back");
+
+        await until(
+            () => notice("Undid your last message. The original is archived."),
+            "the Undo notice",
+        );
+        assert.equal(app.sessionMeta(id)?.archived, true);
+        assert.equal(app.runnerOf(next), laptop);
+        assert.equal(app.runnerPermission(next), app.runnerPermission(id));
+        assert.equal(app.cwdOf(next), there);
+        // The session in its place is one on that computer for the page too.
+        await until(() => shown(onComputer), "the top bar to name the computer again");
+        assert.equal(
+            await inPage<boolean>(`document.body.textContent.includes("echo: take this one back")`),
+            false,
+            "the answer to the message that was taken back is not in it",
+        );
+
+        // Sent again from the box, Pi answers in it.
+        await until(() => shown('.composer button[aria-label="Send"]:enabled'), "Send to be ready");
+        await click('.composer button[aria-label="Send"]');
+        await until(
+            () => inPage<boolean>(`document.body.textContent.includes("echo: take this one back")`),
+            "Pi's answer in the session on the computer",
+        );
+        assert.equal(await inPage<string>("location.pathname"), `/s/${next}`);
+    },
+);
 
 test("Ctrl or Command plus Enter sends again, not Undo", real, async () => {
     const id = await newSession(app);

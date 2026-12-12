@@ -451,11 +451,15 @@ test("a refusal to continue Pi's sessions here names the server", async () => {
     });
 });
 
-test("Undo on a runner names the server where Undo works", async () => {
-    await assert.rejects(app.commands.undo(onLaptop, linker, {}), {
-        status: 400,
-        message: "Undo works for sessions on Opti two only.",
+test("Undo on a blocked computer is refused with its name and its linker's", async () => {
+    await whileBlocked(async () => {
+        await assert.rejects(app.commands.undo(onLaptop, chosen, {}), {
+            status: 403,
+            message:
+                "Laptop is blocked: Linker, who linked it, is a viewer now. It works again when they are made a user.",
+        });
     });
+    assert.notEqual(app.sessionMeta(onLaptop)?.archived, true);
 });
 
 test("a copy names both computers in chat and in the note to Pi", async () => {
