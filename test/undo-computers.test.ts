@@ -657,6 +657,35 @@ test("Undo is checked again where it is saved: the person lost the computer mean
     assert.notEqual(meta(id)?.archived, true, "and the session is not archived");
 });
 
+test("it keeps when the session was made, so the people who see it by its folder there stay the same", async () => {
+    const id = await talked();
+    // Chosen for the computer, with the session's folder, and the session shared with neither: one sees the sessions
+    // made in it up to a time (Current sessions), the other the sessions made in it from that time on (New sessions).
+    const current = person("Current sessions", "viewer");
+    const later = person("New sessions", "viewer");
+    const pause = () => new Promise((resolve) => setTimeout(resolve, 5));
+
+    app.config.setUsers(computer, [
+        ...(app.config.runnerById(computer)?.users ?? []),
+        current.id,
+        later.id,
+    ]);
+    // A session is made in one millisecond and a level set in a later one, so the time between them is the level's.
+    await pause();
+    app.config.setFolderLevel(computer, current.id, there, "past", Date.now(), owner(app).id);
+    app.config.setFolderLevel(computer, later.id, there, "new", Date.now(), owner(app).id);
+    app.accessChanged();
+    assert.equal(app.canSee(current, id), true, "made before that time: theirs to read");
+    assert.equal(app.canSee(later, id), false, "made before that time: not theirs");
+    await pause();
+
+    const back = await undo(id);
+
+    assert.equal(meta(back.id)?.createdAt, meta(id)?.createdAt, "made when the session was");
+    assert.equal(app.canSee(current, back.id), true, "who had it by its folder still has it");
+    assert.equal(app.canSee(later, back.id), false, "and nobody new reads its history");
+});
+
 // Last: it removes the computer.
 test("Undo is refused once the computer was removed, also when it goes while Undo prepares", async (t) => {
     const id = await talked();

@@ -108,13 +108,18 @@ type Destination = {
 };
 
 /**
- * What a session that takes another's place (Undo) keeps of that one's record: whose it is and who has it (its
- * starter, the people it is shared with, who made each share, when each person used it), and what was set for it (its
- * extra folders and files, its spend limit, its keep warm, its repository). Not kept: what names the old session from
- * elsewhere (`linkedFrom`, `linkedReports`), and what it said of itself (`step`, `fromPi`).
+ * What a session that takes another's place (Undo) keeps of that one's record: when it was made, whose it is and who
+ * has it (its starter, the people it is shared with, who made each share, when each person used it), and what was set
+ * for it (its extra folders and files, its spend limit, its keep warm, its repository). Not kept: what names the old
+ * session from elsewhere (`linkedFrom`, `linkedReports`), and what it said of itself (`step`, `fromPi`).
+ *
+ * When it was made is part of who has it: a person with a folder at Current sessions or New sessions sees a session in
+ * it by that time (`access.ts` `seesFolder`). Made anew, the one in its place would leave the first and come to the
+ * second, with the history they could not read.
  */
 type Kept = Pick<
     SessionMeta,
+    | "createdAt"
     | "createdBy"
     | "sharedWith"
     | "sharedBy"
@@ -550,6 +555,7 @@ export class Forks {
                 // set for the session: its extra folders and files, its spend limit, its keep warm, its repository.
                 keeps: copyJson(
                     {
+                        createdAt: source.createdAt,
                         createdBy: source.createdBy,
                         sharedWith: source.sharedWith,
                         sharedBy: source.sharedBy,
@@ -1250,9 +1256,9 @@ export class Forks {
             /** Whom it starts shared with (`SessionMeta.sharedWith`); absent: no one. */
             sharedWith?: string[];
             /**
-             * It takes the place of session `id` (Undo), and is no new session of `user`'s: it keeps that session's
-             * starter (none: the owner's, as any session without one), the people it is shared with, and what was set
-             * for it (`Kept`).
+             * It takes the place of session `id` (Undo), and is no new session of `user`'s: it keeps when that session
+             * was made, its starter (none: the owner's, as any session without one), the people it is shared with, and
+             * what was set for it (`Kept`).
              */
             keeps?: Kept;
             /** The computer it runs on, with its permission there; absent: this server. */
@@ -1278,17 +1284,17 @@ export class Forks {
         // This initializer only adds the new session's record.
         const sessions = await tx.doc(SessionsDoc);
         const now = Date.now();
-        // A copy is its maker's, shared with whom its maker chose, with nothing else of the session's record.
+        // A copy is a new session, made now: its maker's, shared with whom its maker chose, with nothing else of the
+        // session's record.
         const kept: Kept =
             fork.keeps ??
             (fork.sharedWith === undefined
-                ? { createdBy: user.id }
-                : { createdBy: user.id, sharedWith: fork.sharedWith });
+                ? { createdAt: now, createdBy: user.id }
+                : { createdAt: now, createdBy: user.id, sharedWith: fork.sharedWith });
 
         sessions.items[String(forked)] = {
             cwd,
             ...(title === undefined ? {} : { title }),
-            createdAt: now,
             updatedAt: now,
             ...kept,
             forkedFrom: { id: Number(id), ...(at === undefined ? {} : { entryId: at }) },
