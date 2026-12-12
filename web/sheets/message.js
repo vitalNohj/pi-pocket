@@ -123,16 +123,17 @@ function answerFailed(view, entryId) {
 }
 
 /**
- * Undo on the newest message to Pi (Retry when Pi's answer failed), for a person who may start sessions here: `null`
- * where it is not offered, else whether it reads Retry, and `blocked`: why it cannot be pressed now. A blocked one
- * shows greyed out with that reason under it, rather than not at all, so nobody is left looking for it.
+ * Undo on the newest message to Pi (Retry when Pi's answer failed), for a person who may start sessions where the
+ * session runs (this server, or its computer): `null` where it is not offered, else whether it reads Retry, and
+ * `blocked`: why it cannot be pressed now. A blocked one shows greyed out with that reason under it, rather than not at
+ * all, so nobody is left looking for it.
  */
 function undoOffer(view, entry) {
     const { conversation } = view;
 
     if (
         !resendable(entry) ||
-        !canStart() ||
+        !canStart(conversation.runner ?? null) ||
         (conversation.kind !== "session" && conversation.kind !== "subagent") ||
         newestPrompt(view, store.state.history) !== entry.id
     ) {
@@ -141,20 +142,18 @@ function undoOffer(view, entry) {
 
     return {
         retry: answerFailed(view, entry.id),
-        // The server refuses the same: only sessions are copied, PiP's never, and only on this server.
+        // The server refuses the same: only sessions are copied, PiP's never.
         blocked:
             conversation.kind === "subagent"
                 ? "Not in a subagent"
                 : conversation.pip
                   ? "Not in PiP"
-                  : conversation.runner !== undefined
-                    ? "Not on a linked computer"
-                    : view.live.busy || view.live.compactions?.length
-                      ? "Pi is working"
-                      : // Stopped with messages held in the queue: an undo would drop them.
-                        view.inbox.length > 0
-                        ? "A message is queued"
-                        : undefined,
+                  : view.live.busy || view.live.compactions?.length
+                    ? "Pi is working"
+                    : // Stopped with messages held in the queue: an undo would drop them.
+                      view.inbox.length > 0
+                      ? "A message is queued"
+                      : undefined,
     };
 }
 
