@@ -19,11 +19,13 @@ import type { User } from "../config.ts";
 import {
     AuthorsDoc,
     ChatDoc,
+    CompactionAnchorsDoc,
     DeletedDoc,
     IssuedUploadsDoc,
     NotesDoc,
     PinsDoc,
     PlanDoc,
+    RecallIndexDoc,
     type SessionMeta,
     SessionsDoc,
 } from "../docs.ts";
@@ -1144,6 +1146,10 @@ export class Forks {
         // Always the folder it runs in now: a fork's agent state is the one at its entry (`AgentDoc` forks `asOf`), whose
         // folder can be from before the session moved or was copied to another computer, and is no folder there.
         const agent: AgentChange = { ...fork.agent, cwd: place.cwd };
+        const recallEnabledAtFork = at !== undefined && app.transcriptRecall.enabled();
+        const hasSourceCompactionAnchors =
+            recallEnabledAtFork &&
+            (await app.harness.snapshot(CompactionAnchorsDoc, id, context)) !== undefined;
 
         const runnerPermission = fork.runnerPermission;
 
@@ -1153,7 +1159,7 @@ export class Forks {
                 ? undefined
                 : `made this copy to run on ${this.#where(runner, place.cwd)}. Paths earlier in this conversation were on ${this.#where(from.runner, from.cwd)}`;
 
-        const init: ConversationCreateOptions["init"] = (tx, forked) => {
+        const init: ConversationCreateOptions["init"] = async (tx, forked) => {
             // Where it is saved: they may still steer the session and fork it (`steeringUser`).
             const current = this.#queue.requireRequester(id, user.id);
 
@@ -1163,7 +1169,7 @@ export class Forks {
                 app.requireWorkspaceOwner(current, place.cwd);
             }
 
-            return this.#initFork(tx, id, user, forked, {
+            await this.#initFork(tx, id, user, forked, {
                 at,
                 title,
                 cwd: place.cwd,
@@ -1175,6 +1181,64 @@ export class Forks {
                 ...(fork.resend === undefined ? {} : { resend: fork.resend }),
                 inheritedUploadContent,
             });
+
+            if (at === undefined) {
+                return;
+            }
+
+            if (app.transcriptRecall.enabled()) {
+                // Compaction provenance anchors past the fork point belong only to the parent's later history.
+                if (hasSourceCompactionAnchors) {
+                    const compactionAnchors = await tx.doc(CompactionAnchorsDoc, forked);
+
+                    if (app.transcriptRecall.enabled()) {
+                        compactionAnchors.epochs = compactionAnchors.epochs
+                            .filter((epoch) => epoch.tail <= at && epoch.firstKept <= at)
+                            .map((epoch) => {
+                                const points = epoch.points
+                                    .map((point) => {
+                                        const sources = point.sources.filter(
+                                            (sourceId) => sourceId <= at,
+                                        );
+
+                                        if (sources.length === 0) {
+                                            return undefined;
+                                        }
+
+                                        const clipped = point.clipped?.filter(
+                                            (sourceId) => sourceId <= at,
+                                        );
+
+                                        return {
+                                            section: point.section,
+                                            index: point.index,
+                                            sources,
+                                            ...(clipped !== undefined && clipped.length > 0
+                                                ? { clipped }
+                                                : {}),
+                                        };
+                                    })
+                                    .filter((point) => point !== undefined);
+
+                                return { ...epoch, points };
+                            });
+                    }
+                } else {
+                    await tx.retireDoc(CompactionAnchorsDoc, forked);
+                }
+
+                // Re-check after awaiting storage I/O so an opt-out mid-fork never leaves live recall docs.
+                if (!app.transcriptRecall.enabled()) {
+                    await tx.retireDoc(CompactionAnchorsDoc, forked);
+                }
+            } else {
+                // While Total Recall is off, never create recall docs on forks and retire any
+                // fork-copied docs inherited from an earlier opt-in so stale metadata is never resurrected.
+                await tx.retireDoc(CompactionAnchorsDoc, forked);
+            }
+
+            // A fork's recall index starts from its parent's, cut at the fork point, when recall first needs it.
+            await tx.retireDoc(RecallIndexDoc, forked);
         };
 
         const ownership = { kind: "ownerless" } as const;

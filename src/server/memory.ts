@@ -514,7 +514,7 @@ export class Memory {
         conversationId: ConversationId,
         cwd: string | undefined,
         writer: Writer,
-        request: { text: unknown; scope: LessonScope; key?: string },
+        request: { text: unknown; scope: LessonScope; key?: string; context?: Context },
     ): Promise<Lesson> {
         const app = this.#app;
         const text = this.#text(request.text);
@@ -611,7 +611,7 @@ export class Memory {
             );
 
             return copy(lesson);
-        }, context);
+        }, request.context ?? context);
     }
 
     /**
@@ -631,6 +631,8 @@ export class Memory {
         change: { text: unknown } | "remove" | "approve" | "discard",
         expected?: { text?: string; forget?: boolean },
         pendingOnly = false,
+        // A tool call's own: stopped, it changes nothing.
+        callContext: Context = context,
     ): Promise<Lesson> {
         const app = this.#app;
 
@@ -824,7 +826,7 @@ export class Memory {
             );
 
             return copy(lesson);
-        }, context);
+        }, callContext);
     }
 
     /** What waits for the owner stays with the parent: the owner approves it once, there. */

@@ -3,24 +3,35 @@
  * its own, one of Pi's terminal sessions continued here, a rename or an archive, and a session's worktree removed. Also
  * the model a new session starts with.
  */
+import {
+    existsSync,
+    mkdirSync,
+    readdirSync,
+    readFileSync,
+    renameSync,
+    rmSync,
+    writeFileSync,
+} from "node:fs";
 import { basename, join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { clampThinkingLevel, type ModelThinkingLevel } from "@earendil-works/pi-ai";
 import type { ConversationId, ModelRef, Tx } from "@earendil-works/pi-durable";
 import type { PocketApp } from "../app.ts";
 import type { User } from "../config.ts";
-import { SessionsDoc } from "../docs.ts";
+import { DeletedDoc, SessionsDoc } from "../docs.ts";
 import { describe, HttpError, optionalFlag, optionalText } from "../errors.ts";
 import { homePath } from "../paths.ts";
 import { writePiSession } from "../pi-sessions.ts";
 import { globalModelSettings, projectModelDefault, rememberedLevel } from "../project-model.ts";
 import {
     createWorktree,
+    discardHalfMade,
     discardWorktree,
     inWorktree,
     removeWorktree,
     sourceFolders,
     type Worktree,
+    worktreeLeftovers,
 } from "../worktrees.ts";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -63,6 +74,15 @@ export function requireOtherComputersOffered(app: PocketApp): void {
 
 export class SessionCommands {
     readonly #app: PocketApp;
+    /** Worktrees that Remove worktree takes away now. */
+    readonly #removing: { tree: Worktree; runner: string | undefined }[] = [];
+    /** Who waits for a removal in `#removing` to end (`whileRemoving` with `again`). */
+    readonly #removalEnded: (() => void)[] = [];
+    /** The removals in `#removing`, as they run: a stop waits for them (`removalsSettled`). */
+    readonly #inFlight = new Set<Promise<unknown>>();
+    #stopping = false;
+    /** Folders that a session without a worktree of its own is being made in now (`inPlace`). */
+    readonly #placing: { cwd: string; runner: string | undefined }[] = [];
 
     /**
      * Start a session whose tools run on computer `runner` (`runners.ts`), in a folder there; home without one. Only
@@ -535,52 +555,244 @@ export class SessionCommands {
         create: (place: Place) => Promise<T>,
         remote?: { runner: string; scope: SessionScope },
     ): Promise<T> {
-        if (!isolated) {
-            return create({ cwd, skipped: [] });
-        }
-
-        const info =
-            remote === undefined
-                ? undefined
-                : await this.#app.runners.link(remote.runner).infoNow();
-        const access =
-            remote === undefined || info === undefined
-                ? undefined
-                : remoteWorktrees(this.#app.runners.env(remote.runner, cwd, remote.scope), info);
-        const folder =
-            access === undefined || info === undefined || remote === undefined
-                ? // By its real path, as a session's folder is saved: the data folder may be reached through a link.
-                  join(await realFolder(this.#app.dataDir), "worktrees")
-                : access.path.join(info.home, ".pi-pocket", "worktrees", remote.scope.id);
-        const storage = this.#app.managedStorage;
-        // Here, the worktree is in the managed folder, checked as it is made. On another computer, it is that
-        // computer's own folder.
-        const made = await createWorktree(
-            cwd,
-            folder,
-            label,
-            access,
-            access === undefined
-                ? {
-                      root: () => storage.root("worktrees"),
-                      created: (worktree) => storage.recordWorktree(basename(worktree.path)),
-                      check: (worktree) => this.#checkWorktree(worktree),
-                  }
-                : undefined,
+        const runner = remote?.runner;
+        const removing = this.#removing.some(
+            (each) =>
+                each.runner === runner && (runner !== undefined || inWorktree(each.tree, cwd)),
         );
 
+        if (removing) {
+            throw new HttpError(
+                409,
+                runner === undefined
+                    ? "This worktree is being removed. Try again in another folder."
+                    : "A worktree is being removed. Try again when it is done.",
+            );
+        }
+
+        if (
+            runner === undefined &&
+            this.#app.workspaceScheme(cwd) === undefined &&
+            !existsSync(cwd)
+        ) {
+            throw new HttpError(409, `${cwd} is not there anymore. Try again in another folder.`);
+        }
+
+        const placing = { cwd, runner };
+
+        this.#placing.push(placing);
+
         try {
-            return await create(made);
+            if (!isolated) {
+                return await create({ cwd, skipped: [] });
+            }
+
+            if (remote !== undefined) {
+                const info = await this.#app.runners.link(remote.runner).infoNow();
+                const access = remoteWorktrees(
+                    this.#app.runners.env(remote.runner, cwd, remote.scope),
+                    info,
+                );
+                const folder = access.path.join(
+                    info.home,
+                    ".pi-pocket",
+                    "worktrees",
+                    remote.scope.id,
+                );
+                const made = await createWorktree(cwd, folder, label, access);
+
+                try {
+                    return await create(made);
+                } catch (error) {
+                    await discardWorktree(made.worktree, access).catch((cleanup: unknown) =>
+                        this.#app.log(
+                            `worktree ${made.worktree.path} left behind: ${describe(cleanup)}`,
+                        ),
+                    );
+
+                    throw error;
+                }
+            }
+
+            return await this.#localWorktree(cwd, label, create);
+        } finally {
+            this.#placing.splice(this.#placing.indexOf(placing), 1);
+        }
+    }
+
+    async #localWorktree<T>(
+        cwd: string,
+        label: string,
+        create: (place: Place) => Promise<T>,
+    ): Promise<T> {
+        const storage = this.#app.managedStorage;
+        const folder = join(await realFolder(this.#app.dataDir), "worktrees");
+        let pending: { file: string; tree: Worktree } | undefined;
+        let made: Place & { worktree: Worktree };
+
+        try {
+            made = await createWorktree(cwd, folder, label, {
+                root: () => storage.root("worktrees"),
+                adding: (worktree) => {
+                    pending = { file: this.#pending(worktree), tree: worktree };
+                },
+                created: (worktree) => storage.recordWorktree(basename(worktree.path)),
+                check: (worktree) => this.#checkWorktree(worktree),
+                log: (line) => this.#app.log(line),
+            });
         } catch (error) {
-            await discardWorktree(
-                made.worktree,
-                access,
-                access === undefined ? () => this.#checkWorktree(made.worktree) : undefined,
-            ).catch((cleanup: unknown) =>
-                this.#app.log(`worktree ${made.worktree.path} left behind: ${describe(cleanup)}`),
+            const left = pending;
+
+            if (left !== undefined && !(await worktreeLeftovers(left.tree).catch(() => true))) {
+                this.#settled(left.file);
+            }
+
+            throw error;
+        }
+
+        let result: T;
+
+        try {
+            result = await create(made);
+        } catch (error) {
+            await discardWorktree(made.worktree, () => this.#checkWorktree(made.worktree)).then(
+                () => this.#settled(pending?.file),
+                (cleanup: unknown) =>
+                    this.#app.log(
+                        `worktree ${made.worktree.path} left behind: ${describe(cleanup)}`,
+                    ),
             );
 
             throw error;
+        }
+
+        this.#settled(pending?.file);
+
+        return result;
+    }
+
+    /** Where a worktree being made is recorded until its session has it, or it is undone. */
+    get #pendingFolder(): string {
+        return join(this.#app.dataDir, "worktree-pending");
+    }
+
+    /** Record a worktree about to be made, whole or not at all (written aside, then renamed). */
+    #pending(worktree: Worktree): string {
+        const name = basename(worktree.path);
+        const file = join(this.#pendingFolder, `${name}.json`);
+        const aside = join(this.#pendingFolder, `.${name}.tmp`);
+
+        mkdirSync(this.#pendingFolder, { recursive: true, mode: 0o700 });
+        writeFileSync(aside, JSON.stringify(worktree), { mode: 0o600, flush: true });
+        renameSync(aside, file);
+
+        return file;
+    }
+
+    #settled(file: string | undefined): void {
+        if (file === undefined) {
+            return;
+        }
+
+        try {
+            rmSync(file, { force: true });
+        } catch (error) {
+            this.#app.log(`worktree record ${file} stays for the next start: ${describe(error)}`);
+        }
+    }
+
+    /** Why a recorded worktree is someone's: a session has it, a removal holds it, or a session works in it. */
+    async #ownerOf(worktree: Worktree): Promise<string | undefined> {
+        const app = this.#app;
+        const name = basename(worktree.path);
+        const same = (other: Worktree | undefined) =>
+            other !== undefined &&
+            (basename(other.path) === name || inWorktree(other, worktree.path));
+
+        for (const session of app.sessions()) {
+            const id = session.id as unknown as ConversationId;
+
+            if (app.runnerOf(id) !== undefined) {
+                continue;
+            }
+
+            if (same(app.sessionMeta(id)?.worktree)) {
+                return `session ${String(id)} has it`;
+            }
+
+            for (const each of app.conversationsOf(id)) {
+                const cwd = app.cwdOf(each);
+
+                if (app.workspaceScheme(cwd) === undefined && inWorktree(worktree, cwd)) {
+                    return `session ${String(each)} works in it`;
+                }
+            }
+        }
+
+        const removed = (await app.harness.snapshot(DeletedDoc, context))?.items ?? {};
+
+        for (const [id, record] of Object.entries(removed)) {
+            if (same(record.worktree)) {
+                return `the removal of session ${id} holds it`;
+            }
+        }
+
+        return undefined;
+    }
+
+    /**
+     * At start, before any work: a worktree that a stop left half made, which no session got, goes with its branch, as a
+     * failed start's does. Only one with nothing that can be work goes: its branch is `pocket/<its name>` and still at
+     * the commit it was made from, its folder is clean, no session has it or works in it, and no removal holds it.
+     * Anything else stays as it is, and only its record goes. Each is checked as Remove worktree checks it.
+     */
+    async recoverWorktrees(): Promise<void> {
+        const app = this.#app;
+        let files: string[];
+
+        try {
+            files = readdirSync(this.#pendingFolder).filter(
+                (name) => name.endsWith(".json") && !name.startsWith("."),
+            );
+        } catch {
+            return;
+        }
+
+        for (const name of files) {
+            const file = join(this.#pendingFolder, name);
+
+            try {
+                const tree = JSON.parse(readFileSync(file, "utf8")) as Partial<Worktree>;
+
+                if (
+                    typeof tree.path !== "string" ||
+                    typeof tree.branch !== "string" ||
+                    typeof tree.source !== "string" ||
+                    typeof tree.base !== "string" ||
+                    !/^[0-9a-f]{40,64}$/i.test(tree.base) ||
+                    `${basename(tree.path)}.json` !== name ||
+                    tree.branch !== `pocket/${basename(tree.path)}`
+                ) {
+                    throw new Error("The record is not one Pocket wrote.");
+                }
+
+                const worktree = tree as Worktree;
+
+                this.#checkWorktree(worktree);
+                const owner = await this.#ownerOf(worktree);
+                const stays =
+                    owner ?? (await discardHalfMade(worktree, () => this.#checkWorktree(worktree)));
+
+                if (stays === undefined) {
+                    app.log(`removed worktree ${worktree.path}, left half made by a stop`);
+                } else if (owner === undefined) {
+                    app.log(`worktree ${worktree.path} was left half made, and stays: ${stays}`);
+                }
+
+                rmSync(file, { force: true });
+            } catch (error) {
+                app.log(`worktree record ${name} could not be recovered: ${describe(error)}`);
+            }
         }
     }
 
@@ -611,44 +823,163 @@ export class SessionCommands {
         const inside = async (each: ConversationId) =>
             app.runnerOf(each) === runner && (await inWorktree(worktree, app.cwdOf(each), access));
 
-        // Anything at work there would lose its folder: this session's runs, its subagents', or another session's.
-        if ((await Promise.all(app.busyConversations().map(inside))).some(Boolean)) {
-            throw new HttpError(409, "Pi is working in the worktree: stop it first.");
+        const cwd = await this.whileRemoving(
+            worktree,
+            async () => {
+                // Take the placement guard before these reads: no fork may enter the worktree while the runner resolves paths.
+                if ((await Promise.all(app.busyConversations().map(inside))).some(Boolean)) {
+                    throw new HttpError(409, "Pi is working in the worktree: stop it first.");
+                }
+
+                const sessions = app.sessions().filter((session) => session.id !== Number(id));
+                const shared = await Promise.all(
+                    sessions.map((session) => inside(session.id as unknown as ConversationId)),
+                );
+                const sharing = sessions.find((_session, index) => shared[index]);
+
+                if (sharing !== undefined) {
+                    throw new HttpError(
+                        409,
+                        `“${sharing.title ?? "New session"}” works in this worktree too. Move it to another folder first.`,
+                    );
+                }
+
+                const back = await sourceFolders(worktree, access);
+                const moves: { id: ConversationId; cwd: string }[] = [];
+
+                for (const each of app.conversationsOf(id)) {
+                    if (await inside(each)) {
+                        moves.push({ id: each, cwd: await back(app.cwdOf(each)) });
+                    }
+                }
+
+                const check = () => {
+                    app.recheck(id, user);
+
+                    if (runner === undefined) {
+                        this.#checkWorktree(worktree);
+                    }
+                };
+
+                await removeWorktree(worktree, force === true, access, check);
+
+                return this.#forget(id, moves);
+            },
+            { runner },
+        );
+
+        await app.collab.activity(
+            id,
+            user,
+            `removed the worktree; the branch ${worktree.branch} stays, and Pi works in ${homePath(cwd)} again`,
+        );
+    }
+
+    /**
+     * Run `remove` as the one removal of `worktree` (Remove worktree, or a removed session's `#finish`): no session is
+     * made in it meanwhile, and no other removal of it, of the worktree it was made from, or of one made from it runs at
+     * the same time. A worktree made from another goes back to it: the two removals at once would leave a session in a
+     * folder that is gone.
+     */
+    async whileRemoving<T>(
+        worktree: Worktree,
+        remove: () => Promise<T>,
+        options: { again?: boolean; runner?: string | undefined } = {},
+    ): Promise<T> {
+        const { runner } = options;
+        const inside = (cwd: string) => runner !== undefined || inWorktree(worktree, cwd);
+        const sameComputer = (each: { runner: string | undefined }) => each.runner === runner;
+
+        // `again`: a removed session's worktree goes even while Remove worktree takes it; git's gate puts them in turn.
+        if (
+            options.again !== true &&
+            this.#removing.some((each) => sameComputer(each) && each.tree.path === worktree.path)
+        ) {
+            throw new HttpError(409, "This worktree is being removed already.");
         }
 
-        // A fork made without a worktree of its own works in this one.
-        const sessions = app.sessions().filter((session) => session.id !== Number(id));
-        const shared = await Promise.all(
-            sessions.map((session) => inside(session.id as unknown as ConversationId)),
-        );
-        const sharing = sessions.find((_session, index) => shared[index]);
+        const chained = () =>
+            this.#removing.some(
+                (each) =>
+                    sameComputer(each) &&
+                    (inside(each.tree.source) || inWorktree(each.tree, worktree.source)),
+            );
 
-        if (sharing !== undefined) {
+        if (chained() && options.again !== true) {
             throw new HttpError(
                 409,
-                `“${sharing.title ?? "New session"}” works in this worktree too. Move it to another folder first.`,
+                "A worktree made from this one, or the one it was made from, is being removed. Try again.",
             );
         }
 
-        const back = await sourceFolders(worktree, access);
-        const moves: { id: ConversationId; cwd: string }[] = [];
-
-        for (const each of app.conversationsOf(id)) {
-            if (await inside(each)) {
-                moves.push({ id: each, cwd: await back(app.cwdOf(each)) });
+        const stopped = () => {
+            if (this.#stopping) {
+                throw new HttpError(503, "The server is stopping. Try again once it is back.");
             }
+        };
+
+        stopped();
+
+        // A removed session's worktree has no one to try again: it waits for that removal to end.
+        while (chained()) {
+            await new Promise<void>((resolve) => this.#removalEnded.push(resolve));
         }
 
-        // Checked again after the reads above: the worktree goes only for who still drives the session.
-        app.recheck(id, user);
-        // Here, the worktree is checked against the managed folder before it goes. On another computer, the folder is
-        // that computer's own.
-        await removeWorktree(
-            worktree,
-            force === true,
-            access,
-            runner === undefined ? () => this.#checkWorktree(worktree) : undefined,
-        );
+        stopped();
+
+        // The runner resolves symlinks asynchronously. Refuse concurrent folder changes on that runner rather than
+        // guessing that two differently spelled paths there do not overlap. Local paths can be checked synchronously.
+        if (this.#placing.some((each) => sameComputer(each) && inside(each.cwd))) {
+            throw new HttpError(409, "A session is being made in this worktree. Try again.");
+        }
+
+        const removing = { tree: worktree, runner };
+
+        this.#removing.push(removing);
+        const work = (async () => {
+            try {
+                return await remove();
+            } finally {
+                this.#removing.splice(this.#removing.indexOf(removing), 1);
+
+                for (const wake of this.#removalEnded.splice(0)) {
+                    wake();
+                }
+            }
+        })();
+
+        this.#inFlight.add(work);
+
+        try {
+            return await work;
+        } finally {
+            this.#inFlight.delete(work);
+        }
+    }
+
+    /**
+     * For a stop: no removal starts from now on, and this ends when the ones in git or their commit end. A git child
+     * outlives its server, and the next start would look for a removed folder before it went.
+     */
+    /** A stop began (`removalsSettled`): nothing that it cuts off is done. */
+    get stopping(): boolean {
+        return this.#stopping;
+    }
+
+    async removalsSettled(): Promise<void> {
+        this.#stopping = true;
+        await Promise.allSettled([...this.#inFlight]);
+    }
+
+    /**
+     * After the worktree's folder went: the session and its subagents go back to the folders the worktree came from, and
+     * the session no longer has it. Returns the session's folder.
+     */
+    async #forget(
+        id: ConversationId,
+        moves: { id: ConversationId; cwd: string }[],
+    ): Promise<string> {
+        const app = this.#app;
 
         const cwd = moves.find((each) => each.id === id)?.cwd ?? app.cwdOf(id);
 
@@ -668,11 +999,56 @@ export class SessionCommands {
             delete meta.worktree;
             meta.cwd = cwd;
         }, context);
-        await app.collab.activity(
-            id,
-            user,
-            `removed the worktree; the branch ${worktree.branch} stays, and Pi works in ${homePath(cwd)} again`,
-        );
+
+        return cwd;
+    }
+
+    /**
+     * At start: a Remove worktree that a stop cut off after git removed the folder goes on, so no session keeps a
+     * worktree that is gone or works in its folder.
+     */
+    async finishWorktreeRemovals(): Promise<void> {
+        const app = this.#app;
+
+        for (const session of app.sessions()) {
+            const id = session.id as unknown as ConversationId;
+            const worktree = app.sessionMeta(id)?.worktree;
+
+            if (
+                app.runnerOf(id) !== undefined ||
+                worktree === undefined ||
+                existsSync(worktree.path)
+            ) {
+                continue;
+            }
+
+            try {
+                this.#checkWorktree(worktree);
+                const inside = (cwd: string) => inWorktree(worktree, cwd);
+                const back = await sourceFolders(worktree);
+                // A folder that is gone counts as in it, too: one spelled through another link never stays behind.
+                const moves = app
+                    .conversationsOf(id)
+                    .filter((each) => {
+                        const cwd = app.cwdOf(each);
+
+                        return (
+                            inside(cwd) ||
+                            (app.workspaceScheme(cwd) === undefined && !existsSync(cwd))
+                        );
+                    })
+                    .map((each) => ({ id: each, cwd: back(app.cwdOf(each)) }));
+
+                await this.#forget(id, moves);
+                app.log(
+                    `session ${String(id)}: its worktree ${worktree.path} was gone, so it works in ${app.cwdOf(id)} again`,
+                );
+            } catch (error) {
+                app.log(
+                    `session ${String(id)}: its worktree removal could not go on: ${describe(error)}`,
+                );
+            }
+        }
     }
 
     /**

@@ -89,12 +89,18 @@ const DEFAULTS = {
     speed: false,
     /** Extra folders for a new session, among the folder picker's places (`folder.js`). Off until turned on. */
     pickerExtraFolders: false,
-    /** Pi's current thought above the live line, and its finished thoughts open. Off until turned on. */
-    showThinking: false,
+    /**
+     * Pi's thinking, as "off" (none drawn), "folded" (drawn as a line, or the live thought's chevron, and its words
+     * once opened by hand), or "open" (the live thought as it streams, and the finished ones' words). Off until turned
+     * on.
+     */
+    showThinking: "off",
+    /** The mode Alt+T and the launcher turn Show thinking on to: the last one that showed it ("folded" or "open"). */
+    showThinkingLast: "open",
     /**
      * Pi's thinking and tool calls stay folded into their one line until opened, also while they run and in the newest
-     * turn; off, the newest turn's groups open as they come. A group opened or closed by hand keeps that choice, and a
-     * thought alone in its group still follows Show thinking. Off until turned on.
+     * turn, and a thought alone in its group keeps its words shut; off, the newest turn's groups open as they come. A
+     * group opened or closed by hand keeps that choice. Off until turned on.
      */
     foldActivity: false,
     /**
@@ -158,6 +164,12 @@ const NARROW_KEY = "pocket.narrowSidebar";
  */
 function savedPrefs() {
     let saved = readJson(KEY, {});
+
+    // Show thinking was a switch until it had three choices: true showed every thought open.
+    if (typeof saved.showThinking === "boolean") {
+        saved.showThinking = saved.showThinking ? "open" : "off";
+        localStorage.setItem(KEY, JSON.stringify(saved));
+    }
 
     if (localStorage.getItem(SOFT_KEY) === null) {
         // Either usual width, the one from before the rail went beside the list too.
@@ -242,6 +254,30 @@ store.set({
 });
 
 export const prefs = () => store.state.appearance;
+
+/** Show thinking's choices, as Appearance lists them: its mode, and its name there. */
+export const THINKING_MODES = [
+    ["off", "Off"],
+    ["folded", "Folded"],
+    ["open", "Open"],
+];
+
+/** Show thinking's name in a notice: "Show thinking: Folded." */
+export const thinkingName = (mode) =>
+    THINKING_MODES.find(([value]) => value === mode)?.[1] ?? "Off";
+
+/**
+ * Show thinking off, or back to the way it showed last (Appearance's Folded or Open), for Alt+T and the launcher. Returns
+ * the mode it is now, for the notice.
+ */
+export function toggleThinking() {
+    const mode = prefs().showThinking;
+    const next = mode === "off" ? (prefs().showThinkingLast ?? "open") : "off";
+
+    setPrefs({ showThinking: next, showThinkingLast: mode === "off" ? next : mode });
+
+    return next;
+}
 
 /** The settings that move the windows: with Fluid motion, changing one morphs the layout (`morph`). */
 const MORPHS = new Set(["sidebar", "width", "tiling"]);

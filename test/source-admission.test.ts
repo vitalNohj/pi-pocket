@@ -54,7 +54,7 @@ function delivery(kind: Delivery) {
             return { model: {} };
         }
 
-        return kind === LinkedSessionCallsDoc ? calls : { items: [] };
+        return kind === LinkedSessionCallsDoc ? calls : { items: [], pending: {} };
     };
 
     const tx = {

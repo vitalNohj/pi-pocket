@@ -11,13 +11,17 @@ import { getDocsPath, loadProjectContextFiles, type Skill } from "@earendil-work
 import {
     type ConversationId,
     defineExtension,
+    GenerationTask,
+    hook,
     type PromptInput,
     section,
+    type ToolExecutionApi,
 } from "@earendil-works/pi-durable";
 import { APP_ROOT } from "../config.ts";
 import type { PocketHost } from "../host.ts";
 import { workspaceScheme } from "../paths.ts";
 import { contextText, latestScan, projectThere, type RemoteEnv } from "../remote-context.ts";
+import { compactSystemReplays } from "../prompt-replay.ts";
 
 const PREAMBLE = `You are Pi, a coding agent in Pi Pocket, a durable, multiplayer web app. People talk to you from a browser, often a phone, and several can share one conversation. When more than one person uses this server, each message starts with [from: Name].
 
@@ -252,6 +256,28 @@ export default function createPrompt(host: PocketHost) {
                 const pad = (n: number) => String(n).padStart(2, "0");
 
                 return `${base}\nToday: ${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+            }),
+        ],
+        hooks: [
+            hook(GenerationTask, {
+                beforeRequest: async (request, api, context) => {
+                    const runtime = api as typeof api & Partial<Pick<ToolExecutionApi, "agent">>;
+                    const ref = (await runtime.agent?.(context))?.model;
+                    const model =
+                        ref === undefined
+                            ? undefined
+                            : api.models.getModel(ref.provider, ref.modelId);
+                    const compat = model?.compat as
+                        { supportsMidConvoSystemMessages?: boolean } | undefined;
+
+                    if (compat?.supportsMidConvoSystemMessages !== true) {
+                        return undefined;
+                    }
+
+                    const messages = compactSystemReplays(request.messages);
+
+                    return messages === undefined ? undefined : { messages };
+                },
             }),
         ],
     });

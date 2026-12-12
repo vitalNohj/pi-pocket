@@ -899,9 +899,9 @@ function check(kind, spec, module) {
         throw new Error(`${name} ${spec.id}: tone is "warn", "error", or "muted"`);
     }
 
-    // A page can keep Esc and sideways swipes for itself; a panel can be wide. A sheet's `wide` is still accepted: every
-    // sheet is the standard size now.
-    const flags = { page: ["escape", "swipe"], sheet: ["wide"], panel: ["wide"] }[kind] ?? [];
+    // A sheet accepts the legacy wide flag, and can act as the module's settings view.
+    const flags =
+        { page: ["escape", "swipe"], sheet: ["wide", "settings"], panel: ["wide"] }[kind] ?? [];
 
     for (const field of flags) {
         if (spec[field] !== undefined && typeof spec[field] !== "boolean") {
@@ -2137,6 +2137,30 @@ export function openModuleSheet(module, sheetId, props = {}) {
 }
 
 /**
+ * A loaded browser module's custom settings sheet (`pocket.sheet({ ..., settings: true })`), if it registered one:
+ * `{ id, title, open }`, or `null` when the module uses the generic Extensions settings form or is not ready.
+ */
+export function moduleSettingsSheet(moduleName) {
+    const record = modules.get(moduleName);
+
+    if (!liveRecord(record) || record.status !== "ready") {
+        return null;
+    }
+
+    for (const spec of record.adds.sheet.values()) {
+        if (spec.settings === true) {
+            return {
+                id: spec.id,
+                title: spec.title,
+                open: () => openExtensionSheet(record.module, spec.id, {}),
+            };
+        }
+    }
+
+    return null;
+}
+
+/**
  * Primary UI entry points registered by a loaded browser module, for the Extensions inspector:
  * `{ kind, label, where, open }`, where `open` opens it when possible now (null when only descriptive
  * or when a panel needs an open session first).
@@ -2148,6 +2172,7 @@ export function moduleEntryPoints(moduleName) {
         return [];
     }
 
+    const settingsSheet = moduleSettingsSheet(moduleName);
     const points = [];
     const seen = new Set();
     const targetKey = (spec, fallback) =>
@@ -2160,6 +2185,10 @@ export function moduleEntryPoints(moduleName) {
                 : fallback;
 
     const openerFor = (spec) => {
+        if (spec.sheet !== undefined && spec.sheet === settingsSheet?.id) {
+            return null;
+        }
+
         if (spec.panel !== undefined && !canShowPanel(store.state)) {
             return null;
         }

@@ -15,10 +15,12 @@ import {
     type AgentState,
     AssistantEntry,
     type ConversationId,
+    type EntryId,
     InboxDoc,
     LiveDoc,
     type LiveRun,
     type ModelRef,
+    type SubmissionId,
     type Tx,
 } from "@earendil-works/pi-durable";
 import type { PocketApp } from "./app.ts";
@@ -47,7 +49,8 @@ import { UPLOAD_INPUT } from "./entry-format.ts";
 import { defang, INVISIBLE_CLASS, quoted } from "./fence.ts";
 import { isThinkingLevel, levelFor, resolveModel, THINKING_LEVELS } from "./models.ts";
 import { snippet } from "./projection.ts";
-import { requestFor } from "./requests.ts";
+import { requestFor, requestPerson } from "./requests.ts";
+import { afterStops } from "./resend.ts";
 import { callTimeoutMs, progressOf, recentWork, waitingOn } from "./stall-facts.ts";
 import { worktreeReportFacts } from "./worktrees.ts";
 
@@ -99,8 +102,12 @@ const MAX_TITLE = 120;
 /** The longest step a session says it is at, and the most minutes left it may give. */
 const MAX_STEP = 80;
 const MAX_ETA_MINUTES = 24 * 60;
-/** How much of a linked session's final answer its report carries: the rest is in the session. */
+/** How much of a linked session's final answer its report carries: head + tail, with the rest readable via `team read`. */
 const MAX_REPORT = 6_000;
+const REPORT_HEAD = 3_000;
+const REPORT_TAIL = MAX_REPORT - REPORT_HEAD;
+/** Maximum characters returned by one read-only `linkedSessions.read` page. */
+const MAX_READ_SLICE = 12_000;
 const INVISIBLE = new RegExp(`[${INVISIBLE_CLASS}]`, "gu");
 
 function tooLong(message: string): void {
@@ -180,6 +187,8 @@ const SWEEP_MS = 24 * 60 * 60 * 1000;
 const SWEEP_ENTRIES = 512;
 /** How many of a session's newest runs the sweep reports at most. */
 const MAX_SWEPT = 5;
+/** How many failed runs' counts of withdrawn lead messages a session keeps, for their reports (`#unstrand`). */
+const MAX_WITHDRAWN = 20;
 
 /**
  * What a run-end report says, and the entries that name it: `anchor` keys it. For the sweep, `latest` is the newest entry,
@@ -318,7 +327,8 @@ type RunEntries = { input?: number; answer?: number; stopReason?: string };
 /**
  * The newest runs in `id`'s transcript, newest first: at most `max`, none past a reset of the context, and none that took
  * its input before `since`. Each goes from a message to Pi to the newest assistant message after it. An older part that
- * ends in a tool call, or in no answer, belongs to the run after it (a message steered it), so it is left out.
+ * ends in a tool call, or in no answer, or in an answer by the task that then took the next message into the same run (a
+ * steer or a follow-up), belongs to the run after it, so it is left out.
  */
 async function recentRuns(
     tx: Tx,
@@ -328,6 +338,9 @@ async function recentRuns(
 ): Promise<RunEntries[]> {
     const runs: RunEntries[] = [];
     let answer: { answer: number; stopReason?: string } | undefined;
+    // The task that placed the input after the part read so far: one that wrote the answer before it took that input
+    // into the same run.
+    let placedBy: string | undefined;
     let cursor: Parameters<Tx["scanEntries"]>[2];
     let read = 0;
 
@@ -358,16 +371,23 @@ async function recentRuns(
                 }
 
                 answer = undefined;
+                placedBy = entry.byTaskId === undefined ? undefined : String(entry.byTaskId);
                 continue;
             }
 
             if (answer === undefined && AssistantEntry.is(entry)) {
                 const stopReason = (entry.model?.[0] as { stopReason?: string } | undefined)
                     ?.stopReason;
+                const continued =
+                    placedBy !== undefined && String(entry.byTaskId ?? "") === placedBy;
 
                 answer = {
                     answer: Number(entry.id),
-                    ...(stopReason === undefined ? {} : { stopReason }),
+                    ...(continued
+                        ? { stopReason: "toolUse" }
+                        : stopReason === undefined
+                          ? {}
+                          : { stopReason }),
                 };
             }
         }
@@ -470,6 +490,7 @@ export class LinkedSessions implements LinkedSessionsApi {
             start: (source, request, key, signal) =>
                 this.#start(source, request, key, undefined, mayGiveFolders, signal),
             send: this.send.bind(this),
+            read: this.read.bind(this),
             stop: this.stop.bind(this),
             archive: this.archive.bind(this),
             reports: this.reports.bind(this),
@@ -1035,6 +1056,60 @@ export class LinkedSessions implements LinkedSessionsApi {
         return false;
     }
 
+    /**
+     * Withdraw `lead`'s messages that wait in the queue of `id`, idle after a failed run, for the report of that run
+     * (`anchor`). Pi Durable keeps a failed run's queue until the next input, so they would wait there, and come back
+     * with the work the lead sends again. How many in all for this report: the count is kept with the withdrawal, so a
+     * report tried again (after a 409 or a restart) still names the messages an earlier try withdrew.
+     */
+    async #unstrand(id: ConversationId, lead: ConversationId, anchor: number): Promise<number> {
+        return this.#app.harness.commit(async (tx) => {
+            const record = await tx.doc(RunFailureDoc, id);
+            const key = String(anchor);
+            const before = record.withdrawn?.[key] ?? 0;
+            const live = await tx.doc(LiveDoc, id);
+
+            // Only while the failed run is the newest and nothing runs: an input since then took the queue with it.
+            if (live.run !== undefined || live.runFailure === undefined) {
+                return before;
+            }
+
+            const inbox = await tx.doc(InboxDoc, id);
+            const calls = (await tx.doc(LinkedSessionCallsDoc, lead)).items;
+            const taken = new Set<SubmissionId>();
+
+            for (const item of inbox.items) {
+                const requestId =
+                    item.mode === "write" ? undefined : (await tx.submission(item.id))?.requestId;
+                // A message held by a Stop and sent again carries `~<id>` (`commands/queue.ts`).
+                const token = /^p:[^:]+:(.+?)(?:~\d+)*$/.exec(requestId ?? "")?.[1];
+
+                if (token !== undefined && calls[token]?.conversationId === Number(id)) {
+                    taken.add(item.id);
+                }
+            }
+
+            if (taken.size === 0) {
+                return before;
+            }
+
+            inbox.items = inbox.items.filter((item) => !taken.has(item.id));
+
+            for (const item of taken) {
+                tx.settleSubmission(item, { status: "unanswered", reason: "aborted" });
+            }
+
+            const kept = Object.entries(record.withdrawn ?? {}).filter(([at]) => at !== key);
+
+            record.withdrawn = Object.fromEntries([
+                ...kept.slice(-(MAX_WITHDRAWN - 1)),
+                [key, before + taken.size],
+            ]);
+
+            return before + taken.size;
+        }, context);
+    }
+
     /** The report of `id`'s run to `lead`, keyed by the entry that names the run, so a run reports once. */
     async #report(
         id: ConversationId,
@@ -1079,16 +1154,24 @@ export class LinkedSessions implements LinkedSessionsApi {
         await this.#mayDrive(lead, user, "report");
         app.spend.check(user, lead);
 
+        // Only once the lead can take the report: a report that waits leaves the queue as it is.
+        const stranded = end.outcome === "failed" ? await this.#unstrand(id, lead, end.anchor) : 0;
+
         const text = (answer?.content ?? [])
             .flatMap((part) => (part.type === "text" ? [part.text] : []))
             .join("")
             .trim();
+        const reportRef = end.answer === undefined ? undefined : `r-${String(end.answer)}`;
+        const readHint =
+            reportRef === undefined
+                ? `call team read with from=${String(REPORT_HEAD)}`
+                : `call team read with report="${reportRef}" from=${String(REPORT_HEAD)}`;
         const body =
             end.outcome === "done"
                 ? text === ""
                     ? "(no final answer: open the session for what it did)"
                     : text.length > MAX_REPORT
-                      ? `${text.slice(0, MAX_REPORT)}\n… (${String(text.length - MAX_REPORT)} more characters: open the session for the rest)`
+                      ? `${text.slice(0, REPORT_HEAD)}\n… (${String(text.length - MAX_REPORT)} middle characters omitted, offsets ${String(REPORT_HEAD)}..${String(text.length - REPORT_TAIL)} of ${String(text.length)}; ${readHint} for the rest, or open the session)\n${text.slice(text.length - REPORT_TAIL)}`
                       : text
                 : end.outcome === "failed"
                   ? (end.failure ?? "its run failed")
@@ -1111,6 +1194,14 @@ export class LinkedSessions implements LinkedSessionsApi {
                     worktreeNote = `${worktreeNote} ${facts.mergeNote}`;
                 }
             }
+        }
+
+        if (stranded > 0) {
+            const what = stranded === 1 ? "1 message" : `${String(stranded)} messages`;
+            const strandedNote = `It did not take ${what} from you that waited in its queue: ${stranded === 1 ? "it was" : "they were"} withdrawn, so send that work again too.`;
+
+            worktreeNote =
+                worktreeNote === undefined ? strandedNote : `${worktreeNote} ${strandedNote}`;
         }
 
         const label =
@@ -1230,9 +1321,87 @@ export class LinkedSessions implements LinkedSessionsApi {
                         }
                     });
                 }
+
+                // In the loop: a limit raised while it wakes the sessions goes round again.
+                await this.#wakeKept();
             } while (this.#again);
         } finally {
             this.#retrying = false;
+        }
+    }
+
+    /**
+     * Start a run in each session whose reports wait in its queue after a stop that kept them (its spend limit's), once
+     * it can take them: idle after a stopped run, its worker there or not. The run takes the reports, as a message would,
+     * so it passes the checks a message passes: after a Stop or an Interrupt under way, each report's person still
+     * steers, drives, and is not past a limit, nor is the session.
+     */
+    async #wakeKept(): Promise<void> {
+        const app = this.#app;
+
+        for (const session of app.sessions()) {
+            const id = session.id as unknown as ConversationId;
+
+            // The in-memory queue count first: most sessions have nothing queued.
+            if (session.archived === true || app.isBusy(id) || app.inboxCount(id) === 0) {
+                continue;
+            }
+
+            await afterStops(async () => {
+                const conversation = await app.conversation(id);
+
+                await app.commit(async (tx) => {
+                    // Read again in the commit that starts the run: archived or removed while the wake waited, it starts none.
+                    const meta = (await app.sessionsIn(tx)).items[String(id)];
+
+                    if (meta === undefined || meta.archived === true) {
+                        return;
+                    }
+
+                    const live = await tx.doc(LiveDoc, id);
+                    const items = (await tx.doc(InboxDoc, id)).items.filter(
+                        (item) => item.mode !== "write",
+                    );
+
+                    // A failed run keeps its whole queue for the person's next message: only a stopped run's is woken.
+                    if (
+                        !items.some((item) => item.onAbort === "keep") ||
+                        live.run !== undefined ||
+                        (live.runFailure !== undefined && live.runFailure.reason !== "aborted") ||
+                        app.spend.heldBack(id) !== undefined
+                    ) {
+                        return;
+                    }
+
+                    // The run takes every queued message: each one's person must be able to send it now.
+                    for (const item of items) {
+                        const userId = requestPerson(
+                            (await tx.submission(item.id))?.requestId,
+                        )?.userId;
+                        const user =
+                            userId === undefined ? undefined : app.steeringUser(id, userId);
+
+                        if (user === undefined || app.spend.heldBack(id, user.id) !== undefined) {
+                            return;
+                        }
+
+                        try {
+                            await app.requireDriver(id, user, undefined, tx);
+                        } catch {
+                            return;
+                        }
+                    }
+
+                    await app.commands.gate(tx, id);
+                    await conversation.admit(tx, { type: "continue" });
+                }, context);
+            }, context).catch((error: unknown) => {
+                if (!app.isClosingError?.(error)) {
+                    app.log(
+                        `could not take the reports that wait in ${String(id)}: ${describe(error)}`,
+                    );
+                }
+            });
         }
     }
 
@@ -1265,6 +1434,8 @@ export class LinkedSessions implements LinkedSessionsApi {
                 );
             }
         }
+
+        await this.#wakeKept();
     }
 
     /**
@@ -1780,6 +1951,199 @@ export class LinkedSessions implements LinkedSessionsApi {
                 waiting: each.waiting,
                 jobs: each.background,
             }));
+    }
+
+    /**
+     * Synchronously check that `source` is authorized to read `target`'s answer right now:
+     * the live requester still matches `expectedRequesterId` (avoiding fallback to a different
+     * user), can still steer `source` and see both non-PiP sessions in the same linked family,
+     * and every current viewer of `source` can see `target`.
+     */
+    #requireReadAccess(source: ConversationId, target: number, expectedRequesterId: string): User {
+        const app = this.#app;
+        const currentRequesterId = app.attribution.requesterOf(source);
+
+        if (currentRequesterId === undefined || currentRequesterId !== expectedRequesterId) {
+            throw new HttpError(403, "Linked sessions need a session where Pi works for someone.");
+        }
+
+        const user = this.#person(source, currentRequesterId);
+
+        if (user.id !== expectedRequesterId) {
+            throw new HttpError(403, "Linked sessions need a session where Pi works for someone.");
+        }
+
+        const id = target as unknown as ConversationId;
+        const targetMeta = app.sessionMeta(id);
+
+        if (
+            targetMeta === undefined ||
+            targetMeta.pip !== undefined ||
+            !app.canSee(user, id) ||
+            !this.#inFamily(source, target, user)
+        ) {
+            throw new HttpError(
+                404,
+                "That session is not linked here, or not shared with the person Pi works for.",
+            );
+        }
+
+        const audience = app.config.users.filter((each) => app.canSee(each, source));
+
+        if (!audience.every((each) => app.canSee(each, id))) {
+            throw new HttpError(
+                403,
+                "Not everyone who sees this session can see that linked session's answer.",
+            );
+        }
+
+        return user;
+    }
+
+    /**
+     * Read a bounded slice of a linked peer's finished assistant answer, without waking it.
+     * When `report` is given (`r-<entryId>` from a clipped report notice), reads that exact answer entry
+     * scoped to the target conversation and marks `superseded: true` if a newer finished answer exists.
+     * Requires the requester to see both sessions and every viewer of `source` to see the target,
+     * both before reading and again after the final await before returning any answer text,
+     * so a private peer's text is never copied into a shared transcript.
+     */
+    async read(
+        source: ConversationId,
+        request: { to: string; report?: string; from?: number; limit?: number },
+    ): Promise<{
+        report?: string;
+        text: string;
+        total: number;
+        from: number;
+        end: number;
+        more: boolean;
+        superseded?: boolean;
+    }> {
+        const app = this.#app;
+        const requesterId = app.attribution.requesterOf(source);
+
+        if (requesterId === undefined) {
+            throw new HttpError(403, "Linked sessions need a session where Pi works for someone.");
+        }
+
+        const initialUser = this.#person(source, requesterId);
+
+        if (initialUser.id !== requesterId) {
+            throw new HttpError(403, "Linked sessions need a session where Pi works for someone.");
+        }
+
+        const peers =
+            (await app.harness.snapshot(LinkedSessionPeersDoc, source, context))?.peers ?? {};
+        const target = Object.hasOwn(peers, request.to) ? peers[request.to] : undefined;
+
+        if (target === undefined || target === Number(source)) {
+            throw new HttpError(404, "No linked session has that address here.");
+        }
+
+        this.#requireReadAccess(source, target, requesterId);
+
+        let pinnedEntryId: number | undefined;
+
+        if (request.report !== undefined) {
+            const match = /^r-(\d+)$/.exec(request.report.trim());
+            const entryId = match === null ? Number.NaN : Number(match[1]);
+
+            if (!Number.isSafeInteger(entryId) || entryId <= 0) {
+                throw new HttpError(400, "Invalid report reference.");
+            }
+
+            pinnedEntryId = entryId;
+        }
+
+        const id = target as unknown as ConversationId;
+        const conversation = await app.conversation(id);
+        const view = await conversation.context(context);
+        let pinnedPage: Awaited<ReturnType<typeof conversation.entries>> | undefined;
+
+        if (pinnedEntryId !== undefined) {
+            this.#requireReadAccess(source, target, requesterId);
+            pinnedPage = await conversation.entries(
+                {
+                    minEntryId: pinnedEntryId as unknown as EntryId,
+                    maxEntryId: pinnedEntryId as unknown as EntryId,
+                },
+                1,
+                undefined,
+                context,
+            );
+        }
+
+        // Re-check requester, family, and every current source viewer synchronously after the final
+        // await so no mid-flight permission or audience change can return target answer text.
+        this.#requireReadAccess(source, target, requesterId);
+
+        let latestAnswer: AssistantMessage | undefined;
+        let latestEntryId: number | undefined;
+
+        for (let i = view.entries.length - 1; i >= 0; i--) {
+            const candidate = view.contributions[i]?.findLast(
+                (message) => message.role === "assistant" && message.stopReason === "stop",
+            ) as AssistantMessage | undefined;
+
+            if (candidate !== undefined) {
+                latestAnswer = candidate;
+                latestEntryId = Number(view.entries[i]!.id);
+                break;
+            }
+        }
+
+        let selected: AssistantMessage | undefined = latestAnswer;
+        let reportRef: string | undefined =
+            latestEntryId === undefined ? undefined : `r-${String(latestEntryId)}`;
+        let superseded = false;
+
+        if (pinnedEntryId !== undefined) {
+            const entry = pinnedPage?.items[0];
+            const pinned =
+                entry !== undefined && Number(entry.conversationId) === Number(id)
+                    ? (entry.model?.findLast(
+                          (message) =>
+                              message.role === "assistant" && message.stopReason === "stop",
+                      ) as AssistantMessage | undefined)
+                    : undefined;
+
+            if (pinned === undefined) {
+                throw new HttpError(
+                    404,
+                    "No finished answer matches that report reference in that linked session.",
+                );
+            }
+
+            selected = pinned;
+            reportRef = `r-${String(pinnedEntryId)}`;
+            superseded = latestEntryId !== undefined && latestEntryId !== pinnedEntryId;
+        }
+
+        const full = (selected?.content ?? [])
+            .flatMap((part) => (part.type === "text" ? [part.text] : []))
+            .join("")
+            .trim();
+        const total = full.length;
+        const start =
+            typeof request.from === "number" && Number.isFinite(request.from)
+                ? Math.max(0, Math.min(total, Math.floor(request.from)))
+                : 0;
+        const size =
+            typeof request.limit === "number" && Number.isFinite(request.limit)
+                ? Math.max(1, Math.min(MAX_READ_SLICE, Math.floor(request.limit)))
+                : MAX_READ_SLICE;
+        const end = Math.min(total, start + size);
+
+        return {
+            ...(reportRef === undefined ? {} : { report: reportRef }),
+            text: full.slice(start, end),
+            total,
+            from: start,
+            end,
+            more: end < total,
+            ...(superseded ? { superseded: true } : {}),
+        };
     }
 
     /**
@@ -3022,6 +3386,8 @@ export class LinkedSessions implements LinkedSessionsApi {
                               return { user: current, context };
                           },
                           afterSubmit: () => {},
+                          // A report waits in the lead's queue through a Stop that does not hold it (its spend limit's).
+                          ...(ended === undefined ? {} : { keep: true as const }),
                       }
                     : {
                           beforeSubmit: () =>

@@ -6,7 +6,7 @@
  * never desynchronize Pi Durable's in-memory caches.
  */
 import { randomUUID } from "node:crypto";
-import type { BigIntStats } from "node:fs";
+import { type BigIntStats, lstatSync } from "node:fs";
 import { lstat, opendir, rmdir, unlink } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -169,6 +169,18 @@ function exists(path: string, access: FolderAccess): Promise<boolean> {
             return false;
         },
     );
+}
+
+/** Whether anything is at `path`: a folder, a file, or a link, even a broken one. */
+function present(path: string): boolean {
+    try {
+        lstatSync(path);
+
+        return true;
+    } catch (error) {
+        // Only a path that is not there is gone; one that cannot be read may still hold something.
+        return (error as NodeJS.ErrnoException).code !== "ENOENT";
+    }
 }
 
 /** On this machine. Links not followed; 0 when it is not there. */
@@ -635,6 +647,34 @@ export class SessionCleanup {
         }
 
         return result;
+    }
+
+    /** Sessions outside `leaving` that work in `worktree` (a fork without one of its own), oldest first. */
+    async #sharers(
+        items: Record<string, SessionMeta>,
+        worktree: Worktree,
+        leaving: ReadonlySet<number>,
+        runner: string | undefined,
+        access: FolderAccess,
+    ): Promise<[string, SessionMeta][]> {
+        const candidates = Object.entries(items).filter(
+            ([key, other]) =>
+                !leaving.has(Number(key)) && other.pip === undefined && other.runner === runner,
+        );
+        const matches = await Promise.all(
+            candidates.map(async ([key, other]) => {
+                const cwd = this.#app.cwdOf(Number(key) as unknown as ConversationId);
+
+                return (
+                    (await inWorktree(worktree, other.cwd, access)) ||
+                    (await inWorktree(worktree, cwd, access))
+                );
+            }),
+        );
+
+        return candidates
+            .filter((_entry, index) => matches[index])
+            .sort(([a, x], [b, y]) => x.createdAt - y.createdAt || Number(a) - Number(b));
     }
 
     #worktreeName(worktree: Worktree): string {
@@ -1334,6 +1374,9 @@ export class SessionCleanup {
         },
     ): Promise<CleanupOutcome> {
         const app = this.#app;
+        // The worktree the plan sees: one handed to this session (a removal of the session it shares with) while the
+        // plan ran would go unseen.
+        let seen = app.sessionMeta(id)?.worktree?.path;
         const plan = await this.#plan(user, id, emptyDocs, { fast: true });
 
         if (plan === undefined) {
@@ -1349,11 +1392,14 @@ export class SessionCleanup {
         const numbers = new Set(tree);
         const runner = app.runnerOf(id);
         const watchTasks: TaskId[] = [];
+        const heirs: { id: number; worktree: Worktree }[] = [];
 
         // The plan took a while (sizes): a run that started meanwhile keeps the session.
         if (tree.some((each) => app.isBusy(each as unknown as ConversationId))) {
             return { id: Number(id), done: false, why: "Pi is working in it. Stop it first." };
         }
+
+        let worktreeAccess: FolderAccess | undefined = localAccess;
 
         if (runner !== undefined) {
             const place = await this.#place(id, user);
@@ -1376,8 +1422,20 @@ export class SessionCleanup {
                 }
             }
 
+            worktreeAccess = place.at === "there" ? place.access : undefined;
+
             if (place.at === "there") {
-                await this.#clearThere(id, user, plan.worktree?.state === "clean");
+                const removeTree = plan.worktree?.state === "clean";
+
+                if (removeTree && app.sessionMeta(id)?.worktree?.path !== seen) {
+                    throw new HttpError(409, "The session worktree changed during cleanup.");
+                }
+
+                await this.#clearThere(id, user, removeTree);
+
+                if (removeTree) {
+                    seen = undefined;
+                }
             }
 
             // Tasks on a computer that is `gone` cannot be stopped there, and must not be looked for here.
@@ -1389,6 +1447,8 @@ export class SessionCleanup {
         // The app's commit (`app.commit`): a save queued right behind this one is checked against a catalogue without
         // the session, before this commit is published.
         await app.commit(async (tx) => {
+            heirs.length = 0;
+            watchTasks.length = 0;
             this.#requireCharge(this.#user(user.id), [id]);
             const sessions = await app.sessionsIn(tx);
             const meta = sessions.items[String(id)];
@@ -1402,18 +1462,47 @@ export class SessionCleanup {
             const retention = uploadRetention(sessions.items, deleted.items, leaving);
 
             const keepUploads = tree.filter((each) => retention(each) !== undefined);
-            // A worktree on another computer went before this commit (`#clearThere`): after it, nothing says where it is.
-            const worktree =
+
+            if (meta.worktree?.path !== seen) {
+                throw new HttpError(409, "The session worktree changed during cleanup.");
+            }
+
+            const clean =
                 runner === undefined && plan.worktree?.state === "clean"
                     ? meta.worktree
                     : undefined;
 
             if (
-                worktree !== undefined &&
-                (worktree.path !== plan.worktree?.path || worktree.branch !== plan.worktree.branch)
+                clean !== undefined &&
+                (clean.path !== plan.worktree?.path || clean.branch !== plan.worktree.branch)
             ) {
                 throw new HttpError(409, "The session worktree changed during cleanup.");
             }
+
+            // Sessions that work in its worktree (a fork without one of its own), made before the plan or while it ran:
+            // the worktree stays, and the oldest of them owns it from now on, in this same commit, so a stop never
+            // leaves it with no owner or with two. The last of them to go removes it.
+            const own = meta.worktree;
+            const sharers =
+                own === undefined ||
+                worktreeAccess === undefined ||
+                (clean === undefined && plan.worktree?.state !== "shared")
+                    ? []
+                    : await this.#sharers(sessions.items, own, numbers, runner, worktreeAccess);
+            const heir = sharers.find(([, other]) => other.worktree === undefined);
+
+            if (heir !== undefined && own !== undefined) {
+                heir[1].worktree = { ...own };
+                heirs.push({ id: Number(heir[0]), worktree: { ...own } });
+            }
+
+            // The plan kept the worktree for sessions that work in it, and none is left now (removed meanwhile): the plan
+            // skipped the checks a removal of the worktree needs. It is planned again.
+            if (plan.worktree?.state === "shared" && sharers.length === 0) {
+                throw new HttpError(409, "The session worktree changed during cleanup.");
+            }
+
+            const worktree = sharers.length > 0 ? undefined : clean;
 
             const folders: NonNullable<RemovedSession["folders"]> = { uploads: {}, background: {} };
 
@@ -1488,6 +1577,21 @@ export class SessionCleanup {
             await app.harness.abortTask(task, context).catch(() => undefined);
         }
 
+        const by = app.config.userById(user.id);
+
+        for (const heir of heirs) {
+            if (by !== undefined) {
+                await app.collab
+                    .activity(
+                        heir.id as unknown as ConversationId,
+                        by,
+                        `now has the worktree on ${heir.worktree.branch}: the session it came from was removed, and this one works in it`,
+                        false,
+                    )
+                    .catch(() => undefined);
+            }
+        }
+
         const record = (await app.harness.snapshot(DeletedDoc, context))?.items[String(id)];
 
         const bytes = record === undefined ? 0 : await this.#finish(id, record);
@@ -1505,6 +1609,11 @@ export class SessionCleanup {
             try {
                 await run();
             } catch (error) {
+                // A stop cut it off: the removal stays open, and the next start goes on (`resume`).
+                if (app.commands.stopping) {
+                    throw error;
+                }
+
                 left.push(`${what}: ${describe(error)}`);
             }
         };
@@ -1557,13 +1666,42 @@ export class SessionCleanup {
                 }
 
                 const size = await sizeOf(folder);
+                let gone = false;
+                let handed = false;
 
-                await removeWorktree(tree, false, localAccess, () => {
-                    if (checkedFolder() !== folder) {
-                        throw new Error("The worktree changed during cleanup.");
-                    }
-                });
-                bytes += size;
+                // As Remove worktree does: never at the same time as a removal of a worktree made from this one. It waits
+                // for one, and then a session may work in the worktree (a fork whose own worktree went sends it back
+                // here): that session gets it, as at the removal's commit, and the folder stays.
+                await app.commands.whileRemoving(
+                    tree,
+                    async () => {
+                        handed = await this.#handOver(id, tree);
+
+                        if (handed) {
+                            return;
+                        }
+
+                        await removeWorktree(tree, false, localAccess, () => {
+                            if (checkedFolder() === folder) {
+                                return;
+                            }
+
+                            // Gone, with nothing in its place: another removal (Remove worktree) took it first.
+                            if (!present(tree.path)) {
+                                gone = true;
+
+                                return;
+                            }
+
+                            throw new Error("The worktree changed during cleanup.");
+                        });
+                    },
+                    { again: true },
+                );
+
+                if (!gone && !handed) {
+                    bytes += size;
+                }
             });
         }
 
@@ -1622,6 +1760,57 @@ export class SessionCleanup {
         }, context);
 
         return bytes;
+    }
+
+    /**
+     * Give a removed session's worktree to the oldest session that works in it now and has none of its own, in one commit
+     * with the removal record, which then no longer holds it. True when it was handed over; a worktree that sessions work
+     * in but none can take stays with a note.
+     */
+    async #handOver(id: ConversationId, tree: Worktree): Promise<boolean> {
+        const app = this.#app;
+        let heir: number | undefined;
+
+        await app.commit(async (tx) => {
+            heir = undefined;
+            const sessions = await app.sessionsIn(tx);
+            const sharers = await this.#sharers(
+                sessions.items,
+                tree,
+                new Set(),
+                undefined,
+                localAccess,
+            );
+
+            if (sharers.length === 0) {
+                return;
+            }
+
+            const next = sharers.find(([, other]) => other.worktree === undefined);
+
+            if (next === undefined) {
+                throw new Error("Sessions with worktrees of their own work in it.");
+            }
+
+            next[1].worktree = { ...tree };
+            heir = Number(next[0]);
+            const item = (await tx.doc(DeletedDoc)).items[String(id)];
+
+            if (item !== undefined) {
+                delete item.worktree;
+                delete item.folders?.worktree;
+            }
+        }, context);
+
+        if (heir === undefined) {
+            return false;
+        }
+
+        app.log(
+            `Session ${String(id)} was removed; session ${String(heir)} works in its worktree and has it now`,
+        );
+
+        return true;
     }
 
     /** Once no session that stays reads them. */

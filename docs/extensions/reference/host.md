@@ -612,19 +612,19 @@ The call acts as the person that Pi works for in `source`, and the checks of tha
 ```ts
 start(
     source: ConversationId,
-    request: { instructions?: string },
+    request: { instructions?: string; reason?: "manual" | "threshold" },
     key: string,
 ): Promise<{ status: "started" | "running"; taskId: TaskId<CompactionResult> }>;
 ```
 
 Since 0.33.0 · Experimental
 
-Starts a compaction of the context of `source`, and returns its task. `instructions` tell the summary what to keep.
+Starts a compaction of the context of `source`, and returns its task. `instructions` tell the summary what to keep. `reason` is what the compaction's entry and status record: `"manual"` (the default), or `"threshold"` for a compaction that a policy of the extension starts. `reason` is since 0.34.0.
 
 - `status` is `"started"` when this call started the compaction. It is `"running"` when a compaction runs in `source` already: then `taskId` is that compaction's task, and nothing new starts.
 - The compaction is the one Compact starts: the same task, the same "Compacting…" line in the session's tabs, and the same notice when it ends. PiP writes its own summary.
 - A source where Pi works for nobody, or whose person cannot see it, is refused. So is a person who is not the driver while take turns is on, a PiP that is off, and a source past its spend limit.
-- A blank or missing `key`, and `instructions` that are not text, are refused.
+- A blank or missing `key`, `instructions` that are not text, and a `reason` that is not `"manual"` or `"threshold"`, are refused.
 
 ## Outside data
 
@@ -1109,7 +1109,7 @@ The host has more members, for Pi Pocket's built-in modules only. They are not i
 
 - `approvals`: the mutable approval service, for the guard and app only. For public, read-only snapshots and events, use [`pendingApprovals`](#pendingapprovals).
 - `guard`: Lancet Guard.
-- `schedules`: scheduled messages, for the schedule tool. `schedules.limits` holds the limits in force (`perSession`, `chars`, `repeatMinutes`, `aheadDays`); the schedules module copies the owner's settings into it, so a module should read it and not change it. A server from before 0.24.0 has no `limits`.
+- `schedules`: scheduled messages, for the schedule tool. `schedules.limits` holds the limits in force (`perSession`, `chars`, `repeatMinutes`, `aheadDays`); the schedules module copies the owner's settings into it, so a module should read it and not change it. A server from before 0.24.0 has no `limits`. `schedules.relevant` checks `ScheduleDoc` in O(1) for active schedules or a prior scheduled delivery.
 - `background`: commands Pi runs in the background, for the background tool: `start`, `read`, `head` (the first whole lines of a task's output, moving nothing), `lines` (since 0.32.0: whole lines from a byte on, for a reader that goes through all of the output in order, and how much a sweep removed before them; moving nothing), `stop`, `list`, and `limits` (`running`, which the background module copies from the owner's setting). A server from before 0.24.0 has none.
 - `goals`: Done when, for the goals module.
 - `browsers`: the built-in browser, for the browser tool.
@@ -1126,4 +1126,5 @@ The host has more members, for Pi Pocket's built-in modules only. They are not i
 - `linkedSessions.step` (since 0.33.0): for `team step`. It stores the step a session says it is at (one line, and the minutes left as a time) on its session entry.
 - `linkedSessions.changed` (since 0.33.0): for the same-file note of Agent Teams. It records a change of a file by a team member, and returns the other member that changed it in the last hour, once for each file and pair.
 - `linkedSessions.role` (since 0.33.0): for the prompt of Agent Teams. It says what a session is in its team: `worker` when another session started it, `isolated` in a sandbox (where `team` is refused), else `lead`.
+- `linkedSessions.read`: for `team read`. It returns a bounded slice of a linked peer's latest finished assistant answer without waking it, checking both requester and audience visibility.
 - `updates`: updates of Pi Pocket itself, for the Updates module's routes. Its status says how the copy was installed (`installKind`: `git`, `npm-global`, `npm-local`, `npx`, or `unknown`) and what stands in the way of an update from the app.

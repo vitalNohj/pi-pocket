@@ -606,7 +606,7 @@ document.getElementById('far').addEventListener('click', () => scrollTo(0, scrol
                 await showing("detail1", "#one", y);
                 await availability(true, true);
                 await page.click({
-                    selector: '.viewer-head button[title="Publish it to anyone with a link"]',
+                    selector: '.viewer-head button[aria-label="Share artifact"]',
                 });
                 await until(
                     () =>
@@ -626,6 +626,17 @@ document.getElementById('far').addEventListener('click', () => scrollTo(0, scrol
                 });
                 await availability(true, true);
                 await showing("detail1", "#one", y, count);
+                await until(
+                    async () =>
+                        !(await inPage<boolean>(
+                            `Boolean(document.querySelector('[data-sheet="artifact-share"]'))`,
+                        )),
+                    "the Share sheet to finish closing",
+                    SLOW,
+                );
+                await page.evaluate(
+                    `await Promise.all(document.querySelector('.viewer').getAnimations().map((animation) => animation.finished));`,
+                );
                 await page.click({ selector: forward });
                 await showing("other", "#two");
                 await page.click({ selector: back });

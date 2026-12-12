@@ -287,6 +287,12 @@ export const RUN_FRAME = `<!doctype html><html><head><meta charset="utf-8"><meta
 </script></body></html>`;
 
 /**
+ * The app's address with no scheme, for a bundle's `<base>`: the page keeps the scheme it came by, as a proxy that
+ * ends TLS may not say it did, and an http asset in an https page is blocked.
+ */
+const bundleOrigin = (request: IncomingMessage): string => origin(request).replace(/^https?:/, "");
+
+/**
  * An artifact's body as its page: SVG as an image, Markdown rendered in the artifact's own look, HTML as it was written.
  * `/a/…` and a published one (`/pub/:token`) serve the same pages, in the same sandbox.
  */
@@ -404,7 +410,7 @@ export async function artifact(
 
     const manifest = found.meta.versions.find((each) => each.version === found.version)!.assets;
     const names = Object.keys(manifest ?? {});
-    const base = origin(response.req) + root;
+    const base = bundleOrigin(response.req) + root;
     // Pinned main pages keep their existing URLs. The viewer alone starts navigation on the first document's line.
     // Only a viewer-opened, pinned bundle page uses the narrower bridge; signed URLs keep their old behavior.
     const viewer =
@@ -461,7 +467,7 @@ export async function publicArtifactBundle(
         throw new HttpError(404, "No such page");
     }
 
-    const root = `${origin(request)}/pub/${encodeURIComponent(token!)}/`;
+    const root = `${bundleOrigin(request)}/pub/${encodeURIComponent(token!)}/`;
     const { found, share } = published;
 
     if (name !== "") {
