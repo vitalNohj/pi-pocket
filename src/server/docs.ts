@@ -73,16 +73,20 @@ export type SessionMeta = {
     archived?: boolean;
     /** The session this one was forked from, and the last entry it inherited; no entry: forked before the first message. */
     forkedFrom?: { id: number; entryId?: number };
+    /** Set only on the new session when Undo archives the original in the same save. */
+    replaces?: { id: number; by: string };
     /** Exact uploads on the inherited inputs or the input this fork was created to resend. */
     inheritedUploads?: string[];
     /** A retained filename alone is not authority to read mutable bytes. */
     inheritedUploadContent?: Record<string, { size: number; sha256: string }>;
-    /** The session that started this one (`linked-sessions.ts`): a link only, which gives no access and owns nothing. */
+    /** Its lead (`linked-sessions.ts`), initially the session that started it. This link gives no access. */
     linkedFrom?: {
         id: number;
-        /** Automatic end-of-run reports to the session that started this one. Omission keeps all reports. */
+        /** Automatic end-of-run reports to the lead. Omission keeps all reports. */
         report?: "all" | "none";
     };
+    /** Set on a move: who moved it and the last entry before the runs the new lead should hear about. */
+    linkedMove?: { by: string; through: number };
     /**
      * False: this session, as a lead, takes no run-end answers from the sessions it started (`linked-sessions.ts`,
      * `reports`), and a message from it asks the target to send its answer. Absent: it takes them.
@@ -261,8 +265,8 @@ export const PinnedSessionsDoc = defineDoc<PinnedSessions>({
 });
 
 /**
- * The addresses this session knows its linked sessions by, so no session id goes into its transcript. A fork starts with
- * none, so it leaves the team: the addresses in the history it inherited do not resolve there.
+ * The addresses this session knows its linked sessions by, so no session id goes into its transcript. A normal fork
+ * starts with none. Undo keeps the addresses of the session it replaces, with the usual family and access checks.
  */
 export const LinkedSessionPeersDoc = defineDoc<{ peers: Record<string, number> }>({
     kind: "pocket.linked-session-peers",

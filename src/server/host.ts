@@ -179,6 +179,12 @@ export interface LinkedSessionsApi {
         request: { to: string; archived?: boolean },
         key: string,
     ): Promise<{ archived: boolean; repeating: number }>;
+    /** Move a worker and keep its address. Both leads belong to the owner; the old one is archived. Owner only. */
+    adopt?(
+        to: ConversationId,
+        request: { from: ConversationId; address: string },
+        key: string,
+    ): Promise<{ session: ConversationId; address: string }>;
     /**
      * Set whether `source`, as a lead, takes the run-end answers of the sessions it started (`take`, the default true).
      * Returns the state now.

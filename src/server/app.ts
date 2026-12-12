@@ -2662,7 +2662,24 @@ export class PocketApp {
             }
         }
 
-        for (const [key, meta] of Object.entries(after)) {
+        const changed = Object.entries(after);
+
+        // Tell extensions which session took over before announcing the archive of the original.
+        for (const [key, meta] of changed) {
+            if (
+                before[key] === undefined &&
+                meta.pip === undefined &&
+                meta.replaces !== undefined
+            ) {
+                this.events.emit("session.replaced", {
+                    from: meta.replaces.id,
+                    to: Number(key),
+                    by: meta.replaces.by,
+                });
+            }
+        }
+
+        for (const [key, meta] of changed) {
             const was = before[key];
             const conversationId = Number(key);
 
@@ -2679,6 +2696,23 @@ export class PocketApp {
                     ...(meta.linkedFrom === undefined ? {} : { linkedFrom: meta.linkedFrom.id }),
                 });
                 continue;
+            }
+
+            const link = meta.linkedFrom;
+            const previousLead = was.linkedFrom?.id;
+
+            if (
+                meta.linkedMove !== undefined &&
+                link !== undefined &&
+                previousLead !== undefined &&
+                previousLead !== link.id
+            ) {
+                this.events.emit("session.reparented", {
+                    conversationId,
+                    from: previousLead,
+                    to: link.id,
+                    by: meta.linkedMove.by,
+                });
             }
 
             if ((meta.title ?? "") !== (was.title ?? "") && meta.title !== undefined) {

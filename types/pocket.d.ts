@@ -615,6 +615,18 @@ export interface AppEvents {
      */
     "session.archived": { conversationId: number; archived: boolean };
     /**
+     * Undo archived `from` and made `to` in its place. `by` is the person who used Undo.
+     * @since next
+     * @experimental
+     */
+    "session.replaced": { from: number; to: number; by: string };
+    /**
+     * A linked session moved from one lead to another, by Undo or adoption.
+     * @since next
+     * @experimental
+     */
+    "session.reparented": { conversationId: number; from: number; to: number; by: string };
+    /**
      * The owner removed an archived session from the app. Its id is not shown again.
      * @since 0.30.0
      * @experimental
@@ -1364,6 +1376,17 @@ export interface LinkedSessions {
         request: { to: string; archived?: boolean },
         key: string,
     ): Promise<{ archived: boolean; repeating: number }>;
+    /**
+     * As the owner, move a linked session at `address` from an archived lead to an active lead `to`.
+     * The owner must have started both leads. Returns the worker and the same address, now usable in `to`.
+     * @since next
+     * @experimental
+     */
+    adopt?(
+        to: ConversationId,
+        request: { from: ConversationId; address: string },
+        key: string,
+    ): Promise<{ session: ConversationId; address: string }>;
     /**
      * Sets whether `source`, as a lead, takes the final answers of the sessions it started when their runs end.
      * `take: false` turns them off for every one: old, new, archived. Then `send` from `source` returns

@@ -37,6 +37,7 @@ import {
     PlanDoc,
     RunFailureDoc,
     type RunStop,
+    SessionsDoc,
     TurnsDoc,
 } from "./docs.ts";
 import { THIS_SERVER } from "./access.ts";
@@ -122,6 +123,7 @@ type StoppedJob = { id: string; command: string };
 type CallOutcome =
     | { busy: boolean; stopping?: boolean; withdrawn?: number; jobs?: StoppedJob[] }
     | { archived: boolean; repeating: number }
+    | { adopted: { from: number; address: string } }
     | { take: boolean }
     | { sent: { busy: boolean; queued: number } }
     | { compaction: { status: "started" | "running"; taskId: number } };
@@ -472,6 +474,7 @@ export class LinkedSessions implements LinkedSessionsApi {
             send: this.send.bind(this),
             stop: this.stop.bind(this),
             archive: this.archive.bind(this),
+            adopt: this.adopt.bind(this),
             reports: this.reports.bind(this),
             list: this.list.bind(this),
             changed: this.changed.bind(this),
@@ -998,8 +1001,13 @@ export class LinkedSessions implements LinkedSessionsApi {
             });
             const missing: RunEnd[] = [];
 
+            const through = app.sessionMeta(id)?.linkedMove?.through;
+
             for (const end of ends) {
-                if (await this.#sentIn(tx, id, lead, user.id, end)) {
+                if (
+                    (through !== undefined && end.anchor <= through) ||
+                    (await this.#sentIn(tx, id, lead, user.id, end))
+                ) {
                     continue;
                 }
 
@@ -2462,7 +2470,7 @@ export class LinkedSessions implements LinkedSessionsApi {
         // With `interrupt: true`, a lead stops the worker's current run and withdraws stale agent-queued messages
         // (without triggering a stop report) before delivering the replacement order.
         if (request.interrupt === true) {
-            this.#requireLead(source, id);
+            this.#requireLead(source, app.sessionMeta(id)?.linkedFrom?.id);
 
             // Check whether this key's replacement order was already submitted before touching the worker or checking
             // spend/send gates again: a replay after submission must never abort the replacement order.
@@ -2478,7 +2486,10 @@ export class LinkedSessions implements LinkedSessionsApi {
                 app.spend.check(user, id);
 
                 // Snapshot the intended run once before aborting so a crash after abort cannot cancel newer work.
-                const handoff = await app.harness.commit(async (tx) => {
+                const handoff = await app.commit(async (tx) => {
+                    const { items } = await app.sessionsIn(tx);
+
+                    this.#requireLead(source, items[String(id)]?.linkedFrom?.id);
                     const existing = await tx.submissionByRequest(id, requestId);
                     const record = recordOf(
                         await tx.doc(LinkedSessionCallsDoc, source),
@@ -2668,8 +2679,199 @@ export class LinkedSessions implements LinkedSessionsApi {
         }, context);
     }
 
+    /** Move one worker and its addresses on adoption, or the whole team and its addresses on Undo. */
+    async reparentIn(
+        tx: Tx,
+        from: ConversationId,
+        to: ConversationId,
+        by: string,
+        only?: ConversationId,
+    ): Promise<void> {
+        const { items } = await this.#app.sessionsIn(tx);
+
+        for (const key of only === undefined ? Object.keys(items) : [String(only)]) {
+            const meta = items[key];
+            const link = meta?.linkedFrom;
+
+            if (meta === undefined || meta.pip !== undefined || link?.id !== Number(from)) {
+                continue;
+            }
+
+            // The new lead should not get completed runs again on restart. An in-flight run still reports.
+            const id = Number(key) as ConversationId;
+            const live = await tx.doc(LiveDoc, id);
+            const through =
+                live.run?.first === undefined
+                    ? Number((await tx.latestEntryId(id)) ?? 0)
+                    : Number(live.run.first) - 1;
+
+            link.id = Number(to);
+            meta.linkedMove = { by, through };
+        }
+
+        // Keep addresses in the lead’s records and the inherited transcript valid. The old lead still has the
+        // addresses in its history, but can no longer use them for workers outside its family.
+        const { peers } = await tx.doc(LinkedSessionPeersDoc, from);
+        const addresses = Object.entries(peers).filter(
+            ([, target]) => only === undefined || target === Number(only),
+        );
+
+        if (addresses.length > 0) {
+            const destination = (await tx.doc(LinkedSessionPeersDoc, to)).peers;
+
+            for (const [address, target] of addresses) {
+                if (Object.hasOwn(destination, address) && destination[address] !== target) {
+                    throw new HttpError(
+                        409,
+                        "That address already names another session in the destination.",
+                    );
+                }
+
+                destination[address] = target;
+            }
+        }
+    }
+
+    /** The owner's active lead can adopt a direct worker from another, archived lead of the owner. */
+    async adopt(
+        to: ConversationId,
+        request: { from: ConversationId; address: string },
+        key: string,
+    ): Promise<{ session: ConversationId; address: string }> {
+        const app = this.#app;
+
+        const requireOwner = (expected?: string) => {
+            const user = this.#person(to);
+
+            if (!app.policy.isOwner(user) || (expected !== undefined && user.id !== expected)) {
+                throw new HttpError(403, "Only the owner can adopt a linked session.");
+            }
+
+            return user;
+        };
+
+        const user = requireOwner();
+        const { from, address } = request;
+
+        if (!Number.isSafeInteger(from) || typeof address !== "string" || !address) {
+            throw new HttpError(400, "Name the archived lead and the worker's address there.");
+        }
+
+        if (typeof key !== "string" || !key.trim()) {
+            throw new HttpError(400, "Adoption needs a call key.");
+        }
+
+        await this.#maySend(to, user);
+
+        return app.commit(async (tx) => {
+            await this.#requireAgentTurnIn(tx, to, user, false);
+            const { items } = await app.sessionsIn(tx);
+            const was = items[String(from)];
+            const next = items[String(to)];
+
+            if (
+                was === undefined ||
+                next === undefined ||
+                was.pip !== undefined ||
+                next.pip !== undefined ||
+                was.linkedFrom !== undefined ||
+                next.linkedFrom !== undefined ||
+                next.archived === true ||
+                from === to
+            ) {
+                throw new HttpError(
+                    409,
+                    "Adoption needs two different leads and an active destination.",
+                );
+            }
+
+            if (app.policy.starter(was) !== user.id || app.policy.starter(next) !== user.id) {
+                throw new HttpError(403, "The owner must have started both leads.");
+            }
+
+            app.requireSteer(user, from);
+            // Adoption receipts cannot be replayed as a send, start, stop or archive.
+            const token = createHash("sha256").update(`adopt:${to}:${key}`).digest("hex");
+            const record = recordOf(await tx.doc(LinkedSessionCallsDoc, to), token, app.now());
+
+            if (record.result !== undefined && "adopted" in record.result) {
+                requireOwner(user.id);
+                const { from: savedFrom, address: savedAddress } = record.result.adopted;
+
+                if (
+                    record.by !== user.id ||
+                    savedFrom !== Number(from) ||
+                    savedAddress !== address
+                ) {
+                    throw new HttpError(409, "This call already adopted another linked session.");
+                }
+
+                return { session: record.conversationId as ConversationId, address };
+            }
+
+            if (record.conversationId !== undefined || record.result !== undefined) {
+                throw new HttpError(409, "This call already did something else.");
+            }
+
+            if (was.archived !== true) {
+                throw new HttpError(409, "Archive the previous lead before adopting its worker.");
+            }
+
+            const { peers } = await tx.doc(LinkedSessionPeersDoc, from);
+            const target = Object.hasOwn(peers, address) ? peers[address] : undefined;
+
+            if (target === undefined || items[String(target)]?.linkedFrom?.id !== Number(from)) {
+                throw new HttpError(
+                    404,
+                    "That address does not name a worker of the archived lead.",
+                );
+            }
+
+            const worker = target as ConversationId;
+
+            if (app.isIsolatedConversation(to) !== app.isIsolatedConversation(worker)) {
+                throw new HttpError(
+                    403,
+                    "A linked session cannot be adopted across a sandbox boundary.",
+                );
+            }
+
+            await this.reparentIn(tx, from, to, user.id, worker);
+            requireOwner(user.id);
+            app.spend.check(user, to);
+
+            if (
+                app.steeringUser(from, user.id) === undefined ||
+                app.steeringUser(worker, user.id) === undefined
+            ) {
+                throw new HttpError(
+                    403,
+                    "The owner must be able to steer the previous lead and its worker.",
+                );
+            }
+
+            // A move can send new reports to the destination's readers. Do not expose a worker to a new audience.
+            if (
+                app.config.users.some(
+                    (person) =>
+                        app.canSee(person, to) &&
+                        !app.canSee(person, from) &&
+                        !app.canSee(person, worker),
+                )
+            ) {
+                throw new HttpError(403, "Someone who can see the new lead cannot see the worker.");
+            }
+
+            record.conversationId = target;
+            record.by = user.id;
+            record.result = { adopted: { from: Number(from), address } };
+
+            return { session: worker, address };
+        }, context);
+    }
+
     /**
-     * Stop the run of the linked session at address `to`, as the session that started it: no other may. It needs the
+     * Stop the run of the linked session at address `to`, as its current lead: no other may. It needs the
      * person Pi works for to see and steer both, but no turn and no room under a spend limit: stopping is the safe
      * direction. Messages that agents queued there are withdrawn, and people's own are held, as a person's Stop holds
      * them. Its background jobs stop too, unless `keepJobs`. Its lead gets no report of this run's end. A repeat with
@@ -2688,7 +2890,7 @@ export class LinkedSessions implements LinkedSessionsApi {
             jobs: result.jobs ?? [],
         });
 
-        this.#requireLead(source, id);
+        this.#requireLead(source, app.sessionMeta(id)?.linkedFrom?.id);
 
         if (repeat !== undefined && "busy" in repeat && repeat.stopping !== true) {
             return done(repeat);
@@ -2747,13 +2949,10 @@ export class LinkedSessions implements LinkedSessionsApi {
         return { busy, withdrawn, jobs };
     }
 
-    /** Only the session that started `target` may stop or archive it: not the target itself, nor a sibling. */
-    #requireLead(source: ConversationId, target: ConversationId): void {
-        if (this.#app.sessionMeta(target)?.linkedFrom?.id !== Number(source)) {
-            throw new HttpError(
-                403,
-                "Only the session that started a linked session can stop or archive it.",
-            );
+    /** Only the current lead may stop or archive a worker: not the worker itself, nor a sibling. */
+    #requireLead(source: ConversationId, lead: number | undefined): void {
+        if (lead !== Number(source)) {
+            throw new HttpError(403, "Only the current lead can stop or archive a linked session.");
         }
     }
 
@@ -2770,7 +2969,7 @@ export class LinkedSessions implements LinkedSessionsApi {
         const { id, user, token, repeat } = await this.#addressed(source, request.to, key);
         const archived = request.archived !== false;
 
-        this.#requireLead(source, id);
+        this.#requireLead(source, app.sessionMeta(id)?.linkedFrom?.id);
 
         if (repeat !== undefined && "archived" in repeat) {
             return repeat;
@@ -2813,6 +3012,7 @@ export class LinkedSessions implements LinkedSessionsApi {
                 throw new HttpError(404, "Not a session");
             }
 
+            this.#requireLead(source, meta.linkedFrom?.id);
             const before = meta.archived === true;
 
             meta.archived = archived;
@@ -2901,8 +3101,11 @@ export class LinkedSessions implements LinkedSessionsApi {
     ): Promise<{ fresh: boolean; result: CallOutcome }> {
         const app = this.#app;
 
-        return app.harness.commit(async (tx) => {
+        return app.commit(async (tx) => {
             const record = recordOf(await tx.doc(LinkedSessionCallsDoc, source), token, app.now());
+            const { items } = await app.sessionsIn(tx);
+
+            this.#requireLead(source, items[String(target)]?.linkedFrom?.id);
 
             if (record.conversationId !== undefined && record.conversationId !== Number(target)) {
                 throw new HttpError(409, "This call already refers to another linked session.");
@@ -3055,11 +3258,25 @@ export class LinkedSessions implements LinkedSessionsApi {
                 // Where the message is saved: both sessions are still theirs to drive, read in that save.
                 actor === undefined
                     ? async (tx) => {
+                          // Wait for a move ahead of this send to publish before checking the link.
+                          await tx.doc(SessionsDoc);
+
                           if (ended === undefined) {
                               await this.#requireAgentTurnIn(tx, source, user, false);
+
+                              if (!this.#inFamily(source, Number(target), user)) {
+                                  throw new HttpError(
+                                      404,
+                                      "That session is no longer linked here.",
+                                  );
+                              }
                           } else {
                               // A report needs a valid requester, but does not do work in the source.
                               this.#person(source, user.id);
+
+                              if (this.#reportsTo(source) !== target) {
+                                  throw new ReportsDisabled();
+                              }
                           }
 
                           await app.requireDriver(target, user, how === "report", tx);
