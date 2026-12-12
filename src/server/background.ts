@@ -52,6 +52,7 @@ import {
     type BackgroundJobSummary,
     type BackgroundState,
     type BackgroundTask,
+    SessionsDoc,
 } from "./docs.ts";
 import { HttpError } from "./errors.ts";
 import { defang, quoted } from "./fence.ts";
@@ -201,6 +202,13 @@ export type BackgroundStart = {
     /** The same key starts the same task once: a tool call replayed after a restart finds the one it started. */
     key?: string;
 };
+
+/** The number of a document's next attempt. Legacy IDs had exactly 6 hex digits: beyond that range where there are any. */
+function nextSerial(doc: BackgroundState): number {
+    return Object.values(doc.items).some((row) => row.jobId === undefined)
+        ? Math.max(0x1000000, doc.nextAttemptId ?? 0)
+        : (doc.nextAttemptId ?? 0x1000000);
+}
 
 function jobIdentity(conversationId: ConversationId, item: BackgroundTask): string {
     return (
@@ -430,7 +438,8 @@ export class BackgroundTasks {
     beforeSpawn: (() => Promise<void>) | undefined;
     beforeRecord: (() => Promise<void>) | undefined;
     #sweeper: ReturnType<typeof setInterval> | undefined;
-    #remoteSweeps = new Set<ConversationId>();
+    /** The sweeps of sessions' computers that run now, by session: one at a time for each. */
+    #remoteSweeps = new Map<ConversationId, Promise<void>>();
     /** Whether `split` was found. */
     #split = false;
     /** Whether heavy tasks take turns (`takesTurns`), once looked for. */
@@ -578,6 +587,43 @@ export class BackgroundTasks {
             this.#app.runners.env(runner, this.#app.cwdOf(conversationId), scope),
             scope.id,
         );
+    }
+
+    /**
+     * The task records of the other sessions that keep their tasks' files in this session's folder on its computer
+     * (`app.sharesPermission`), as this commit finds the catalogue: what it writes to them holds with what it read.
+     */
+    async #shared(tx: Tx, conversationId: ConversationId) {
+        const others = this.#app.sharesPermission(
+            conversationId,
+            (await tx.doc(SessionsDoc)).items,
+        );
+
+        return Promise.all(others.map((each) => tx.doc(BackgroundDoc, each)));
+    }
+
+    /**
+     * Session `id` was made with the permission that other sessions have on its computer (a linked session in its
+     * source's folder, a session that takes another's place): it counts its tasks on from theirs (`#shared`). In the
+     * commit that makes it, once its record is in the catalogue.
+     */
+    async joinShared(tx: Tx, id: ConversationId): Promise<void> {
+        const others = await this.#shared(tx, id);
+
+        if (others.length > 0) {
+            (await tx.doc(BackgroundDoc, id)).nextAttemptId = Math.max(...others.map(nextSerial));
+        }
+    }
+
+    /** The ids of the tasks that those other sessions have on record now: their files are not this session's. */
+    async #theirs(conversationId: ConversationId): Promise<Set<string>> {
+        const docs = await Promise.all(
+            this.#app
+                .sharesPermission(conversationId)
+                .map((each) => this.#app.harness.snapshot(BackgroundDoc, each, context)),
+        );
+
+        return new Set(docs.flatMap((doc) => Object.keys(doc?.items ?? {})));
     }
 
     #dir(conversationId: ConversationId, create = false): string {
@@ -1888,10 +1934,12 @@ export class BackgroundTasks {
                 continue;
             }
 
-            this.#remoteSweeps.add(id);
-            void this.#sweepRemote(id)
-                .catch(() => {})
-                .finally(() => this.#remoteSweeps.delete(id));
+            this.#remoteSweeps.set(
+                id,
+                this.#sweepRemote(id)
+                    .catch(() => {})
+                    .finally(() => this.#remoteSweeps.delete(id)),
+            );
         }
 
         let folders: string[];
@@ -1965,6 +2013,11 @@ export class BackgroundTasks {
         }
     }
 
+    /** Every sweep of a session's computer that `sweep` started so far is done: for tests. */
+    async remoteSwept(): Promise<void> {
+        await Promise.all(this.#remoteSweeps.values());
+    }
+
     async #sweepRemote(conversationId: ConversationId): Promise<void> {
         const remote = this.#remote(conversationId);
 
@@ -1974,6 +2027,8 @@ export class BackgroundTasks {
 
         const items =
             (await this.#app.harness.snapshot(BackgroundDoc, conversationId, context))?.items ?? {};
+        // Read before the files: a task another session starts after this has files too new to go.
+        const theirs = await this.#theirs(conversationId);
         const ids = new Set<string>();
 
         for (const file of await remote.files()) {
@@ -1984,7 +2039,8 @@ export class BackgroundTasks {
             }
 
             if (!Object.hasOwn(items, id)) {
-                if (Date.now() - file.mtimeMs > 60_000) {
+                // A file of no task goes. One of another session's task is that session's, to trim and to remove.
+                if (!theirs.has(id) && Date.now() - file.mtimeMs > 60_000) {
                     await remote.remove(file.path);
                 }
             } else {
@@ -2137,9 +2193,16 @@ export class BackgroundTasks {
         const remote = this.#remote(conversationId);
 
         if (remote !== undefined) {
+            // Sessions that had one folder before they counted as one (`#shared`) may have given two tasks one name:
+            // its files stay while another of them still has it on record.
+            const theirs = await this.#theirs(conversationId);
             const files = await remote.files();
 
             for (const id of ids ?? []) {
+                if (theirs.has(id)) {
+                    continue;
+                }
+
                 for (const file of files) {
                     if (
                         file.name === `${id}.exit` ||
@@ -2476,17 +2539,26 @@ export class BackgroundTasks {
                 );
             }
 
-            // Legacy IDs had exactly 6 hex digits. Start beyond that range in an existing document.
-            const serial = items.some((row) => row.jobId === undefined)
-                ? Math.max(0x1000000, doc.nextAttemptId ?? 0)
-                : (doc.nextAttemptId ?? 0x1000000);
+            // On a computer, the sessions that have this one's permission keep their tasks' files in one folder there,
+            // each file named by its task: they count as one, and each start moves the count of them all. A session
+            // removed later then leaves no name that the others give again.
+            const counted = [
+                doc,
+                ...(remote === undefined ? [] : await this.#shared(tx, conversationId)),
+            ];
+            const serial = Math.max(...counted.map(nextSerial));
             const id = serial.toString(16).padStart(6, "0");
 
-            if (!Number.isSafeInteger(serial) || Object.hasOwn(doc.items, id)) {
+            if (
+                !Number.isSafeInteger(serial) ||
+                counted.some((each) => Object.hasOwn(each.items, id))
+            ) {
                 throw new HttpError(409, "Cannot reserve a new background attempt safely.");
             }
 
-            doc.nextAttemptId = serial + 1;
+            for (const each of counted) {
+                each.nextAttemptId = serial + 1;
+            }
 
             if (previous !== undefined) {
                 previous.superseded = true;

@@ -3040,6 +3040,36 @@ export class PocketApp {
         return this.#sessions[String(root)]?.runnerPermission ?? String(root);
     }
 
+    /**
+     * The other sessions that have session `id`'s permission on its computer (`runnerPermission`): a linked session
+     * started in its source's folder with that source, and a session with the one that took its place (Undo). On the
+     * computer they have one folder for their tasks' files, and one for their attached files, so each leaves the
+     * others' alone (`background.ts`, `commands/sessions.ts`). None for a session on this server. `items`: the
+     * catalogue to read; a commit gives its own, to decide with what it saves.
+     */
+    sharesPermission(
+        id: ConversationId,
+        items: Readonly<Record<string, SessionMeta>> = this.#sessions,
+    ): ConversationId[] {
+        const own = String(id);
+        const meta = items[own];
+
+        if (meta?.runner === undefined) {
+            return [];
+        }
+
+        const permission = meta.runnerPermission ?? own;
+
+        return Object.entries(items)
+            .filter(
+                ([key, each]) =>
+                    key !== own &&
+                    each.runner === meta.runner &&
+                    (each.runnerPermission ?? key) === permission,
+            )
+            .map(([key]) => Number(key) as unknown as ConversationId);
+    }
+
     runnerScope(id: ConversationId, cwd?: string) {
         const root = this.rootOf(id);
         const meta = this.#sessions[String(root)];

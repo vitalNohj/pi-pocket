@@ -2306,6 +2306,13 @@ export class LinkedSessions implements LinkedSessionsApi {
                                 },
                                 ...(worktree === undefined ? {} : { worktree }),
                             };
+
+                            // In its source's folder it has its source's permission there, and with that its source's
+                            // folder for the files of its tasks: it counts them on from its source's.
+                            if (runner !== undefined) {
+                                await app.background.joinShared(tx, child.id);
+                            }
+
                             receipt.conversationId = Number(child.id);
                             receipt.by = user.id;
 

@@ -845,9 +845,14 @@ export class SessionCommands {
 
         // Archived on another computer: its attached files are removed from that computer's temporary folder. A
         // computer that was removed, or a person who may no longer use it, leaves them: the archive is done either way.
+        // The sessions that have its permission there have that folder too (`app.sharesPermission`): the files stay
+        // while one of those is not archived.
         const runner = patch.archived === true ? app.runnerOf(id) : undefined;
 
-        if (runner !== undefined) {
+        if (
+            runner !== undefined &&
+            app.sharesPermission(id).every((each) => app.sessionMeta(each)?.archived === true)
+        ) {
             try {
                 const scope = app.runnerScope(id);
 
