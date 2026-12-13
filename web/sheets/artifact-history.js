@@ -154,10 +154,9 @@ export function useArtifactHistory(sheet, frame, { conversationId, version, them
             }
         },
         loaded(element) {
-            if (
-                matches(element) &&
-                (++display.mount.loads > 1 || (tracking && !display.mount.started))
-            ) {
+            // A second load is a page the viewer did not take the frame to. The first says nothing about tracking: the
+            // page's hello (`ready`) is a message of its own, which can reach the app before or after this load.
+            if (matches(element) && ++display.mount.loads > 1) {
                 block();
             }
         },
