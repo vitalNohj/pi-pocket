@@ -6,7 +6,7 @@ A tool can start a session from the session that it runs in, send messages betwe
 
 ## What a linked session is
 
-A linked session is an ordinary session. The session list shows it under the session that started it (the source).
+A linked session is an ordinary session. The session list shows it under its lead, initially the session that started it (the source).
 
 - It works on the source's computer unless the extension names another. It works in `cwd` when supplied. Since 0.33.0, with `worktree: true` it works in a git worktree of its own made from that folder.
 - It starts with a copy of the source's agent settings. It does not get the source's history, plan mode, or budget. The source's budget covers it (see [Limits of a team](#limits-of-a-team)).
@@ -92,7 +92,7 @@ With `report: "none"`, the extension must deliver results, failures, and stops t
 
 `stop(source, { to, reason?, keepJobs? }, key)` stops the run of the linked session at the address `to`.
 
-- Since 0.33.0 only the session that started it may stop it (403 for any other: the session itself, a sibling). Stopping is the safe direction: it needs the person Pi works for to see and steer both sessions, but not the turn, plan mode off, or room under a spend limit.
+- Only the current lead may stop it (403 for the session itself or a sibling). Since 0.33.0 this was the session that started it; a move changes the lead. Stopping is the safe direction: it needs the person Pi works for to see and steer both sessions, but not the turn, plan mode off, or room under a spend limit.
 - The messages that agents queued there are withdrawn. A person's own queued messages are held, as a person's Stop holds them: a person sends or drops them.
 - Its running background jobs stop too, unless `keepJobs` is true.
 - `reason` is a few words, kept with the stop.
@@ -114,7 +114,7 @@ With `report: "none"`, the extension must deliver results, failures, and stops t
 `archive(source, { to, archived? }, key)` archives the linked session at the address `to`. With `archived: false`, it brings the session back. Without `archived`, it archives.
 
 - It returns `{ archived, repeating }`. `archived` says whether the session is archived now. `repeating` is how many of its repeating schedules keep running: an archive does not stop them.
-- It needs the same access as `send`, and since 0.33.0 only the session that started it may archive it.
+- It needs the same access as `send`, and only the current lead may archive it.
 - Since 0.28.0.
 
 ## List the sessions
@@ -126,13 +126,23 @@ With `report: "none"`, the extension must deliver results, failures, and stops t
 - Each one has its title, folder, and state only when all the people who see the source also see it. Since 0.28.0 that state includes `failed`: why its last run gave up, the same short line the session list shows, and only while that failure stands. A later run clears it. A run that was stopped is not a failure.
 - Since 0.33.0 the state also has `stopped` (who or what stopped its last run, and when, while it is idle after it), `waiting` (it waits for a person), `queued` (messages in its queue), `jobs` (background jobs that run there), and, while it works, `since` (when its run started) and `doing` (what it waits on now, such as "its bash call").
 
-Addresses belong to the session that has them. A fork starts with none, so it leaves the team: the addresses in the history that it copied do not work there.
+Addresses belong to the session that has them. A normal fork starts with none and does not join the team. With Undo, the team and the original’s addresses move to the replacement. As usual, Pi must work for someone in the session before the host calls can act.
+
+## Move a worker to another session
+
+A plain archive does not move the workers. The owner can use `host.linkedSessions.adopt(to, { from, workers }, key)` to move a batch from an archived lead to an active lead. Both leads must be sessions the owner started. Pi must work for the owner in `to`, and the owner must be able to steer each worker and both leads.
+
+Give each worker as `{ address }` or `{ session }`, with its conversation id as `session`. Each worker must be directly linked to `from` and have a saved address there. Pi Pocket moves the whole batch in one save or moves nothing. It returns an array of `{ session, address }` in request order. An empty batch returns an empty array. The single-worker forms `{ from, address }` and `{ from, session }` use the same move and return one item instead of an array.
+
+A retry with the same key and workers returns the saved result, even if the owner unarchived the old lead. A different list or order with that key is refused (409). Recovery can call `adopt(to, { from, replayOnly: true }, key)` to read the saved array without a move or an archive check. It returns `null` if the key has no receipt. You can also add `replayOnly: true` to a batch or single-worker request to keep its result shape. Only the owner can read the receipt. Check that `adopt` is present before calling it.
+
+A move gives no person access, and the worker keeps its folder, work, and own report setting. Every person who can see the new lead must also be able to see the worker before adoption. The old lead can no longer direct it. The new lead can list, send to, stop, or archive the worker with the usual checks. Run-end reports go to the current lead, not to the archived one. A worker can list its new lead for explicit replies; an address for the old lead does not point to the new one.
 
 ## Who it acts for
 
-`start`, `send`, `stop`, and `archive` act for the person whom Pi works for in the source. They need that person's access and right to steer. To start a session, that person must also have access to all sessions. `stop` and `archive` reach only a session that the source started and that the person can see.
+`start`, `send`, `stop`, and `archive` act for the person whom Pi works for in the source. They need that person's access and right to steer. To start a session, that person must also have access to all sessions. `stop` and `archive` reach only a session that the source leads and that the person can see.
 
-Pi Pocket refuses `start`, `send`, and `archive` while the source is in plan mode, past a spend limit, or while another person has the turn. `send` also needs the turn, and room under the spend limit, in the target session. `stop` needs none of these.
+Pi Pocket refuses `start`, `send`, `archive`, and `adopt` while the source is in plan mode, past a spend limit, or while another person has the turn. `send` also needs the turn, and room under the spend limit, in the target session. `stop` needs none of these.
 
 ## Limits of a team
 

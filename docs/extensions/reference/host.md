@@ -773,6 +773,21 @@ Since 0.28.0 · Experimental
 
 Archives the linked session at the address `to`. With `archived: false`, it brings the session back. Without `archived`, it archives. `archived` in the result says whether the session is archived now. `repeating` is how many of its repeating schedules keep running: an archive does not stop them. It needs the same access as `send`, and since 0.33.0 only the session that started it may. An older Pi Pocket has no `archive`.
 
+#### `linkedSessions.adopt`
+
+```ts
+type Worker = { address: string; session?: never } | { address?: never; session: ConversationId };
+type Adopted = { session: ConversationId; address: string };
+
+adopt?(to: ConversationId, request: { from: ConversationId; workers: readonly Worker[] }, key: string): Promise<Adopted[]>;
+adopt?(to: ConversationId, request: { from: ConversationId } & Worker, key: string): Promise<Adopted>;
+adopt?(to: ConversationId, request: { from: ConversationId; replayOnly: true }, key: string): Promise<Adopted[] | null>;
+```
+
+Since next · Experimental
+
+Moves all selected direct workers from an archived lead `from` to an active lead `to` in one save. Only the owner can call it, and the owner must have started both leads. An empty array moves nothing. The batch result lists the worker ids and saved addresses in request order. A repeat returns the saved result even after the old lead is unarchived. If the list or order differs, a move request returns 409. `replayOnly: true` reads a past receipt without moving workers or checking the archive state. A missing receipt returns `null`. Add the option to a single-worker request to get one item instead of an array. See [Move a worker to another session](../linked-sessions.md#move-a-worker-to-another-session).
+
 #### `linkedSessions.reports`
 
 ```ts
@@ -835,6 +850,8 @@ interface AppEvents {
     };
     "session.renamed": { conversationId: number; title: string };
     "session.archived": { conversationId: number; archived: boolean };
+    "session.replaced": { from: number; to: number; by: string };
+    "session.reparented": { conversationId: number; from: number; to: number; by: string };
     "session.removed": { conversationId: number };
     "message.sent": {
         conversationId: number;
@@ -865,6 +882,8 @@ What each event's listener gets.
 
 - `session.created`: a session in the list was made, by a person, a fork (`forkedFrom`), a linked start (`linkedFrom`), or a resend. `createdBy` is a person's id. Subagents are not sessions in the list, and send none.
 - `session.renamed`, `session.archived`: its new title, or whether it is archived now.
+- `session.replaced` (since next): only Undo sends it. `from` is the original session, `to` the fork in its place, and `by` the person who used Undo. The fork, link changes, and archive are stored before the event.
+- `session.reparented` (since next): Undo or `linkedSessions.adopt` moved the linked session `conversationId` from one lead to another. `from` and `to` are the lead ids and `by` is the person’s id.
 - `session.removed` (since 0.30.0): the owner removed an archived session from the app (Session cleanup). Its id is not shown again: drop what your module keeps for it.
 - `message.sent`: a person's message to Pi, a steer or a queued one too. `by` is their id. `text` is the words as stored, with values that extensions hide already hidden and attachments left out. `via` names what sent it for them, such as PiP or a schedule.
 - `run.started`, `run.ended`: Pi started or stopped working in a conversation. `conversationId` is that conversation, a session's or a subagent's; `session` is the session it belongs to. Since 0.28.0, `run.ended` also says how the run stopped: `outcome` is `done` when it finished, `failed` when it gave up, or `aborted` when it was stopped. `failure` is why it gave up, the same short line the session list shows, and only when `outcome` is `failed`. A session's failure stands until a later run starts. Since 0.33.0, `stop` says why an `aborted` session run was stopped, when Pi Pocket knows: a person's Stop, its lead, a spend limit, an Interrupt, lost access, or the stall watch (`deadline`). `who` is the person, and `note` the lead's reason, the limit, or how long it made no progress.
@@ -877,7 +896,7 @@ type AppEventName = keyof AppEvents;
 
 Since 0.22.0 · Experimental
 
-The name of an event: `"session.created"`, `"session.renamed"`, `"session.archived"`, `"session.removed"`, `"message.sent"`, `"run.started"`, or `"run.ended"`.
+The name of an event: `"session.created"`, `"session.renamed"`, `"session.archived"`, `"session.replaced"`, `"session.reparented"`, `"session.removed"`, `"message.sent"`, `"run.started"`, or `"run.ended"`.
 
 ## Types for asking, hiding, and the browser
 

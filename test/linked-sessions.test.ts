@@ -884,7 +884,7 @@ test("only the session that started one may stop or archive it: not the session 
     const peers = await app.linkedSessions.list(first.session);
     const lead = peers.find((each) => each.title === app.sessionMeta(id)?.title)!;
     const sibling = peers.find((each) => each.address !== lead.address)!;
-    const refused = /Only the session that started a linked session can stop or archive it/;
+    const refused = /Only the current lead can stop or archive a linked session/;
 
     await assert.rejects(stop(first.session, lead.address), refused);
     await assert.rejects(archive(first.session, lead.address), refused);
@@ -2095,8 +2095,9 @@ test("watch decides at the run's end, with nothing in flight: a lead with its an
     const fake = {
         events: {
             on: (event: string, each: (run: unknown) => unknown) => {
-                assert.equal(event, "run.ended");
-                listener = each;
+                if (event === "run.ended") {
+                    listener = each;
+                }
 
                 return () => {};
             },

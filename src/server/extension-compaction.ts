@@ -13,7 +13,7 @@ import type { PocketApp } from "./app.ts";
 import { LinkedSessionCallsDoc } from "./docs.ts";
 import { HttpError } from "./errors.ts";
 import type { CompactionApi } from "./host.ts";
-import { recordOf } from "./linked-sessions.ts";
+import { linkedCallIn } from "./linked-sessions.ts";
 
 const context = BACKGROUND_CONTEXT;
 
@@ -93,11 +93,7 @@ export class ExtensionCompaction implements CompactionApi {
         };
         const conversation = await app.conversation(source);
         const { answer, fresh } = await conversation.commit(async (tx) => {
-            const receipt = recordOf(
-                await tx.doc(LinkedSessionCallsDoc, source),
-                token,
-                Date.now(),
-            );
+            const receipt = await linkedCallIn(app, tx, source, token, Date.now());
             const first = recorded(receipt.result);
 
             if (first !== undefined) {

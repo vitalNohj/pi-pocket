@@ -73,16 +73,22 @@ export type SessionMeta = {
     archived?: boolean;
     /** The session this one was forked from, and the last entry it inherited; no entry: forked before the first message. */
     forkedFrom?: { id: number; entryId?: number };
+    /** Set only on the new session when Undo archives the original in the same save. */
+    replaces?: { id: number; by: string };
     /** Exact uploads on the inherited inputs or the input this fork was created to resend. */
     inheritedUploads?: string[];
     /** A retained filename alone is not authority to read mutable bytes. */
     inheritedUploadContent?: Record<string, { size: number; sha256: string }>;
-    /** The session that started this one (`linked-sessions.ts`): a link only, which gives no access and owns nothing. */
+    /** Its lead (`linked-sessions.ts`), initially the session that started it. This link gives no access. */
     linkedFrom?: {
         id: number;
-        /** Automatic end-of-run reports to the session that started this one. Omission keeps all reports. */
+        /** Automatic end-of-run reports to the lead. Omission keeps all reports. */
         report?: "all" | "none";
     };
+    /** Set on a move: who moved it. */
+    linkedMove?: { by: string };
+    /** When Undo replaces a worker, the inherited runs belong to the original, not the replacement. */
+    linkedReportsAfter?: number;
     /**
      * False: this session, as a lead, takes no run-end answers from the sessions it started (`linked-sessions.ts`,
      * `reports`), and a message from it asks the target to send its answer. Absent: it takes them.
@@ -261,8 +267,8 @@ export const PinnedSessionsDoc = defineDoc<PinnedSessions>({
 });
 
 /**
- * The addresses this session knows its linked sessions by, so no session id goes into its transcript. A fork starts with
- * none, so it leaves the team: the addresses in the history it inherited do not resolve there.
+ * The addresses this session knows its linked sessions by, so no session id goes into its transcript. A normal fork
+ * starts with none. Undo keeps the addresses of the session it replaces, with the usual family and access checks.
  */
 export const LinkedSessionPeersDoc = defineDoc<{ peers: Record<string, number> }>({
     kind: "pocket.linked-session-peers",
@@ -272,6 +278,17 @@ export const LinkedSessionPeersDoc = defineDoc<{ peers: Record<string, number> }
     history: "latest",
     fork: "initial",
     initial: () => ({ peers: {} }),
+});
+
+/** Reports already delivered by a worker, independent of who its lead is now. Written with the delivery. */
+export const LinkedSessionReportsDoc = defineDoc<{ sent: string[] }>({
+    kind: "pocket.linked-session-reports",
+    version: 1,
+    ...rebased,
+    scope: "conversation",
+    history: "latest",
+    fork: "initial",
+    initial: () => ({ sent: [] }),
 });
 
 /**
@@ -292,7 +309,8 @@ export const LinkedSessionRelayDoc = defineDoc<{ sent: number }>({
 /**
  * What each call to start or message a linked session did, by its key hashed with the session: the session it made or
  * messaged, whom Pi worked for, and when. A call run again finds it, so it acts once. `linked-sessions.ts` keeps them
- * 30 days, and the newest 1000, as `shell.ts` keeps its requests. (Not a document family: those cannot be pruned.)
+ * 30 days, and the newest 1000, as `shell.ts` keeps its requests. An active stop claim is kept until its call ends.
+ * (Not a document family: those cannot be pruned.)
  */
 export const LinkedSessionCallsDoc = defineDoc<{
     items: Record<
@@ -306,10 +324,12 @@ export const LinkedSessionCallsDoc = defineDoc<{
              * a crash never cancels newer work or the replacement order itself.
              */
             interruptRun?: string | null;
+            /** A linked stop's claimed run (`null` when idle). Its claimed jobs are in `result.jobs`. */
+            stopTask?: TaskId | null;
             /**
-             * What a stop, an archive, a reports switch, or an extension's compaction (`extension-compaction.ts`)
-             * returned, so a repeat gives that and changes nothing again. `stopping`: the stop has not finished. A
-             * reports switch names its own session in `conversationId`.
+             * A linked session action's result, so a repeat gives that and changes nothing again. `stopping` means
+             * the stop has not finished. If `withdrawn` is set while `stopping`, the guarded hold is saved and only
+             * the abort of `stopTask` remains. A reports switch names its own session in `conversationId`.
              */
             result?:
                 | {
@@ -319,6 +339,11 @@ export const LinkedSessionCallsDoc = defineDoc<{
                       jobs?: { id: string; command: string }[];
                   }
                 | { archived: boolean; repeating: number }
+                | {
+                      adopted:
+                          | { from: number; address: string }
+                          | { from: number; workers: { session: number; address: string }[] };
+                  }
                 | { take: boolean }
                 | { sent: { busy: boolean; queued: number } }
                 | { compaction: { status: "started" | "running"; taskId: number } };

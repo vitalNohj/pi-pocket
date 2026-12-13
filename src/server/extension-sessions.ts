@@ -8,7 +8,7 @@ import type { User } from "./config.ts";
 import { LinkedSessionCallsDoc } from "./docs.ts";
 import { HttpError } from "./errors.ts";
 import type { SessionsApi } from "./host.ts";
-import { recordOf } from "./linked-sessions.ts";
+import { linkedCallIn } from "./linked-sessions.ts";
 import { isThinkingLevel, levelFor, resolveModel, THINKING_LEVELS } from "./models.ts";
 import { clientKey, ownRequest } from "./requests.ts";
 
@@ -223,7 +223,7 @@ export class ExtensionSessions implements SessionsApi {
         now: number,
     ): Promise<void> {
         // Kept and pruned as the records of linked sessions are.
-        const receipt = recordOf(await tx.doc(LinkedSessionCallsDoc, source), token, now);
+        const receipt = await linkedCallIn(this.#app, tx, source, token, now);
 
         if (receipt.conversationId !== undefined) {
             throw new AlreadyStarted(receipt.conversationId as unknown as ConversationId);
