@@ -21,7 +21,11 @@ import type { ConversationId } from "@earendil-works/pi-durable";
 import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai/providers/faux";
 import type { AppEvents } from "../src/server/app-events.ts";
 import type { User } from "../src/server/config.ts";
-import { LinkedSessionPeersDoc, LinkedSessionReportsDoc } from "../src/server/docs.ts";
+import {
+    LinkedSessionCallsDoc,
+    LinkedSessionPeersDoc,
+    LinkedSessionReportsDoc,
+} from "../src/server/docs.ts";
 import { HttpError } from "../src/server/errors.ts";
 
 let app: App;
@@ -405,6 +409,48 @@ for (const newer of [false, true]) {
         }
     });
 }
+
+test("a full receipt ledger keeps the claim for an in-flight linked stop", async (t) => {
+    const a = await lead();
+    const worker = await start(a);
+    const linked = app.linkedSessions;
+    const abort = app.commands.abort.bind(app.commands);
+    const atAbort = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+
+    await until(() => !app.isBusy(worker.session), "the worker to finish");
+    await linked.send(a, { to: worker.address, message: "Long task" }, "task to stop");
+    await until(() => app.isBusy(worker.session), "the run to start");
+    await app.harness.commit(async (tx) => {
+        const calls = await tx.doc(LinkedSessionCallsDoc, a);
+        const at = app.now() + 60_000;
+
+        // The next stop fills the ledger and is the oldest entry at the next insert.
+        calls.items = Object.fromEntries(
+            Array.from({ length: 999 }, (_, i) => [`saved:${i}`, { at }]),
+        );
+    }, context);
+    t.mock.method(app.commands, "abort", async (...args: Parameters<typeof abort>) => {
+        atAbort.resolve();
+        await finish.promise;
+
+        return abort(...args);
+    });
+    const stopping = linked.stop(a, { to: worker.address }, "stop with a full ledger");
+
+    try {
+        await Promise.race([
+            atAbort.promise,
+            stopping.then(() => assert.fail("stop finished early")),
+        ]);
+        await linked.reports(a, { take: true }, "new receipt");
+    } finally {
+        finish.resolve();
+    }
+
+    assert.deepEqual(await stopping, { busy: true, withdrawn: 0, jobs: [] });
+    await until(() => !app.isBusy(worker.session), "the run to stop");
+});
 
 test("a linked stop fails if its run changes before the abort", async (t) => {
     const a = await lead();
