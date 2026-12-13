@@ -13,7 +13,7 @@ import { parseUsage, type UsageFacts, type UsageWindow, type WindowState } from 
 /** How many models' observations are kept, the oldest going first. */
 const MAX_ENTRIES = 512;
 
-/** The request headers that carry a credential. A `Bearer` prefix is not part of it. */
+/** The request headers that carry a credential. Each is compared by its exact value on the wire. */
 const CREDENTIAL_HEADERS = ["authorization", "x-api-key", "api-key", "x-goog-api-key"];
 
 /**
@@ -125,7 +125,12 @@ function targetOf(url: string): string | undefined {
     }
 }
 
-const bearer = (value: string) => value.replace(/^Bearer\s+/i, "").trim();
+/**
+ * What an adapter writes in its key header: a bearer token in `authorization` (the SDKs' and pi-ai's own form), the
+ * bare key in any other.
+ */
+const wireValue = (header: string, key: string) =>
+    header === "authorization" ? `Bearer ${key}` : key;
 
 export class RouteQuotaStore {
     readonly #secret = randomBytes(32);
@@ -145,9 +150,12 @@ export class RouteQuotaStore {
         return this.#tag(["oauth", provider, epoch]);
     }
 
-    /** A credential value, without the header it is in: the same key compares equal wherever it goes. */
-    #key(value: string): string {
-        return this.#tag(["key", bearer(value)]);
+    /**
+     * A credential header's value as it goes on the wire, with its name: a header's value is opaque to Pocket (a
+     * gateway may give `K` and `Bearer K` to different accounts), so nothing of it is trimmed or taken away.
+     */
+    #value(name: string, value: string): string {
+        return this.#tag(["header", name, value]);
     }
 
     /** The credential headers of `entries`, by lower-case name, each value as an HMAC. */
@@ -157,8 +165,8 @@ export class RouteQuotaStore {
         for (const [name, value] of entries) {
             const lower = name.toLowerCase();
 
-            if (value !== null && CREDENTIAL_HEADERS.includes(lower) && bearer(value) !== "") {
-                credentials[lower] = this.#key(value);
+            if (value !== null && CREDENTIAL_HEADERS.includes(lower)) {
+                credentials[lower] = this.#value(lower, value);
             }
         }
 
@@ -202,7 +210,8 @@ export class RouteQuotaStore {
         const key = auth?.apiKey;
         const configured = this.#credentials(Object.entries(auth?.headers ?? {}));
 
-        if (key === undefined || bearer(key) === "") {
+        // No key: the adapter adds no header of its own (pi-ai's adapters then need the configured ones).
+        if (key === undefined || key === "") {
             return { base, api, credentials: configured };
         }
 
@@ -210,7 +219,14 @@ export class RouteQuotaStore {
 
         return header === undefined
             ? { base, api }
-            : { base, api, credentials: { [header]: this.#key(key), ...configured } };
+            : {
+                  base,
+                  api,
+                  credentials: {
+                      [header]: this.#value(header, wireValue(header, key)),
+                      ...configured,
+                  },
+              };
     }
 
     /** A response to a request for `modelId` on `binding` came. A server error that says nothing counts for nothing. */

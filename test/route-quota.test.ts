@@ -373,6 +373,19 @@ test("a route matches only the exact credential headers a start would send; shar
         "response",
     );
 
+    // A configured value is compared as it goes on the wire: `Bearer K` in `x-api-key` is not `K`.
+    observe({ authorization: "Bearer shared", "x-api-key": "account-a" });
+    assert.equal(
+        start({
+            apiKey: "other",
+            headers: { Authorization: "Bearer shared", "x-api-key": "Bearer account-a" },
+        }).unknown,
+        "other-credential",
+    );
+    // Nor is a bare key in `authorization` the adapter's `Bearer` token.
+    observe({ authorization: "account-a" }, API);
+    assert.equal(start({ apiKey: "account-a" }, API).unknown, "other-credential");
+
     // A format whose key header Pocket does not know matches nothing.
     observe({ authorization: "Bearer account-a" }, "google-generative-ai");
     assert.equal(
