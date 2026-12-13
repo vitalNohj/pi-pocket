@@ -3106,35 +3106,65 @@ export class LinkedSessions implements LinkedSessionsApi {
             }
 
             const { busy, jobs = [] } = result;
-            const reason = request.reason?.replace(/\s+/g, " ").trim().slice(0, 200);
+            let withdrawn = result.withdrawn;
 
-            // Stop only the claimed jobs, before stopping the run, so they cannot wake the worker again.
-            for (const job of jobs) {
-                await app.background.stop(id, job.id, "pi");
-            }
-
-            const { withdrawn, stale } = await app.commands.abort(id, user, {
-                by: "lead",
-                task,
-                ...(reason ? { note: reason } : {}),
-            });
-
-            if (stale === true) {
-                throw new HttpError(
-                    409,
-                    "The linked session's run changed before the stop finished.",
+            const save = async (tx: Tx, count: number, stopping?: true) => {
+                const record = recordOf(
+                    await tx.doc(LinkedSessionCallsDoc, source),
+                    token,
+                    app.now(),
                 );
+
+                if (
+                    record.conversationId !== Number(id) ||
+                    record.stopTask !== task ||
+                    record.result === undefined ||
+                    !("busy" in record.result)
+                ) {
+                    throw new HttpError(409, "The linked stop's receipt changed.");
+                }
+
+                record.result = {
+                    busy,
+                    withdrawn: count,
+                    jobs,
+                    ...(stopping === true ? { stopping } : {}),
+                };
+            };
+
+            if (withdrawn === undefined) {
+                // Stop only the claimed jobs, before stopping the run, so they cannot wake the worker again.
+                for (const job of jobs) {
+                    await app.background.stop(id, job.id, "pi");
+                }
+
+                const reason = request.reason?.replace(/\s+/g, " ").trim().slice(0, 200);
+                const stopped = await app.commands.abort(id, user, {
+                    by: "lead",
+                    task,
+                    ...(reason ? { note: reason } : {}),
+                    recordHoldIn: (tx, count) => save(tx, count, true),
+                });
+
+                if (stopped.stale === true) {
+                    throw new HttpError(
+                        409,
+                        "The linked session's run changed before the stop finished.",
+                    );
+                }
+
+                withdrawn = stopped.withdrawn;
+            } else if (task !== null) {
+                // The hold and job stops already took effect. Only finish the abort of this exact task.
+                app.requireSteer(user, id);
+                await app.harness.abortTask(task, context);
             }
 
-            await app.harness.commit(async (tx) => {
-                recordOf(await tx.doc(LinkedSessionCallsDoc, source), token, app.now()).result = {
-                    busy,
-                    withdrawn,
-                    jobs,
-                };
-            }, context);
+            const outcome = { busy, withdrawn, jobs };
 
-            return { busy, withdrawn, jobs };
+            await app.harness.commit((tx) => save(tx, outcome.withdrawn), context);
+
+            return outcome;
         });
     }
 
@@ -3306,7 +3336,9 @@ export class LinkedSessions implements LinkedSessionsApi {
 
                 if (
                     result.stopping === true &&
-                    (record.stopTask !== task || result.jobs === undefined)
+                    (record.stopTask === undefined ||
+                        result.jobs === undefined ||
+                        (result.withdrawn === undefined && record.stopTask !== task))
                 ) {
                     throw new HttpError(
                         409,
@@ -3317,7 +3349,7 @@ export class LinkedSessions implements LinkedSessionsApi {
                 // Return a copy: this transaction's document and its nested job list expire when it saves.
                 return {
                     result: { ...result, jobs: result.jobs?.map((job) => ({ ...job })) ?? [] },
-                    task,
+                    task: record.stopTask ?? null,
                 };
             }
 

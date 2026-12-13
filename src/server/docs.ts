@@ -327,7 +327,8 @@ export const LinkedSessionCallsDoc = defineDoc<{
             stopTask?: TaskId | null;
             /**
              * A linked session action's result, so a repeat gives that and changes nothing again. `stopping` means
-             * the stop has not finished. A reports switch names its own session in `conversationId`.
+             * the stop has not finished. If `withdrawn` is set while `stopping`, the guarded hold is saved and only
+             * the abort of `stopTask` remains. A reports switch names its own session in `conversationId`.
              */
             result?:
                 | {

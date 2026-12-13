@@ -37,6 +37,8 @@ export type StopCause = {
     note?: string;
     /** The run to stop, or null to take queued work only if the session is still idle. */
     task?: TaskId | null;
+    /** Save the caller's progress with the guarded hold, before the claimed task is marked for abort. */
+    recordHoldIn?: (tx: Tx, withdrawn: number) => Promise<void>;
 };
 
 export class RunQueue {
@@ -331,6 +333,8 @@ export class RunQueue {
                 if (subagents.sending !== undefined) {
                     subagents.sending = { ...subagents.sending, discarded: true };
                 }
+
+                await stop.recordHoldIn?.(tx, withdrawn);
             }
 
             if (taken.size === 0) {

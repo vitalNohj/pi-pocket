@@ -352,6 +352,60 @@ test("retrying a linked stop only stops the jobs it first claimed", async (t) =>
     }
 });
 
+for (const newer of [false, true]) {
+    test(`a linked stop replays after a lost abort reply, ${newer ? "with" : "without"} a newer run`, async (t) => {
+        const a = await lead();
+        const worker = await start(a);
+        const linked = app.linkedSessions;
+        const request = { to: worker.address };
+        const abort = app.commands.abort.bind(app.commands);
+
+        await until(() => !app.isBusy(worker.session), "the worker to finish the first run");
+        await linked.send(a, { ...request, message: "Long task" }, "task to stop");
+        await until(() => app.isBusy(worker.session), "the run to start");
+        await linked.send(
+            a,
+            { ...request, message: "An order that waits", steer: false },
+            "queued order",
+        );
+        t.mock.method(
+            app.commands,
+            "abort",
+            async (...args: Parameters<typeof abort>) => {
+                await abort(...args);
+
+                throw new Error("Test: lost the stop reply after the abort.");
+            },
+            { times: 1 },
+        );
+
+        await assert.rejects(linked.stop(a, request, "lost stop"), /lost the stop reply/);
+        await until(() => !app.isBusy(worker.session), "the stopped run to end");
+        await app.close();
+        app = await openApp(model(), data);
+
+        if (newer) {
+            await app.linkedSessions.send(
+                a,
+                { ...request, message: "Long task after restart" },
+                "newer task",
+            );
+            await until(() => app.isBusy(worker.session), "the newer run to start");
+        }
+
+        assert.deepEqual(await app.linkedSessions.stop(a, request, "lost stop"), {
+            busy: true,
+            withdrawn: 1,
+            jobs: [],
+        });
+        assert.equal(app.isBusy(worker.session), newer);
+
+        if (newer) {
+            await app.commands.abort(worker.session, owner(app));
+        }
+    });
+}
+
 test("a linked stop fails if its run changes before the abort", async (t) => {
     const a = await lead();
     const worker = await start(a);
