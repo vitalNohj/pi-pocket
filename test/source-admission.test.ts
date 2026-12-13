@@ -7,6 +7,7 @@ import { Commands } from "../src/server/commands.ts";
 import {
     LinkedSessionCallsDoc,
     LinkedSessionPeersDoc,
+    LinkedSessionReportsDoc,
     PlanDoc,
     TurnsDoc,
 } from "../src/server/docs.ts";
@@ -32,6 +33,7 @@ function delivery(kind: Delivery) {
     const messages: string[] = [];
     const notices: string[] = [];
     const calls = { items: {} };
+    const reports = { sent: [] as string[] };
     const sessions = [
         { id: lead, title: "Lead" },
         { id: child, title: "Child", linkedFrom: { id: lead } },
@@ -52,6 +54,10 @@ function delivery(kind: Delivery) {
 
         if (kind === AgentDoc) {
             return { model: {} };
+        }
+
+        if (kind === LinkedSessionReportsDoc) {
+            return reports;
         }
 
         return kind === LinkedSessionCallsDoc ? calls : { items: [] };
@@ -134,8 +140,10 @@ function delivery(kind: Delivery) {
         models: { getModel: () => ({ input: ["text"] }) },
         events: {
             emit: () => {},
-            on: (_event: string, callback: typeof report) => {
-                report = callback;
+            on: (event: string, callback: typeof report) => {
+                if (event === "run.ended") {
+                    report = callback;
+                }
 
                 return () => {};
             },
