@@ -355,6 +355,18 @@ test("a route matches only with every credential in its own header; one shared o
     });
     assert.equal(store.read("p", "m", same).unknown, "other-credential");
 
+    // Only the configured shared header went, without the key that picks the account: the gateway's default account.
+    store.record(
+        "p",
+        "m",
+        store.binding("p", url, new Headers({ authorization: "Bearer shared" }), undefined)!,
+        {
+            status: 200,
+            headers: { "x-codex-primary-used-percent": "30" },
+        },
+    );
+    assert.equal(store.read("p", "m", same).unknown, "other-credential");
+
     // A key that would go, and a request that carried none: not the same route either.
     store.record("p", "m", store.binding("p", url, new Headers(), undefined)!, {
         status: 200,

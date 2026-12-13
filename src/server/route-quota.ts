@@ -253,8 +253,8 @@ export class RouteQuotaStore {
 
 /**
  * A request went to the model's base URL with exactly the credentials it would carry now. Each header the configuration
- * names carried its value, under that name; every other credential header carried the key; and with a key or such a
- * header, at least one went. One shared value is not enough: a gateway can take one key for itself and choose the
+ * names carried its value, under that name; every other credential header carried the key; and the key, when one
+ * would go, went in some header. One shared value is not enough: a gateway can take one key for itself and choose the
  * account by another, so a value in another header is another route. When the request is not sure to match, it does
  * not: no numbers beat another account's.
  */
@@ -282,8 +282,8 @@ function bound(binding: RouteBinding, identity: RouteIdentity): boolean {
         return false;
     }
 
-    // A key that would go, and no credential seen: the request went without the key a start would send.
-    return identity.key === undefined || sent.length > 0;
+    // A key that would go must have gone: a configured header alone (a gateway's own key) is not the account's.
+    return identity.key === undefined || sent.some(([, value]) => value === identity.key);
 }
 
 function windowOf(window: UsageWindow): RouteQuotaWindow {
