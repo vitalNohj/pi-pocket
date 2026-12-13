@@ -316,139 +316,73 @@ test("the store binds a credential by HMAC, normalizes used percent, and drops a
     );
 });
 
-test("a route matches only with every credential in its own header; one shared or swapped value is another account", () => {
+test("a route matches only the exact credential headers a start would send; shared, swapped, missing, or extra is another account", () => {
     const store = new RouteQuotaStore(() => 1_000_000);
     const url = "https://gw.example/v1/messages";
-    const sent = store.binding(
-        "p",
-        API,
-        url,
-        new Headers({ authorization: "Bearer shared", "x-api-key": "account-a" }),
-        undefined,
-    )!;
-
-    store.record("p", "m", sent, {
-        status: 200,
-        headers: { "x-codex-primary-used-percent": "30" },
-    });
-
-    const same = store.identity(
-        "p",
-        API,
-        "https://gw.example/v1",
-        { apiKey: "account-a", headers: { Authorization: "Bearer shared" } },
-        undefined,
-    );
-    const other = store.identity(
-        "p",
-        API,
-        "https://gw.example/v1",
-        { apiKey: "account-b", headers: { Authorization: "Bearer shared" } },
-        undefined,
-    );
-    const fewer = store.identity(
-        "p",
-        API,
-        "https://gw.example/v1",
-        { apiKey: "account-a" },
-        undefined,
-    );
-
-    assert.equal(store.read("p", "m", same).source, "response");
-    assert.equal(store.read("p", "m", other).unknown, "other-credential");
-    assert.equal(store.read("p", "m", fewer).unknown, "other-credential");
-
-    // The same two values, each in the other's header: the account a gateway bills by its header changed.
-    const swapped = store.binding(
-        "p",
-        API,
-        url,
-        new Headers({ authorization: "Bearer account-a", "x-api-key": "shared" }),
-        undefined,
-    )!;
-
-    store.record("p", "m", swapped, {
-        status: 200,
-        headers: { "x-codex-primary-used-percent": "30" },
-    });
-    assert.equal(store.read("p", "m", same).unknown, "other-credential");
-
-    // The configured header carries the key's own value, and the adapter's header did not go: not this route.
-    const own = store.identity(
-        "p",
-        API,
-        "https://gw.example/v1",
-        { apiKey: "account-a", headers: { "x-api-key": "account-a" } },
-        undefined,
-    );
-
-    store.record(
-        "p",
-        "m",
-        store.binding("p", API, url, new Headers({ "x-api-key": "account-a" }), undefined)!,
-        {
+    // Anthropic's format puts the key in `x-api-key`; this gateway takes a shared token of its own in `authorization`.
+    const ANTHROPIC = "anthropic-messages";
+    const base = "https://gw.example/v1";
+    const observe = (headers: Record<string, string>, api = ANTHROPIC) =>
+        store.record("p", "m", store.binding("p", api, url, new Headers(headers), undefined)!, {
             status: 200,
             headers: { "x-codex-primary-used-percent": "30" },
-        },
-    );
-    assert.equal(store.read("p", "m", own).unknown, "other-credential");
+        });
+    const start = (auth: { apiKey?: string; headers?: Record<string, string> }, api = ANTHROPIC) =>
+        store.read("p", "m", store.identity("p", api, base, auth, undefined));
+    const selected = { apiKey: "account-a", headers: { Authorization: "Bearer shared" } };
 
-    // The key went twice, once in a configured header since removed: a new request would send it once.
-    store.record(
-        "p",
-        "m",
-        store.binding(
-            "p",
-            API,
-            url,
-            new Headers({ authorization: "Bearer account-a", "x-api-key": "account-a" }),
-            undefined,
-        )!,
-        { status: 200, headers: { "x-codex-primary-used-percent": "30" } },
-    );
-    assert.equal(store.read("p", "m", fewer).unknown, "other-credential");
-    assert.equal(
-        store.read("p", "m", own).source,
-        "response",
-        "with the header still configured, it is the same",
-    );
+    observe({ authorization: "Bearer shared", "x-api-key": "account-a" });
+    assert.equal(start(selected).source, "response");
+    // Another account's key, or no shared token: not what this request sent.
+    assert.equal(start({ ...selected, apiKey: "account-b" }).unknown, "other-credential");
+    assert.equal(start({ apiKey: "account-a" }).unknown, "other-credential");
+    // The same values through another adapter go in other headers.
+    assert.equal(start(selected, API).unknown, "other-credential");
 
-    // Another adapter puts the key elsewhere: another route, even with the same values.
-    store.record("p", "m", sent, {
-        status: 200,
-        headers: { "x-codex-primary-used-percent": "30" },
+    // The same two values, each in the other's header.
+    observe({ authorization: "Bearer account-a", "x-api-key": "shared" });
+    assert.equal(start(selected).unknown, "other-credential");
+
+    // Only the shared token went, without the key that picks the account: the gateway's default account.
+    observe({ authorization: "Bearer shared" });
+    assert.equal(start(selected).unknown, "other-credential");
+
+    // A configured header since replaced: the request carried `x-goog-api-key` too, which a start would not send.
+    observe({
+        authorization: "Bearer shared",
+        "x-api-key": "account-a",
+        "x-goog-api-key": "account-a",
     });
-    assert.equal(store.read("p", "m", same).source, "response");
+    assert.equal(start(selected).unknown, "other-credential");
+
+    // The configured header names the adapter's own: it wins, as every adapter merges configured headers last.
+    observe({ authorization: "Bearer shared", "x-api-key": "pinned" });
     assert.equal(
-        store.read("p", "m", { ...same, api: "anthropic-messages" }).unknown,
+        start({
+            apiKey: "account-a",
+            headers: { Authorization: "Bearer shared", "X-Api-Key": "pinned" },
+        }).source,
+        "response",
+    );
+
+    // An OpenAI-compatible request: the key in `authorization`, and a configured `x-api-key` since removed.
+    observe({ authorization: "Bearer account-a", "x-api-key": "account-a" }, API);
+    assert.equal(start({ apiKey: "account-a" }, API).unknown, "other-credential");
+    assert.equal(
+        start({ apiKey: "account-a", headers: { "x-api-key": "account-a" } }, API).source,
+        "response",
+    );
+
+    // A format whose key header Pocket does not know matches nothing.
+    observe({ authorization: "Bearer account-a" }, "google-generative-ai");
+    assert.equal(
+        start({ apiKey: "account-a" }, "google-generative-ai").unknown,
         "other-credential",
     );
 
-    // Only the configured shared header went, without the key that picks the account: the gateway's default account.
-    store.record(
-        "p",
-        "m",
-        store.binding("p", API, url, new Headers({ authorization: "Bearer shared" }), undefined)!,
-        {
-            status: 200,
-            headers: { "x-codex-primary-used-percent": "30" },
-        },
-    );
-    assert.equal(store.read("p", "m", same).unknown, "other-credential");
-
-    // A key that would go, and a request that carried none: not the same route either.
-    store.record("p", "m", store.binding("p", API, url, new Headers(), undefined)!, {
-        status: 200,
-        headers: { "x-codex-primary-used-percent": "30" },
-    });
-    assert.equal(store.read("p", "m", fewer).unknown, "other-credential");
-
     // No key and no credential header on either side: a gateway that needs none.
-    assert.equal(
-        store.read("p", "m", store.identity("p", API, "https://gw.example/v1", {}, undefined))
-            .source,
-        "response",
-    );
+    observe({}, API);
+    assert.equal(start({}, API).source, "response");
 });
 
 test("a later response with no limits on the same route replaces the numbers; a server error does not", () => {

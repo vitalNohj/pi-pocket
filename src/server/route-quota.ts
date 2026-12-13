@@ -16,6 +16,30 @@ const MAX_ENTRIES = 512;
 /** The request headers that carry a credential. A `Bearer` prefix is not part of it. */
 const CREDENTIAL_HEADERS = ["authorization", "x-api-key", "api-key", "x-goog-api-key"];
 
+/**
+ * The header each adapter that Pocket hears (`limit-gate.ts` `observable`) puts the key in, as pi-ai's adapters do. An
+ * Anthropic sign-in token (`sk-ant-oat`) and Copilot go as a bearer token. Undefined for any other format: a read then
+ * matches nothing, rather than guess.
+ */
+export function keyHeader(api: string, provider: string, key: string): string | undefined {
+    switch (api) {
+        case "anthropic-messages":
+            return provider === "github-copilot" || key.includes("sk-ant-oat")
+                ? "authorization"
+                : "x-api-key";
+        case "azure-openai-responses":
+            return "api-key";
+        case "openai-completions":
+        case "openai-responses":
+        case "openai-codex-responses":
+        case "mistral-conversations":
+        case "pi-messages":
+            return "authorization";
+        default:
+            return undefined;
+    }
+}
+
 /** Where a request went and what it carried, with no secret in it. */
 export type RouteBinding = {
     /** The request's origin and path, without its query. */
@@ -36,10 +60,12 @@ export type RouteIdentity = {
     api: string;
     /** As `RouteBinding.signIn`. */
     signIn?: string;
-    /** The credential headers its configuration names, by lower-case name; they go as they are. */
-    headers: Record<string, string>;
-    /** Its key, which the adapter puts in a header of its own choosing. */
-    key?: string;
+    /**
+     * The credential headers a new request would carry, by lower-case name, each value as an HMAC: the key in its
+     * adapter's header, and over it the headers the configuration names (every adapter merges those last). Undefined
+     * when the key's header is not known.
+     */
+    credentials?: Record<string, string>;
 };
 
 export type RouteQuotaWindow = {
@@ -170,17 +196,21 @@ export class RouteQuotaStore {
         epoch: number | undefined,
     ): RouteIdentity {
         if (epoch !== undefined) {
-            return { base, api, signIn: this.#oauth(provider, epoch), headers: {} };
+            return { base, api, signIn: this.#oauth(provider, epoch), credentials: {} };
         }
 
         const key = auth?.apiKey;
+        const configured = this.#credentials(Object.entries(auth?.headers ?? {}));
 
-        return {
-            base,
-            api,
-            headers: this.#credentials(Object.entries(auth?.headers ?? {})),
-            ...(key === undefined || bearer(key) === "" ? {} : { key: this.#key(key) }),
-        };
+        if (key === undefined || bearer(key) === "") {
+            return { base, api, credentials: configured };
+        }
+
+        const header = keyHeader(api, provider, key);
+
+        return header === undefined
+            ? { base, api }
+            : { base, api, credentials: { [header]: this.#key(key), ...configured } };
     }
 
     /** A response to a request for `modelId` on `binding` came. A server error that says nothing counts for nothing. */
@@ -259,14 +289,10 @@ export class RouteQuotaStore {
 }
 
 /**
- * A request went to the model's base URL, through the same adapter, with exactly the credentials it would carry now.
- * Each header the configuration names carried its value, under that name. Besides those, the key, when one would go,
- * went in exactly one header, and nothing else went; with no key, nothing else went at all. The same adapter puts the
- * key in the same single header each time, so the request's whole map is the one a new request would send. Pocket
- * cannot learn that header's name without a request: what it cannot prove (an adapter whose header is also a
- * configured one, or one that sends the key twice) is never matched. One shared value is not enough either: a gateway
- * can take one key for itself and choose the account by another. When a request is not sure to match, it does not: no
- * numbers beat another account's.
+ * A request went to the model's base URL, through the same adapter, with exactly the credential headers a new request
+ * would carry: the same names, each with the same value, and no other. One shared value is not enough: a gateway can
+ * take one key for itself and choose the account by another. When the headers a new request would carry are not
+ * known, nothing matches: no numbers beat another account's.
  */
 function bound(binding: RouteBinding, identity: RouteIdentity): boolean {
     const base = targetOf(identity.base);
@@ -283,21 +309,18 @@ function bound(binding: RouteBinding, identity: RouteIdentity): boolean {
         return binding.signIn === identity.signIn;
     }
 
-    const configured = Object.entries(identity.headers);
+    const expected = identity.credentials;
 
-    if (configured.some(([name, value]) => binding.credentials[name] !== value)) {
+    if (expected === undefined) {
         return false;
     }
 
-    // What went besides the configured headers: the adapter's own header with the key, once, and nothing else. A
-    // second header with the key (a configured one since removed) is a map a new request would not send.
-    const others = Object.entries(binding.credentials).filter(
-        ([name]) => identity.headers[name] === undefined,
-    );
+    const sent = Object.entries(binding.credentials);
 
-    return identity.key === undefined
-        ? others.length === 0
-        : others.length === 1 && others[0]![1] === identity.key;
+    return (
+        sent.length === Object.keys(expected).length &&
+        sent.every(([name, value]) => expected[name] === value)
+    );
 }
 
 function windowOf(window: UsageWindow): RouteQuotaWindow {
