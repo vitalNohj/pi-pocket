@@ -474,6 +474,11 @@ test("adoption by session id finds the saved address of a direct worker", async 
     assert.deepEqual(await adopt(to, request, "adopt by id"), result);
     assert.deepEqual(await adopt(to, { from, address: worker.address }, "adopt by id"), result);
     assert.deepEqual(await adopt(to, { from, address: alias }, "adopt by id"), result);
+    // Undo can retarget an address. An exact retry must still return the saved adoption, not use the new target.
+    await app.harness.commit(async (tx) => {
+        (await tx.doc(LinkedSessionPeersDoc, from)).peers[alias] = Number(otherWorker.session);
+    }, context);
+    assert.deepEqual(await adopt(to, { from, address: alias }, "adopt by id"), result);
     await assert.rejects(adopt(to, { from, session: otherWorker.session }, "adopt by id"), {
         status: 409,
     });

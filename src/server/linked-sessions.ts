@@ -2966,11 +2966,10 @@ export class LinkedSessions implements LinkedSessionsApi {
             if (record.result !== undefined && "adopted" in record.result) {
                 requireOwner(user.id);
                 const { from: savedFrom, address: savedAddress } = record.result.adopted;
-                // Any alias for the same worker can replay the call. Keep the original result address.
+                // An exact retry still replays if Undo retargeted the saved address. Other aliases must match the id.
                 const sameWorker =
-                    target === undefined
-                        ? address === savedAddress
-                        : target === record.conversationId;
+                    address === savedAddress ||
+                    (target !== undefined && target === record.conversationId);
 
                 if (record.by !== user.id || savedFrom !== Number(from) || !sameWorker) {
                     throw new HttpError(409, "This call already adopted another linked session.");
