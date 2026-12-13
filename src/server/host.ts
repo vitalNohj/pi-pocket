@@ -98,6 +98,28 @@ export interface LinkedActivity {
     paused?: true;
 }
 
+export type LinkedAdoptWorker =
+    { address: string; session?: never } | { address?: never; session: ConversationId };
+
+export type LinkedAdoptOne = { from: ConversationId; workers?: never } & LinkedAdoptWorker;
+
+export type LinkedAdoptBatch = {
+    from: ConversationId;
+    workers: readonly LinkedAdoptWorker[];
+    address?: never;
+    session?: never;
+};
+
+export type LinkedAdoptLookup = {
+    from: ConversationId;
+    replayOnly: true;
+    workers?: never;
+    address?: never;
+    session?: never;
+};
+
+export type LinkedAdopted = { session: ConversationId; address: string };
+
 /**
  * Sessions that a session starts and messages (`linked-sessions.ts`). Each acts as the person Pi works for in `source`,
  * with their checks; a call made again with the same `key` acts once, and returns what the first did.
@@ -179,14 +201,27 @@ export interface LinkedSessionsApi {
         request: { to: string; archived?: boolean },
         key: string,
     ): Promise<{ archived: boolean; repeating: number }>;
-    /** As the owner, move a direct worker by address or session id from an archived lead. Keeps its address. */
+    /** Adopt in one save. `replayOnly` reads the saved receipt without moving a worker. */
     adopt?(
         to: ConversationId,
-        request: { from: ConversationId } & (
-            { address: string; session?: never } | { address?: never; session: ConversationId }
-        ),
+        request: LinkedAdoptLookup | (LinkedAdoptBatch & { replayOnly: true }),
         key: string,
-    ): Promise<{ session: ConversationId; address: string }>;
+    ): Promise<LinkedAdopted[] | null>;
+    adopt?(
+        to: ConversationId,
+        request: LinkedAdoptOne & { replayOnly: true },
+        key: string,
+    ): Promise<LinkedAdopted | null>;
+    adopt?(
+        to: ConversationId,
+        request: LinkedAdoptBatch & { replayOnly?: false },
+        key: string,
+    ): Promise<LinkedAdopted[]>;
+    adopt?(
+        to: ConversationId,
+        request: LinkedAdoptOne & { replayOnly?: false },
+        key: string,
+    ): Promise<LinkedAdopted>;
     /**
      * Set whether `source`, as a lead, takes the run-end answers of the sessions it started (`take`, the default true).
      * Returns the state now.

@@ -339,7 +339,11 @@ export const LinkedSessionCallsDoc = defineDoc<{
                       jobs?: { id: string; command: string }[];
                   }
                 | { archived: boolean; repeating: number }
-                | { adopted: { from: number; address: string } }
+                | {
+                      adopted:
+                          | { from: number; address: string }
+                          | { from: number; workers: { session: number; address: string }[] };
+                  }
                 | { take: boolean }
                 | { sent: { busy: boolean; queued: number } }
                 | { compaction: { status: "started" | "running"; taskId: number } };

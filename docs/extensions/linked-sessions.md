@@ -130,9 +130,11 @@ Addresses belong to the session that has them. A normal fork starts with none an
 
 ## Move a worker to another session
 
-A plain archive does not move the workers. The owner can use `host.linkedSessions.adopt(to, { from, address }, key)` to move one worker from an archived lead to an active lead. Both leads must be sessions the owner started. Pi must work for the owner in `to`, and the owner must be able to steer the worker and both leads.
+A plain archive does not move the workers. The owner can use `host.linkedSessions.adopt(to, { from, workers }, key)` to move a batch from an archived lead to an active lead. Both leads must be sessions the owner started. Pi must work for the owner in `to`, and the owner must be able to steer each worker and both leads.
 
-If the extension has the worker's conversation id but not its address, it can give `{ from, session }` instead. Give exactly one of `address` or `session`. The worker must be directly linked to `from` and have an address there. The result gives the worker id and the saved address, now usable in `to`. Check that `adopt` is present before calling it.
+Give each worker as `{ address }` or `{ session }`, with its conversation id as `session`. Each worker must be directly linked to `from` and have a saved address there. Pi Pocket moves the whole batch in one save or moves nothing. It returns an array of `{ session, address }` in request order. An empty batch returns an empty array. The single-worker forms `{ from, address }` and `{ from, session }` use the same move and return one item instead of an array.
+
+A retry with the same key and workers returns the saved result, even if the owner unarchived the old lead. A different list or order with that key is refused (409). Recovery can call `adopt(to, { from, replayOnly: true }, key)` to read the saved array without a move or an archive check. It returns `null` if the key has no receipt. You can also add `replayOnly: true` to a batch or single-worker request to keep its result shape. Only the owner can read the receipt. Check that `adopt` is present before calling it.
 
 A move gives no person access, and the worker keeps its folder, work, and own report setting. Every person who can see the new lead must also be able to see the worker before adoption. The old lead can no longer direct it. The new lead can list, send to, stop, or archive the worker with the usual checks. Run-end reports go to the current lead, not to the archived one. A worker can list its new lead for explicit replies; an address for the old lead does not point to the new one.
 

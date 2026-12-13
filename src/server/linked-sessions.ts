@@ -27,6 +27,11 @@ import type { User } from "./config.ts";
 import type {
     HumanLinkedSessions,
     LinkedActivity,
+    LinkedAdoptBatch,
+    LinkedAdopted,
+    LinkedAdoptLookup,
+    LinkedAdoptOne,
+    LinkedAdoptWorker,
     LinkedSession,
     LinkedSessionsApi,
 } from "./host.ts";
@@ -59,7 +64,8 @@ import { worktreeReportFacts } from "./worktrees.ts";
 const context = BACKGROUND_CONTEXT;
 
 type StartRequest = Parameters<LinkedSessionsApi["start"]>[1];
-type AdoptRequest = Parameters<NonNullable<LinkedSessionsApi["adopt"]>>[1];
+type AdoptRequest =
+    ((LinkedAdoptOne | LinkedAdoptBatch) & { replayOnly?: boolean }) | LinkedAdoptLookup;
 type StartSettings = { cwd: string; model: ModelRef; thinkingLevel: ModelThinkingLevel };
 
 /** Earlier handoffs may have stored a transcript or submission key instead of the stable task key. */
@@ -126,10 +132,13 @@ function tooLong(message: string): void {
 type Acting = "send" | "stop" | "report";
 type StoppedJob = { id: string; command: string };
 type StopReceipt = { busy: boolean; stopping?: boolean; withdrawn?: number; jobs?: StoppedJob[] };
+type AdoptionReceipt =
+    | { from: number; address: string }
+    | { from: number; workers: { session: number; address: string }[] };
 type CallOutcome =
     | StopReceipt
     | { archived: boolean; repeating: number }
-    | { adopted: { from: number; address: string } }
+    | { adopted: AdoptionReceipt }
     | { take: boolean }
     | { sent: { busy: boolean; queued: number } }
     | { compaction: { status: "started" | "running"; taskId: number } };
@@ -213,6 +222,44 @@ export async function linkedCallIn(
     const calls = await tx.doc(LinkedSessionCallsDoc, source);
 
     return recordOf(calls, token, now, pinnedCalls.get(app));
+}
+
+function adoptSelector(value: unknown): LinkedAdoptWorker {
+    if (typeof value === "object" && value !== null) {
+        const { address, session } = value as { address?: unknown; session?: unknown };
+
+        if (typeof address === "string" && address !== "" && session === undefined) {
+            return { address };
+        }
+
+        if (address === undefined && typeof session === "number" && Number.isSafeInteger(session)) {
+            return { session: session as ConversationId };
+        }
+    }
+
+    throw new HttpError(400, "Give exactly one address or session id for each worker.");
+}
+
+/** A copy of the saved result, including receipts made for a single worker before batch adoption. */
+function adoptedWorkers(record: CallRecord | undefined): LinkedAdopted[] | undefined {
+    const result = record?.result;
+
+    if (result === undefined || !("adopted" in result)) {
+        return undefined;
+    }
+
+    const saved = result.adopted;
+
+    if ("workers" in saved) {
+        return saved.workers.map(({ session, address }) => ({
+            session: session as ConversationId,
+            address,
+        }));
+    }
+
+    const session = record?.conversationId as ConversationId | undefined;
+
+    return session === undefined ? undefined : [{ session, address: saved.address }];
 }
 
 const running = (job: BackgroundTask) => job.status === "running" || job.status === "starting";
@@ -2850,13 +2897,13 @@ export class LinkedSessions implements LinkedSessionsApi {
         tx: Tx,
         from: ConversationId,
         by: string,
-        only?: ConversationId,
-    ): Promise<(to: ConversationId) => Promise<void>> {
+        only?: ReadonlySet<number>,
+    ): Promise<(to: ConversationId, authorize?: () => void) => Promise<void>> {
         const { items } = await this.#app.sessionsIn(tx);
         const moving: string[] = [];
         let requesters: string[] | undefined;
 
-        for (const key of only === undefined ? Object.keys(items) : [String(only)]) {
+        for (const key of only === undefined ? Object.keys(items) : [...only].map(String)) {
             const meta = items[key];
             const link = meta?.linkedFrom;
 
@@ -2876,25 +2923,24 @@ export class LinkedSessions implements LinkedSessionsApi {
             moving.push(key);
         }
 
-        return async (to) => {
-            for (const key of moving) {
-                const meta = items[key]!;
-
-                this.#requireNotStopping(Number(key) as ConversationId);
-                meta.linkedFrom!.id = Number(to);
-                meta.linkedMove = { by };
-            }
-
-            // Keep addresses in the lead’s records and the inherited transcript valid. The old lead still has the
-            // addresses in its history, but can no longer use them for workers outside its family.
+        return async (to, authorize) => {
+            // Keep addresses from the old lead. Its history can still name them, but they no longer reach this team.
             const { peers } = await tx.doc(LinkedSessionPeersDoc, from);
             const addresses = Object.entries(peers).filter(
-                ([, target]) => only === undefined || target === Number(only),
+                ([, target]) => only === undefined || only.has(target),
             );
+            const destination =
+                addresses.length === 0
+                    ? undefined
+                    : (await tx.doc(LinkedSessionPeersDoc, to)).peers;
 
-            if (addresses.length > 0) {
-                const destination = (await tx.doc(LinkedSessionPeersDoc, to)).peers;
+            authorize?.();
 
+            for (const key of moving) {
+                this.#requireNotStopping(Number(key) as ConversationId);
+            }
+
+            if (destination !== undefined) {
                 for (const [address, target] of addresses) {
                     if (Object.hasOwn(destination, address) && destination[address] !== target) {
                         throw new HttpError(
@@ -2902,19 +2948,48 @@ export class LinkedSessions implements LinkedSessionsApi {
                             "That address already names another session in the destination.",
                         );
                     }
+                }
 
+                for (const [address, target] of addresses) {
                     destination[address] = target;
                 }
+            }
+
+            for (const key of moving) {
+                const meta = items[key]!;
+
+                meta.linkedFrom!.id = Number(to);
+                meta.linkedMove = { by };
             }
         };
     }
 
-    /** The owner's active lead can adopt a direct worker from another, archived lead of the owner. */
+    /** An owner can move direct workers in one save, or only retrieve the receipt of a past move. */
+    adopt(
+        to: ConversationId,
+        request: LinkedAdoptLookup | (LinkedAdoptBatch & { replayOnly: true }),
+        key: string,
+    ): Promise<LinkedAdopted[] | null>;
+    adopt(
+        to: ConversationId,
+        request: LinkedAdoptOne & { replayOnly: true },
+        key: string,
+    ): Promise<LinkedAdopted | null>;
+    adopt(
+        to: ConversationId,
+        request: LinkedAdoptBatch & { replayOnly?: false },
+        key: string,
+    ): Promise<LinkedAdopted[]>;
+    adopt(
+        to: ConversationId,
+        request: LinkedAdoptOne & { replayOnly?: false },
+        key: string,
+    ): Promise<LinkedAdopted>;
     async adopt(
         to: ConversationId,
         request: AdoptRequest,
         key: string,
-    ): Promise<{ session: ConversationId; address: string }> {
+    ): Promise<LinkedAdopted | LinkedAdopted[] | null> {
         const app = this.#app;
 
         const requireOwner = (expected?: string) => {
@@ -2928,26 +3003,77 @@ export class LinkedSessions implements LinkedSessionsApi {
         };
 
         const user = requireOwner();
-        const { from, address, session } = request ?? {};
-        const validWorker =
-            address === undefined
-                ? Number.isSafeInteger(session)
-                : typeof address === "string" && address !== "" && session === undefined;
+        const { from, workers, address, session, replayOnly } = request ?? {};
 
-        if (!Number.isSafeInteger(from) || !validWorker) {
-            throw new HttpError(
-                400,
-                "Name the archived lead and give exactly one worker address or session id.",
-            );
+        if (!Number.isSafeInteger(from)) {
+            throw new HttpError(400, "Name the previous lead's session id.");
+        }
+
+        if (
+            workers !== undefined &&
+            (!Array.isArray(workers) || address !== undefined || session !== undefined)
+        ) {
+            throw new HttpError(400, "Give a list of workers or one worker, not both.");
         }
 
         if (typeof key !== "string" || !key.trim()) {
             throw new HttpError(400, "Adoption needs a call key.");
         }
 
+        // Adoption receipts cannot be replayed as a send, start, stop or archive.
+        const token = createHash("sha256").update(`adopt:${to}:${key}`).digest("hex");
+        const single =
+            workers === undefined &&
+            (replayOnly !== true || address !== undefined || session !== undefined);
+
+        const resultFor = (rows: LinkedAdopted[]) => {
+            if (!single) {
+                return rows;
+            }
+
+            if (rows.length !== 1) {
+                throw new HttpError(409, "This call adopted a different list of workers.");
+            }
+
+            return rows[0]!;
+        };
+
+        const checkReceipt = (record: CallRecord | undefined) => {
+            const saved = record?.result;
+
+            if (
+                record?.by !== user.id ||
+                saved === undefined ||
+                !("adopted" in saved) ||
+                saved.adopted.from !== Number(from)
+            ) {
+                throw new HttpError(409, "This call already adopted workers from another lead.");
+            }
+        };
+
+        if (replayOnly === true) {
+            const record = (await app.harness.snapshot(LinkedSessionCallsDoc, to, context))?.items[
+                token
+            ];
+
+            requireOwner(user.id);
+            const saved = adoptedWorkers(record);
+
+            if (saved === undefined) {
+                return null;
+            }
+
+            checkReceipt(record);
+            app.requireSteer(user, from);
+
+            return resultFor(saved);
+        }
+
+        const selectors = Array.from(workers ?? [request], adoptSelector);
+
         await this.#maySend(to, user);
 
-        return app.commit(async (tx) => {
+        const rows = await app.commit(async (tx) => {
             await this.#requireAgentTurnIn(tx, to, user, false);
             const { items } = await app.sessionsIn(tx);
             const was = items[String(from)];
@@ -2975,29 +3101,35 @@ export class LinkedSessions implements LinkedSessionsApi {
 
             app.requireSteer(user, from);
             const { peers } = await tx.doc(LinkedSessionPeersDoc, from);
-            const target =
-                address === undefined
-                    ? Number(session)
-                    : Object.hasOwn(peers, address)
-                      ? peers[address]
+            const targetOf = (selector: LinkedAdoptWorker) =>
+                selector.address === undefined
+                    ? Number(selector.session)
+                    : Object.hasOwn(peers, selector.address)
+                      ? peers[selector.address]
                       : undefined;
-            // Adoption receipts cannot be replayed as a send, start, stop or archive.
-            const token = createHash("sha256").update(`adopt:${to}:${key}`).digest("hex");
             const record = await linkedCallIn(app, tx, to, token);
+            const saved = adoptedWorkers(record);
 
-            if (record.result !== undefined && "adopted" in record.result) {
+            if (saved !== undefined) {
                 requireOwner(user.id);
-                const { from: savedFrom, address: savedAddress } = record.result.adopted;
-                // An exact retry still replays if Undo retargeted the saved address. Other aliases must match the id.
-                const sameWorker =
-                    address === savedAddress ||
-                    (target !== undefined && target === record.conversationId);
+                checkReceipt(record);
 
-                if (record.by !== user.id || savedFrom !== Number(from) || !sameWorker) {
-                    throw new HttpError(409, "This call already adopted another linked session.");
+                // Exact addresses still match after retargeting. Other aliases must name the same worker.
+                if (
+                    saved.length !== selectors.length ||
+                    selectors.some((selector, index) => {
+                        const row = saved[index]!;
+
+                        return (
+                            selector.address !== row.address &&
+                            targetOf(selector) !== Number(row.session)
+                        );
+                    })
+                ) {
+                    throw new HttpError(409, "This call adopted a different list of workers.");
                 }
 
-                return { session: record.conversationId as ConversationId, address: savedAddress };
+                return saved;
             }
 
             if (record.conversationId !== undefined || record.result !== undefined) {
@@ -3005,64 +3137,87 @@ export class LinkedSessions implements LinkedSessionsApi {
             }
 
             if (was.archived !== true) {
-                throw new HttpError(409, "Archive the previous lead before adopting its worker.");
+                throw new HttpError(409, "Archive the previous lead before adopting its workers.");
             }
 
-            // If there are several aliases, select the same one that list selects (the last one).
-            const workerAddress =
-                address ?? Object.entries(peers).findLast(([, id]) => id === target)?.[0];
+            // Of several aliases, use the one that list uses for an id (the last entry).
+            const addressOf = new Map(Object.entries(peers).map(([address, id]) => [id, address]));
+            const moving = selectors.map((selector) => {
+                const target = targetOf(selector);
+                const address =
+                    selector.address ?? (target === undefined ? undefined : addressOf.get(target));
+                const meta = target === undefined ? undefined : items[String(target)];
 
-            if (
-                workerAddress === undefined ||
-                target === undefined ||
-                items[String(target)]?.linkedFrom?.id !== Number(from)
-            ) {
-                throw new HttpError(
-                    404,
-                    "No direct worker of the archived lead matches that address or session id.",
-                );
+                if (
+                    target === undefined ||
+                    address === undefined ||
+                    meta?.pip !== undefined ||
+                    meta?.linkedFrom?.id !== Number(from)
+                ) {
+                    throw new HttpError(
+                        404,
+                        "No direct worker of the archived lead matches that address or session id.",
+                    );
+                }
+
+                return { session: target as ConversationId, address };
+            });
+            const ids = new Set(moving.map(({ session }) => Number(session)));
+
+            const authorize = () => {
+                requireOwner(user.id);
+                app.spend.check(user, to);
+                app.requireSteer(user, from);
+                const readers = app.config.users.filter((person) => app.canSee(person, to));
+                const isolated = app.isIsolatedConversation(to);
+
+                for (const target of ids) {
+                    const worker = target as ConversationId;
+
+                    if (app.isIsolatedConversation(worker) !== isolated) {
+                        throw new HttpError(
+                            403,
+                            "A linked session cannot be adopted across a sandbox boundary.",
+                        );
+                    }
+
+                    if (app.steeringUser(worker, user.id) === undefined) {
+                        throw new HttpError(403, "The owner must be able to steer each worker.");
+                    }
+
+                    // The destination may receive reports the old lead never got.
+                    if (readers.some((person) => !app.canSee(person, worker))) {
+                        throw new HttpError(
+                            403,
+                            "Someone who can see the new lead cannot see the worker.",
+                        );
+                    }
+                }
+            };
+
+            authorize();
+
+            if (ids.size > 0) {
+                const move = await this.#prepareReparentIn(tx, from, user.id, ids);
+
+                await move(to, authorize);
             }
 
-            const worker = target as ConversationId;
-
-            if (app.isIsolatedConversation(to) !== app.isIsolatedConversation(worker)) {
-                throw new HttpError(
-                    403,
-                    "A linked session cannot be adopted across a sandbox boundary.",
-                );
-            }
-
-            await (
-                await this.#prepareReparentIn(tx, from, user.id, worker)
-            )(to);
-            requireOwner(user.id);
-            app.spend.check(user, to);
-
-            if (
-                app.steeringUser(from, user.id) === undefined ||
-                app.steeringUser(worker, user.id) === undefined
-            ) {
-                throw new HttpError(
-                    403,
-                    "The owner must be able to steer the previous lead and its worker.",
-                );
-            }
-
-            // The destination may receive reports the old lead never got. Its readers must see the worker.
-            if (
-                app.config.users.some(
-                    (person) => app.canSee(person, to) && !app.canSee(person, worker),
-                )
-            ) {
-                throw new HttpError(403, "Someone who can see the new lead cannot see the worker.");
-            }
-
-            record.conversationId = target;
             record.by = user.id;
-            record.result = { adopted: { from: Number(from), address: workerAddress } };
+            record.result = {
+                adopted: {
+                    from: Number(from),
+                    workers: moving.map(({ session, address }) => ({
+                        session: Number(session),
+                        address,
+                    })),
+                },
+            };
 
-            return { session: worker, address: workerAddress };
+            return moving;
         }, context);
+
+        return resultFor(rows);
     }
 
     #requireNotStopping(target: ConversationId): void {

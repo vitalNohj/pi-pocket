@@ -587,6 +587,69 @@ test("adoption by session id finds the saved address of a direct worker", async 
     await exercise(to, worker.session, result.address);
 });
 
+test("batch adoption moves all direct workers or none and replays in request order", async () => {
+    const from = await lead();
+    const to = await lead();
+    const first = await start(from, "First worker");
+    const second = await start(from, "Second worker");
+    const linked = app.linkedSessions.forExtension(() => false);
+    const adopt = linked.adopt!;
+    const workers = [{ session: second.session }, { address: first.address }];
+    const request = { from, workers };
+    const moves: AppEvents["session.reparented"][] = [];
+    const person = owner(app);
+
+    app.events.on("session.reparented", (event) => moves.push(event));
+    await app.commands.updateSession(from, person, { archived: true });
+    await app.commands.updateSession(from, person, { archived: false });
+    await assert.rejects(adopt(to, request, "batch"), { status: 409 });
+    assert.equal(await adopt(to, { from, replayOnly: true }, "batch"), null);
+    assert.equal(await adopt(to, { ...request, replayOnly: true }, "batch"), null);
+    assert.deepEqual(await linked.list(to), []);
+    assert.deepEqual(moves, []);
+
+    await app.commands.updateSession(from, person, { archived: true });
+    await assert.rejects(adopt(to, { from, workers: [workers[0]!, { session: to }] }, "batch"), {
+        status: 404,
+    });
+    assert.equal(app.sessionMeta(first.session)?.linkedFrom?.id, Number(from));
+    assert.equal(app.sessionMeta(second.session)?.linkedFrom?.id, Number(from));
+    assert.deepEqual(await linked.list(to), []);
+    assert.deepEqual(moves, []);
+
+    assert.deepEqual(await adopt(to, { from, workers: [] }, "empty batch"), []);
+    assert.deepEqual(await adopt(to, { from, workers: [] }, "empty batch"), []);
+    assert.deepEqual(await adopt(to, { from, replayOnly: true }, "empty batch"), []);
+    await assert.rejects(adopt(to, request, "empty batch"), { status: 409 });
+    assert.deepEqual(await linked.list(to), []);
+    assert.deepEqual(moves, []);
+
+    const result = await adopt(to, request, "batch");
+
+    assert.deepEqual(
+        result,
+        [second, first].map(({ session, address }) => ({ session, address })),
+    );
+    assert.equal(app.sessionMeta(first.session)?.linkedFrom?.id, Number(to));
+    assert.equal(app.sessionMeta(second.session)?.linkedFrom?.id, Number(to));
+    assert.equal(moves.length, 2);
+    assert.deepEqual(await adopt(to, request, "batch"), result);
+    await assert.rejects(adopt(to, { from, workers: [...workers].reverse() }, "batch"), {
+        status: 409,
+    });
+    await app.commands.updateSession(from, person, { archived: false });
+    assert.deepEqual(await adopt(to, request, "batch"), result);
+    assert.deepEqual(await adopt(to, { ...request, replayOnly: true }, "batch"), result);
+    assert.equal(moves.length, 2, "replaying either way moves nothing");
+
+    await app.close();
+    app = await openApp(model(), data);
+    assert.deepEqual(
+        await app.linkedSessions.adopt(to, { from, replayOnly: true }, "batch"),
+        result,
+    );
+});
+
 test("Undo does not give a guest access to a worker, and a guest who sees both teams cannot adopt", async () => {
     const a = await lead();
     const worker = await start(a);
@@ -625,5 +688,14 @@ test("Undo does not give a guest access to a worker, and a guest who sees both t
             status: 403,
         },
     );
+    await assert.rejects(
+        linked.adopt!(c, { from: b, workers: [{ session: worker.session }] }, "guest batch"),
+        {
+            status: 403,
+        },
+    );
+    await assert.rejects(linked.adopt!(c, { from: b, replayOnly: true }, "guest lookup"), {
+        status: 403,
+    });
     assert.equal(app.sessionMeta(worker.session)?.linkedFrom?.id, Number(b));
 });

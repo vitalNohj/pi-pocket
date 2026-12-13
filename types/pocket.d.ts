@@ -1278,6 +1278,28 @@ export interface InboxApi {
     deliver(target: ConversationId, delivery: InboxDelivery): Promise<{ sent: boolean }>;
 }
 
+type LinkedAdoptWorker =
+    { address: string; session?: never } | { address?: never; session: ConversationId };
+
+type LinkedAdoptOne = { from: ConversationId; workers?: never } & LinkedAdoptWorker;
+
+type LinkedAdoptBatch = {
+    from: ConversationId;
+    workers: readonly LinkedAdoptWorker[];
+    address?: never;
+    session?: never;
+};
+
+type LinkedAdoptLookup = {
+    from: ConversationId;
+    replayOnly: true;
+    workers?: never;
+    address?: never;
+    session?: never;
+};
+
+type LinkedAdopted = { session: ConversationId; address: string };
+
 /**
  * Sessions that a session starts and sends messages to. Each call acts as the person that Pi works for in `source`,
  * with that person's checks. A call again with the same `key` acts once, and returns what the first call returned.
@@ -1377,19 +1399,32 @@ export interface LinkedSessions {
         key: string,
     ): Promise<{ archived: boolean; repeating: number }>;
     /**
-     * As the owner, move a direct worker from an archived lead to an active lead `to`. Select the worker by
-     * `address` or `session` id, not both. The owner must have started both leads. Returns the worker and its
-     * address in the old lead, now usable in `to`.
+     * The owner moves all selected direct workers from an archived lead to an active lead in one save, or none.
+     * A batch returns the workers and their saved addresses in request order; the single form returns one item.
+     * With `replayOnly: true`, it only reads the receipt for the key, or returns null when none exists.
      * @since next
      * @experimental
      */
     adopt?(
         to: ConversationId,
-        request: { from: ConversationId } & (
-            { address: string; session?: never } | { address?: never; session: ConversationId }
-        ),
+        request: LinkedAdoptLookup | (LinkedAdoptBatch & { replayOnly: true }),
         key: string,
-    ): Promise<{ session: ConversationId; address: string }>;
+    ): Promise<LinkedAdopted[] | null>;
+    adopt?(
+        to: ConversationId,
+        request: LinkedAdoptOne & { replayOnly: true },
+        key: string,
+    ): Promise<LinkedAdopted | null>;
+    adopt?(
+        to: ConversationId,
+        request: LinkedAdoptBatch & { replayOnly?: false },
+        key: string,
+    ): Promise<LinkedAdopted[]>;
+    adopt?(
+        to: ConversationId,
+        request: LinkedAdoptOne & { replayOnly?: false },
+        key: string,
+    ): Promise<LinkedAdopted>;
     /**
      * Sets whether `source`, as a lead, takes the final answers of the sessions it started when their runs end.
      * `take: false` turns them off for every one: old, new, archived. Then `send` from `source` returns

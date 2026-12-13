@@ -776,20 +776,17 @@ Archives the linked session at the address `to`. With `archived: false`, it brin
 #### `linkedSessions.adopt`
 
 ```ts
-adopt?(
-    to: ConversationId,
-    request: { from: ConversationId } &
-        (
-            | { address: string; session?: never }
-            | { address?: never; session: ConversationId }
-        ),
-    key: string,
-): Promise<{ session: ConversationId; address: string }>;
+type Worker = { address: string; session?: never } | { address?: never; session: ConversationId };
+type Adopted = { session: ConversationId; address: string };
+
+adopt?(to: ConversationId, request: { from: ConversationId; workers: readonly Worker[] }, key: string): Promise<Adopted[]>;
+adopt?(to: ConversationId, request: { from: ConversationId } & Worker, key: string): Promise<Adopted>;
+adopt?(to: ConversationId, request: { from: ConversationId; replayOnly: true }, key: string): Promise<Adopted[] | null>;
 ```
 
 Since next · Experimental
 
-Moves one worker from an archived lead `from` to an active lead `to`, which the owner must have started. Pi must work for the owner in `to`. Give exactly one of `address` or `session` (the worker's conversation id). The worker must be directly linked to `from` and have a saved address there. When given `session`, Pi Pocket finds that address. The result gives the same id and address, now usable in `to`. See [Move a worker to another session](../linked-sessions.md#move-a-worker-to-another-session).
+Moves all selected direct workers from an archived lead `from` to an active lead `to` in one save. Only the owner can call it, and the owner must have started both leads. An empty array moves nothing. The batch result lists the worker ids and saved addresses in request order. A repeat returns the saved result even after the old lead is unarchived. If the list or order differs, a move request returns 409. `replayOnly: true` reads a past receipt without moving workers or checking the archive state. A missing receipt returns `null`. Add the option to a single-worker request to get one item instead of an array. See [Move a worker to another session](../linked-sessions.md#move-a-worker-to-another-session).
 
 #### `linkedSessions.reports`
 
