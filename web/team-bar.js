@@ -57,8 +57,9 @@ const keepPlace = (id, change) => places.set(id, { ...placeOf(id), ...change });
 /** Unfold or fold a session's bar. Each session keeps its own, so back from a row it opened shows it unfolded. */
 export function unfold(id, open) {
     if (!open) {
-        // Folded by a person: unfolded again, it starts at the top.
-        places.delete(id);
+        // Folded by a person: unfolded again, it starts at the top, Finished folded, as the list that goes with it does.
+        // Show all is the bar's, which stays: it keeps it, and so does its place.
+        keepPlace(id, { top: 0, finished: false });
     }
 
     store.set((state) => {
