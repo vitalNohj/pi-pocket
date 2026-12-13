@@ -275,7 +275,7 @@ export interface LinkedSessionsApi {
     ): () => void;
     /**
      * The quota of the model a linked session of `source` would start on now (`model`, chosen as `start` chooses it),
-     * from the last response of that model whose request took the same route: the same base URL and credential, or the
+     * from the last response of that model whose request took the same route: the same base URL and set of credentials, or the
      * same sign-in. With `start`'s checks of who may start one; it starts and sends nothing. `unknown` says why no
      * numbers bound to the route are known. No credential is in the result. @experimental @since next
      */

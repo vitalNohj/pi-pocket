@@ -20,7 +20,7 @@ const CREDENTIAL_HEADERS = ["authorization", "x-api-key", "api-key", "x-goog-api
 export type RouteBinding = {
     /** The request's origin and path, without its query. */
     target: string;
-    /** HMACs of the credentials it carried: a subscription's sign-in, or each key value. */
+    /** HMACs of the credentials it carried: a subscription's sign-in, or every key value, each once. */
     accounts: string[];
 };
 
@@ -61,7 +61,10 @@ export type RouteQuota = {
     windows: RouteQuotaWindow[];
     /** Set when `windows` is empty: why no numbers bound to this route are known. */
     unknown?: RouteQuotaUnknown;
-    /** The limit gate holds this model's requests (or all of its provider's): until when, and why in fixed words. */
+    /**
+     * The limit gate holds this model's requests (or all of its provider's): `until` is when it next lets one request
+     * try (not a promise that the limit is gone then), and why in fixed words.
+     */
     held?: { until: number; reason: string };
 };
 
@@ -183,17 +186,11 @@ export class RouteQuotaStore {
     ): void {
         const windows = parseUsage(facts, at);
         const key = keyOf(provider, modelId);
-        const before = this.#entries.get(key);
 
-        if (windows.length === 0) {
-            if (facts.status >= 500) {
-                return;
-            }
-
-            // A response with no usage headers leaves the numbers of the same route as they were.
-            if (before !== undefined && !before.silent && sameRoute(before.binding, binding)) {
-                return;
-            }
+        // A server error that says nothing says nothing about whether the route reports usage. Any other response with
+        // no usage headers is the newest word: older numbers are not shown as if it had repeated them.
+        if (windows.length === 0 && facts.status >= 500) {
+            return;
         }
 
         this.#entries.delete(key);
@@ -234,9 +231,17 @@ export class RouteQuotaStore {
         }
 
         const now = this.#now();
-        const windows = entry.windows
-            // A window of another model family is not this model's; one whose reset passed counts for nothing.
-            .filter((window) => window.model === undefined || modelId.includes(window.model))
+        // A window of another model family is not this model's: with none of its own, the response told nothing of it.
+        const applicable = entry.windows.filter(
+            (window) => window.model === undefined || modelId.includes(window.model),
+        );
+
+        if (applicable.length === 0) {
+            return { observedAt: entry.at, windows: [], unknown: "not-reported" };
+        }
+
+        // One whose reset passed counts for nothing.
+        const windows = applicable
             .filter((window) => window.resetAt === undefined || window.resetAt > now)
             .map(windowOf);
 
@@ -246,15 +251,10 @@ export class RouteQuotaStore {
     }
 }
 
-function sameRoute(a: RouteBinding, b: RouteBinding): boolean {
-    return (
-        a.target === b.target &&
-        a.accounts.length === b.accounts.length &&
-        a.accounts.every((account) => b.accounts.includes(account))
-    );
-}
-
-/** A request went to the model's base URL with the credential it would carry now (or none on both sides). */
+/**
+ * A request went to the model's base URL with exactly the credentials it would carry now (or none on both sides). One
+ * shared value is not enough: a gateway can take one key for itself and choose the account by another.
+ */
 function bound(binding: RouteBinding, identity: RouteIdentity): boolean {
     const base = targetOf(identity.base);
 
@@ -262,11 +262,10 @@ function bound(binding: RouteBinding, identity: RouteIdentity): boolean {
         return false;
     }
 
-    if (binding.accounts.length === 0 && identity.accounts.length === 0) {
-        return true;
-    }
-
-    return identity.accounts.some((account) => binding.accounts.includes(account));
+    return (
+        binding.accounts.length === identity.accounts.length &&
+        identity.accounts.every((account) => binding.accounts.includes(account))
+    );
 }
 
 function windowOf(window: UsageWindow): RouteQuotaWindow {

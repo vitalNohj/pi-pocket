@@ -646,7 +646,7 @@ export class LinkedSessions implements LinkedSessionsApi {
         return { ...base, ...app.routeQuota.read(model.provider, model.modelId, identity) };
     }
 
-    /** The latest the limit gate holds this model's requests, or all of its provider's, until. */
+    /** The latest the limit gate holds this model's requests, or all of its provider's, until its next try. */
     #held(provider: string, modelId: string): RouteQuota["held"] {
         let held: RouteQuota["held"];
 
@@ -659,10 +659,9 @@ export class LinkedSessions implements LinkedSessionsApi {
                 continue;
             }
 
-            const until = gate.resetAt ?? gate.until;
-
-            if (held === undefined || until > held.until) {
-                held = { until, reason: gate.reason };
+            // When a request goes next (the canary), not the provider's reset: a weekly limit's reset can be days after it.
+            if (held === undefined || gate.until > held.until) {
+                held = { until: gate.until, reason: gate.reason };
             }
         }
 

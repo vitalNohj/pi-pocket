@@ -839,7 +839,7 @@ interface RouteQuotaWindow {
 
 Since next · Experimental
 
-The quota of the model that a linked session of `source` would start on now, with `model` chosen as `start` chooses it. The numbers come from the last response of that model whose request took the same route: the same base URL and credential, or the same sign-in. It needs the checks of `start` that say who may start a session. It starts nothing and sends nothing. `unknown` says why no numbers bound to the route are known. The result has no credential. An older Pi Pocket has no `quota`: check for it. See [Read the quota of a start](../linked-sessions.md#read-the-quota-of-a-start).
+The quota of the model that a linked session of `source` would start on now, with `model` chosen as `start` chooses it. The numbers come from the last response of that model whose request took the same route: the same base URL and the same set of credentials, or the same sign-in. `held.until` is when the limit gate lets the next request try. It needs the checks of `start` that say who may start a session. It starts nothing and sends nothing. `unknown` says why no numbers bound to the route are known. The result has no credential. An older Pi Pocket has no `quota`: check for it. See [Read the quota of a start](../linked-sessions.md#read-the-quota-of-a-start).
 
 #### `LinkedSession`
 

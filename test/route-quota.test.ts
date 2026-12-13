@@ -17,6 +17,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
+import type { WaitView } from "../src/server/limit-gate.ts";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import { TurnsDoc } from "../src/server/docs.ts";
 import { RouteQuotaStore } from "../src/server/route-quota.ts";
@@ -305,4 +306,94 @@ test("the store binds a credential by HMAC, normalizes used percent, and drops a
         store.read("q", "m", store.identity("q", "https://sub.example", undefined, 3)).unknown,
         "reset-passed",
     );
+});
+
+test("a route matches only with every credential it carries; one shared value is another account", () => {
+    const store = new RouteQuotaStore(() => 1_000_000);
+    const url = "https://gw.example/v1/messages";
+    const sent = store.binding(
+        "p",
+        url,
+        new Headers({ authorization: "Bearer shared", "x-api-key": "account-a" }),
+        undefined,
+    )!;
+
+    store.record("p", "m", sent, {
+        status: 200,
+        headers: { "x-codex-primary-used-percent": "30" },
+    });
+
+    const same = store.identity(
+        "p",
+        "https://gw.example/v1",
+        { apiKey: "account-a", headers: { Authorization: "Bearer shared" } },
+        undefined,
+    );
+    const other = store.identity(
+        "p",
+        "https://gw.example/v1",
+        { apiKey: "account-b", headers: { Authorization: "Bearer shared" } },
+        undefined,
+    );
+    const fewer = store.identity("p", "https://gw.example/v1", { apiKey: "account-a" }, undefined);
+
+    assert.equal(store.read("p", "m", same).source, "response");
+    assert.equal(store.read("p", "m", other).unknown, "other-credential");
+    assert.equal(store.read("p", "m", fewer).unknown, "other-credential");
+});
+
+test("a later response with no limits on the same route replaces the numbers; a server error does not", () => {
+    const store = new RouteQuotaStore(() => 1_000_000);
+    const binding = store.binding(
+        "p",
+        "https://gw.example/v1/chat/completions",
+        new Headers({ authorization: `Bearer ${KEY}` }),
+        undefined,
+    )!;
+    const identity = store.identity("p", "https://gw.example/v1", { apiKey: KEY }, undefined);
+
+    // A window with no reset time: nothing else would ever make it go.
+    store.record("p", "m", binding, {
+        status: 200,
+        headers: { "x-codex-primary-used-percent": "30" },
+    });
+    store.record("p", "m", binding, { status: 503, headers: {} });
+    assert.equal(store.read("p", "m", identity).source, "response");
+    store.record("p", "m", binding, { status: 200, headers: {} }, 1_000_500);
+
+    const read = store.read("p", "m", identity);
+
+    assert.deepEqual(read.windows, []);
+    assert.equal(read.unknown, "not-reported");
+    assert.equal(read.observedAt, 1_000_500);
+});
+
+test("held is when the gate lets the next request try, not the provider's reset", async (t) => {
+    const id = await source();
+    const now = Date.now();
+    const gate = (over: Partial<WaitView>): WaitView => ({
+        key: "k" as WaitView["key"],
+        provider: "quota-gateway",
+        modelId: "fast",
+        scope: "model",
+        kind: "reset",
+        since: now,
+        until: now + 300_000,
+        resetAt: now + 5 * 86_400_000,
+        reason: "usage limit",
+        tries: 1,
+        probing: false,
+        ...over,
+    });
+
+    t.mock.method(app.limits, "gates", () => [
+        gate({}),
+        // Another model's hold and one request's own are not this model's.
+        gate({ modelId: "slow", until: now + 900_000 }),
+        gate({ scope: "request", until: now + 900_000 }),
+    ]);
+
+    const read = await quota(id, "quota-gateway/fast");
+
+    assert.deepEqual(read.held, { until: now + 300_000, reason: "usage limit" });
 });

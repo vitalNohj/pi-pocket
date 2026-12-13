@@ -1449,7 +1449,7 @@ export interface LinkedSessions {
     /**
      * The quota of the model a linked session of `source` would start on now. `model` is chosen as `start` chooses
      * it. The numbers come from the last response of that model whose request took the same route: the same base URL
-     * and credential, or the same sign-in. It needs the checks of `start` that say who may start one; it starts and
+     * and the same set of credentials, or the same sign-in. It needs the checks of `start` that say who may start one; it starts and
      * sends nothing. `unknown` says why no numbers for the route are known. No credential is in the result. An older
      * Pi Pocket has no `quota`: check for it.
      * @since next
@@ -1504,7 +1504,10 @@ export interface RouteQuota {
     windows: RouteQuotaWindow[];
     /** Set when `windows` is empty: why no numbers bound to this route are known. */
     unknown?: RouteQuotaUnknown;
-    /** The limit gate holds this model's requests, or all of its provider's: until when, and why. */
+    /**
+     * The limit gate holds this model's requests, or all of its provider's. `until` is when the gate lets the next
+     * request try, not a promise that the limit is gone then. `reason` says why.
+     */
     held?: { until: number; reason: string };
 }
 
