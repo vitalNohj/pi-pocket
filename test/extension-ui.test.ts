@@ -1114,6 +1114,30 @@ test(
             noTap,
         );
 
+        // A grant past its idle time ends at its next use, though its timer has not come (a tab put to sleep).
+        assert.equal(
+            (
+                await clicked(
+                    `return pocket.session.grant({ onEnd: (why) => (globalThis.ended = why) })`,
+                )
+            ).ok,
+            true,
+        );
+        await page.evaluate(
+            `globalThis.realNow = Date.now; Date.now = () => globalThis.realNow() + 11 * 60 * 1000;`,
+        );
+
+        try {
+            await page.evaluate(`(await import("/taps.js")).spendTap()`);
+            assert.deepEqual(
+                await withMeter(`return JSON.stringify(await pocket.session.send("Five"))`),
+                noTap,
+            );
+            assert.equal(await inPage(`return JSON.stringify(globalThis.ended)`), "idle");
+        } finally {
+            await page.evaluate(`Date.now = globalThis.realNow;`);
+        }
+
         // Another session in the tab ends a grant too.
         assert.equal((await clicked(`return pocket.session.grant()`)).ok, true);
         await until(() => has('[data-part="send-grant"]'), "the second grant's item");
@@ -1129,6 +1153,8 @@ test(
             await withMeter(`return JSON.stringify(await pocket.session.send("Four"))`),
             noTap,
         );
+        assert.equal((await calls()).length, 5);
+
         assert.equal((await calls()).length, 5);
     },
 );

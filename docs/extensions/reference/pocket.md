@@ -1275,7 +1275,7 @@ Acts as the person in the session that the tab shows now. A voice call, for exam
 
 - `send(text, options)`: sends `text` as the person's own message, as the message box does. It carries no mark of the module: the person sends it. `mode` is what the message does while Pi works: `followUp` (the default) waits, `steer` joins the current work after its tool round, and `interrupt` stops the run and sends. Text that is empty or past 100,000 characters throws.
 - `stop()`: stops the run, as the Stop button does.
-- `grant(options)`: opens a grant for the session that the tab shows. Until the grant ends, `send` and `stop` need no tap in that session. It needs a tap just before it. An item under the message box shows `label` (up to 60 characters; the module's title by default) while the grant is open, and a tap on that item ends it. Another session in the tab, the module going, `end()`, or 10 minutes with no `send` or `stop` end it too. A module has one grant at a time: a new grant replaces the open one. `onEnd` hears why it ended ([`SessionGrantEnd`](#sessiongrantend)).
+- `grant(options)`: opens a grant for the session that the tab shows. Until the grant ends, `send` and `stop` need no tap in that session. It needs a tap just before it. An item under the message box shows `label` (up to 60 characters; by default the module's title and ": sending as you", cut to 60) while the grant is open, and a tap on that item ends it. Another session in the tab, the module going, `end()`, or 10 minutes with no `send` or `stop` end it too. A module has one grant at a time: a new grant replaces the open one. `onEnd` hears why it ended ([`SessionGrantEnd`](#sessiongrantend)).
 
 The rules:
 

@@ -1047,6 +1047,8 @@ function endGrant(module, why) {
 
 function touchGrant(grant) {
     clearTimeout(grant.timer);
+    // The deadline, not the timer, says when it ends: a timer of a tab put to sleep can come late.
+    grant.deadline = Date.now() + GRANT_IDLE_MS;
     grant.timer = setTimeout(() => endGrant(grant.record.module, "idle"), GRANT_IDLE_MS);
 }
 
@@ -1119,7 +1121,9 @@ function sendRefusal(record, live) {
 
     const grant = grants.get(record.module);
 
-    if (grant !== undefined && grant.id === id) {
+    if (grant !== undefined && Date.now() >= grant.deadline) {
+        endGrant(record.module, "idle");
+    } else if (grant !== undefined && grant.id === id) {
         touchGrant(grant);
 
         return null;
@@ -1196,7 +1200,9 @@ function sessionApiFor(record, live) {
         grant(options) {
             tick(record);
 
-            const label = options?.label ?? `${record.title}: sending as you`;
+            // The default is cut to fit, for a long title; a label the module gives must fit.
+            const label =
+                options?.label ?? `${record.title}: sending as you`.slice(0, 60).trimEnd();
 
             if (typeof label !== "string" || label.trim() === "" || label.length > 60) {
                 throw new Error("pocket.session.grant: label is text, up to 60 characters");
@@ -1226,7 +1232,14 @@ function sessionApiFor(record, live) {
 
             endGrant(record.module, "replaced");
 
-            const grant = { record, id, label, onEnd: options?.onEnd, timer: undefined };
+            const grant = {
+                record,
+                id,
+                label,
+                onEnd: options?.onEnd,
+                timer: undefined,
+                deadline: 0,
+            };
 
             grants.set(record.module, grant);
             touchGrant(grant);

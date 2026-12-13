@@ -100,6 +100,13 @@ export default (_host, web) => {
                 messages: others.length,
             };
 
+            if (last.text === "fail") {
+                return fauxAssistantMessage([], {
+                    stopReason: "error",
+                    errorMessage: "upstream refused key sk-secret-123",
+                });
+            }
+
             return fauxAssistantMessage([fauxText(`You said ${last.text}. That is all.`)]);
         }),
         data,
@@ -188,6 +195,25 @@ test("a Response streams the text after the handler returned", async () => {
 
     assert.equal(response.status, 200);
     assert.equal(await response.text(), "You said hello. That is all.");
+});
+
+test("a provider's error comes back with hidden values hidden", async () => {
+    const id = await newSession(app);
+    const remove = app.hidden.add({ value: "sk-secret-123", label: "KEY" });
+
+    try {
+        const { status, data } = await say(id, { messages: [{ role: "user", text: "fail" }] });
+
+        assert.equal(status, 200, JSON.stringify(data));
+
+        const done = data.done as ModelStreamResult;
+
+        assert.equal(done.stopReason, "error");
+        assert.ok(!JSON.stringify(data).includes("sk-secret-123"), JSON.stringify(data));
+        assert.match(done.error!, /upstream refused key \[KEY\]/);
+    } finally {
+        remove();
+    }
 });
 
 test("hidden values never reach the model", async () => {

@@ -472,7 +472,7 @@ interface ModelStreamResult {
 Since next · Experimental
 
 - `text`: the whole answer.
-- `stopReason`: `stop` when the model ended by itself, `length` at `maxTokens`, `aborted` when the browser went away, and `error` for a failure, with `error` saying why.
+- `stopReason`: `stop` when the model ended by itself, `length` at `maxTokens`, `aborted` when the browser went away, and `error` for a failure, with `error` saying why: the provider's words with hidden values hidden, or "The model call failed" when the call threw (the server's log has the rest).
 
 ### `UsageTotals`
 

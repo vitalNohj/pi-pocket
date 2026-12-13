@@ -206,16 +206,17 @@ export async function streamModel(
     app.spend.check(user, source);
 
     const agent = await app.agentState(source);
-    const own = agent?.model && `${agent.model.provider}/${agent.model.modelId}`;
-    const picked = chosenModel(app, own, asked.model);
-    const name = `${picked.provider}/${picked.id}`;
-    const thinking = levelFor(picked, asked.thinking ?? "off");
     const sessionId =
         (await app.harness.snapshot(ProviderDoc, source, context))?.sessionId ??
         (await app.harness.commit(
             async (tx) => (await tx.doc(ProviderDoc, source)).sessionId,
             context,
         ));
+    // From here to the call nothing waits: the model is checked against the owner's list as it is now.
+    const own = agent?.model && `${agent.model.provider}/${agent.model.modelId}`;
+    const picked = chosenModel(app, own, asked.model);
+    const name = `${picked.provider}/${picked.id}`;
+    const thinking = levelFor(picked, asked.thinking ?? "off");
     // A value an extension hides (`host.hide`) never goes to the model, as in a message.
     const hide = (text: string) => app.hidden.replace(text, source);
     const messages: Message[] = asked.messages.map((message) =>
@@ -281,7 +282,10 @@ export async function streamModel(
 
             final ??= await stream.result();
         } catch (error) {
-            return { text: "", model: name, stopReason: "error", error: describe(error) };
+            // What went wrong inside is for the server's log; the route gets a plain line.
+            app.log(`streamModel for session ${String(source)}: ${describe(error)}`);
+
+            return { text: "", model: name, stopReason: "error", error: "The model call failed" };
         } finally {
             queue.end();
         }
@@ -308,7 +312,8 @@ export async function streamModel(
             text,
             model: name,
             stopReason,
-            ...(final.errorMessage === undefined ? {} : { error: final.errorMessage }),
+            // The provider's words, as the session's transcript shows them to the same people, with hidden values hidden.
+            ...(final.errorMessage === undefined ? {} : { error: hide(final.errorMessage) }),
         };
     })();
 
