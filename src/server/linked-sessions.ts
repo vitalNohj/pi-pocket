@@ -2952,6 +2952,13 @@ export class LinkedSessions implements LinkedSessionsApi {
             }
 
             app.requireSteer(user, from);
+            const { peers } = await tx.doc(LinkedSessionPeersDoc, from);
+            const target =
+                address === undefined
+                    ? Number(session)
+                    : Object.hasOwn(peers, address)
+                      ? peers[address]
+                      : undefined;
             // Adoption receipts cannot be replayed as a send, start, stop or archive.
             const token = createHash("sha256").update(`adopt:${to}:${key}`).digest("hex");
             const record = recordOf(await tx.doc(LinkedSessionCallsDoc, to), token, app.now());
@@ -2959,10 +2966,11 @@ export class LinkedSessions implements LinkedSessionsApi {
             if (record.result !== undefined && "adopted" in record.result) {
                 requireOwner(user.id);
                 const { from: savedFrom, address: savedAddress } = record.result.adopted;
+                // Any alias for the same worker can replay the call. Keep the original result address.
                 const sameWorker =
-                    address === undefined
-                        ? record.conversationId === Number(session)
-                        : savedAddress === address;
+                    target === undefined
+                        ? address === savedAddress
+                        : target === record.conversationId;
 
                 if (record.by !== user.id || savedFrom !== Number(from) || !sameWorker) {
                     throw new HttpError(409, "This call already adopted another linked session.");
@@ -2979,13 +2987,9 @@ export class LinkedSessions implements LinkedSessionsApi {
                 throw new HttpError(409, "Archive the previous lead before adopting its worker.");
             }
 
-            const { peers } = await tx.doc(LinkedSessionPeersDoc, from);
+            // If there are several aliases, select the same one that list selects (the last one).
             const workerAddress =
-                address ?? Object.entries(peers).find(([, id]) => id === Number(session))?.[0];
-            const target =
-                workerAddress !== undefined && Object.hasOwn(peers, workerAddress)
-                    ? peers[workerAddress]
-                    : undefined;
+                address ?? Object.entries(peers).findLast(([, id]) => id === target)?.[0];
 
             if (
                 workerAddress === undefined ||

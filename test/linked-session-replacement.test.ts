@@ -21,7 +21,7 @@ import type { ConversationId } from "@earendil-works/pi-durable";
 import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai/providers/faux";
 import type { AppEvents } from "../src/server/app-events.ts";
 import type { User } from "../src/server/config.ts";
-import { LinkedSessionReportsDoc } from "../src/server/docs.ts";
+import { LinkedSessionPeersDoc, LinkedSessionReportsDoc } from "../src/server/docs.ts";
 import { HttpError } from "../src/server/errors.ts";
 
 let app: App;
@@ -448,7 +448,11 @@ test("adoption by session id finds the saved address of a direct worker", async 
     const otherWorker = await start(from, "Other worker");
     const adopt = app.linkedSessions.forExtension(() => false).adopt!;
     const request = { from, session: worker.session };
+    const alias = `session-${crypto.randomUUID()}`;
 
+    await app.harness.commit(async (tx) => {
+        (await tx.doc(LinkedSessionPeersDoc, from)).peers[alias] = Number(worker.session);
+    }, context);
     await app.commands.updateSession(from, owner(app), { archived: true });
     await app.commands.updateSession(anotherLead, owner(app), { archived: true });
     await assert.rejects(adopt(to, { ...request, from: anotherLead }, "wrong lead"), {
@@ -466,9 +470,10 @@ test("adoption by session id finds the saved address of a direct worker", async 
     );
     const result = await adopt(to, request, "adopt by id");
 
-    assert.deepEqual(result, { session: worker.session, address: worker.address });
+    assert.deepEqual(result, { session: worker.session, address: alias });
     assert.deepEqual(await adopt(to, request, "adopt by id"), result);
     assert.deepEqual(await adopt(to, { from, address: worker.address }, "adopt by id"), result);
+    assert.deepEqual(await adopt(to, { from, address: alias }, "adopt by id"), result);
     await assert.rejects(adopt(to, { from, session: otherWorker.session }, "adopt by id"), {
         status: 409,
     });
