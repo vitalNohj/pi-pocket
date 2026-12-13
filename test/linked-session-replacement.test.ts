@@ -440,6 +440,43 @@ test("plain archive keeps the team until the owner adopts a worker explicitly", 
     await exercise(b, worker.session, worker.address);
 });
 
+test("adoption by session id finds the saved address of a direct worker", async () => {
+    const from = await lead();
+    const to = await lead();
+    const anotherLead = await lead();
+    const worker = await start(from);
+    const otherWorker = await start(from, "Other worker");
+    const adopt = app.linkedSessions.forExtension(() => false).adopt!;
+    const request = { from, session: worker.session };
+
+    await app.commands.updateSession(from, owner(app), { archived: true });
+    await app.commands.updateSession(anotherLead, owner(app), { archived: true });
+    await assert.rejects(adopt(to, { ...request, from: anotherLead }, "wrong lead"), {
+        status: 404,
+    });
+    await assert.rejects(
+        // @ts-expect-error Test a call from JavaScript that gives both selectors.
+        adopt(to, { ...request, address: worker.address }, "two selectors"),
+        { status: 400 },
+    );
+    await assert.rejects(
+        // @ts-expect-error Test a call from JavaScript that gives neither selector.
+        adopt(to, { from }, "no selector"),
+        { status: 400 },
+    );
+    const result = await adopt(to, request, "adopt by id");
+
+    assert.deepEqual(result, { session: worker.session, address: worker.address });
+    assert.deepEqual(await adopt(to, request, "adopt by id"), result);
+    assert.deepEqual(await adopt(to, { from, address: worker.address }, "adopt by id"), result);
+    await assert.rejects(adopt(to, { from, session: otherWorker.session }, "adopt by id"), {
+        status: 409,
+    });
+    // The old address is still recorded at the old lead. It no longer names a worker of that lead.
+    await assert.rejects(adopt(to, request, "no longer its worker"), { status: 404 });
+    await exercise(to, worker.session, result.address);
+});
+
 test("Undo does not give a guest access to a worker, and a guest who sees both teams cannot adopt", async () => {
     const a = await lead();
     const worker = await start(a);
@@ -472,5 +509,11 @@ test("Undo does not give a guest access to a worker, and a guest who sees both t
     await assert.rejects(linked.adopt!(c, { from: b, address: worker.address }, "guest adopt"), {
         status: 403,
     });
+    await assert.rejects(
+        linked.adopt!(c, { from: b, session: worker.session }, "guest adopt by id"),
+        {
+            status: 403,
+        },
+    );
     assert.equal(app.sessionMeta(worker.session)?.linkedFrom?.id, Number(b));
 });

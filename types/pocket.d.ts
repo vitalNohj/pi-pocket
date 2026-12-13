@@ -1377,14 +1377,17 @@ export interface LinkedSessions {
         key: string,
     ): Promise<{ archived: boolean; repeating: number }>;
     /**
-     * As the owner, move a linked session at `address` from an archived lead to an active lead `to`.
-     * The owner must have started both leads. Returns the worker and the same address, now usable in `to`.
+     * As the owner, move a direct worker from an archived lead to an active lead `to`. Select the worker by
+     * `address` or `session` id, not both. The owner must have started both leads. Returns the worker and its
+     * address in the old lead, now usable in `to`.
      * @since next
      * @experimental
      */
     adopt?(
         to: ConversationId,
-        request: { from: ConversationId; address: string },
+        request: { from: ConversationId } & (
+            { address: string; session?: never } | { address?: never; session: ConversationId }
+        ),
         key: string,
     ): Promise<{ session: ConversationId; address: string }>;
     /**

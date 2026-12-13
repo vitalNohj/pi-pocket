@@ -59,6 +59,7 @@ import { worktreeReportFacts } from "./worktrees.ts";
 const context = BACKGROUND_CONTEXT;
 
 type StartRequest = Parameters<LinkedSessionsApi["start"]>[1];
+type AdoptRequest = Parameters<NonNullable<LinkedSessionsApi["adopt"]>>[1];
 type StartSettings = { cwd: string; model: ModelRef; thinkingLevel: ModelThinkingLevel };
 
 /** Earlier handoffs may have stored a transcript or submission key instead of the stable task key. */
@@ -2889,7 +2890,7 @@ export class LinkedSessions implements LinkedSessionsApi {
     /** The owner's active lead can adopt a direct worker from another, archived lead of the owner. */
     async adopt(
         to: ConversationId,
-        request: { from: ConversationId; address: string },
+        request: AdoptRequest,
         key: string,
     ): Promise<{ session: ConversationId; address: string }> {
         const app = this.#app;
@@ -2905,10 +2906,17 @@ export class LinkedSessions implements LinkedSessionsApi {
         };
 
         const user = requireOwner();
-        const { from, address } = request;
+        const { from, address, session } = request ?? {};
+        const validWorker =
+            address === undefined
+                ? Number.isSafeInteger(session)
+                : typeof address === "string" && address !== "" && session === undefined;
 
-        if (!Number.isSafeInteger(from) || typeof address !== "string" || !address) {
-            throw new HttpError(400, "Name the archived lead and the worker's address there.");
+        if (!Number.isSafeInteger(from) || !validWorker) {
+            throw new HttpError(
+                400,
+                "Name the archived lead and give exactly one worker address or session id.",
+            );
         }
 
         if (typeof key !== "string" || !key.trim()) {
@@ -2951,16 +2959,16 @@ export class LinkedSessions implements LinkedSessionsApi {
             if (record.result !== undefined && "adopted" in record.result) {
                 requireOwner(user.id);
                 const { from: savedFrom, address: savedAddress } = record.result.adopted;
+                const sameWorker =
+                    address === undefined
+                        ? record.conversationId === Number(session)
+                        : savedAddress === address;
 
-                if (
-                    record.by !== user.id ||
-                    savedFrom !== Number(from) ||
-                    savedAddress !== address
-                ) {
+                if (record.by !== user.id || savedFrom !== Number(from) || !sameWorker) {
                     throw new HttpError(409, "This call already adopted another linked session.");
                 }
 
-                return { session: record.conversationId as ConversationId, address };
+                return { session: record.conversationId as ConversationId, address: savedAddress };
             }
 
             if (record.conversationId !== undefined || record.result !== undefined) {
@@ -2972,12 +2980,21 @@ export class LinkedSessions implements LinkedSessionsApi {
             }
 
             const { peers } = await tx.doc(LinkedSessionPeersDoc, from);
-            const target = Object.hasOwn(peers, address) ? peers[address] : undefined;
+            const workerAddress =
+                address ?? Object.entries(peers).find(([, id]) => id === Number(session))?.[0];
+            const target =
+                workerAddress !== undefined && Object.hasOwn(peers, workerAddress)
+                    ? peers[workerAddress]
+                    : undefined;
 
-            if (target === undefined || items[String(target)]?.linkedFrom?.id !== Number(from)) {
+            if (
+                workerAddress === undefined ||
+                target === undefined ||
+                items[String(target)]?.linkedFrom?.id !== Number(from)
+            ) {
                 throw new HttpError(
                     404,
-                    "That address does not name a worker of the archived lead.",
+                    "No direct worker of the archived lead matches that address or session id.",
                 );
             }
 
@@ -3017,9 +3034,9 @@ export class LinkedSessions implements LinkedSessionsApi {
 
             record.conversationId = target;
             record.by = user.id;
-            record.result = { adopted: { from: Number(from), address } };
+            record.result = { adopted: { from: Number(from), address: workerAddress } };
 
-            return { session: worker, address };
+            return { session: worker, address: workerAddress };
         }, context);
     }
 

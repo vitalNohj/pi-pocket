@@ -130,7 +130,9 @@ Addresses belong to the session that has them. A normal fork starts with none an
 
 ## Move a worker to another session
 
-A plain archive does not move the workers. With `host.linkedSessions.adopt(to, { from, address }, key)`, the owner can move one worker from an archived lead to an active lead. Both leads must be sessions the owner started. Pi must work for the owner in `to`, and the owner must be able to steer the worker and both leads. The result gives the worker id and the same `address`, now usable in `to`. Check that `adopt` is present before calling it.
+A plain archive does not move the workers. The owner can use `host.linkedSessions.adopt(to, { from, address }, key)` to move one worker from an archived lead to an active lead. Both leads must be sessions the owner started. Pi must work for the owner in `to`, and the owner must be able to steer the worker and both leads.
+
+If the extension has the worker's conversation id but not its address, it can give `{ from, session }` instead. Give exactly one of `address` or `session`. The worker must be directly linked to `from` and have an address there. The result gives the worker id and the saved address, now usable in `to`. Check that `adopt` is present before calling it.
 
 A move gives no person access, and the worker keeps its folder, work, and own report setting. Every person who can see the new lead must also be able to see the worker before adoption. The old lead can no longer direct it. The new lead can list, send to, stop, or archive the worker with the usual checks. Run-end reports go to the current lead, not to the archived one. A worker can list its new lead for explicit replies; an address for the old lead does not point to the new one.
 

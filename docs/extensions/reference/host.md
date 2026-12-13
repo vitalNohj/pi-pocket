@@ -778,14 +778,18 @@ Archives the linked session at the address `to`. With `archived: false`, it brin
 ```ts
 adopt?(
     to: ConversationId,
-    request: { from: ConversationId; address: string },
+    request: { from: ConversationId } &
+        (
+            | { address: string; session?: never }
+            | { address?: never; session: ConversationId }
+        ),
     key: string,
 ): Promise<{ session: ConversationId; address: string }>;
 ```
 
 Since next · Experimental
 
-Moves one worker from an archived lead `from` to an active lead `to`, which the owner must have started. Pi must work for the owner in `to`. Give the worker’s address in `from`. The result names the same worker and gives its address in `to`. See [Move a worker to another session](../linked-sessions.md#move-a-worker-to-another-session).
+Moves one worker from an archived lead `from` to an active lead `to`, which the owner must have started. Pi must work for the owner in `to`. Give exactly one of `address` or `session` (the worker's conversation id). The worker must be directly linked to `from` and have a saved address there. When given `session`, Pi Pocket finds that address. The result gives the same id and address, now usable in `to`. See [Move a worker to another session](../linked-sessions.md#move-a-worker-to-another-session).
 
 #### `linkedSessions.reports`
 

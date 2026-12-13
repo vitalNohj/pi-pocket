@@ -179,10 +179,12 @@ export interface LinkedSessionsApi {
         request: { to: string; archived?: boolean },
         key: string,
     ): Promise<{ archived: boolean; repeating: number }>;
-    /** Move a worker and keep its address. Both leads belong to the owner; the old one is archived. Owner only. */
+    /** As the owner, move a direct worker by address or session id from an archived lead. Keeps its address. */
     adopt?(
         to: ConversationId,
-        request: { from: ConversationId; address: string },
+        request: { from: ConversationId } & (
+            { address: string; session?: never } | { address?: never; session: ConversationId }
+        ),
         key: string,
     ): Promise<{ session: ConversationId; address: string }>;
     /**
