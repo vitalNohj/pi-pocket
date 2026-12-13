@@ -393,6 +393,26 @@ test("a route matches only with every credential in its own header; one shared o
     );
     assert.equal(store.read("p", "m", own).unknown, "other-credential");
 
+    // The key went twice, once in a configured header since removed: a new request would send it once.
+    store.record(
+        "p",
+        "m",
+        store.binding(
+            "p",
+            API,
+            url,
+            new Headers({ authorization: "Bearer account-a", "x-api-key": "account-a" }),
+            undefined,
+        )!,
+        { status: 200, headers: { "x-codex-primary-used-percent": "30" } },
+    );
+    assert.equal(store.read("p", "m", fewer).unknown, "other-credential");
+    assert.equal(
+        store.read("p", "m", own).source,
+        "response",
+        "with the header still configured, it is the same",
+    );
+
     // Another adapter puts the key elsewhere: another route, even with the same values.
     store.record("p", "m", sent, {
         status: 200,

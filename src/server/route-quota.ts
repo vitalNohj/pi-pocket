@@ -260,12 +260,13 @@ export class RouteQuotaStore {
 
 /**
  * A request went to the model's base URL, through the same adapter, with exactly the credentials it would carry now.
- * Each header the configuration names carried its value, under that name; every other credential header carried the
- * key; and the key, when one would go, went in a header of the adapter's own, not only in a configured one. The same
- * adapter puts the key in the same header each time, so this is the map a new request would send; Pocket cannot learn
- * that header's name without a request, and an adapter whose header is also a configured one is never matched. One shared value is not enough: a gateway can take one key for itself and choose the
- * account by another, so a value in another header is another route. When the request is not sure to match, it does
- * not: no numbers beat another account's.
+ * Each header the configuration names carried its value, under that name. Besides those, the key, when one would go,
+ * went in exactly one header, and nothing else went; with no key, nothing else went at all. The same adapter puts the
+ * key in the same single header each time, so the request's whole map is the one a new request would send. Pocket
+ * cannot learn that header's name without a request: what it cannot prove (an adapter whose header is also a
+ * configured one, or one that sends the key twice) is never matched. One shared value is not enough either: a gateway
+ * can take one key for itself and choose the account by another. When a request is not sure to match, it does not: no
+ * numbers beat another account's.
  */
 function bound(binding: RouteBinding, identity: RouteIdentity): boolean {
     const base = targetOf(identity.base);
@@ -282,24 +283,21 @@ function bound(binding: RouteBinding, identity: RouteIdentity): boolean {
         return binding.signIn === identity.signIn;
     }
 
-    const sent = Object.entries(binding.credentials);
     const configured = Object.entries(identity.headers);
 
     if (configured.some(([name, value]) => binding.credentials[name] !== value)) {
         return false;
     }
 
-    if (
-        sent.some(([name, value]) => identity.headers[name] === undefined && value !== identity.key)
-    ) {
-        return false;
-    }
-
-    // A key that would go must have gone in the adapter's own header: a configured header with the same value is not it.
-    return (
-        identity.key === undefined ||
-        sent.some(([name, value]) => identity.headers[name] === undefined && value === identity.key)
+    // What went besides the configured headers: the adapter's own header with the key, once, and nothing else. A
+    // second header with the key (a configured one since removed) is a map a new request would not send.
+    const others = Object.entries(binding.credentials).filter(
+        ([name]) => identity.headers[name] === undefined,
     );
+
+    return identity.key === undefined
+        ? others.length === 0
+        : others.length === 1 && others[0]![1] === identity.key;
 }
 
 function windowOf(window: UsageWindow): RouteQuotaWindow {
