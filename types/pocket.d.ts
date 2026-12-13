@@ -1446,6 +1446,69 @@ export interface LinkedSessions {
      * @experimental
      */
     list(source: ConversationId): Promise<LinkedSession[]>;
+    /**
+     * The quota of the model a linked session of `source` would start on now. `model` is chosen as `start` chooses
+     * it. The numbers come from the last response of that model whose request took the same route: the same base URL
+     * and the same set of credentials, or the same sign-in. It needs the checks of `start` that say who may start one; it starts and
+     * sends nothing. `unknown` says why no numbers for the route are known. No credential is in the result. An older
+     * Pi Pocket has no `quota`: check for it.
+     * @since next
+     * @experimental
+     */
+    quota?(source: ConversationId, request?: { model?: string }): Promise<RouteQuota>;
+}
+
+/**
+ * One limit window of a route's quota, as `LinkedSessions.quota` gives it.
+ * @since next
+ * @experimental
+ */
+export interface RouteQuotaWindow {
+    /** Stable inside one provider: `5h`, `7d`, `primary`, `requests`. */
+    id: string;
+    label: string;
+    /** Percent used, 0 to 100, rounded. Absent when the provider said only that the window is open. */
+    usedPercent?: number;
+    /** When the window resets, as epoch milliseconds on the server's clock. */
+    resetAt?: number;
+    state: "ok" | "low" | "limited";
+    /** The model family the window applies to, when the provider scopes it (`sonnet`). */
+    model?: string;
+}
+
+/**
+ * Why no quota bound to a route is known. `no-observation`: no response of the model since the server started, a
+ * sign-in, or a sign-out. `not-reported`: its last response had no limit headers. `other-credential`: its last
+ * response went to another base URL or with another credential. `reset-passed`: every window's reset time passed.
+ * `not-observable`: Pi Pocket cannot hear this model's responses.
+ * @since next
+ * @experimental
+ */
+export type RouteQuotaUnknown =
+    "no-observation" | "not-reported" | "other-credential" | "reset-passed" | "not-observable";
+
+/**
+ * A route's quota, as `LinkedSessions.quota` gives it.
+ * @since next
+ * @experimental
+ */
+export interface RouteQuota {
+    /** The model, as `provider/modelId`. */
+    model: string;
+    /** When the read was made. */
+    checkedAt: number;
+    /** When the response that gave `windows` came. */
+    observedAt?: number;
+    /** Where the numbers come from: the limit headers of a response on this route. */
+    source?: "response";
+    windows: RouteQuotaWindow[];
+    /** Set when `windows` is empty: why no numbers bound to this route are known. */
+    unknown?: RouteQuotaUnknown;
+    /**
+     * The limit gate holds this model's requests, or all of its provider's. `until` is when the gate lets the next
+     * request try, not a promise that the limit is gone then. `reason` says why.
+     */
+    held?: { until: number; reason: string };
 }
 
 /**

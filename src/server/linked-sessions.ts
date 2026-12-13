@@ -56,6 +56,8 @@ import { EXTRA_FOLDERS_PERMISSION } from "./extension-settings.ts";
 import { UPLOAD_INPUT } from "./entry-format.ts";
 import { defang, INVISIBLE_CLASS, quoted } from "./fence.ts";
 import { isThinkingLevel, levelFor, resolveModel, THINKING_LEVELS } from "./models.ts";
+import { observable } from "./limit-gate.ts";
+import type { RouteQuota } from "./route-quota.ts";
 import { snippet } from "./projection.ts";
 import { requestFor } from "./requests.ts";
 import { callTimeoutMs, progressOf, recentWork, waitingOn } from "./stall-facts.ts";
@@ -583,7 +585,88 @@ export class LinkedSessions implements LinkedSessionsApi {
             activity: (source) => this.activity(source),
             stopCall: this.stopCall.bind(this),
             onLedRun: this.onLedRun.bind(this),
+            quota: this.quota.bind(this),
         };
+    }
+
+    /**
+     * The quota of the model a linked session of `source` would start on now, bound to the route its requests would take
+     * (`route-quota.ts`). The checks of `start` that say who may start one, without those that keep a start from acting
+     * (plan mode, the spend limit): a read starts nothing, sends nothing, and asks nobody.
+     */
+    async quota(source: ConversationId, request: { model?: string } = {}): Promise<RouteQuota> {
+        const app = this.#app;
+        const user = this.#person(source);
+
+        app.requireSteer(user, source);
+        app.policy.requireStart(user, app.runnerOf(source) ?? THIS_SERVER);
+
+        if (app.sessionMeta(source)?.linkedFrom !== undefined) {
+            throw new HttpError(403, "A linked session cannot start sessions.");
+        }
+
+        // As a task: a session whose approval ended is refused, and nobody is asked to renew it.
+        await app.requireDriver(source, user, true);
+
+        if (request.model !== undefined && typeof request.model !== "string") {
+            throw new HttpError(400, "The model must be named as provider/modelId.");
+        }
+
+        const agent = (await app.agentState(source)) ?? {};
+        const { spec, model } = this.#selection(agent, { model: request.model }, false);
+        const problem = await app.providers.problem(model);
+
+        if (problem !== undefined) {
+            throw new HttpError(400, `The model ${spec} cannot be used now: ${problem}.`);
+        }
+
+        const selected = app.models.getModel(model.provider, model.modelId)!;
+        const checkedAt = Date.now();
+        const held = this.#held(model.provider, model.modelId);
+        const base = {
+            model: `${model.provider}/${model.modelId}`,
+            checkedAt,
+            ...(held === undefined ? {} : { held }),
+        };
+
+        if (!observable(selected.api)) {
+            return { ...base, windows: [], unknown: "not-observable" };
+        }
+
+        const oauth = app.models.isUsingOAuth(model.provider);
+        // A subscription is known by its sign-in, not its token: reading the token could renew it.
+        const auth = oauth ? undefined : await app.models.getAuth(selected).catch(() => undefined);
+        const identity = app.routeQuota.identity(
+            model.provider,
+            selected.api,
+            auth?.auth.baseUrl ?? selected.baseUrl,
+            auth?.auth,
+            oauth ? app.providers.signInEpoch(model.provider) : undefined,
+        );
+
+        return { ...base, ...app.routeQuota.read(model.provider, model.modelId, identity) };
+    }
+
+    /** The latest the limit gate holds this model's requests, or all of its provider's, until its next try. */
+    #held(provider: string, modelId: string): RouteQuota["held"] {
+        let held: RouteQuota["held"];
+
+        for (const gate of this.#app.limits.gates()) {
+            if (
+                gate.provider !== provider ||
+                gate.scope === "request" ||
+                (gate.modelId !== undefined && gate.modelId !== modelId)
+            ) {
+                continue;
+            }
+
+            // When a request goes next (the canary), not the provider's reset: a weekly limit's reset can be days after it.
+            if (held === undefined || gate.until > held.until) {
+                held = { until: gate.until, reason: gate.reason };
+            }
+        }
+
+        return held;
     }
 
     /** A session's current requester, or the requester frozen by a previous execution of this call. */
