@@ -209,8 +209,11 @@ export const store = {
         templates: null,
         /** Whether Pi trusts a conversation's project, for its own skills (`trust.js`): `{ conversationId, cwd, info }`. */
         trust: null,
-        /** The conversation whose work bar is unfolded, a row for each worker and subagent (`team-bar.js`); null for none. */
-        teamOpen: null,
+        /**
+         * The conversations whose work bar is unfolded, a row for each worker and subagent (`team-bar.js`): `{ [id]: true }`.
+         * Each session keeps its own, so back from a subagent opened there shows the bar as it was.
+         */
+        teamOpen: {},
         /**
          * What shows in the conversation's place: `"subagents"`, the subagents board (`subagents-board.js`),
          * `"running"`, the Running now board (`running-board.js`), or `"branches"`, the Branches board

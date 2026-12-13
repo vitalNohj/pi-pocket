@@ -40,6 +40,9 @@ import type { PiSessionCompanion } from "./pi-sessions.ts";
 import type { ApprovalTransition, PendingApprovalsApi } from "./pending-approvals.ts";
 import type { SurfaceComponentSpec } from "./surfaces/components.ts";
 import type { SurfacesRelayApi } from "./surfaces/relay.ts";
+import type { RouteQuota } from "./route-quota.ts";
+
+export type { RouteQuota, RouteQuotaUnknown, RouteQuotaWindow } from "./route-quota.ts";
 
 export type { SettingField, SettingValue } from "./extension-settings.ts";
 
@@ -98,6 +101,28 @@ export interface LinkedActivity {
     /** It waits for a person to allow a call, or for a provider's limit: no stall, and its quiet time starts after. */
     paused?: true;
 }
+
+export type LinkedAdoptWorker =
+    { address: string; session?: never } | { address?: never; session: ConversationId };
+
+export type LinkedAdoptOne = { from: ConversationId; workers?: never } & LinkedAdoptWorker;
+
+export type LinkedAdoptBatch = {
+    from: ConversationId;
+    workers: readonly LinkedAdoptWorker[];
+    address?: never;
+    session?: never;
+};
+
+export type LinkedAdoptLookup = {
+    from: ConversationId;
+    replayOnly: true;
+    workers?: never;
+    address?: never;
+    session?: never;
+};
+
+export type LinkedAdopted = { session: ConversationId; address: string };
 
 /**
  * Sessions that a session starts and messages (`linked-sessions.ts`). Each acts as the person Pi works for in `source`,
@@ -180,6 +205,27 @@ export interface LinkedSessionsApi {
         request: { to: string; archived?: boolean },
         key: string,
     ): Promise<{ archived: boolean; repeating: number }>;
+    /** Adopt in one save. `replayOnly` reads the saved receipt without moving a worker. */
+    adopt?(
+        to: ConversationId,
+        request: LinkedAdoptLookup | (LinkedAdoptBatch & { replayOnly: true }),
+        key: string,
+    ): Promise<LinkedAdopted[] | null>;
+    adopt?(
+        to: ConversationId,
+        request: LinkedAdoptOne & { replayOnly: true },
+        key: string,
+    ): Promise<LinkedAdopted | null>;
+    adopt?(
+        to: ConversationId,
+        request: LinkedAdoptBatch & { replayOnly?: false },
+        key: string,
+    ): Promise<LinkedAdopted[]>;
+    adopt?(
+        to: ConversationId,
+        request: LinkedAdoptOne & { replayOnly?: false },
+        key: string,
+    ): Promise<LinkedAdopted>;
     /**
      * Set whether `source`, as a lead, takes the run-end answers of the sessions it started (`take`, the default true).
      * Returns the state now.
@@ -245,6 +291,13 @@ export interface LinkedSessionsApi {
             context: Context,
         ) => Promise<unknown>,
     ): () => void;
+    /**
+     * The quota of the model a linked session of `source` would start on now (`model`, chosen as `start` chooses it),
+     * from the last response of that model whose request took the same route: the same base URL and set of credentials, or the
+     * same sign-in. With `start`'s checks of who may start one; it starts and sends nothing. `unknown` says why no
+     * numbers bound to the route are known. No credential is in the result. @experimental @since next
+     */
+    quota?(source: ConversationId, request?: { model?: string }): Promise<RouteQuota>;
 }
 
 /**

@@ -112,8 +112,8 @@ type Destination = {
 /**
  * What a session that takes another's place (Undo) keeps of that one's record: when it was made, whose it is and who
  * has it (its starter, the people it is shared with, who made each share, when each person used it), and what was set
- * for it (its extra folders and files, its spend limit, its keep warm, its repository). Not kept: what names the old
- * session from elsewhere (`linkedFrom`, `linkedReports`), and what it said of itself (`step`, `fromPi`).
+ * for it (its extra folders and files, its spend limit, its keep warm, its repository). Its team moves separately.
+ * What it said of itself (`step`, `fromPi`) stays with the original.
  *
  * When it was made is part of who has it: a person with a folder at Current sessions or New sessions sees a session in
  * it by that time (`access.ts` `seesFolder`). Made anew, the one in its place would leave the first and come to the
@@ -514,12 +514,14 @@ export class Forks {
                     1,
                 )
             ).items;
-            const source = (await app.sessionsIn(tx)).items[String(id)];
+            const sessions = await app.sessionsIn(tx);
+            const source = sessions.items[String(id)];
 
             if (source === undefined) {
                 throw new HttpError(400, "Only sessions can be forked");
             }
 
+            const moveLinked = await app.linkedSessions.prepareReplaceIn(tx, id, user);
             const agent = await tx.doc(AgentDoc, id);
             const cwd = agent.cwd ?? source.cwd;
             const ownership = { kind: "ownerless" } as const;
@@ -599,6 +601,24 @@ export class Forks {
             const wasArchived = source.archived === true;
 
             source.archived = true;
+
+            const replacement = sessions.items[String(fork.id)]!;
+
+            replacement.replaces = { id: Number(id), by: user.id };
+
+            // When Undo replaces a worker, transfer its own place too. The archived copy is not a second worker.
+            if (source.linkedFrom !== undefined) {
+                replacement.linkedFrom = { ...source.linkedFrom };
+                replacement.linkedReportsAfter = Number(previous?.id ?? 0);
+                delete source.linkedFrom;
+                delete source.linkedMove;
+            }
+
+            if (source.linkedReports === false) {
+                replacement.linkedReports = false;
+            }
+
+            await moveLinked(fork.id);
 
             return { forked: fork.id, entry, wasArchived };
         }, saving);

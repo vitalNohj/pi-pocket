@@ -37,6 +37,8 @@ const real = {
 
 /** "quick" answers at once; "slow" runs a long `sleep` first. The parent sleeps for `parentSleep` after starting them. */
 let parentSleep = 0;
+/** How many slow subagents "orchestrate many" starts: more rows than the work bar's list shows at once. */
+const MANY = 8;
 
 const route: FauxResponseStep = (request) => {
     const all = JSON.stringify((request as { messages: unknown[] }).messages);
@@ -51,6 +53,19 @@ const route: FauxResponseStep = (request) => {
 
     if (subagent !== undefined) {
         return fauxAssistantMessage([fauxText(`${subagent}: all good`)]);
+    }
+
+    if (text === "orchestrate many") {
+        return fauxAssistantMessage(
+            Array.from({ length: MANY }, (_, index) =>
+                fauxToolCall("subagent", {
+                    action: "spawn",
+                    name: `slow-${index + 1}`,
+                    message: `Check part ${index + 1}, please.`,
+                }),
+            ),
+            { stopReason: "toolUse" },
+        );
     }
 
     if (text === "orchestrate") {
@@ -580,6 +595,79 @@ test(
             await back();
             await at(`/s/${other}`, "back from the main session, where the subagent was");
         }
+    },
+);
+
+test(
+    "back from a subagent opened from the work bar, its list shows again unfolded where it was scrolled",
+    real,
+    async () => {
+        parentSleep = 0;
+        const id = await newSession(app);
+
+        await page.setViewport(VIEWPORTS.mobile);
+        await page.navigate(`${base}/s/${id}`);
+        await see(
+            `return JSON.stringify(document.querySelector(".composer textarea") !== null)`,
+            "the session",
+        );
+        await app.commands.submit(id, owner(app), {
+            text: "orchestrate many",
+            requestId: `many-${id}`,
+        });
+        await says(".agents-count", new RegExp(`^${MANY} work$`), 20_000);
+        await settled();
+        await page.click({ selector: ".agents-summary" });
+        await see(
+            `return JSON.stringify(document.querySelectorAll(".agents-list .agent-row").length === ${MANY})`,
+            "a row for each subagent",
+        );
+        // Part way down a list longer than it shows: not its top, not its end.
+        const list = `document.querySelector(".dock .agents-bar.open .agents-list")`;
+        const top = await inPage<number>(`
+            const list = ${list};
+            list.scrollTop = Math.round((list.scrollHeight - list.clientHeight) / 2);
+            return JSON.stringify(list.scrollTop);
+        `);
+
+        assert.ok(top > 20, `the list scrolls (${top} px)`);
+        // A row in sight, tapped where it is, so nothing scrolls it into view first.
+        const row = await inPage<{ id: number; x: number; y: number }>(`
+            const list = ${list};
+            const box = list.getBoundingClientRect();
+            const row = [...list.querySelectorAll(".agent-row")].find((each) => {
+                const at = each.getBoundingClientRect();
+                return at.top >= box.top && at.bottom <= box.bottom;
+            });
+            const at = row.querySelector(".agent-open").getBoundingClientRect();
+            return JSON.stringify({ id: Number(row.dataset.peek), x: at.left + at.width / 2, y: at.top + at.height / 2 });
+        `);
+
+        await settled();
+        await page.click({ x: row.x, y: row.y });
+        await see(
+            `return JSON.stringify(location.pathname === "/s/${row.id}" && document.querySelector(".composer textarea") !== null)`,
+            "the subagent's session",
+        );
+        await page.evaluate(`history.back(); return "true"`);
+        await see(
+            `return JSON.stringify(location.pathname === "/s/${Number(id)}" && ${list} !== null)`,
+            "the main session, its work bar unfolded",
+        );
+        await settled();
+        assert.equal(
+            await inPage<number>(`return JSON.stringify(${list}.scrollTop)`),
+            top,
+            "the list where it was scrolled",
+        );
+
+        const agents = (await app.harness.snapshot(SubagentsDoc, id, context))!.agents;
+
+        await Promise.all(
+            Object.values(agents).map((agent) =>
+                app.commands.abort(agent!.conversationId, owner(app)),
+            ),
+        );
     },
 );
 

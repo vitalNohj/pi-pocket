@@ -755,6 +755,18 @@ test("a look made offline goes to the server when the page loads again", real, a
 
     await app.attach(tab.client);
     tab.events.length = 0;
+    // A look reads a run only once this tab knows it ended: before, the look's time is this tab's guess at the server's
+    // clock, which a hello handled late puts behind, before the run's end, and the server rightly leaves it out.
+    await until(
+        () =>
+            inPage<boolean>(`
+                const { store } = await import("/store.js");
+                const session = store.state.sessions.find((each) => each.id === ${Number(id)});
+
+                return JSON.stringify(session?.endedAt === ${app.endedAt(id)});
+            `),
+        "the run's end to reach this tab",
+    );
     await offline(true);
 
     try {

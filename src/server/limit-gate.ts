@@ -41,6 +41,9 @@ import {
 
 type Limit = Extract<ReturnType<typeof classify>, { type: "limit" }>;
 
+/** Whether requests of this API format go through `options.fetch`, so their responses' limit headers are heard. */
+export const observable = (api: string): boolean => RECORDS_FETCH.has(api);
+
 /** The adapters that send their requests through `options.fetch`, so the status and headers of a failure can be seen. */
 const RECORDS_FETCH = new Set([
     "anthropic-messages",
@@ -245,6 +248,15 @@ export type GateDeps = {
      * limit headers, for the usage the owner sees (`usage.ts`). Never its body.
      */
     seen?: (provider: string, facts: ResponseFacts) => void;
+    /**
+     * A request of this model's is about to go to `url` with `headers`: what to do with its response's facts, for quota
+     * bound to the route it went on (`route-quota.ts`). Called as it is sent, so the route is the one it used.
+     */
+    sending?: (
+        model: Model<Api>,
+        url: string,
+        headers: Headers,
+    ) => ((facts: ResponseFacts) => void) | undefined;
     /** A wait of `longWaitMs` or more began for this conversation. */
     started?: (conversationId: number, view: WaitView) => void;
     log: (line: string) => void;
@@ -450,9 +462,10 @@ export class LimitGate {
         const base: FetchFunction | undefined = options?.fetch;
 
         const watching: FetchFunction = async (input, init) => {
+            const heard = this.#sending(model, input, init);
             const response = await (base ?? globalThis.fetch)(input, init);
 
-            this.#hear(model.provider, response);
+            this.#hear(model.provider, response, heard);
 
             return response;
         };
@@ -460,10 +473,42 @@ export class LimitGate {
         return { ...options, fetch: watching };
     }
 
-    /** Hand a response's status and limit headers to `seen`. A failure there never reaches the request. */
-    #hear(provider: string, response: Response): void {
+    /** Where a request goes and what it carries, for `sending`. A failure there never reaches the request. */
+    #sending(
+        model: Model<Api>,
+        input: Parameters<FetchFunction>[0],
+        init: Parameters<FetchFunction>[1],
+    ): ((facts: ResponseFacts) => void) | undefined {
+        if (this.#deps.sending === undefined) {
+            return undefined;
+        }
+
         try {
-            this.#deps.seen?.(provider, responseFacts(response.status, response.headers));
+            const request = input instanceof Request ? input : undefined;
+            const url = request?.url ?? (input instanceof URL ? input.href : String(input));
+            const headers = new Headers(request?.headers);
+
+            for (const [name, value] of new Headers(init?.headers)) {
+                headers.set(name, value);
+            }
+
+            return this.#deps.sending(model, url, headers);
+        } catch (error) {
+            this.#deps.log(
+                `route not read: ${error instanceof Error ? error.message : String(error)}`,
+            );
+
+            return undefined;
+        }
+    }
+
+    /** Hand a response's status and limit headers to `seen` and `heard`. A failure there never reaches the request. */
+    #hear(provider: string, response: Response, heard?: (facts: ResponseFacts) => void): void {
+        try {
+            const facts = responseFacts(response.status, response.headers);
+
+            this.#deps.seen?.(provider, facts);
+            heard?.(facts);
         } catch (error) {
             this.#deps.log(
                 `usage not read: ${error instanceof Error ? error.message : String(error)}`,
@@ -798,9 +843,10 @@ export class LimitGate {
             // The adapter can retry internally. Do not use the last response to classify a later transport failure.
             facts = undefined;
 
+            const heard = this.#sending(model, input, init);
             const response = await (base ?? globalThis.fetch)(input, init);
 
-            this.#hear(model.provider, response);
+            this.#hear(model.provider, response, heard);
 
             // The SDK and the copy can read at the same time. Only a pre-content failure needs these facts.
             facts = recordResponse(response);
