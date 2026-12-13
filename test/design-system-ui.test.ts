@@ -1721,9 +1721,10 @@ test(
         // page is checked at a size this test knows.
         await useSize("Desktop");
         await pressed('.dsy-preview-head button[aria-label="Check this design"]');
+        // The dock's own controls, not the placeholder that stands in for it while its part loads.
         await waitFor(
             "the dock",
-            `return JSON.stringify(Boolean(document.querySelector('.dsn-dock[data-dock="check"]')))`,
+            `return JSON.stringify(Boolean(document.querySelector('.dsn-dock[data-dock="check"] .dsy-check-options')))`,
         );
         assert.equal(await text(".dsn-picker-title"), "Ferry booking");
         assert.equal(await count(".dsy-check-options .dsn-seg"), 2);
