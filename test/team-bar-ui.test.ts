@@ -327,9 +327,9 @@ test(
             const id = 987654;
             const { sessions, teamOpen } = store.state;
             if (!sessions.some((session) => session.id === id)) {
-                store.set({ teamOpen: lead, sessions: [...sessions, { id, title: "Old worker", cwd: "/w", linkedFrom: { id: lead }, busy: true, waiting: false, updatedAt: Date.now(), createdAt: Date.now() }] });
-            } else if (teamOpen !== lead) {
-                store.set({ teamOpen: lead });
+                store.set({ teamOpen: { [lead]: true }, sessions: [...sessions, { id, title: "Old worker", cwd: "/w", linkedFrom: { id: lead }, busy: true, waiting: false, updatedAt: Date.now(), createdAt: Date.now() }] });
+            } else if (teamOpen[lead] !== true) {
+                store.set({ teamOpen: { [lead]: true } });
             }
             return JSON.stringify(document.querySelector('.team-row.working[data-peek="987654"] .agent-when')?.textContent === "works");`,
             "the old worker's row",
@@ -436,7 +436,7 @@ test("the work bar uses each worker's own approval permission", real, async () =
             approval: { id: "approval-" + id, conversationId: id, tool: "bash", subject: "echo report", at: now, count: 1, requestedBy: "person" },
         });
         store.set({
-            teamOpen: ${Number(lead)},
+            teamOpen: { [${Number(lead)}]: true },
             me: { ...store.state.me, id: "person", owner: false, prompts: true, rights: { allows: ["runner-one"], steers: ["runner-one", "runner-two"] } },
             server: { ...store.state.server, approvalRule: "others" },
             sessions: [...store.state.sessions, worker(989001, "runner-one"), worker(989002, "runner-two")],
@@ -475,7 +475,7 @@ test(
         const now = Date.now();
         const agent = (name, id, extra) => ({ name, conversationId: id, busy: false, waiting: false, askedAt: now - 60000, ...extra });
         store.set({
-            teamOpen: ${Number(lead)},
+            teamOpen: { [${Number(lead)}]: true },
             sessions: [
                 ...store.state.sessions.map((session) => session.id === ${Number(lead)} ? { ...session, waiting: true, approval: { id: "ask-1", conversationId: 987658, tool: "bash", subject: "npm publish --tag next", reason: "It publishes.", at: now, count: 1 } } : session),
                 { id: 987656, title: "Build it", cwd: "/w", linkedFrom: { id: ${Number(lead)} }, busy: true, waiting: false, runAt: now - 120000, step: { text: "Building the app", at: now - 60000 }, updatedAt: now, createdAt: now },
@@ -530,7 +530,7 @@ test(
         await inPage(`
             const { store } = await import("/store.js");
             store.set({
-                teamOpen: null,
+                teamOpen: {},
                 sessions: store.state.sessions.map((session) => session.id === ${Number(lead)} ? { ...session, waiting: false, approval: undefined } : session),
                 view: { ...store.state.view, subagents: store.state.view.subagents.filter((agent) => agent.name !== "checker") },
             });
@@ -559,7 +559,7 @@ test(
                 createdAt: now - i,
             }));
             store.set({
-                teamOpen: ${Number(lead)},
+                teamOpen: { [${Number(lead)}]: true },
                 sessions: [...store.state.sessions.filter((s) => s.linkedFrom?.id !== ${Number(lead)}), ...many],
                 view: { ...store.state.view, subagents: [], subagentsHeld: null, linkedReportsHeld: "session reached its $5.00 spend limit" },
             });

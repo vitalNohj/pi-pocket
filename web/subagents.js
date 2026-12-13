@@ -12,7 +12,8 @@ export { modelText };
 export const newest = (agent) => Math.max(agent.askedAt ?? 0, agent.answeredAt ?? 0);
 
 /** Unfold the work bar, as the top bar's count of working subagents does: for this session only. */
-export const openSubagents = () => store.set({ teamOpen: store.state.conversationId });
+export const openSubagents = () =>
+    store.set((state) => ({ teamOpen: { ...state.teamOpen, [state.conversationId]: true } }));
 
 /** Where a subagent is: waiting for approval, working, done, stopped, or failed. */
 export const stateOf = (agent) =>
