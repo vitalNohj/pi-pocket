@@ -190,8 +190,19 @@ Object.defineProperty(MessageEvent.prototype, 'data', {
     configurable: true,
     get() {
         const data = real.get.call(this);
-        if (!this.isTrusted || data?.type !== 'pocket-bridge') return data;
-        held ??= this;
+        // Only the new version's frame: a late hello from the old one goes through as it is.
+        const frame = document.querySelector('.viewer iframe');
+        if (
+            !this.isTrusted ||
+            data?.type !== 'pocket-bridge' ||
+            !frame ||
+            frame.dataset.viewerMount === mount ||
+            this.source !== frame.contentWindow ||
+            (held && held !== this)
+        ) {
+            return data;
+        }
+        held = this;
         setTimeout(release, 0);
         return null;
     },
