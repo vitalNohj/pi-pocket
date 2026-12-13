@@ -23,6 +23,7 @@ import { TurnsDoc } from "../src/server/docs.ts";
 import { RouteQuotaStore } from "../src/server/route-quota.ts";
 
 const KEY = "sk-route-quota-secret";
+const API = "openai-completions";
 
 let app: App;
 let baseUrl: string;
@@ -250,6 +251,7 @@ test("the store binds a credential by HMAC, normalizes used percent, and drops a
     const headers = new Headers({ authorization: `Bearer ${KEY}` });
     const binding = store.binding(
         "p",
+        API,
         "https://gw.example/v1/chat/completions?x=1",
         headers,
         undefined,
@@ -258,8 +260,14 @@ test("the store binds a credential by HMAC, normalizes used percent, and drops a
     assert.equal(binding.target, "https://gw.example/v1/chat/completions");
     assert.ok(!JSON.stringify(binding).includes(KEY));
 
-    const identity = store.identity("p", "https://gw.example/v1/", { apiKey: KEY }, undefined);
-    const elsewhere = store.identity("p", "https://other.example/v1", { apiKey: KEY }, undefined);
+    const identity = store.identity("p", API, "https://gw.example/v1/", { apiKey: KEY }, undefined);
+    const elsewhere = store.identity(
+        "p",
+        API,
+        "https://other.example/v1",
+        { apiKey: KEY },
+        undefined,
+    );
 
     store.record("p", "claude-sonnet-9", binding, {
         status: 200,
@@ -283,7 +291,7 @@ test("the store binds a credential by HMAC, normalizes used percent, and drops a
     assert.equal(store.read("p", "claude-sonnet-9", elsewhere).unknown, "other-credential");
 
     // A subscription is its sign-in: the next sign-in is another account.
-    const signedIn = store.binding("q", "https://sub.example/v1/messages", new Headers(), 3)!;
+    const signedIn = store.binding("q", API, "https://sub.example/v1/messages", new Headers(), 3)!;
 
     store.record("q", "m", signedIn, {
         status: 200,
@@ -293,17 +301,17 @@ test("the store binds a credential by HMAC, normalizes used percent, and drops a
         },
     });
     assert.equal(
-        store.read("q", "m", store.identity("q", "https://sub.example", undefined, 3)).source,
+        store.read("q", "m", store.identity("q", API, "https://sub.example", undefined, 3)).source,
         "response",
     );
     assert.equal(
-        store.read("q", "m", store.identity("q", "https://sub.example", undefined, 4)).unknown,
+        store.read("q", "m", store.identity("q", API, "https://sub.example", undefined, 4)).unknown,
         "other-credential",
     );
 
     now += 61_000;
     assert.equal(
-        store.read("q", "m", store.identity("q", "https://sub.example", undefined, 3)).unknown,
+        store.read("q", "m", store.identity("q", API, "https://sub.example", undefined, 3)).unknown,
         "reset-passed",
     );
 });
@@ -313,6 +321,7 @@ test("a route matches only with every credential in its own header; one shared o
     const url = "https://gw.example/v1/messages";
     const sent = store.binding(
         "p",
+        API,
         url,
         new Headers({ authorization: "Bearer shared", "x-api-key": "account-a" }),
         undefined,
@@ -325,17 +334,25 @@ test("a route matches only with every credential in its own header; one shared o
 
     const same = store.identity(
         "p",
+        API,
         "https://gw.example/v1",
         { apiKey: "account-a", headers: { Authorization: "Bearer shared" } },
         undefined,
     );
     const other = store.identity(
         "p",
+        API,
         "https://gw.example/v1",
         { apiKey: "account-b", headers: { Authorization: "Bearer shared" } },
         undefined,
     );
-    const fewer = store.identity("p", "https://gw.example/v1", { apiKey: "account-a" }, undefined);
+    const fewer = store.identity(
+        "p",
+        API,
+        "https://gw.example/v1",
+        { apiKey: "account-a" },
+        undefined,
+    );
 
     assert.equal(store.read("p", "m", same).source, "response");
     assert.equal(store.read("p", "m", other).unknown, "other-credential");
@@ -344,6 +361,7 @@ test("a route matches only with every credential in its own header; one shared o
     // The same two values, each in the other's header: the account a gateway bills by its header changed.
     const swapped = store.binding(
         "p",
+        API,
         url,
         new Headers({ authorization: "Bearer account-a", "x-api-key": "shared" }),
         undefined,
@@ -355,11 +373,42 @@ test("a route matches only with every credential in its own header; one shared o
     });
     assert.equal(store.read("p", "m", same).unknown, "other-credential");
 
+    // The configured header carries the key's own value, and the adapter's header did not go: not this route.
+    const own = store.identity(
+        "p",
+        API,
+        "https://gw.example/v1",
+        { apiKey: "account-a", headers: { "x-api-key": "account-a" } },
+        undefined,
+    );
+
+    store.record(
+        "p",
+        "m",
+        store.binding("p", API, url, new Headers({ "x-api-key": "account-a" }), undefined)!,
+        {
+            status: 200,
+            headers: { "x-codex-primary-used-percent": "30" },
+        },
+    );
+    assert.equal(store.read("p", "m", own).unknown, "other-credential");
+
+    // Another adapter puts the key elsewhere: another route, even with the same values.
+    store.record("p", "m", sent, {
+        status: 200,
+        headers: { "x-codex-primary-used-percent": "30" },
+    });
+    assert.equal(store.read("p", "m", same).source, "response");
+    assert.equal(
+        store.read("p", "m", { ...same, api: "anthropic-messages" }).unknown,
+        "other-credential",
+    );
+
     // Only the configured shared header went, without the key that picks the account: the gateway's default account.
     store.record(
         "p",
         "m",
-        store.binding("p", url, new Headers({ authorization: "Bearer shared" }), undefined)!,
+        store.binding("p", API, url, new Headers({ authorization: "Bearer shared" }), undefined)!,
         {
             status: 200,
             headers: { "x-codex-primary-used-percent": "30" },
@@ -368,7 +417,7 @@ test("a route matches only with every credential in its own header; one shared o
     assert.equal(store.read("p", "m", same).unknown, "other-credential");
 
     // A key that would go, and a request that carried none: not the same route either.
-    store.record("p", "m", store.binding("p", url, new Headers(), undefined)!, {
+    store.record("p", "m", store.binding("p", API, url, new Headers(), undefined)!, {
         status: 200,
         headers: { "x-codex-primary-used-percent": "30" },
     });
@@ -376,7 +425,8 @@ test("a route matches only with every credential in its own header; one shared o
 
     // No key and no credential header on either side: a gateway that needs none.
     assert.equal(
-        store.read("p", "m", store.identity("p", "https://gw.example/v1", {}, undefined)).source,
+        store.read("p", "m", store.identity("p", API, "https://gw.example/v1", {}, undefined))
+            .source,
         "response",
     );
 });
@@ -385,11 +435,12 @@ test("a later response with no limits on the same route replaces the numbers; a 
     const store = new RouteQuotaStore(() => 1_000_000);
     const binding = store.binding(
         "p",
+        API,
         "https://gw.example/v1/chat/completions",
         new Headers({ authorization: `Bearer ${KEY}` }),
         undefined,
     )!;
-    const identity = store.identity("p", "https://gw.example/v1", { apiKey: KEY }, undefined);
+    const identity = store.identity("p", API, "https://gw.example/v1", { apiKey: KEY }, undefined);
 
     // A window with no reset time: nothing else would ever make it go.
     store.record("p", "m", binding, {

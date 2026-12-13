@@ -20,6 +20,8 @@ const CREDENTIAL_HEADERS = ["authorization", "x-api-key", "api-key", "x-goog-api
 export type RouteBinding = {
     /** The request's origin and path, without its query. */
     target: string;
+    /** The model's API format: the adapter, and so the header it puts the key in. */
+    api: string;
     /** A subscription's sign-in, as an HMAC: its token is renewed, so it is no identity. */
     signIn?: string;
     /** Else each credential header it carried, by its lower-case name, with an HMAC of its value. */
@@ -30,6 +32,8 @@ export type RouteBinding = {
 export type RouteIdentity = {
     /** The model's base URL. */
     base: string;
+    /** As `RouteBinding.api`. */
+    api: string;
     /** As `RouteBinding.signIn`. */
     signIn?: string;
     /** The credential headers its configuration names, by lower-case name; they go as they are. */
@@ -141,6 +145,7 @@ export class RouteQuotaStore {
      */
     binding(
         provider: string,
+        api: string,
         url: string,
         headers: Headers,
         epoch: number | undefined,
@@ -152,25 +157,27 @@ export class RouteQuotaStore {
         }
 
         return epoch !== undefined
-            ? { target, signIn: this.#oauth(provider, epoch), credentials: {} }
-            : { target, credentials: this.#credentials(headers) };
+            ? { target, api, signIn: this.#oauth(provider, epoch), credentials: {} }
+            : { target, api, credentials: this.#credentials(headers) };
     }
 
     /** The route a request for this model would go on now, from its resolved key or sign-in. */
     identity(
         provider: string,
+        api: string,
         base: string,
         auth: { apiKey?: string; headers?: Record<string, string | null> } | undefined,
         epoch: number | undefined,
     ): RouteIdentity {
         if (epoch !== undefined) {
-            return { base, signIn: this.#oauth(provider, epoch), headers: {} };
+            return { base, api, signIn: this.#oauth(provider, epoch), headers: {} };
         }
 
         const key = auth?.apiKey;
 
         return {
             base,
+            api,
             headers: this.#credentials(Object.entries(auth?.headers ?? {})),
             ...(key === undefined || bearer(key) === "" ? {} : { key: this.#key(key) }),
         };
@@ -252,16 +259,22 @@ export class RouteQuotaStore {
 }
 
 /**
- * A request went to the model's base URL with exactly the credentials it would carry now. Each header the configuration
- * names carried its value, under that name; every other credential header carried the key; and the key, when one
- * would go, went in some header. One shared value is not enough: a gateway can take one key for itself and choose the
+ * A request went to the model's base URL, through the same adapter, with exactly the credentials it would carry now.
+ * Each header the configuration names carried its value, under that name; every other credential header carried the
+ * key; and the key, when one would go, went in a header of the adapter's own, not only in a configured one. The same
+ * adapter puts the key in the same header each time, so this is the map a new request would send; Pocket cannot learn
+ * that header's name without a request, and an adapter whose header is also a configured one is never matched. One shared value is not enough: a gateway can take one key for itself and choose the
  * account by another, so a value in another header is another route. When the request is not sure to match, it does
  * not: no numbers beat another account's.
  */
 function bound(binding: RouteBinding, identity: RouteIdentity): boolean {
     const base = targetOf(identity.base);
 
-    if (base === undefined || (binding.target !== base && !binding.target.startsWith(`${base}/`))) {
+    if (
+        base === undefined ||
+        binding.api !== identity.api ||
+        (binding.target !== base && !binding.target.startsWith(`${base}/`))
+    ) {
         return false;
     }
 
@@ -282,8 +295,11 @@ function bound(binding: RouteBinding, identity: RouteIdentity): boolean {
         return false;
     }
 
-    // A key that would go must have gone: a configured header alone (a gateway's own key) is not the account's.
-    return identity.key === undefined || sent.some(([, value]) => value === identity.key);
+    // A key that would go must have gone in the adapter's own header: a configured header with the same value is not it.
+    return (
+        identity.key === undefined ||
+        sent.some(([name, value]) => identity.headers[name] === undefined && value === identity.key)
+    );
 }
 
 function windowOf(window: UsageWindow): RouteQuotaWindow {

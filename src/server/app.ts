@@ -1225,6 +1225,7 @@ export class PocketApp {
                 const epoch = this.providers.signInEpoch(model.provider);
                 const binding = this.routeQuota.binding(
                     model.provider,
+                    model.api,
                     url,
                     headers,
                     this.models.isUsingOAuth(model.provider) ? epoch : undefined,

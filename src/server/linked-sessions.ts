@@ -638,6 +638,7 @@ export class LinkedSessions implements LinkedSessionsApi {
         const auth = oauth ? undefined : await app.models.getAuth(selected).catch(() => undefined);
         const identity = app.routeQuota.identity(
             model.provider,
+            selected.api,
             auth?.auth.baseUrl ?? selected.baseUrl,
             auth?.auth,
             oauth ? app.providers.signInEpoch(model.provider) : undefined,
