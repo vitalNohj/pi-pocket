@@ -18,7 +18,7 @@ Copy `voice-call.ts` and the `voice-call/` folder into `~/.pi-pocket/extensions/
 ## Microphone
 
 - The call uses the microphone only while a call is open. The browser asks you for it first.
-- The call is half duplex: it does not listen while it speaks. When you speak over it, it stops speaking.
+- The call is half duplex: it does not listen while it thinks or speaks, so it does not hear itself. Speak after it is done, or tap **End call**.
 - **Browser dictation** is the browser's own speech recognition. In Chrome and Edge it sends the audio to the browser maker's speech service (Google or Microsoft). Use Moonshine or Whisper to keep the audio on this device.
 - With **Moonshine** or **Whisper**, the audio stays on this device: the browser runs the engine, and no audio goes to the server or to another host.
 - No audio is kept. The words that the call heard go to the talker model.
