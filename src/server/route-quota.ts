@@ -1,0 +1,285 @@
+/**
+ * Quota bound to a route: what the last response of one exact model said about its limits, kept with the route that
+ * request went on (where it went, and which credential it carried), so a read can tell whether the numbers are about the
+ * route a new session would use now. `usage.ts` keeps one row for each provider for the owner's display, whatever model or
+ * key a response came with; this store is what `LinkedSessionsApi.quota` reads.
+ *
+ * A route is never a secret: a credential is kept only as an HMAC with a key made at each start of the server, and the
+ * store is in memory only. A restart, a sign-in, or a sign-out leaves nothing known.
+ */
+import { createHmac, randomBytes } from "node:crypto";
+import { parseUsage, type UsageFacts, type UsageWindow, type WindowState } from "./usage.ts";
+
+/** How many models' observations are kept, the oldest going first. */
+const MAX_ENTRIES = 512;
+
+/** The request headers that carry a credential. A `Bearer` prefix is not part of it. */
+const CREDENTIAL_HEADERS = ["authorization", "x-api-key", "api-key", "x-goog-api-key"];
+
+/** Where a request went and what it carried, with no secret in it. */
+export type RouteBinding = {
+    /** The request's origin and path, without its query. */
+    target: string;
+    /** HMACs of the credentials it carried: a subscription's sign-in, or each key value. */
+    accounts: string[];
+};
+
+/** What a session would send on now: computed from the model's resolved sign-in or key. */
+export type RouteIdentity = {
+    /** The model's base URL. */
+    base: string;
+    /** HMACs as `RouteBinding.accounts` makes them. */
+    accounts: string[];
+};
+
+export type RouteQuotaWindow = {
+    /** Stable inside one provider: `5h`, `7d`, `primary`, `requests`. */
+    id: string;
+    label: string;
+    /** Percent used, 0 to 100, rounded. Absent when the provider said only that the window is open. */
+    usedPercent?: number;
+    /** When the window resets, as epoch milliseconds on the server's clock. */
+    resetAt?: number;
+    state: WindowState;
+    /** The model family the window applies to, when the provider scopes it (`sonnet`). */
+    model?: string;
+};
+
+/** Why nothing bound to the route is known. */
+export type RouteQuotaUnknown =
+    "no-observation" | "not-reported" | "other-credential" | "reset-passed" | "not-observable";
+
+export type RouteQuota = {
+    /** The model the read is for, as `provider/modelId`. */
+    model: string;
+    /** When the read was made. */
+    checkedAt: number;
+    /** When the response that gave `windows` came. */
+    observedAt?: number;
+    /** Where the numbers come from: the limit headers of a response on this route. */
+    source?: "response";
+    windows: RouteQuotaWindow[];
+    /** Set when `windows` is empty: why no numbers bound to this route are known. */
+    unknown?: RouteQuotaUnknown;
+    /** The limit gate holds this model's requests (or all of its provider's): until when, and why in fixed words. */
+    held?: { until: number; reason: string };
+};
+
+type Entry = {
+    binding: RouteBinding;
+    windows: UsageWindow[];
+    at: number;
+    /** A response came and said nothing about usage. */
+    silent: boolean;
+};
+
+const keyOf = (provider: string, modelId: string) => `${provider}\u0000${modelId}`;
+
+/** A URL as a request target: origin and path, no query or fragment, no trailing slash. */
+function targetOf(url: string): string | undefined {
+    try {
+        const parsed = new URL(url);
+
+        return `${parsed.origin}${parsed.pathname.replace(/\/+$/, "")}`;
+    } catch {
+        return undefined;
+    }
+}
+
+const bearer = (value: string) => value.replace(/^Bearer\s+/i, "").trim();
+
+export class RouteQuotaStore {
+    readonly #secret = randomBytes(32);
+    readonly #entries = new Map<string, Entry>();
+    readonly #now: () => number;
+
+    constructor(now: () => number = Date.now) {
+        this.#now = now;
+    }
+
+    #tag(parts: readonly (string | number)[]): string {
+        return createHmac("sha256", this.#secret).update(JSON.stringify(parts)).digest("hex");
+    }
+
+    /** A subscription's account: its provider and how many sign-ins and sign-outs it had when the request went. */
+    #oauth(provider: string, epoch: number): string {
+        return this.#tag(["oauth", provider, epoch]);
+    }
+
+    #key(value: string): string {
+        return this.#tag(["key", value]);
+    }
+
+    /**
+     * The route of a request about to go: `epoch` for a subscription (a sign-in's token is renewed, so it is no
+     * identity), else the credential headers it carries. Undefined when its URL cannot be read.
+     */
+    binding(
+        provider: string,
+        url: string,
+        headers: Headers,
+        epoch: number | undefined,
+    ): RouteBinding | undefined {
+        const target = targetOf(url);
+
+        if (target === undefined) {
+            return undefined;
+        }
+
+        if (epoch !== undefined) {
+            return { target, accounts: [this.#oauth(provider, epoch)] };
+        }
+
+        const accounts = new Set<string>();
+
+        for (const name of CREDENTIAL_HEADERS) {
+            const value = headers.get(name);
+
+            if (value !== null && bearer(value) !== "") {
+                accounts.add(this.#key(bearer(value)));
+            }
+        }
+
+        return { target, accounts: [...accounts] };
+    }
+
+    /** The route a request for this model would go on now, from its resolved key or sign-in. */
+    identity(
+        provider: string,
+        base: string,
+        auth: { apiKey?: string; headers?: Record<string, string | null> } | undefined,
+        epoch: number | undefined,
+    ): RouteIdentity {
+        if (epoch !== undefined) {
+            return { base, accounts: [this.#oauth(provider, epoch)] };
+        }
+
+        const accounts = new Set<string>();
+
+        if (auth?.apiKey !== undefined && auth.apiKey !== "") {
+            accounts.add(this.#key(auth.apiKey));
+        }
+
+        for (const [name, value] of Object.entries(auth?.headers ?? {})) {
+            if (
+                value !== null &&
+                CREDENTIAL_HEADERS.includes(name.toLowerCase()) &&
+                bearer(value) !== ""
+            ) {
+                accounts.add(this.#key(bearer(value)));
+            }
+        }
+
+        return { base, accounts: [...accounts] };
+    }
+
+    /** A response to a request for `modelId` on `binding` came. A server error that says nothing counts for nothing. */
+    record(
+        provider: string,
+        modelId: string,
+        binding: RouteBinding,
+        facts: UsageFacts,
+        at: number = this.#now(),
+    ): void {
+        const windows = parseUsage(facts, at);
+        const key = keyOf(provider, modelId);
+        const before = this.#entries.get(key);
+
+        if (windows.length === 0) {
+            if (facts.status >= 500) {
+                return;
+            }
+
+            // A response with no usage headers leaves the numbers of the same route as they were.
+            if (before !== undefined && !before.silent && sameRoute(before.binding, binding)) {
+                return;
+            }
+        }
+
+        this.#entries.delete(key);
+        this.#entries.set(key, { binding, windows, at, silent: windows.length === 0 });
+
+        while (this.#entries.size > MAX_ENTRIES) {
+            this.#entries.delete(this.#entries.keys().next().value!);
+        }
+    }
+
+    /** A sign-in or sign-out: what this provider's responses said was about another account. */
+    forget(provider: string): void {
+        for (const key of [...this.#entries.keys()]) {
+            if (key.startsWith(`${provider}\u0000`)) {
+                this.#entries.delete(key);
+            }
+        }
+    }
+
+    /** What is known of `modelId`'s quota on the route `identity`, now. */
+    read(
+        provider: string,
+        modelId: string,
+        identity: RouteIdentity,
+    ): Pick<RouteQuota, "observedAt" | "source" | "windows" | "unknown"> {
+        const entry = this.#entries.get(keyOf(provider, modelId));
+
+        if (entry === undefined) {
+            return { windows: [], unknown: "no-observation" };
+        }
+
+        if (!bound(entry.binding, identity)) {
+            return { windows: [], unknown: "other-credential" };
+        }
+
+        if (entry.silent) {
+            return { observedAt: entry.at, windows: [], unknown: "not-reported" };
+        }
+
+        const now = this.#now();
+        const windows = entry.windows
+            // A window of another model family is not this model's; one whose reset passed counts for nothing.
+            .filter((window) => window.model === undefined || modelId.includes(window.model))
+            .filter((window) => window.resetAt === undefined || window.resetAt > now)
+            .map(windowOf);
+
+        return windows.length === 0
+            ? { observedAt: entry.at, windows: [], unknown: "reset-passed" }
+            : { observedAt: entry.at, source: "response", windows };
+    }
+}
+
+function sameRoute(a: RouteBinding, b: RouteBinding): boolean {
+    return (
+        a.target === b.target &&
+        a.accounts.length === b.accounts.length &&
+        a.accounts.every((account) => b.accounts.includes(account))
+    );
+}
+
+/** A request went to the model's base URL with the credential it would carry now (or none on both sides). */
+function bound(binding: RouteBinding, identity: RouteIdentity): boolean {
+    const base = targetOf(identity.base);
+
+    if (base === undefined || (binding.target !== base && !binding.target.startsWith(`${base}/`))) {
+        return false;
+    }
+
+    if (binding.accounts.length === 0 && identity.accounts.length === 0) {
+        return true;
+    }
+
+    return identity.accounts.some((account) => binding.accounts.includes(account));
+}
+
+function windowOf(window: UsageWindow): RouteQuotaWindow {
+    // Less than one percent left, but not none: 99 used, not 100.
+    const used =
+        window.left === undefined ? undefined : window.tiny === true ? 99 : 100 - window.left;
+
+    return {
+        id: window.id,
+        label: window.label,
+        ...(used === undefined ? {} : { usedPercent: used }),
+        ...(window.resetAt === undefined ? {} : { resetAt: window.resetAt }),
+        state: window.state,
+        ...(window.model === undefined ? {} : { model: window.model }),
+    };
+}

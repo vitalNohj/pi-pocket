@@ -39,6 +39,9 @@ import type { PiSessionCompanion } from "./pi-sessions.ts";
 import type { ApprovalTransition, PendingApprovalsApi } from "./pending-approvals.ts";
 import type { SurfaceComponentSpec } from "./surfaces/components.ts";
 import type { SurfacesRelayApi } from "./surfaces/relay.ts";
+import type { RouteQuota } from "./route-quota.ts";
+
+export type { RouteQuota, RouteQuotaUnknown, RouteQuotaWindow } from "./route-quota.ts";
 
 export type { SettingField, SettingValue } from "./extension-settings.ts";
 
@@ -270,6 +273,13 @@ export interface LinkedSessionsApi {
             context: Context,
         ) => Promise<unknown>,
     ): () => void;
+    /**
+     * The quota of the model a linked session of `source` would start on now (`model`, chosen as `start` chooses it),
+     * from the last response of that model whose request took the same route: the same base URL and credential, or the
+     * same sign-in. With `start`'s checks of who may start one; it starts and sends nothing. `unknown` says why no
+     * numbers bound to the route are known. No credential is in the result. @experimental @since next
+     */
+    quota?(source: ConversationId, request?: { model?: string }): Promise<RouteQuota>;
 }
 
 /**

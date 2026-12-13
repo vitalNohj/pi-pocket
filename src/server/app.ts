@@ -156,6 +156,7 @@ import {
     type UsageRefreshResult,
     type UsageSnapshot,
 } from "./usage.ts";
+import { RouteQuotaStore } from "./route-quota.ts";
 import { CacheKeeper } from "./cache-keeper.ts";
 import { measureModelStreams } from "./timing.ts";
 import { Providers } from "./providers.ts";
@@ -834,6 +835,8 @@ export class PocketApp {
     readonly limits: LimitGate;
     /** What each provider's last response said about its limits (`usage.ts`); only who manages this server sees it. */
     readonly usage: UsageStore;
+    /** What each model's last response said, bound to the route it went on (`route-quota.ts`); in memory only. */
+    readonly routeQuota = new RouteQuotaStore();
     /** On-demand subscription usage refresher with per-provider cooldowns (`usage.ts`). */
     readonly usageRefresher: UsageRefresher;
     /** Keeps the prompt cache warm while a run waits on a tool call, and with keep warm once it ends (`cache-keeper.ts`). */
@@ -1218,6 +1221,24 @@ export class PocketApp {
         });
         this.limits = new LimitGate({
             seen: (provider, facts) => this.usage.record(provider, facts),
+            sending: (model, url, headers) => {
+                const epoch = this.providers.signInEpoch(model.provider);
+                const binding = this.routeQuota.binding(
+                    model.provider,
+                    url,
+                    headers,
+                    this.models.isUsingOAuth(model.provider) ? epoch : undefined,
+                );
+
+                return binding === undefined
+                    ? undefined
+                    : (facts) => {
+                          // Signed in or out meanwhile: the numbers are about the account that is gone.
+                          if (this.providers.signInEpoch(model.provider) === epoch) {
+                              this.routeQuota.record(model.provider, model.id, binding, facts);
+                          }
+                      };
+            },
             hours: () => this.config.limitWaitHours,
             epoch: (provider) => this.providers.signInEpoch(provider),
             conversationOf: (sessionId) => this.#conversationOfSession(sessionId),

@@ -128,6 +128,18 @@ With `report: "none"`, the extension must deliver results, failures, and stops t
 
 Addresses belong to the session that has them. A normal fork starts with none and does not join the team. With Undo, the team and the original’s addresses move to the replacement. As usual, Pi must work for someone in the session before the host calls can act.
 
+## Read the quota of a start
+
+`quota(source, { model })` tells how much quota the model of a new linked session has left. It reads the model that `start` would use with the same `model` (left out: the source's model, as `start` picks it). It does not start a session or send a model request, and it asks nobody.
+
+- The numbers come from the limit headers of the model's last response, the same headers that Usage left shows. Only a response that took the same route counts: the same base URL and credential (an API key or a key in a header), or the same sign-in of a subscription. Usage left shows one row for each provider. This read is for one exact model.
+- `windows` gives each limit with `usedPercent` (0 to 100), `resetAt`, and `state` (`ok`, `low`, or `limited`). A window whose reset time passed is left out. `observedAt` is when the response came, and `source` is `"response"`. `checkedAt` is when the read was made.
+- When no numbers for the route are known, `windows` is empty and `unknown` says why: `no-observation` (no response of the model since the server started, or since a sign-in or sign-out), `not-reported` (its last response had no limit headers), `other-credential` (its last response took another base URL or credential), `reset-passed`, or `not-observable` (Pi Pocket cannot hear this model's responses).
+- `held` says that the limit gate holds the model's requests, until when, and why.
+- The result has no key, token, header, or URL. Pi Pocket keeps a credential only as an HMAC with a key that it makes at each server start, and only in memory. After a restart, the numbers are unknown until the next response.
+- It needs the checks of `start` that say who may start a session: someone Pi works for in the source, who can steer it, start sessions on its computer, and has the turn; a source that is not a linked session; and a model that `start` allows and can use now. A session whose approval ended is refused. Plan mode and the spend limit do not refuse a read.
+- Since next. An older Pi Pocket has no `quota`: check for it.
+
 ## Move a worker to another session
 
 A plain archive does not move the workers. The owner can use `host.linkedSessions.adopt(to, { from, workers }, key)` to move a batch from an archived lead to an active lead. Both leads must be sessions the owner started. Pi must work for the owner in `to`, and the owner must be able to steer each worker and both leads.

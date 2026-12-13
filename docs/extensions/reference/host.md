@@ -812,6 +812,35 @@ Since 0.14.0 · Experimental
 
 The sessions linked to `source`, at any distance, that the person Pi works for can see. Each has an address of the `source` session's own, so no session id goes into its transcript.
 
+#### `linkedSessions.quota`
+
+```ts
+quota?(source: ConversationId, request?: { model?: string }): Promise<RouteQuota>;
+
+interface RouteQuota {
+    model: string;
+    checkedAt: number;
+    observedAt?: number;
+    source?: "response";
+    windows: RouteQuotaWindow[];
+    unknown?: "no-observation" | "not-reported" | "other-credential" | "reset-passed" | "not-observable";
+    held?: { until: number; reason: string };
+}
+
+interface RouteQuotaWindow {
+    id: string;
+    label: string;
+    usedPercent?: number;
+    resetAt?: number;
+    state: "ok" | "low" | "limited";
+    model?: string;
+}
+```
+
+Since next · Experimental
+
+The quota of the model that a linked session of `source` would start on now, with `model` chosen as `start` chooses it. The numbers come from the last response of that model whose request took the same route: the same base URL and credential, or the same sign-in. It needs the checks of `start` that say who may start a session. It starts nothing and sends nothing. `unknown` says why no numbers bound to the route are known. The result has no credential. An older Pi Pocket has no `quota`: check for it. See [Read the quota of a start](../linked-sessions.md#read-the-quota-of-a-start).
+
 #### `LinkedSession`
 
 ```ts
