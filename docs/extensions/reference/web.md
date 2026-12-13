@@ -331,6 +331,7 @@ interface ConversationWebRequest extends WebRequest {
     };
     readonly linkedSessions: HumanLinkedSessions;
     conversationUsage(conversationId?: ConversationId): Promise<ConversationUsage>;
+    streamModel(request: ModelStreamRequest): Promise<ModelStream>;
 }
 ```
 
@@ -370,6 +371,108 @@ The route checks its source and the signed-in person before the handler runs. Th
 This addition does not change route access: people invited to one session still cannot use extension web routes. Viewers with access to all sessions can read through a GET route; no steering, turn, or spend check applies to this read. A gallery entry that needs this member sets `minPocket` to `0.28.0`.
 
 Each call reads usage documents and scans stored entries. It also reads the in-memory conversation tree. Cost grows with the stored history, including tool output, of the selected conversation and its descendants, not just their active context. Poll sparingly, not on each streamed token. The result is not an atomic snapshot: work can commit between the ledger and history reads or between conversations.
+
+### `ConversationWebRequest.streamModel`
+
+```ts
+streamModel(request: ModelStreamRequest): Promise<ModelStream>;
+```
+
+Since next · Experimental
+
+A server-side member of `ConversationWebRequest`, available only inside a `web.conversationRoute` handler. It makes one model call for the person who asked, and streams its text. The call has no tools, and nothing goes into the transcript. It is for a module's own short answer, such as a voice call's spoken reply. Pi's work in the session goes on as before.
+
+```typescript
+web.conversationRoute(
+    "POST",
+    "say/:source",
+    async (request) => {
+        if (typeof request.streamModel !== "function") {
+            throw web.error(503, "This module needs a newer Pi Pocket and a server restart.");
+        }
+
+        const stream = await request.streamModel({
+            system: "Answer in one short spoken sentence.",
+            messages: [{ role: "user", text: String(request.body.text) }],
+        });
+        const encoder = new TextEncoder();
+
+        return new Response(
+            new ReadableStream({
+                async start(controller) {
+                    for await (const text of stream) {
+                        controller.enqueue(encoder.encode(text));
+                    }
+
+                    controller.close();
+                },
+            }),
+            { headers: { "content-type": "text/plain; charset=utf-8" } },
+        );
+    },
+    { conversation: "source", access: "steer" },
+);
+```
+
+The rules:
+
+- **The model.** Without `model`, the call uses the source's model. With `model`, it must be the source's model or a model on the owner's list for subagents and linked sessions. Any other model is refused with a 403. A model that is not available, or whose sign-in expired, is refused with a 409.
+- **The person.** The person must be able to steer the source, with the wheel when Take turns is on. Their spend limit and the session's must allow more work. These are the checks of a message of theirs, and a refusal rejects with its status and words.
+- **The cost.** The call's usage counts as the source's spend, paid by the person who asked, in the session's usage ledger.
+- **Hidden values.** A value that an extension hides (`host.hide`) is replaced in the messages and the system prompt before they go to the model, as in a message.
+- **The limits.** 1 to 200 messages, the last one the user's; up to 200,000 characters with the system prompt; `maxTokens` from 1 to 8192, 1024 by default. A request past them is refused with a 400.
+- **Its life.** Call it while the handler runs: it checks the request's person, and a request that ended refuses it. The stream can go on after the handler returns, for example in a `Response` body. When the browser goes away, `request.signal` stops the call. It never waits for a provider's limit: a call that hits one ends with `stopReason: "error"`.
+
+A gallery entry that needs this member sets `minPocket` to the release that has it.
+
+### `ModelStreamRequest`
+
+```ts
+interface ModelStreamRequest {
+    readonly messages: readonly { readonly role: "user" | "assistant"; readonly text: string }[];
+    readonly system?: string;
+    readonly model?: string;
+    readonly thinking?: ModelThinkingLevel;
+    readonly maxTokens?: number;
+}
+```
+
+Since next · Experimental
+
+- `messages`: the conversation so far, oldest first, as plain text. The last one is the user's.
+- `system`: the system prompt.
+- `model`: `provider/modelId`, as above. Without it, the source's model.
+- `thinking`: the thinking level, lowered to what the model supports. Without it, `off`.
+- `maxTokens`: the most output tokens.
+
+### `ModelStream`
+
+```ts
+interface ModelStream extends AsyncIterable<string> {
+    readonly model: string;
+    readonly done: Promise<ModelStreamResult>;
+}
+```
+
+Since next · Experimental
+
+Iterate it once for the text as it comes, in pieces. `model` is the model that answers, as `provider/modelId`. `done` resolves when the call ends, after the last piece. It does not reject.
+
+### `ModelStreamResult`
+
+```ts
+interface ModelStreamResult {
+    readonly text: string;
+    readonly model: string;
+    readonly stopReason: "stop" | "length" | "error" | "aborted";
+    readonly error?: string;
+}
+```
+
+Since next · Experimental
+
+- `text`: the whole answer.
+- `stopReason`: `stop` when the model ended by itself, `length` at `maxTokens`, `aborted` when the browser went away, and `error` for a failure, with `error` saying why.
 
 ### `UsageTotals`
 

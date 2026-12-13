@@ -5210,6 +5210,18 @@ pre.diff .del {
     font: inherit;
 }
 
+/* An extension that may send as the person here (`pocket.session.grant`): a tap ends it. */
+.status-line .ext-grant {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 8px;
+    border-radius: var(--r-pill);
+    background: var(--warn-soft);
+    color: var(--warn);
+    font: inherit;
+}
+
 .status-line .guard.off {
     background: var(--warn-soft);
     color: var(--warn);

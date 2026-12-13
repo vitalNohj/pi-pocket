@@ -1885,6 +1885,57 @@ export interface ConversationWebRequest extends WebRequest {
      * @experimental
      */
     conversationUsage(conversationId?: ConversationId): Promise<ConversationUsage>;
+    /**
+     * Streams one model call for the person who asked: no tools, nothing in the transcript. It uses the source's model,
+     * or a model on the owner's list for subagents and linked sessions. The person must be able to steer the source and
+     * have the wheel, and spend limits must allow more work. The cost counts as the source's spend, paid by that
+     * person. Call it while the handler runs; the stream can go on after the handler returns.
+     * @since next
+     * @experimental
+     */
+    streamModel(request: ModelStreamRequest): Promise<ModelStream>;
+}
+
+/**
+ * What `ConversationWebRequest.streamModel` takes.
+ * @since next
+ * @experimental
+ */
+export interface ModelStreamRequest {
+    /** 1 to 200 messages, the last one the user's. All text with `system` is up to 200,000 characters. */
+    readonly messages: readonly { readonly role: "user" | "assistant"; readonly text: string }[];
+    /** The system prompt. */
+    readonly system?: string;
+    /** provider/modelId: the source's model, or one on the owner's list. Without it, the source's model. */
+    readonly model?: string;
+    /** The thinking level, lowered to what the model supports. Without it, `off`. */
+    readonly thinking?: ModelThinkingLevel;
+    /** The most output tokens, 1 to 8192. Without it, 1024. */
+    readonly maxTokens?: number;
+}
+
+/**
+ * A model call that `ConversationWebRequest.streamModel` started. Iterate it once for the text as it comes.
+ * @since next
+ * @experimental
+ */
+export interface ModelStream extends AsyncIterable<string> {
+    /** The model that answers, as provider/modelId. */
+    readonly model: string;
+    /** How the call ended, with its whole text. It does not reject: a failure is `stopReason: "error"`. */
+    readonly done: Promise<ModelStreamResult>;
+}
+
+/**
+ * How a `ModelStream` ended.
+ * @since next
+ * @experimental
+ */
+export interface ModelStreamResult {
+    readonly text: string;
+    readonly model: string;
+    readonly stopReason: "stop" | "length" | "error" | "aborted";
+    readonly error?: string;
 }
 
 /**
@@ -3578,6 +3629,66 @@ export interface SwitchProps {
 export type PipAskResult = { ok: true; sent: boolean } | { ok: false; reason: string };
 
 /**
+ * What `pocket.session.send` and `pocket.session.stop` answer. They do not throw for a refusal: `reason` tells why
+ * nothing happened. `submissionId` is the message's id on the server.
+ * @since next
+ * @experimental
+ */
+export type SessionActResult = { ok: true; submissionId?: number } | { ok: false; reason: string };
+
+/**
+ * What `pocket.session.grant` answers: the grant's session and how to end it, or why there is none.
+ * @since next
+ * @experimental
+ */
+export type SessionGrantResult =
+    { ok: true; conversationId: number; end(): void } | { ok: false; reason: string };
+
+/**
+ * Why a grant ended: `ended` by the person or `end()`, `left` for another session in the tab, `idle` after 10 minutes
+ * with no use, `replaced` by a new grant, or `unloaded` with the module.
+ * @since next
+ * @experimental
+ */
+export type SessionGrantEnd = "ended" | "left" | "idle" | "replaced" | "unloaded";
+
+/**
+ * The part of `pocket` that acts as the person in the session the tab shows. Each call needs the person to be able to
+ * steer there, and a tap or a key press just before it (one tap serves for 5 seconds and for one call), or an open
+ * grant for that session. The server checks the person's rights as for their own message.
+ * @since next
+ * @experimental
+ */
+export interface SessionApi {
+    /**
+     * Sends `text` as the person's own message, as the message box does. `mode` is what a message does while Pi works:
+     * `followUp` (the default) waits, `steer` joins the work, and `interrupt` stops the run and sends. Text that is
+     * empty or past 100,000 characters throws.
+     * @since next
+     * @experimental
+     */
+    send(
+        text: string,
+        options?: { mode?: "steer" | "followUp" | "interrupt" },
+    ): Promise<SessionActResult>;
+    /**
+     * Stops the run, as the Stop button does.
+     * @since next
+     * @experimental
+     */
+    stop(): Promise<SessionActResult>;
+    /**
+     * Opens a grant, with a tap just before: until it ends, `send` and `stop` need no tap in the session the tab shows
+     * now. An item under the message box shows `label` while it is open, and a tap on it ends it. Another session in
+     * the tab, the module going, `end()`, or 10 minutes with no send or stop end it too. A module has one grant at a
+     * time: a new one replaces it. `onEnd` hears why it ended.
+     * @since next
+     * @experimental
+     */
+    grant(options?: { label?: string; onEnd?: (why: SessionGrantEnd) => void }): SessionGrantResult;
+}
+
+/**
  * The part of `pocket` that talks to PiP.
  * @since 0.26.0
  * @experimental
@@ -3927,6 +4038,12 @@ export interface Pocket {
      * @experimental
      */
     readonly pip: PipApi;
+    /**
+     * Sends the person's own message to the session the tab shows, and stops its run, after a tap or with a grant.
+     * @since next
+     * @experimental
+     */
+    readonly session: SessionApi;
     /**
      * Hides or reorders a slot's items, the app's own too. A person's own choices in Appearance → Layout win.
      * @since 0.19.0

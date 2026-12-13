@@ -34,11 +34,14 @@ import {
     openSheet,
     panelsBeside,
     store,
+    uid,
 } from "./store.js";
+import { submitMessage } from "./outbox.js";
 import { askPipFrom } from "./pip.js";
+import { spendTap } from "./taps.js";
 import { setSpeeches } from "./speech.js";
 import { dictateInSession, setDictations } from "./voice.js";
-import { fromExtensions, SLOTS, slotsChanged } from "./slots.js";
+import { defineItem, fromExtensions, SLOTS, slotsChanged } from "./slots.js";
 import { setCallSummary } from "./turns.js";
 import {
     formatAgo,
@@ -1016,6 +1019,227 @@ function routeOf(module, path) {
     return `x/${module}/${relative}`;
 }
 
+// ─── Sending as the person (`pocket.session`) ───────────────────────────────────
+
+/** A grant ends after this long with no send or stop through it. */
+const GRANT_IDLE_MS = 10 * 60 * 1000;
+/** Each module's open grant: `{ record, id, label, onEnd, timer }`, by module name. One per module. */
+const grants = new Map();
+
+/** End `module`'s grant, if it has one, and tell the module why. */
+function endGrant(module, why) {
+    const grant = grants.get(module);
+
+    if (grant === undefined) {
+        return;
+    }
+
+    grants.delete(module);
+    clearTimeout(grant.timer);
+    redraw();
+
+    try {
+        grant.onEnd?.(why);
+    } catch (error) {
+        console.error(`${grant.record.title}: a grant's onEnd failed`, error);
+    }
+}
+
+function touchGrant(grant) {
+    clearTimeout(grant.timer);
+    grant.timer = setTimeout(() => endGrant(grant.record.module, "idle"), GRANT_IDLE_MS);
+}
+
+// A grant is for the session the tab showed when the person tapped: it ends when the tab shows another.
+store.subscribe((state) => {
+    for (const [module, grant] of [...grants]) {
+        if (state.conversationId !== grant.id) {
+            endGrant(module, "left");
+        }
+    }
+});
+
+// Each open grant shows under the message box, always, and a tap on it ends it: the person sees who sends as them.
+defineItem("status", {
+    id: "core:send-grants",
+    label: "Extensions that send as you",
+    order: 690,
+    fixed: true,
+    render() {
+        const open = [...grants.values()].filter((grant) => liveRecord(grant.record));
+
+        if (open.length === 0) {
+            return null;
+        }
+
+        return open.map(
+            (grant) =>
+                html`<button
+                    type="button"
+                    class="ext-grant"
+                    data-part="send-grant"
+                    data-module=${grant.record.module}
+                    title=${`${grant.record.title} can send your messages and stop runs here. Tap to end.`}
+                    onClick=${() => endGrant(grant.record.module, "ended")}
+                >
+                    <${Icon} name="mic" size=${11} />
+                    <span>${grant.label}</span>
+                </button>`,
+        );
+    },
+    detail() {
+        return [...grants.values()]
+            .map((grant) => `${grant.record.title} can send your messages here`)
+            .join(" · ");
+    },
+});
+
+/**
+ * Why `record` may not act as the person in the session the tab shows now, or null when it may: a tap just before (one
+ * tap for one action), or its open grant for this session. A grant used is kept from going idle.
+ */
+function sendRefusal(record, live) {
+    if (!live()) {
+        return "This version of the module is not loaded";
+    }
+
+    const id = store.state.conversationId;
+
+    if (id === null) {
+        return "No session is open in this tab";
+    }
+
+    if (!canSteer()) {
+        return "Viewers cannot prompt";
+    }
+
+    const grant = grants.get(record.module);
+
+    if (grant !== undefined && grant.id === id) {
+        touchGrant(grant);
+
+        return null;
+    }
+
+    return spendTap() ? null : "Sending needs a click or a key press just before, or a grant";
+}
+
+/** Why a call failed, as the server said it: a reason, not a throw. */
+const failure = (error) => ({ ok: false, reason: reason(error) });
+
+/** `pocket.session`: send the person's own message to the session the tab shows, stop its run, and grants for both. */
+function sessionApiFor(record, live) {
+    return Object.freeze({
+        /** Send `text` as the person's own message, after a tap or with a grant (`sendRefusal`). */
+        async send(text, options) {
+            tick(record);
+
+            if (typeof text !== "string" || text.trim() === "" || text.length > INSERT_MAX) {
+                throw new Error(
+                    `pocket.session.send: give it text, up to ${INSERT_MAX} characters`,
+                );
+            }
+
+            const mode = options?.mode;
+
+            if (mode !== undefined && !["steer", "followUp", "interrupt"].includes(mode)) {
+                throw new Error('pocket.session.send: mode is "steer", "followUp", or "interrupt"');
+            }
+
+            const refused = sendRefusal(record, live);
+
+            if (refused !== null) {
+                return { ok: false, reason: refused };
+            }
+
+            try {
+                const answer = await submitMessage(store.state.conversationId, {
+                    text,
+                    requestId: uid(),
+                    ...(mode === undefined ? {} : { mode }),
+                });
+
+                return answer === undefined
+                    ? { ok: false, reason: "The person cancelled the send" }
+                    : { ok: true, submissionId: answer.submissionId };
+            } catch (error) {
+                return failure(error);
+            }
+        },
+        /** Stop the run of the session the tab shows, as the Stop button does, after a tap or with a grant. */
+        async stop() {
+            tick(record);
+
+            const refused = sendRefusal(record, live);
+
+            if (refused !== null) {
+                return { ok: false, reason: refused };
+            }
+
+            try {
+                await api(`c/${store.state.conversationId}/abort`, {});
+
+                return { ok: true };
+            } catch (error) {
+                return failure(error);
+            }
+        },
+        /**
+         * Open a grant, with a tap just before: until it ends, `send` and `stop` need no tap in the session the tab
+         * shows now. A status item shows it, and a tap on it ends it; so does another session in the tab, the module
+         * going, `end()`, or 10 minutes with no send or stop. A new grant replaces the module's open one.
+         */
+        grant(options) {
+            tick(record);
+
+            const label = options?.label ?? `${record.title}: sending as you`;
+
+            if (typeof label !== "string" || label.trim() === "" || label.length > 60) {
+                throw new Error("pocket.session.grant: label is text, up to 60 characters");
+            }
+
+            if (options?.onEnd !== undefined && typeof options.onEnd !== "function") {
+                throw new Error("pocket.session.grant: onEnd is a function");
+            }
+
+            if (!live()) {
+                return { ok: false, reason: "This version of the module is not loaded" };
+            }
+
+            const id = store.state.conversationId;
+
+            if (id === null) {
+                return { ok: false, reason: "No session is open in this tab" };
+            }
+
+            if (!canSteer()) {
+                return { ok: false, reason: "Viewers cannot prompt" };
+            }
+
+            if (!spendTap()) {
+                return { ok: false, reason: "A grant needs a click or a key press just before" };
+            }
+
+            endGrant(record.module, "replaced");
+
+            const grant = { record, id, label, onEnd: options?.onEnd, timer: undefined };
+
+            grants.set(record.module, grant);
+            touchGrant(grant);
+            record.disposers.push(
+                () => grants.get(record.module) === grant && endGrant(record.module, "unloaded"),
+            );
+            redraw();
+
+            return {
+                ok: true,
+                conversationId: id,
+                end: () => grants.get(record.module) === grant && endGrant(record.module, "ended"),
+            };
+        },
+    });
+}
+
 function pocketFor(record) {
     const live = () => liveRecord(record);
 
@@ -1456,6 +1680,7 @@ function pocketFor(record) {
                 insertIntoComposer(text, [], { inline: options?.inline === true });
             }
         },
+        session: sessionApiFor(record, live),
         pip: Object.freeze({
             /** Give PiP text as the person's message: in its box to review, or sent after a tap (`askPipFrom`). */
             ask(text, options) {

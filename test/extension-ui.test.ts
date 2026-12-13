@@ -92,6 +92,7 @@ const POCKET_MEMBERS: Record<keyof Pocket, true> = {
     entryPresentation: true,
     insertText: true,
     pip: true,
+    session: true,
     arrange: true,
     toolCall: true,
     openPage: true,
@@ -989,6 +990,141 @@ test(
         } finally {
             app.config.removeUser(guest.user.id);
         }
+    },
+);
+
+test(
+    "pocket.session sends and stops only after a tap or with a grant, which shows, ends on a tap, and ends on leaving",
+    real,
+    async () => {
+        await page.navigate(`${base}/s/${session}`);
+        await meterReady();
+        // What the app sends is the test, not Pi's answer: the requests are kept, and answered as the server does.
+        await page.evaluate(`
+            globalThis.calls = [];
+            const fetched = window.fetch;
+            window.fetch = (url, init) => {
+                const path = String(url);
+
+                if (path.endsWith("/submit") || path.endsWith("/abort")) {
+                    const body = JSON.parse(init.body);
+
+                    globalThis.calls.push(path.endsWith("/abort") ? "stop" : [body.text, body.mode ?? null]);
+
+                    return Promise.resolve(new Response(JSON.stringify(path.endsWith("/abort") ? { ok: true } : { submissionId: 7 }), { headers: { "content-type": "application/json" } }));
+                }
+
+                return fetched(url, init);
+            };
+            document.body.insertAdjacentHTML("beforeend", '<button id="act" style="position:fixed;top:0;left:0;z-index:99999">Act</button>');
+            document.querySelector("#act").onclick = () => globalThis.act?.();
+        `);
+        const calls = () => inPage<unknown[]>(`return JSON.stringify(globalThis.calls)`);
+
+        /** Click the page's button, which runs `script` with the meter's `pocket`; its answer. */
+        const clicked = async (script: string) => {
+            await page.evaluate(
+                `globalThis.answer = undefined; globalThis.act = async () => { const pocket = globalThis.meterPocket; globalThis.answer = await (async () => { ${script} })(); };`,
+            );
+            await page.click({ selector: "#act" });
+            await until(
+                () => inPage<boolean>(`return JSON.stringify(globalThis.answer !== undefined)`),
+                "the answer",
+            );
+
+            return inPage<Record<string, unknown>>(
+                `const { end: _end, ...rest } = globalThis.answer; return JSON.stringify(rest)`,
+            );
+        };
+
+        const noTap = {
+            ok: false,
+            reason: "Sending needs a click or a key press just before, or a grant",
+        };
+
+        // No tap: nothing goes. A tap from before does not count.
+        await page.evaluate(`(await import("/taps.js")).spendTap()`);
+        assert.deepEqual(
+            await withMeter(`return JSON.stringify(await pocket.session.send("Hello"))`),
+            noTap,
+        );
+        assert.deepEqual(
+            await withMeter(`return JSON.stringify(await pocket.session.stop())`),
+            noTap,
+        );
+        assert.deepEqual(await withMeter(`return JSON.stringify(pocket.session.grant())`), {
+            ok: false,
+            reason: "A grant needs a click or a key press just before",
+        });
+        assert.deepEqual(await calls(), []);
+        await assert.rejects(
+            withMeter(`return JSON.stringify(await pocket.session.send(" "))`),
+            /give it text/,
+        );
+
+        // A click sends the person's own words, unmarked, once; and the next click stops the run.
+        assert.deepEqual(await clicked(`return pocket.session.send("Hello", { mode: "steer" })`), {
+            ok: true,
+            submissionId: 7,
+        });
+        assert.deepEqual(
+            await withMeter(`return JSON.stringify(await pocket.session.send("Again"))`),
+            noTap,
+            "the click served one send",
+        );
+        assert.deepEqual(await clicked(`return pocket.session.stop()`), { ok: true });
+        assert.deepEqual(await calls(), [["Hello", "steer"], "stop"]);
+
+        // A grant: opened by a click, it shows under the message box, and sends and stops with no tap.
+        assert.deepEqual(
+            await clicked(
+                `const granted = pocket.session.grant({ label: "Voice call", onEnd: (why) => (globalThis.ended = why) }); globalThis.grant = granted; return granted;`,
+            ),
+            { ok: true, conversationId: session },
+        );
+        await until(() => has('[data-part="send-grant"][data-module="meter"]'), "the grant's item");
+        assert.equal(await text('[data-part="send-grant"]'), "Voice call");
+        assert.deepEqual(
+            await withMeter(`return JSON.stringify(await pocket.session.send("One"))`),
+            { ok: true, submissionId: 7 },
+        );
+        assert.deepEqual(
+            await withMeter(
+                `return JSON.stringify(await pocket.session.send("Two", { mode: "interrupt" }))`,
+            ),
+            { ok: true, submissionId: 7 },
+        );
+        assert.deepEqual(await withMeter(`return JSON.stringify(await pocket.session.stop())`), {
+            ok: true,
+        });
+        assert.deepEqual((await calls()).slice(2), [["One", null], ["Two", "interrupt"], "stop"]);
+
+        // A tap on the item ends it.
+        await page.click({ selector: '[data-part="send-grant"]' });
+        await until(async () => !(await has('[data-part="send-grant"]')), "the grant gone");
+        assert.equal(await inPage(`return JSON.stringify(globalThis.ended)`), "ended");
+        await page.evaluate(`(await import("/taps.js")).spendTap()`);
+        assert.deepEqual(
+            await withMeter(`return JSON.stringify(await pocket.session.send("Three"))`),
+            noTap,
+        );
+
+        // Another session in the tab ends a grant too.
+        assert.equal((await clicked(`return pocket.session.grant()`)).ok, true);
+        await until(() => has('[data-part="send-grant"]'), "the second grant's item");
+        const other = await newSession(app);
+
+        await page.evaluate(`(await import("/store.js")).navigate(${other})`);
+        await until(
+            async () => !(await has('[data-part="send-grant"]')),
+            "the grant gone on leaving",
+        );
+        await page.evaluate(`(await import("/taps.js")).spendTap()`);
+        assert.deepEqual(
+            await withMeter(`return JSON.stringify(await pocket.session.send("Four"))`),
+            noTap,
+        );
+        assert.equal((await calls()).length, 5);
     },
 );
 
