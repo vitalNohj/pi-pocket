@@ -3009,6 +3009,10 @@ export class LinkedSessions implements LinkedSessionsApi {
             throw new HttpError(400, "Name the previous lead's session id.");
         }
 
+        if (replayOnly !== undefined && typeof replayOnly !== "boolean") {
+            throw new HttpError(400, "replayOnly must be true or false.");
+        }
+
         if (
             workers !== undefined &&
             (!Array.isArray(workers) || address !== undefined || session !== undefined)
@@ -3167,7 +3171,11 @@ export class LinkedSessions implements LinkedSessionsApi {
             const authorize = () => {
                 requireOwner(user.id);
                 app.spend.check(user, to);
-                app.requireSteer(user, from);
+
+                if (app.steeringUser(from, user.id) === undefined) {
+                    throw new HttpError(403, "The owner must be able to steer the previous lead.");
+                }
+
                 const readers = app.config.users.filter((person) => app.canSee(person, to));
                 const isolated = app.isIsolatedConversation(to);
 

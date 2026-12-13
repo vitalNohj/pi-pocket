@@ -609,6 +609,11 @@ test("batch adoption moves all direct workers or none and replays in request ord
     assert.deepEqual(moves, []);
 
     await app.commands.updateSession(from, person, { archived: true });
+    await assert.rejects(
+        // @ts-expect-error A forwarded form value must not turn a read into a move.
+        adopt(to, { ...request, replayOnly: "true" }, "batch"),
+        { status: 400 },
+    );
     await assert.rejects(adopt(to, { from, workers: [workers[0]!, { session: to }] }, "batch"), {
         status: 404,
     });
@@ -648,6 +653,30 @@ test("batch adoption moves all direct workers or none and replays in request ord
         await app.linkedSessions.adopt(to, { from, replayOnly: true }, "batch"),
         result,
     );
+});
+
+test("batch adoption refuses a blocked computer on the old lead", async (t) => {
+    const from = await lead();
+    const to = await lead();
+    const worker = await start(from);
+    const steeringUser = app.steeringUser.bind(app);
+
+    await app.commands.updateSession(from, owner(app), { archived: true });
+    // The old lead is visible, but its computer no longer lets the owner steer it.
+    t.mock.method(app, "steeringUser", (id: ConversationId, personId: string | undefined) =>
+        id === from ? undefined : steeringUser(id, personId),
+    );
+    await assert.rejects(
+        app.linkedSessions.adopt(
+            to,
+            { from, workers: [{ session: worker.session }] },
+            "blocked lead",
+        ),
+        {
+            status: 403,
+        },
+    );
+    assert.equal(app.sessionMeta(worker.session)?.linkedFrom?.id, Number(from));
 });
 
 test("Undo does not give a guest access to a worker, and a guest who sees both teams cannot adopt", async () => {
