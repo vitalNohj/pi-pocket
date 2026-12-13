@@ -308,7 +308,7 @@ test("the store binds a credential by HMAC, normalizes used percent, and drops a
     );
 });
 
-test("a route matches only with every credential it carries; one shared value is another account", () => {
+test("a route matches only with every credential in its own header; one shared or swapped value is another account", () => {
     const store = new RouteQuotaStore(() => 1_000_000);
     const url = "https://gw.example/v1/messages";
     const sent = store.binding(
@@ -340,6 +340,33 @@ test("a route matches only with every credential it carries; one shared value is
     assert.equal(store.read("p", "m", same).source, "response");
     assert.equal(store.read("p", "m", other).unknown, "other-credential");
     assert.equal(store.read("p", "m", fewer).unknown, "other-credential");
+
+    // The same two values, each in the other's header: the account a gateway bills by its header changed.
+    const swapped = store.binding(
+        "p",
+        url,
+        new Headers({ authorization: "Bearer account-a", "x-api-key": "shared" }),
+        undefined,
+    )!;
+
+    store.record("p", "m", swapped, {
+        status: 200,
+        headers: { "x-codex-primary-used-percent": "30" },
+    });
+    assert.equal(store.read("p", "m", same).unknown, "other-credential");
+
+    // A key that would go, and a request that carried none: not the same route either.
+    store.record("p", "m", store.binding("p", url, new Headers(), undefined)!, {
+        status: 200,
+        headers: { "x-codex-primary-used-percent": "30" },
+    });
+    assert.equal(store.read("p", "m", fewer).unknown, "other-credential");
+
+    // No key and no credential header on either side: a gateway that needs none.
+    assert.equal(
+        store.read("p", "m", store.identity("p", "https://gw.example/v1", {}, undefined)).source,
+        "response",
+    );
 });
 
 test("a later response with no limits on the same route replaces the numbers; a server error does not", () => {

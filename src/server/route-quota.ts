@@ -20,16 +20,22 @@ const CREDENTIAL_HEADERS = ["authorization", "x-api-key", "api-key", "x-goog-api
 export type RouteBinding = {
     /** The request's origin and path, without its query. */
     target: string;
-    /** HMACs of the credentials it carried: a subscription's sign-in, or every key value, each once. */
-    accounts: string[];
+    /** A subscription's sign-in, as an HMAC: its token is renewed, so it is no identity. */
+    signIn?: string;
+    /** Else each credential header it carried, by its lower-case name, with an HMAC of its value. */
+    credentials: Record<string, string>;
 };
 
-/** What a session would send on now: computed from the model's resolved sign-in or key. */
+/** What a session would send on now: computed from the model's resolved sign-in or key, without a request. */
 export type RouteIdentity = {
     /** The model's base URL. */
     base: string;
-    /** HMACs as `RouteBinding.accounts` makes them. */
-    accounts: string[];
+    /** As `RouteBinding.signIn`. */
+    signIn?: string;
+    /** The credential headers its configuration names, by lower-case name; they go as they are. */
+    headers: Record<string, string>;
+    /** Its key, which the adapter puts in a header of its own choosing. */
+    key?: string;
 };
 
 export type RouteQuotaWindow = {
@@ -109,8 +115,24 @@ export class RouteQuotaStore {
         return this.#tag(["oauth", provider, epoch]);
     }
 
+    /** A credential value, without the header it is in: the same key compares equal wherever it goes. */
     #key(value: string): string {
-        return this.#tag(["key", value]);
+        return this.#tag(["key", bearer(value)]);
+    }
+
+    /** The credential headers of `entries`, by lower-case name, each value as an HMAC. */
+    #credentials(entries: Iterable<[string, string | null]>): Record<string, string> {
+        const credentials: Record<string, string> = {};
+
+        for (const [name, value] of entries) {
+            const lower = name.toLowerCase();
+
+            if (value !== null && CREDENTIAL_HEADERS.includes(lower) && bearer(value) !== "") {
+                credentials[lower] = this.#key(value);
+            }
+        }
+
+        return credentials;
     }
 
     /**
@@ -129,21 +151,9 @@ export class RouteQuotaStore {
             return undefined;
         }
 
-        if (epoch !== undefined) {
-            return { target, accounts: [this.#oauth(provider, epoch)] };
-        }
-
-        const accounts = new Set<string>();
-
-        for (const name of CREDENTIAL_HEADERS) {
-            const value = headers.get(name);
-
-            if (value !== null && bearer(value) !== "") {
-                accounts.add(this.#key(bearer(value)));
-            }
-        }
-
-        return { target, accounts: [...accounts] };
+        return epoch !== undefined
+            ? { target, signIn: this.#oauth(provider, epoch), credentials: {} }
+            : { target, credentials: this.#credentials(headers) };
     }
 
     /** The route a request for this model would go on now, from its resolved key or sign-in. */
@@ -154,26 +164,16 @@ export class RouteQuotaStore {
         epoch: number | undefined,
     ): RouteIdentity {
         if (epoch !== undefined) {
-            return { base, accounts: [this.#oauth(provider, epoch)] };
+            return { base, signIn: this.#oauth(provider, epoch), headers: {} };
         }
 
-        const accounts = new Set<string>();
+        const key = auth?.apiKey;
 
-        if (auth?.apiKey !== undefined && auth.apiKey !== "") {
-            accounts.add(this.#key(auth.apiKey));
-        }
-
-        for (const [name, value] of Object.entries(auth?.headers ?? {})) {
-            if (
-                value !== null &&
-                CREDENTIAL_HEADERS.includes(name.toLowerCase()) &&
-                bearer(value) !== ""
-            ) {
-                accounts.add(this.#key(bearer(value)));
-            }
-        }
-
-        return { base, accounts: [...accounts] };
+        return {
+            base,
+            headers: this.#credentials(Object.entries(auth?.headers ?? {})),
+            ...(key === undefined || bearer(key) === "" ? {} : { key: this.#key(key) }),
+        };
     }
 
     /** A response to a request for `modelId` on `binding` came. A server error that says nothing counts for nothing. */
@@ -252,8 +252,11 @@ export class RouteQuotaStore {
 }
 
 /**
- * A request went to the model's base URL with exactly the credentials it would carry now (or none on both sides). One
- * shared value is not enough: a gateway can take one key for itself and choose the account by another.
+ * A request went to the model's base URL with exactly the credentials it would carry now. Each header the configuration
+ * names carried its value, under that name; every other credential header carried the key; and with a key or such a
+ * header, at least one went. One shared value is not enough: a gateway can take one key for itself and choose the
+ * account by another, so a value in another header is another route. When the request is not sure to match, it does
+ * not: no numbers beat another account's.
  */
 function bound(binding: RouteBinding, identity: RouteIdentity): boolean {
     const base = targetOf(identity.base);
@@ -262,10 +265,25 @@ function bound(binding: RouteBinding, identity: RouteIdentity): boolean {
         return false;
     }
 
-    return (
-        binding.accounts.length === identity.accounts.length &&
-        identity.accounts.every((account) => binding.accounts.includes(account))
-    );
+    if (binding.signIn !== undefined || identity.signIn !== undefined) {
+        return binding.signIn === identity.signIn;
+    }
+
+    const sent = Object.entries(binding.credentials);
+    const configured = Object.entries(identity.headers);
+
+    if (configured.some(([name, value]) => binding.credentials[name] !== value)) {
+        return false;
+    }
+
+    if (
+        sent.some(([name, value]) => identity.headers[name] === undefined && value !== identity.key)
+    ) {
+        return false;
+    }
+
+    // A key that would go, and no credential seen: the request went without the key a start would send.
+    return identity.key === undefined || sent.length > 0;
 }
 
 function windowOf(window: UsageWindow): RouteQuotaWindow {
