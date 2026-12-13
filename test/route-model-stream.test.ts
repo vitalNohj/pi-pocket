@@ -2,7 +2,9 @@
 // on the source's model or one the owner allows, with the checks and the spend of a message of theirs.
 import {
     addPerson,
+    answerRequests,
     type App,
+    approveSession,
     cleanUp,
     context,
     lastText,
@@ -22,6 +24,7 @@ import { after, before, test } from "node:test";
 import { type ConversationId, UsageDoc } from "@earendil-works/pi-durable";
 import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai/providers/faux";
 import { TurnsDoc } from "../src/server/docs.ts";
+import type { FolderRequestView } from "../src/server/folder-requests.ts";
 import { createHandler } from "../src/server/http.ts";
 import type { ModelStreamResult } from "../src/server/host.ts";
 
@@ -285,4 +288,31 @@ test("a call kept after its request ended is refused", async () => {
 
     assert.equal(status, 200);
     await assert.rejects(kept.keptStream!(hello), /ended/);
+});
+
+test("a session whose approval ended asks for a renewal first, and makes no call when it is refused", async (t) => {
+    const id = await newSession(app);
+    const guest = await addPerson(app, "Guest", "guest");
+    const denied: FolderRequestView[] = [];
+    const stopAnswering = answerRequests(app, () => false, denied);
+
+    t.after(() => {
+        stopAnswering();
+        app.config.removeUser(guest.user.id);
+    });
+    // Not "never", which the test helpers allow at once: the owner is asked, and says no.
+    app.config.updateUser(guest.user.id, { approvalDays: 7 });
+    await app.commands.shareSession(id, owner(app), [guest.user.id]);
+    approveSession(app, id, guest.user);
+    app.folderApprovals.revoke(String(id), true);
+    assert.equal(app.policy.steer(guest.user, String(id)), "locked");
+    asked = undefined;
+    const { status, data } = await say(id, hello, guest.token);
+
+    assert.equal(status, 403, JSON.stringify(data));
+    assert.deepEqual(
+        denied.map(({ kind, session }) => ({ kind, session })),
+        [{ kind: "renew", session: String(id) }],
+    );
+    assert.equal(asked, undefined, "no model call");
 });

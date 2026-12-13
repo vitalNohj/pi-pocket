@@ -1078,7 +1078,7 @@ test(
         // A grant: opened by a click, it shows under the message box, and sends and stops with no tap.
         assert.deepEqual(
             await clicked(
-                `const granted = pocket.session.grant({ label: "Voice call", onEnd: (why) => (globalThis.ended = why) }); globalThis.grant = granted; return granted;`,
+                `const granted = pocket.session.grant({ label: "Voice call", onEnd: (why) => { globalThis.ended = why; globalThis.reopened = pocket.session.grant(); } }); globalThis.grant = granted; return granted;`,
             ),
             { ok: true, conversationId: session },
         );
@@ -1103,6 +1103,11 @@ test(
         await page.click({ selector: '[data-part="send-grant"]' });
         await until(async () => !(await has('[data-part="send-grant"]')), "the grant gone");
         assert.equal(await inPage(`return JSON.stringify(globalThis.ended)`), "ended");
+        // The tap that ended it cannot open it again.
+        assert.deepEqual(await inPage(`return JSON.stringify(globalThis.reopened)`), {
+            ok: false,
+            reason: "A grant needs a click or a key press just before",
+        });
         await page.evaluate(`(await import("/taps.js")).spendTap()`);
         assert.deepEqual(
             await withMeter(`return JSON.stringify(await pocket.session.send("Three"))`),

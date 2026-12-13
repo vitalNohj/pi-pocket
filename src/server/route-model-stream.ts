@@ -201,6 +201,8 @@ export async function streamModel(
     // The person must steer here, with the wheel, as for a message of theirs; and may spend more.
     const user = await app.harness.commit((tx) => scope.authorize(tx, true), scope.context);
 
+    // And the session's approval is live, or renewed now, as for a message (`Commands.submit`).
+    await app.requireDriver(source, user);
     app.spend.check(user, source);
 
     const agent = await app.agentState(source);
@@ -238,8 +240,10 @@ export async function streamModel(
               } satisfies AssistantMessage),
     );
 
-    // Last, as close to the call as can be: the person may have lost the session while this waited.
-    scope.current();
+    // Last, as close to the call as can be: the person may have lost the session, the wheel, or its approval while
+    // this waited. `recheck` reads nothing and waits for nothing.
+    app.recheck(source, scope.current());
+    app.spend.check(user, source);
 
     const stream = app.models.streamSimple(
         picked,

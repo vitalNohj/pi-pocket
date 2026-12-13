@@ -1080,7 +1080,11 @@ defineItem("status", {
                     data-part="send-grant"
                     data-module=${grant.record.module}
                     title=${`${grant.record.title} can send your messages and stop runs here. Tap to end.`}
-                    onClick=${() => endGrant(grant.record.module, "ended")}
+                    onClick=${() => {
+                        // The tap ends the grant and gives nothing: `onEnd` must not reopen it with this tap.
+                        spendTap();
+                        endGrant(grant.record.module, "ended");
+                    }}
                 >
                     <${Icon} name="mic" size=${11} />
                     <span>${grant.label}</span>
