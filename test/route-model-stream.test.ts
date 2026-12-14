@@ -107,6 +107,11 @@ export default (_host, web) => {
                 });
             }
 
+            if (last.text === "long") {
+                // About 2 seconds at the faux model's speed: the call is still running when the next one asks.
+                return fauxAssistantMessage([fauxText("word ".repeat(4000))]);
+            }
+
             return fauxAssistantMessage([fauxText(`You said ${last.text}. That is all.`)]);
         }),
         data,
@@ -306,6 +311,33 @@ test("refuses a viewer, a person without the wheel, and a spent session", async 
 
     assert.equal(wheel.status, 409);
     assert.match(wheel.data.error!, /wheel/);
+});
+
+test("one call at a time for a person in a session, so calls side by side cannot pass a spend limit together", async () => {
+    const id = await newSession(app);
+    const first = fetch(`${base}/streamed/${id}`, {
+        method: "POST",
+        headers: {
+            authorization: `Bearer ${app.config.ownerToken}`,
+            "x-pocket": "1",
+            "content-type": "application/json",
+        },
+        body: JSON.stringify({ messages: [{ role: "user", text: "long" }], maxTokens: 8192 }),
+    });
+    const started = await first;
+
+    assert.equal(started.status, 200);
+
+    const second = await say(id, hello);
+
+    assert.equal(second.status, 429);
+    assert.match(second.data.error!, /one call at a time/);
+
+    const other = await newSession(app);
+
+    assert.equal((await say(other, hello)).status, 200, "another session is not held back");
+    await started.text();
+    await until(async () => (await say(id, hello)).status === 200, "a call after the first ended");
 });
 
 test("a call kept after its request ended is refused", async () => {

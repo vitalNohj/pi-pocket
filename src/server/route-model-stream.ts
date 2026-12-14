@@ -50,6 +50,13 @@ export interface ModelStream extends AsyncIterable<string> {
 
 const context = BACKGROUND_CONTEXT;
 
+/**
+ * The calls running now, by app, as `person:source`. A person has one at a time in a session: spend is counted when a
+ * call ends, so calls side by side could each pass the limit check and together go far past it. One at a time, a limit
+ * is passed by one call at most (`STREAM_MAX_TOKENS`), as by a run of a message.
+ */
+const running = new WeakMap<PocketApp, Set<string>>();
+
 /** The request, checked: a 400 that says what is wrong, before anything is asked of anyone. */
 function checked(request: ModelStreamRequest): ModelStreamRequest {
     if (typeof request !== "object" || request === null || !Array.isArray(request.messages)) {
@@ -246,23 +253,46 @@ export async function streamModel(
     app.recheck(source, scope.current());
     app.spend.check(user, source);
 
-    const stream = app.models.streamSimple(
-        picked,
-        {
-            ...(asked.system === undefined ? {} : { systemPrompt: hide(asked.system) }),
-            messages,
-        },
-        // A spoken reply is never worth a wait for a limit.
-        noWait({
-            maxTokens: Math.min(
-                asked.maxTokens ?? STREAM_DEFAULT_TOKENS,
-                picked.maxTokens || STREAM_MAX_TOKENS,
-            ),
-            sessionId,
-            signal,
-            ...(thinking === "off" ? {} : { reasoning: thinking }),
-        }),
-    );
+    const calls = running.get(app) ?? new Set<string>();
+    const key = `${user.id}:${String(source)}`;
+
+    if (calls.has(key)) {
+        throw new HttpError(
+            429,
+            "streamModel: one call at a time for a person in a session. Wait for the last one to end.",
+        );
+    }
+
+    calls.add(key);
+    running.set(app, calls);
+
+    // Nothing waits from here to the loop below, which lets the next call in when this one is counted.
+    let stream: ReturnType<typeof app.models.streamSimple>;
+
+    try {
+        stream = app.models.streamSimple(
+            picked,
+            {
+                ...(asked.system === undefined ? {} : { systemPrompt: hide(asked.system) }),
+                messages,
+            },
+            // A spoken reply is never worth a wait for a limit.
+            noWait({
+                maxTokens: Math.min(
+                    asked.maxTokens ?? STREAM_DEFAULT_TOKENS,
+                    picked.maxTokens || STREAM_MAX_TOKENS,
+                ),
+                sessionId,
+                signal,
+                ...(thinking === "off" ? {} : { reasoning: thinking }),
+            }),
+        );
+    } catch (error) {
+        calls.delete(key);
+
+        throw error;
+    }
+
     const queue = deltaQueue();
     const payer = user.id;
 
@@ -282,6 +312,7 @@ export async function streamModel(
 
             final ??= await stream.result();
         } catch (error) {
+            calls.delete(key);
             // What went wrong inside is for the server's log; the route gets a plain line.
             app.log(`streamModel for session ${String(source)}: ${describe(error)}`);
 
@@ -294,6 +325,9 @@ export async function streamModel(
             await app.spend.recordModelUsage(source, payer, final);
         } catch (error) {
             app.log(`streamModel usage for session ${String(source)}: ${describe(error)}`);
+        } finally {
+            // Its spend is counted: the next call's check sees it.
+            calls.delete(key);
         }
 
         const text = final.content
