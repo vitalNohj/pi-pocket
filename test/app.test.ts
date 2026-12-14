@@ -526,6 +526,7 @@ test("a HEIC attachment reaches the model as a JPEG, and its line says so", asyn
 test("long polling delivers the stream's events, resends until acknowledged, and waits for new ones", async () => {
     const { createServer } = await import("node:http");
     const { createHandler } = await import("../src/server/http.ts");
+    const observer = fakeTab(undefined, owner());
     const server = createServer(
         createHandler({ app, listen: { host: "127.0.0.1", port: 0 }, restart: () => {} }),
     );
@@ -545,7 +546,15 @@ test("long polling delivers the stream's events, resends until acknowledged, and
         ).json() as Promise<Poll>;
 
     try {
+        await app.attach(observer.client);
         const id = await newSession();
+
+        // Finish the fixture's debounced session-list broadcast before the poll attaches its tab.
+        await until(() => {
+            const sessions = observer.last("sessions");
+
+            return Array.isArray(sessions) && sessions.some((each) => each.id === id);
+        }, "the new session's list broadcast");
         const first = await poll(`tab=t1&c=${id}`);
 
         assert.deepEqual(
@@ -593,6 +602,7 @@ test("long polling delivers the stream's events, resends until acknowledged, and
         assert.notEqual(fresh.session, first.session, "a closed session starts over");
         await poll(`session=${fresh.session}&close=1`);
     } finally {
+        app.detach(observer.client);
         server.closeAllConnections();
         server.close();
     }
