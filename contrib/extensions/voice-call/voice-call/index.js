@@ -356,6 +356,10 @@ export default function setup(pocket) {
                 if (!stop.signal.aborted) {
                     set({ note: error.message });
                 }
+
+                // What it queued to say before the failure stops now: the call listens again only in silence, so it
+                // never hears its own words as the person's.
+                speaker.cancel();
             } finally {
                 state.stopTalk = null;
                 hearer.mute(false);
@@ -600,6 +604,8 @@ export default function setup(pocket) {
         let context = null;
         let node = null;
         let epoch = 0;
+        /** Whether the call thinks or speaks now: kept for a capture that starts later, which starts muted then. */
+        let muted = false;
         /** The call ended: a start still at work (the browser may still ask for the microphone) lets go of it all. */
         let closed = false;
 
@@ -646,15 +652,20 @@ export default function setup(pocket) {
                     return;
                 }
 
-                node = new AudioWorkletNode(context, "voice-call-capture");
+                // It starts muted when the call already thinks or speaks: a mute asked before it was there holds.
+                node = new AudioWorkletNode(context, "voice-call-capture", {
+                    processorOptions: { muted },
+                });
 
                 const channel = new MessageChannel();
 
                 worker.postMessage({ type: "port", port: channel.port2 }, [channel.port2]);
                 node.port.postMessage({ port: channel.port1 }, [channel.port1]);
+                node.port.postMessage({ muted, epoch });
                 context.createMediaStreamSource(stream).connect(node);
             },
             mute(value) {
+                muted = value;
                 epoch++;
                 node?.port.postMessage({ muted: value, epoch });
             },

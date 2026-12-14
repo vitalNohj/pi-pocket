@@ -1,12 +1,13 @@
 // Voice Call's microphone tap. It runs in an AudioContext at 16 kHz, and sends 512-sample frames (32 ms) to the
 // listening worker, on the port that it gets. While the call speaks it sends nothing: the call is half duplex.
 class Capture extends AudioWorkletProcessor {
-    constructor() {
+    constructor(options) {
         super();
         this.frame = new Float32Array(512);
         this.filled = 0;
         this.out = null;
-        this.muted = false;
+        // Muted from the start when the call thinks or speaks as the microphone comes up.
+        this.muted = options?.processorOptions?.muted === true;
 
         this.port.onmessage = (event) => {
             const message = event.data;
