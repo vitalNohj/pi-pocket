@@ -40,6 +40,9 @@ import type { ApprovalTransition, PendingApprovalsApi } from "./pending-approval
 import type { SurfaceComponentSpec } from "./surfaces/components.ts";
 import type { SurfacesRelayApi } from "./surfaces/relay.ts";
 import type { RouteQuota } from "./route-quota.ts";
+import type { ModelStream, ModelStreamRequest } from "./route-model-stream.ts";
+
+export type { ModelStream, ModelStreamRequest, ModelStreamResult } from "./route-model-stream.ts";
 
 export type { RouteQuota, RouteQuotaUnknown, RouteQuotaWindow } from "./route-quota.ts";
 
@@ -1110,6 +1113,8 @@ export interface ConversationWebRequest extends WebRequest {
     readonly linkedSessions: HumanLinkedSessions;
     /** Read the source's usage and visible descendants. Experimental, since 0.28.0. */
     conversationUsage(conversationId?: ConversationId): Promise<ConversationUsage>;
+    /** One streamed model call for the person, on the source's model or an allowed one. Experimental. */
+    streamModel(request: ModelStreamRequest): Promise<ModelStream>;
 }
 
 /**

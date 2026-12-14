@@ -71,6 +71,7 @@ The host's members do not change while modules reload. A new member comes only a
 - What a route handler gets (`WebRequest`: `method`, `params`, `query`, `body`, `user`, `signal`; since 0.16.0 also request-lifetime `snapshot`, `context`, `commit`), and what its answer does. `createSession` is experimental since 0.28.0.
 - A conversation-bound request's `conversation` metadata and human `linkedSessions.start` / `list`, with their authenticated-actor, receipt, and admission checks (since 0.16.0).
 - `ConversationWebRequest.conversationUsage`, with `UsageTotals` and `ConversationUsage` (experimental, since 0.28.0): read-only usage for a visible conversation and its visible descendants.
+- `ConversationWebRequest.streamModel`, with `ModelStreamRequest`, `ModelStream`, and `ModelStreamResult` (experimental, since next): one streamed model call for the person who asked, on the source's model or one the owner allows.
 - The route paths, the methods, the `access` values (`owner`, `steer`, `view`), and the `X-Pocket` header that every call to a route must have.
 
 ### 5. A command's `ctx` and result
@@ -169,6 +170,8 @@ Since 0.19.0, these `pocket` members are experimental too: `panel`, `openPanel`,
 Since 0.22.0, these are experimental too: `web.publicPage` and `web.links`; `host.ask`, `hide`, `commandEnv`, and `browser`; `host.on`; `web.provide`, `use`, `onService`, `settings`, `setting`, and `onSettings`; `pocket.settings` and `onSettings`; and their types. So are the `browser` tool's `action` and target arguments, for hooks.
 
 Since 0.26.0, `pocket.pip` (`ask`) is experimental, with `PipApi` and `PipAskResult`.
+
+Since next, `pocket.session` (`send`, `stop`, `grant`) is experimental, with `SessionApi`, `SessionActResult`, `SessionGrantResult`, and `SessionGrantEnd`. So is `ConversationWebRequest.streamModel`, with its types.
 
 Since 0.27.0, `host.roleOf(personId)` is experimental, and so is the `scroll` field of `host.browser`'s `snapshot()`.
 
