@@ -126,8 +126,16 @@ export const isYes = (text, kind) => {
     return PLAIN_YES.includes(words) || (ACTION_YES[kind] ?? []).includes(words);
 };
 
-/** Whether `text` says no. */
-export const isNo = (text) => PLAIN_NO.includes(normal(text));
+/**
+ * Whether `text` says no: it starts with a word of refusal ("No, that's all"). A no ends there: it drops the action and
+ * asks the talker nothing, so a refusal never costs a model call or brings another action. Something else to do is said
+ * on its own after.
+ */
+export const isNo = (text) => {
+    const words = normal(text);
+
+    return PLAIN_NO.some((no) => words === no || words.startsWith(`${no} `));
+};
 
 /** The start of a line that asks to act (`SEND:` or `STOP`): the call says nothing after it. */
 const CONTROL = /^\s*(SEND:|STOP\b)/i;

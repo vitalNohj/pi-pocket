@@ -174,7 +174,9 @@ test("the call acts only on an answer that says it ended well, and reads SEND an
 
     assert.equal(isNo("No."), true);
     assert.equal(isNo("Never mind"), true);
-    assert.equal(isNo("No, stop Pi"), false, "a no with more is the person's next turn");
+    assert.equal(isNo("No, that's all."), true, "a no with more is still a no");
+    assert.equal(isNo("Nobody asked"), false, "a word that only starts like no");
+    assert.equal(isNo("Yes"), false);
 
     assert.deepEqual(splitEnd("Okay.\nSEND: run the tests\n\u001estop"), {
         words: "Okay.\nSEND: run the tests",
