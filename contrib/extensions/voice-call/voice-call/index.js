@@ -77,6 +77,17 @@ export function splitEnd(text) {
     return { words: text.slice(0, at), ended, error: error.join(" ") };
 }
 
+/**
+ * The person's yes, or no, to an action the call asks them to confirm: their own words, matched here, never by a model.
+ * A yes is short, starts with a yes word, and has no word of refusal in it.
+ */
+const YES_START =
+    /^(yes|yeah|yep|yup|sure|ok|okay|send it|stop it|do it|go ahead|please do|confirm)\b/i;
+const REFUSAL = /\b(no|nope|not|don'?t|cancel|wait|never ?mind|forget)\b/i;
+const NO = /^(no|nope|cancel|don'?t|do not|never ?mind|forget it)\b/i;
+
+export const isYes = (text) => text.length <= 40 && YES_START.test(text) && !REFUSAL.test(text);
+
 /** The start of a line that asks to act (`SEND:` or `STOP`): the call says nothing after it. */
 const CONTROL = /^\s*(SEND:|STOP\b)/i;
 
@@ -133,6 +144,10 @@ export default function setup(pocket) {
             busy: false,
             ended: false,
             stopTalk: null,
+            /** Pi's words are in the talker's context: from then on, each action waits for the person's yes. */
+            heardPi: false,
+            /** An action the talker asked for that waits for the person's yes: `{ kind: "send", text }` or `{ kind: "stop" }`. */
+            proposal: null,
             cleanups: [],
         };
 
@@ -179,9 +194,31 @@ export default function setup(pocket) {
             // Only words heard while the call listens: once an answer starts, the rest of a batch of results (browser
             // dictation can give several at once) is not the person's next request.
             heard: (text) => {
-                if (text !== "" && !state.busy && state.pending.length === 0) {
-                    turn({ role: "user", text, from: "person" });
+                if (text === "" || state.busy || state.pending.length > 0) {
+                    return;
                 }
+
+                // An action waits for the person: a yes does it, a no drops it, anything else drops it too and is a
+                // new turn.
+                const proposal = state.proposal;
+
+                if (proposal !== null) {
+                    set({ proposal: null, heard: text });
+
+                    if (isYes(text.trim())) {
+                        void act(proposal);
+
+                        return;
+                    }
+
+                    if (NO.test(text.trim())) {
+                        set({ note: "Nothing was sent to Pi." });
+
+                        return;
+                    }
+                }
+
+                turn({ role: "user", text, from: "person" });
             },
             // The call does not listen while it thinks or speaks (half duplex): speech is only heard between answers,
             // and the Interrupt button cuts an answer short.
@@ -224,8 +261,10 @@ export default function setup(pocket) {
         // The person's Interrupt button: the call stops thinking and speaking now, and does nothing it was about to.
         // Lines that wait (Pi's news) are not answered: the talker reads them with the next line.
         state.interrupt = () => {
+            state.heardPi ||= state.pending.some((line) => line.from === "pi");
             state.history.push(...state.pending.map(({ role, text }) => ({ role, text })));
             state.pending.length = 0;
+            set({ proposal: null });
             state.stopTalk?.abort();
             speaker.cancel();
         };
@@ -267,6 +306,7 @@ export default function setup(pocket) {
                 while (state.pending.length > 0 && !state.ended) {
                     const line = state.pending.shift();
 
+                    state.heardPi ||= line.from === "pi";
                     state.history.push({ role: line.role, text: line.text });
                     set(line.from === "person" ? { heard: line.text } : {});
                     await answer(line.from === "person");
@@ -275,6 +315,40 @@ export default function setup(pocket) {
                 state.busy = false;
             }
         }
+
+        /** Do what the talker asked, as the person: send their message, or stop the run. */
+        async function act(action) {
+            if (state.ended) {
+                return;
+            }
+
+            if (action.kind === "stop") {
+                const result = await pocket.session.stop();
+
+                set({ note: result.ok ? "Pi stopped." : result.reason });
+
+                return;
+            }
+
+            const result = await pocket.session.send(action.text, {
+                // Steer: it joins a run that goes on now, and starts one when Pi is idle. The call may have started in
+                // the middle of a run, which it did not hear begin.
+                mode: "steer",
+            });
+
+            set({ note: result.ok ? `Sent to Pi: ${action.text}` : result.reason });
+        }
+
+        state.confirm = () => {
+            const proposal = state.proposal;
+
+            if (proposal !== null) {
+                set({ proposal: null });
+                void act(proposal);
+            }
+        };
+
+        state.cancel = () => set({ proposal: null, note: "Nothing was sent to Pi." });
 
         async function answer(mayAct) {
             const stop = new AbortController();
@@ -368,21 +442,22 @@ export default function setup(pocket) {
                     if (acts) {
                         set({ note: "The call does not act on Pi's news: say it to send it." });
                     }
-                } else if (stopRun) {
+                } else if (acts) {
                     // `readAnswer` drops a SEND beside a STOP.
-                    const result = await pocket.session.stop();
+                    const action = stopRun ? { kind: "stop" } : { kind: "send", text: send };
 
-                    set({ note: result.ok ? "Pi stopped." : result.reason });
-                }
-
-                if (ended === "stop" && !stop.signal.aborted && mayAct && send !== null) {
-                    const result = await pocket.session.send(send, {
-                        // Steer: it joins a run that goes on now, and starts one when Pi is idle. The call may have
-                        // started in the middle of a run, which it did not hear begin.
-                        mode: "steer",
-                    });
-
-                    set({ note: result.ok ? `Sent to Pi: ${send}` : result.reason });
+                    if (state.heardPi) {
+                        // Pi's words, which come from outside the person, are in what the talker read: they could
+                        // have led it to this. The call says the exact action, and the person says yes or taps.
+                        set({ proposal: action, note: "" });
+                        speaker.say(
+                            action.kind === "stop"
+                                ? "Should I stop Pi? Say yes, or tap Stop."
+                                : `Should I send this to Pi: ${action.text}? Say yes, or tap Send.`,
+                        );
+                    } else {
+                        await act(action);
+                    }
                 }
 
                 await speaker.done();
@@ -622,8 +697,9 @@ export default function setup(pocket) {
 
                 recognizer.onerror = (event) => {
                     if (event.error === "not-allowed" || event.error === "service-not-allowed") {
-                        on.error("The browser refused the microphone or its dictation.");
+                        // The call cannot hear: it ends, with its grant. The person can start again from the panel.
                         closed = true;
+                        on.fatal("The browser refused the microphone or its dictation");
                     }
                 };
 
@@ -910,6 +986,27 @@ export default function setup(pocket) {
                 ${current.heard ? html`<p><span class="muted">You:</span> ${current.heard}</p>` : null}
                 ${current.said ? html`<p><span class="muted">Call:</span> ${current.said}</p>` : null}
                 ${current.note ? html`<p class="muted small">${current.note}</p>` : null}
+                ${
+                    current.proposal
+                        ? html`<div class="voice-call-proposal">
+                              <p>
+                                  ${
+                                      current.proposal.kind === "stop"
+                                          ? "Stop Pi?"
+                                          : `Send to Pi: ${current.proposal.text}`
+                                  }
+                              </p>
+                              <div class="voice-call-actions">
+                                  <button class="button primary" onClick=${() => current.confirm()}>
+                                      ${current.proposal.kind === "stop" ? "Stop" : "Send"}
+                                  </button>
+                                  <button class="button" onClick=${() => current.cancel()}>
+                                      Cancel
+                                  </button>
+                              </div>
+                          </div>`
+                        : null
+                }
                 <div class="voice-call-actions">
                     <button
                         class="button"

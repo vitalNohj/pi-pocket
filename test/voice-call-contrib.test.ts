@@ -138,10 +138,29 @@ const settled = async (routes: Map<string, Handler>) => {
 };
 
 test("the call acts only on an answer that says it ended well, and reads SEND and STOP from it", async () => {
-    const { readAnswer, splitEnd } = (await import(join(folder, "voice-call", "index.js"))) as {
+    const { readAnswer, splitEnd, isYes } = (await import(
+        join(folder, "voice-call", "index.js")
+    )) as {
         readAnswer: (text: string) => { say: string; send: string | null; stop: boolean };
         splitEnd: (text: string) => { words: string; ended: string | null; error: string };
+        isYes: (text: string) => boolean;
     };
+
+    // Once Pi's words are in the call, an action waits for the person's own yes, matched by these rules.
+    for (const yes of ["Yes", "yes, send it.", "OK", "Go ahead", "Sure, please"]) {
+        assert.equal(isYes(yes), true, yes);
+    }
+
+    for (const no of [
+        "No",
+        "yes, but not that",
+        "OK wait",
+        "Send something else",
+        "Sure, cancel it",
+        "",
+    ]) {
+        assert.equal(isYes(no), false, no);
+    }
 
     assert.deepEqual(splitEnd("Okay.\nSEND: run the tests\n\u001estop"), {
         words: "Okay.\nSEND: run the tests",

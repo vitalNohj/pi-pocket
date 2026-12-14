@@ -15,6 +15,7 @@ Copy `voice-call.ts` and the `voice-call/` folder into `~/.pi-pocket/extensions/
 - The grant also ends when you end the call, go to another session, or close the tab. It ends after 10 minutes in which the call sends nothing and stops nothing, too.
 - The talker sends only what you ask for. Each message that it sends shows in the session as your message, with "Sent to Pi" in the call's panel.
 - The call acts only on a whole answer to your own words. It never acts on its answer to Pi's news, on an answer that failed or was cut off, or on one that you interrupted.
+- Once Pi's words are part of the call, the talker could be led by them. From then on, the call does not act at once: it says the exact message, or that it will stop Pi, and waits. Say "yes", or tap **Send** or **Stop**, to do it. Say "no", tap **Cancel**, or say something else to drop it.
 - When an engine that you picked is not on the server any more, the call does not start until you pick another one. It never moves to **Browser dictation** on its own.
 
 ## Microphone
