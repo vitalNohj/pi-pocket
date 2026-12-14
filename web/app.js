@@ -55,6 +55,7 @@ import {
 import { LinkedSessions } from "./linked-sessions.js";
 import { Drawer, RailNav, ResizeHandle, SessionList, toSessions } from "./sessions.js";
 import { SessionTabs } from "./session-tabs.js";
+import { stepPin } from "./pin-drag.js";
 // Loaded for what it does: it gives replies' Markdown the component for pages, images, and diffs in code blocks.
 import "./rich.js";
 import { takeShare } from "./share.js";
@@ -941,6 +942,19 @@ addEventListener("keydown", (event) => {
     }
 
     if (altShortcut && !altTypes) {
+        // The focused tab or pinned row, else the open session, a place along among the pins. In a field the keys
+        // select by words, as they always did.
+        if (
+            event.shiftKey &&
+            (event.code === "ArrowLeft" || event.code === "ArrowRight") &&
+            !typingIn(event.target) &&
+            stepPin(document.activeElement, event.code === "ArrowLeft" ? -1 : 1)
+        ) {
+            event.preventDefault();
+
+            return;
+        }
+
         if (event.code === "ArrowDown" || event.code === "ArrowUp") {
             event.preventDefault();
             step(event.code === "ArrowDown" ? 1 : -1);
