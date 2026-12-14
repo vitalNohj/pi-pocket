@@ -542,7 +542,7 @@ function sync(list, known = true) {
         safeTold = true;
         notify(
             "warning",
-            "Extensions' browser parts are off in this tab, and so is the theme. Menu → Extensions turns them back on.",
+            "Extensions' browser parts are off in this tab, and so is the theme. Open Extensions to turn them back on.",
             () => openSheet({ type: "extensions", tab: "installed" }),
         );
     }
@@ -2636,6 +2636,7 @@ export function extensionMenuItems(group = "app") {
             key: `${record.module}:${spec.id}`,
             label: spec.label,
             hint: spec.hint ?? "",
+            iconPath: pathOf(spec),
             run: () => {
                 // A page or panel shows under the menu, which closes; a sheet takes the menu's place.
                 if (spec.sheet === undefined) {
@@ -3529,7 +3530,7 @@ export function ExtensionSheet({ sheet }) {
     const title = spec?.title ?? record?.title ?? "Extension";
     const close = useMemo(() => sheetCloser(record, sheet.sheetId), [record, sheet.sheetId]);
 
-    return html`<${Sheet} title=${title} onClose=${closeSheet}>
+    return html`<${Sheet} title=${title} onClose=${closeSheet} size=${spec?.size}>
         <${Body}
             record=${record}
             spec=${spec}

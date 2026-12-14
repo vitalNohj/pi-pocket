@@ -295,6 +295,7 @@ export async function removeRunnerWorktree(
     force: boolean,
     access: FolderAccess = localAccess,
     check?: () => void,
+    beforeRemove?: () => Promise<void>,
 ): Promise<void> {
     check?.();
 
@@ -321,6 +322,7 @@ export async function removeRunnerWorktree(
         throw new HttpError(409, `${worktree.source} is not in a git repository anymore.`);
     }
 
+    await beforeRemove?.();
     check?.();
 
     try {

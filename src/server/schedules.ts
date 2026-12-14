@@ -709,7 +709,8 @@ export class Schedules {
 
     /**
      * Set up a message to Pi. Throws an HttpError a person can act on when the time or the message will not do.
-     * `saving`: the context of its save; a person's carries their check (`app.ts` `admission`).
+     * `saving`: the context of its save: a person's carries their check (`app.ts` `admission`), and a tool call's own,
+     * stopped, saves no schedule.
      */
     async add(
         conversationId: ConversationId,

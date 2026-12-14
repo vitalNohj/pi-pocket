@@ -25,7 +25,7 @@ import {
     subscribeAssistant,
 } from "./assistant-state.js";
 import { useBack } from "./back.js";
-import { linkPipSessions, openPip, pipSessionOf } from "./pip.js";
+import { linkPipSessions, openPip, openPipFullView, pipSessionOf } from "./pip.js";
 import { unlockSpeech } from "./speech.js";
 import { navigate, openSheet, store } from "./store.js";
 import { motionLevel } from "./theme.js";
@@ -139,6 +139,8 @@ function HintContent({ visualState }) {
     return null;
 }
 
+const markAbove = (box) => box?.classList.toggle("has-above", box.scrollTop > 4);
+
 function AssistantOverlay({ snap, leaving }) {
     const stageRef = useRef(null);
     const readingRef = useRef(null);
@@ -147,6 +149,7 @@ function AssistantOverlay({ snap, leaving }) {
     const extRef = useRef(null);
     const retryRef = useRef(null);
     const pinned = useRef(true);
+    const owner = isOwner(store.state.me);
     const [entered, setEntered] = useState(() => motionLevel() === "reduced");
     const {
         phase,
@@ -239,6 +242,8 @@ function AssistantOverlay({ snap, leaving }) {
         if (box && pinned.current && answer.trim() !== "") {
             box.scrollTop = box.scrollHeight;
         }
+
+        markAbove(box);
     }, [answer, activity, error]);
 
     const onStageKeyDown = (event) => {
@@ -290,7 +295,7 @@ function AssistantOverlay({ snap, leaving }) {
         navigate(session);
     };
 
-    const openInPip = () => {
+    const leaveFor = (open) => {
         const appRoot = document.querySelector('.layout[data-part="app"]');
 
         if (appRoot) {
@@ -298,7 +303,15 @@ function AssistantOverlay({ snap, leaving }) {
         }
 
         closeAssistant();
-        openPip();
+        open();
+    };
+
+    const openInPip = () => leaveFor(openPip);
+
+    const reviewInPip = () => {
+        const id = pipId ?? store.state.pip?.id;
+
+        leaveFor(id === undefined || id === null ? openPip : () => openPipFullView(id));
     };
 
     const holdDisabled = phase === "transcribing" || sending;
@@ -405,10 +418,14 @@ function AssistantOverlay({ snap, leaving }) {
     const activeApprovalText =
         approvals.length > 0 ? `Waiting for approval: ${approvals[0].tool}` : "";
     const activityText =
-        visualState === "thinking"
-            ? activity || "Thinking"
-            : activeApprovalText || (isReading ? activityDone : "");
-    const activityIsLive = visualState === "thinking" || activeApprovalText !== "";
+        activeApprovalText !== ""
+            ? ""
+            : visualState === "thinking"
+              ? activity || "Thinking"
+              : isReading
+                ? activityDone
+                : "";
+    const activityIsLive = visualState === "thinking" && activeApprovalText === "";
     const holdLabel = isListening
         ? "Release to send"
         : phase === "speaking"
@@ -508,6 +525,7 @@ function AssistantOverlay({ snap, leaving }) {
                     const box = event.currentTarget;
 
                     pinned.current = box.scrollHeight - box.scrollTop - box.clientHeight < 48;
+                    markAbove(box);
                 }}
             >
                 <div class="assistant-col">
@@ -519,17 +537,13 @@ function AssistantOverlay({ snap, leaving }) {
                                       <button
                                           type="button"
                                           ref=${extRef}
-                                          class="button primary"
+                                          class=${owner ? "button primary" : "button"}
                                           onClick=${() => {
                                               closeAssistant();
                                               openSheet({ type: "models", focus: "assistant" });
                                           }}
                                       >
-                                          ${
-                                              isOwner(store.state.me)
-                                                  ? "Set up dictation"
-                                                  : "Open Pocket Models"
-                                          }
+                                          ${owner ? "Set up dictation" : "See what is set up"}
                                       </button>
                                   </div>
                               </div>`
@@ -589,6 +603,13 @@ function AssistantOverlay({ snap, leaving }) {
                                                 <span>
                                                     PiP waits for your approval: ${approvals[0].tool}
                                                 </span>
+                                                <button
+                                                    type="button"
+                                                    class="button small"
+                                                    onClick=${reviewInPip}
+                                                >
+                                                    Review in PiP
+                                                </button>
                                             </div>`
                                         }
                                     </article>`
@@ -628,7 +649,11 @@ function AssistantOverlay({ snap, leaving }) {
                                 type="button"
                                 class="assistant-stop"
                                 aria-label="Stop speaking"
-                                onClick=${stopSpeaking}
+                                onClick=${() => {
+                                    stopSpeaking();
+                                    // The button goes away with the speech.
+                                    holdRef.current?.focus({ preventScroll: true });
+                                }}
                             >
                                 <${Icon} name="stop" size=${14} />
                                 <span>Stop</span>

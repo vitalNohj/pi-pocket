@@ -638,6 +638,18 @@ export function InviteSheet({ session = null }) {
  * link. `code`: what the code is called; `again`: what to make once other devices can get in.
  */
 function InviteShown({ invite, code = "Invite code", again = "invite" }) {
+    const codeBlock = useRef(null);
+
+    // A new code scrolls into view, so a short screen shows it without a hunt.
+    useEffect(() => {
+        if (invite.code) {
+            codeBlock.current?.scrollIntoView({
+                block: "nearest",
+                behavior: document.documentElement.dataset.motion === "reduced" ? "auto" : "smooth",
+            });
+        }
+    }, [invite.code]);
+
     return html`<div class="invite">
         ${
             invite.local &&
@@ -647,11 +659,15 @@ function InviteShown({ invite, code = "Invite code", again = "invite" }) {
         }
         <div class="invite-details">
             <div class="qr" dangerouslySetInnerHTML=${{ __html: invite.svg }}></div>
-            <div class="invite-code">
+            <p class="invite-ready" role="status">
+                ${`${again === "invite" ? "Invite" : "Sign-in link"} ready, code ${invite.code.split("").join(" ")}. Copy is below.`}
+            </p>
+            <div class="invite-code" ref=${codeBlock}>
                 <div class="invite-code-head">
                     <span>${code}</span>
                     <button
-                        class="link small"
+                        class="link small invite-code-copy"
+                        aria-label=${`Copy the ${code.toLowerCase()}`}
                         onClick=${() =>
                             copyText(invite.code).then(
                                 () => notify("info", "Code copied."),
@@ -692,11 +708,25 @@ function InviteShown({ invite, code = "Invite code", again = "invite" }) {
         </div>
         ${
             invite.alternatives?.length > 0 &&
-            html`<p class="muted small">
-                Also reachable at: ${invite.alternatives.map(
-                    (url) => html`<span class="mono">${url} </span>`,
+            html`<div class="muted small">
+                Also reachable at:
+                ${invite.alternatives.map(
+                    (url) => html`<span class="invite-alternative">
+                        <span class="mono">${url}</span>
+                        <button
+                            class="link small"
+                            aria-label=${`Copy ${url}`}
+                            onClick=${() =>
+                                copyText(url).then(
+                                    () => notify("info", "Link copied."),
+                                    () => notify("error", "Could not copy."),
+                                )}
+                        >
+                            Copy
+                        </button>
+                    </span>`,
                 )}
-            </p>`
+            </div>`
         }
     </div>`;
 }

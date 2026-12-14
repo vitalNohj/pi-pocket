@@ -4,6 +4,7 @@
 // from the session list (here). The rows choose where the copy runs (a computer and a folder there), with which model
 // and thinking level, and in a git worktree of its own. Unchanged rows copy as the session is.
 import { useEffect, useState } from "preact/hooks";
+import { isNetworkError, NETWORK_ERROR_MESSAGE } from "../api-client.js";
 import { copyDraft, modelOf, updateDraft, useCopyDraft } from "../copy-draft.js";
 import { shortPath } from "../folder-paths.js";
 import {
@@ -521,7 +522,12 @@ export function ForkSessionSheet({ id }) {
 
         setBusy(true);
         startCopy(
-            (signal) => actions.forkSession(id, placeOf(now), signal),
+            (signal) =>
+                actions.forkSession(id, placeOf(now), signal).catch((error) => {
+                    throw new Error(
+                        `Could not fork: ${isNetworkError(error) ? NETWORK_ERROR_MESSAGE : (error?.message ?? String(error))}`,
+                    );
+                }),
             "Opened the fork. The original is unchanged.",
         ).finally(() => setBusy(false));
     };

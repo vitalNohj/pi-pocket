@@ -12,6 +12,7 @@ import { blockMath, inlineMath } from "./math.js";
 import { fenceFor, markdownRevision, mathFor, mathOn, mountMath } from "./markdown-ext.js";
 import {
     actions,
+    closeSheet,
     filesShown,
     notify,
     openSheet,
@@ -128,10 +129,10 @@ function imageSource(src, conversationId) {
 }
 
 /** A tappable image thumbnail that opens full screen, or a chip when the image cannot load. */
-export function Thumb({ src, alt = "image" }) {
-    const [broken, setBroken] = useState(false);
+export function Thumb({ src, alt = "image", size }) {
+    const [state, setState] = useState("loading");
 
-    if (broken) {
+    if (state === "broken") {
         return html`<span class="chip" title="This image could not be loaded">🖼 ${alt}</span>`;
     }
 
@@ -145,7 +146,9 @@ export function Thumb({ src, alt = "image" }) {
             alt=${alt}
             loading="lazy"
             decoding="async"
-            onError=${() => setBroken(true)}
+            style=${state === "loading" ? size : undefined}
+            onLoad=${size && (() => setState("loaded"))}
+            onError=${() => setState("broken")}
         />
     </button>`;
 }
@@ -1002,7 +1005,7 @@ document.addEventListener("click", (event) => {
     openSheet({ type: "image", src: image.currentSrc || image.src, alt: image.alt });
 });
 
-/** A markdown image that cannot load says so instead of showing a broken icon. */
+// `SvgImage` reports its own failed load.
 document.addEventListener(
     "error",
     (event) => {
@@ -1011,7 +1014,8 @@ document.addEventListener(
         if (
             image?.tagName !== "IMG" ||
             !image.closest(".md") ||
-            image.classList.contains("broken")
+            image.classList.contains("broken") ||
+            image.classList.contains("rich-svg")
         ) {
             return;
         }
@@ -1205,6 +1209,65 @@ export function formatWhen(ms) {
 }
 
 const RELATIVE_TIME = new Intl.RelativeTimeFormat("en");
+
+export function formatClock(clock) {
+    const [hour, minute] = String(clock).split(":").map(Number);
+
+    if (!Number.isInteger(hour) || !Number.isInteger(minute)) {
+        return String(clock);
+    }
+
+    return TIME.format(new Date(2000, 0, 1, hour, minute));
+}
+
+export const WEEKDAYS = [1, 2, 3, 4, 5];
+export const WEEKENDS = [0, 6];
+const SHORT_DAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
+
+function repeatDays(days) {
+    if (days.join() === WEEKDAYS.join()) {
+        return "weekdays";
+    }
+
+    if (days.join() === WEEKENDS.join()) {
+        return "weekends";
+    }
+
+    return days.map((day) => SHORT_DAYS[day]).join(", ");
+}
+
+function intervalText(minutes) {
+    if (minutes % 1440 === 0) {
+        return minutes === 1440 ? "every day" : `every ${minutes / 1440} days`;
+    }
+
+    if (minutes % 60 === 0) {
+        return minutes === 60 ? "every hour" : `every ${minutes / 60} hours`;
+    }
+
+    return `every ${minutes} minutes`;
+}
+
+/** The server's `describeRepeat` writes 24-hour times: this one uses this device's clock format. */
+export function repeatText(schedule) {
+    const every = schedule.every;
+
+    if (every === undefined) {
+        return schedule.repeat;
+    }
+
+    if ("minutes" in every) {
+        const window = every.window;
+
+        return window === undefined
+            ? intervalText(every.minutes)
+            : `${intervalText(every.minutes)}, ${formatClock(window.from)} to ${formatClock(window.to)}${window.days === undefined ? "" : ` on ${repeatDays(window.days)}`}`;
+    }
+
+    return every.days === undefined
+        ? `every day at ${formatClock(every.at)}`
+        : `${repeatDays(every.days)} at ${formatClock(every.at)}`;
+}
 
 /**
  * How long until a time ahead, as a countdown: "12:04" under an hour (minutes and seconds), "2h 15m" under a day,
@@ -2086,10 +2149,11 @@ export const BOTTOM_SHEETS = matchMedia("(max-width: 699px)");
  * draw them at all: hidden, they cost a phone the list's whole draw again.
  */
 export const WIDE = matchMedia("(min-width: 960px)");
+export const DESKTOP = matchMedia("(min-width: 960px) and (pointer: fine)");
 
 // Each changing (a window resized, a phone turned, a mouse plugged in) draws the app again, with or without them: a sheet
 // open as the phone turns gets its drag to close, or lets go of it.
-for (const query of [WIDE, BOTTOM_SHEETS]) {
+for (const query of [WIDE, DESKTOP, BOTTOM_SHEETS]) {
     query.addEventListener("change", () => store.set({}));
 }
 
@@ -2113,11 +2177,73 @@ export const scrimPress = (close) => (event) =>
     event.target === event.currentTarget &&
     close();
 
+/** The sizes drawn as the dialog size; every other one (`form`, `list`, `wide`, `standard`) is the standard size. */
+const DIALOG_SIZES = new Set(["dialog", "small"]);
+
+/** A field that a phone's keyboard types into. */
+const TEXT_FIELD =
+    "textarea, [contenteditable], input:not([type=checkbox], [type=radio], [type=range], [type=button])";
+
+/**
+ * Some keyboards shrink only the visual viewport. Fit the overlay there, but leave pinch zoom to the browser. On a touch
+ * screen, a keyboard or a turn shortens the layer without moving its focused field: bring the field back into view.
+ */
+export function useLayerViewport(ref) {
+    useLayoutEffect(() => {
+        const overlay = ref.current?.closest(".overlay, .launcher-overlay");
+        const viewport = window.visualViewport;
+
+        if (!overlay || !viewport) {
+            return;
+        }
+
+        let frame = 0;
+
+        const fit = () => {
+            const inset = viewport.scale === 1 && viewport.height < innerHeight - 1;
+
+            overlay.style.top = inset ? `${viewport.offsetTop}px` : "";
+            overlay.style.bottom = inset
+                ? `${Math.max(0, innerHeight - viewport.height - viewport.offsetTop)}px`
+                : "";
+        };
+
+        const resize = () => {
+            fit();
+            cancelAnimationFrame(frame);
+            frame = requestAnimationFrame(() => {
+                const field = document.activeElement;
+
+                if (
+                    overlay.contains(field) &&
+                    field.matches(TEXT_FIELD) &&
+                    matchMedia("(pointer: coarse)").matches
+                ) {
+                    field.scrollIntoView({ block: "nearest" });
+                }
+            });
+        };
+
+        fit();
+        viewport.addEventListener("resize", resize);
+        viewport.addEventListener("scroll", fit);
+
+        return () => {
+            cancelAnimationFrame(frame);
+            viewport.removeEventListener("resize", resize);
+            viewport.removeEventListener("scroll", fit);
+        };
+    }, [ref]);
+}
+
 /**
  * A bottom sheet on phones, a centered dialog on wide screens. `size` is one of two (`style.css`, "Sheet sizes"):
  * "standard", 860 by 720 px on a desktop (at least: a sheet whose content needs more keeps its own wider size) and
  * 92% of a phone's height; or "dialog", 440 px wide and as tall as its content, for a short form or a question. The
- * menu and the rail's pages take none: their navigation frame places them.
+ * desktop sizes that an extension's `SheetSpec.size` names map onto these two: "small" is a dialog, and "form", "list"
+ * and "wide" are the standard size. Every size but "standard" also takes the desktop dialog layout (`.dialog`, with
+ * `dialog-bar`, `dialog-setting` and `dialog-row`). The menu and the rail's pages take none: their navigation frame
+ * places them.
  */
 export function Sheet({
     title,
@@ -2135,7 +2261,11 @@ export function Sheet({
 
     const beside = info?.navigation === "sidebar";
     const hosted = info !== null;
+    // Any size but the standard one also takes the desktop dialog layout (`.dialog`).
+    const layout = size !== null && size !== "standard";
+    const sized = DIALOG_SIZES.has(size) ? "dialog" : "standard";
 
+    useLayerViewport(ref);
     useDragToClose(ref, { dir: "down", onClose, enabled: BOTTOM_SHEETS.matches });
 
     // Not the Esc that ends an input method's composing, which belongs to the field.
@@ -2160,7 +2290,7 @@ export function Sheet({
         addEventListener("keydown", onKey);
 
         return () => removeEventListener("keydown", onKey);
-    }, [onClose, onBack, hosted, info?.closing]);
+    }, [onClose, onBack, hosted, info?.closing, info?.navigationTrail]);
     // Keys go to the sheet, not the message box behind it, unless something inside already took focus. Its field marked
     // autofocus takes them where a keyboard is at hand (the browser skips the attribute, the page already having focus);
     // on touch screens the sheet does, so no keyboard pops up over it.
@@ -2171,10 +2301,22 @@ export function Sheet({
             const field = matchMedia("(pointer: coarse)").matches
                 ? null
                 : sheet.querySelector("[autofocus]");
+            const opener = document.activeElement;
 
             (field ?? sheet).focus({ preventScroll: true });
+
+            // Standalone sign-in is outside the sheet trail, which normally restores focus.
+            if (!hosted && opener && !matchMedia("(pointer: coarse)").matches) {
+                return () => {
+                    const active = document.activeElement;
+
+                    if (sheet.contains(active) || active === document.body) {
+                        opener.focus({ preventScroll: true });
+                    }
+                };
+            }
         }
-    }, [beside]);
+    }, [beside, hosted]);
 
     return html`<div
         class="overlay"
@@ -2183,11 +2325,11 @@ export function Sheet({
         onMouseDown=${scrimPress(onClose)}
     >
         <section
-            class=${`sheet ${className}`}
+            class=${`sheet ${layout ? "dialog" : ""} ${className}`}
             style=${style}
             data-part="sheet"
             data-sheet=${info?.type ?? undefined}
-            data-size=${info?.navigation ? undefined : size}
+            data-size=${info?.navigation ? undefined : sized}
             data-state=${info?.closing ? "closing" : undefined}
             ref=${ref}
             role=${beside ? "region" : "dialog"}
@@ -2323,11 +2465,72 @@ export function popAnchor(selector) {
         : null;
 }
 
+/**
+ * A model or branch picker. A phone keeps its keyboard down until the search field is tapped. `onClose` closes it: the
+ * sheet, or a step back to the sheet that opened it.
+ */
+export function usePicker(box, search, list, measure, onClose = closeSheet) {
+    const [anchor, setAnchor] = useState(measure);
+
+    useLayerViewport(box);
+    useDragToClose(box, {
+        dir: anchor?.down ? "up" : "down",
+        onClose,
+        enabled: BOTTOM_SHEETS.matches,
+    });
+    useEffect(() => {
+        const place = () => setAnchor(measure?.() ?? null);
+
+        const onKey = (event) => {
+            if (
+                event.key === "Escape" &&
+                !event.isComposing &&
+                event.keyCode !== 229 &&
+                !event.defaultPrevented &&
+                !store.state.launcher &&
+                !store.state.auth &&
+                !box.current?.closest("[inert]")
+            ) {
+                event.preventDefault();
+                onClose();
+            }
+        };
+
+        addEventListener("resize", place);
+        visualViewport?.addEventListener("resize", place);
+        visualViewport?.addEventListener("scroll", place);
+        addEventListener("keydown", onKey);
+
+        if (!box.current?.contains(document.activeElement)) {
+            const field = matchMedia("(pointer: coarse)").matches ? null : search.current;
+
+            (field ?? list.current)?.focus({ preventScroll: true });
+        }
+
+        return () => {
+            removeEventListener("resize", place);
+            visualViewport?.removeEventListener("resize", place);
+            visualViewport?.removeEventListener("scroll", place);
+            removeEventListener("keydown", onKey);
+        };
+    }, [measure, onClose]);
+
+    return anchor;
+}
+
 /** A `popAnchor` as a menu's style: nothing for the middle of the screen. */
-export const anchorStyle = (anchor) =>
-    anchor
-        ? `left:${anchor.left}px;${anchor.down ? `top:${anchor.top}px` : `bottom:${anchor.bottom}px`};width:${anchor.width}px;max-height:${anchor.height}px`
-        : "";
+export function anchorStyle(anchor) {
+    if (!anchor) {
+        return "";
+    }
+
+    const { left, top, bottom, width, height, down } = anchor;
+    const position = down ? `top:${top}px` : `bottom:${bottom}px`;
+    const room = innerHeight - (down ? top : bottom);
+    const inset = down ? "safe-area-inset-bottom" : "safe-area-inset-top";
+
+    return `left:${left}px;${position};width:${width}px;max-height:min(${height}px, calc(${room}px - env(${inset})))`;
+}
 
 /** The short name of a model for chips: "Claude Opus 5.5" stays, long ids lose their date suffix. */
 export function modelLabel(agent) {
@@ -2346,6 +2549,12 @@ export const shortModelName = (name) =>
         .replace(/^(?:anthropic\s+)?claude\s+/i, "")
         .toLowerCase();
 
+export function focusLost() {
+    const active = document.activeElement;
+
+    return active === null || active === document.body || !active.isConnected;
+}
+
 /** An on and off switch, named for screen readers by `label`. */
 export function Switch({ on, disabled, label, title, onChange }) {
     return html`<button
@@ -2354,9 +2563,9 @@ export function Switch({ on, disabled, label, title, onChange }) {
         aria-checked=${on ? "true" : "false"}
         aria-label=${label}
         title=${title}
+        aria-disabled=${disabled ? "true" : undefined}
         class=${`switch ${on ? "on" : ""}`}
-        disabled=${disabled}
-        onClick=${onChange}
+        onClick=${disabled ? undefined : onChange}
     >
         <span></span>
     </button>`;

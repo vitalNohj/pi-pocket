@@ -6,7 +6,7 @@ This page is the one full list of the CSS names Pi Pocket keeps. Every name on i
 
 ## Extensions' CSS names
 
-The CSS names extensions may use are a subset of this page: the tokens `--text`, `--muted`, `--accent`, `--bg`, `--card`, `--line`, `--err`, `--warn`, and `--ok`, and the classes `button` (with `primary`), `error-box`, `muted`, `small`, `mono`, and `setting`. A theme that changes those tokens changes extensions' pages with the app.
+The CSS names extensions may use are a subset of this page: the tokens `--text`, `--muted`, `--accent`, `--bg`, `--card`, `--line`, `--err`, `--warn`, and `--ok`, and the classes `button` (with `primary`), `error-box`, `muted`, `small`, `mono`, and `setting`, and since 0.35.0 the desktop dialog classes `dialog-bar`, `dialog-setting`, `dialog-row`, and `row-reveal` ([Desktop dialogs](../browser-modules.md#desktop-dialogs)). A theme that changes those tokens changes extensions' pages with the app.
 
 ## Tokens
 
@@ -240,7 +240,8 @@ A session's mark has its computer's shape in `data-computer-shape` (`circle`, `s
 | -------------------------------------------------- | ------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------- |
 | `rail-button`                                      | `data-state`                                     | `open` while what it opens shows, `busy` while work it counts goes on; both, or none. Select with `~=`                                         |
 | `session-row`                                      | `data-state`                                     | `working`, `waiting` (for you), `limited` (waiting for a provider's limit to clear, since 0.21.0), `failed`, `done` (since you looked), `idle` |
-| `peek-tile`                                        | `data-state`                                     | The same as `session-row`'s, but without `failed`                                                                                              |
+| `peek-tile`                                        | `data-state`                                     | The same as `session-row`'s (`failed` since a failed run's tile says so)                                                                       |
+| `tabstrip-tab`                                     | `data-state`                                     | `waiting` (for you), `working`, `failed` (a failed run not read yet), `unread`, `idle`                                                         |
 | `session-button`                                   | `aria-current`                                   | `page` on the open session's                                                                                                                   |
 | `session-group-head`, `activity-head`, `step-head` | `aria-expanded`                                  | `true` while open; none on Priority's Needs you head, which does not fold                                                                      |
 | `activity`                                         | `data-state`                                     | `open` while open                                                                                                                              |

@@ -3619,6 +3619,15 @@ test("an invite lasts as long as asked (a device link always 15 minutes), outliv
         assert.equal(auth.invite(left.code), undefined);
         assert.ok(!(await live(left.code)));
 
+        // Someone made view only may no longer invite: the join page no longer offers what they made.
+        const demoted = (await addPerson(app, "Dee", "guest")).user;
+        const stale = auth.createInvite(demoted, { role: "guest" }, 60);
+
+        app.config.giveRole(demoted.id, "viewer");
+        assert.equal(auth.invite(stale.code), undefined);
+        assert.ok(!(await live(stale.code)));
+        app.config.removeUser(demoted.id);
+
         // A new owner token ends the owner's device links not yet used; invites for someone new stay.
         const mine = auth.createDeviceLink(owner());
         const theirs = auth.createInvite(owner(), { role: "guest" }, 24 * 60);

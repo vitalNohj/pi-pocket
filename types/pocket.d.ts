@@ -2598,6 +2598,15 @@ export interface SheetSpec<P extends object = object> {
      */
     wide?: boolean;
     /**
+     * What it holds, for its size and layout on a desktop: `small` (a confirm, 1 or 2 fields) is the dialog size, 440 px
+     * wide; `form` (settings and forms), `list` (a list or a manager of items), and `wide` (a list at the left and a
+     * detail at the right) are the standard size, 860 by 720 px. Another value is `form`. A sheet with a size takes the
+     * desktop dialog layout. Phones and tablets show the sheet as before.
+     * @since 0.35.0
+     * @experimental
+     */
+    size?: "small" | "form" | "list" | "wide";
+    /**
      * With `true`, this sheet is the module's own settings view, so the Extensions inspector links to it instead of
      * rendering a duplicate generic settings form. Safe mode and unloaded modules still fall back to the generic form.
      * @since 0.34.0

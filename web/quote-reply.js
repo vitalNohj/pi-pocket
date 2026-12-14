@@ -27,8 +27,7 @@ const buttons = () => ({
 
 const coarse = matchMedia("(pointer: coarse)").matches;
 const REPLY_WIDTH = 84;
-// The orb, and the line between it and Reply.
-const PIP_WIDTH = 41;
+const PIP_WIDTH = 98;
 const HEIGHT = 32;
 const FILE_TEXT = ".file-viewer > :is(.md, .file-view)";
 
@@ -329,11 +328,11 @@ export function QuoteReplyButton() {
             html`<button
                 type="button"
                 class="quote-reply-action quote-reply-pip"
-                aria-label="Ask PiP"
-                title="Ask PiP"
+                title="Ask PiP about this passage"
                 onClick=${askPip}
             >
                 <${Icon} name="pip" size=${16} />
+                <span>Ask PiP</span>
             </button>`
         }
     </div>`;

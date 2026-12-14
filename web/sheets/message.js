@@ -16,7 +16,16 @@ import {
     openSheet,
     store,
 } from "../store.js";
-import { copyText, html, Loader, replyText, Sheet, Spinner, writtenText } from "../ui.js";
+import {
+    copyText,
+    html,
+    Loader,
+    plainText,
+    replyText,
+    Sheet,
+    Spinner,
+    writtenText,
+} from "../ui.js";
 import {
     choosePresentationMode,
     onPresentationMode,
@@ -337,7 +346,8 @@ function ReplySheet({ entry, canBranch }) {
     const { view } = store.state;
     const sessionId = view.conversation.id;
     const text = replyText(entry);
-    const empty = text.trim() === "";
+    // Markup alone (a lone rule, an empty heading) is no words either.
+    const empty = plainText(text).trim() === "";
     const { draft, choices } = usePlace(sessionId, `reply:${sessionId}:${entry.id}`, {
         enabled: canBranch,
     });
@@ -359,7 +369,7 @@ function ReplySheet({ entry, canBranch }) {
     useMainKey("message", go);
 
     return html`<${Sheet} title="Reply" size="dialog" onClose=${closeSheet} className="copy-sheet">
-        <div class="copy-what copy-preview">${empty ? "(no text)" : text}</div>
+        <div class="copy-what copy-preview">${empty ? "(no text)" : plainText(text)}</div>
         ${
             canBranch &&
             html`<${PlaceRows} sessionId=${sessionId} draft=${draft} choices=${choices} verb="Fork" />

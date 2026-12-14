@@ -49,12 +49,7 @@ import { Automations } from "./commands/automations.ts";
 import { checkModel, Forks } from "./commands/fork.ts";
 import { attachmentLine, MessagePrep } from "./commands/message-prep.ts";
 import { RunQueue, type StopCause } from "./commands/queue.ts";
-import {
-    type Place,
-    requireOtherComputersOffered,
-    SessionCommands,
-    type WorktreeTarget,
-} from "./commands/sessions.ts";
+import { type Place, requireOtherComputersOffered, SessionCommands } from "./commands/sessions.ts";
 import { switched } from "./agent-computers.ts";
 import {
     type Dismissal,
@@ -281,14 +276,21 @@ export class Commands {
         return this.#sessions.continuePiSession(user, path, options);
     }
 
+    isWorktreeInFlight(
+        worktree: Worktree,
+        options?: { ignoreSelfRemoving?: string },
+    ): "removing" | "moving" | "placing" | undefined {
+        return this.#sessions.isWorktreeInFlight(worktree, options);
+    }
+
     /** Remove a session's worktree folder; its branch stays. One with uncommitted changes stays too, unless `force`. */
     removeWorktree(
         id: ConversationId,
         user: User,
         force: unknown,
-        expected?: WorktreeTarget,
+        options?: Parameters<SessionCommands["removeWorktree"]>[3],
     ): Promise<void> {
-        return this.#sessions.removeWorktree(id, user, force, expected);
+        return this.#sessions.removeWorktree(id, user, force, options);
     }
 
     /** Wait for a saved replacement only if Remove worktree is taking the run's folder. */
@@ -1390,9 +1392,11 @@ export class Commands {
             );
         };
 
-        // In the commit that admits it, a Stop under way sends the message after it (`RunQueue.gate`).
+        // In the commit that admits it, a Stop under way sends the message after it (`RunQueue.gate`), and the wheel is
+        // checked again: it may have moved while the message was made ready.
         const gated = async (tx: Tx) => {
             await this.#queue.gate(tx, conversation.id);
+            await app.requireTurn(conversation.id, user, tx);
             await checkPolicy?.(tx);
         };
 
@@ -1432,6 +1436,7 @@ export class Commands {
 
                 if (!existed) {
                     await this.#queue.gate(tx, conversation.id);
+                    await app.requireTurn(conversation.id, user, tx);
                 }
 
                 const id = await conversation.admit(tx, draft);
@@ -1972,33 +1977,46 @@ export class Commands {
         let handed: [string, Map<string, string>][] = [];
 
         // One save: where Pi works and the session's record of it change together. Access is judged by the record, so
-        // nothing that cuts a move short leaves a session judged by a folder it no longer works in.
-        await app.commit(async (tx) => {
-            if (request.pipPanel === true) {
-                // Check and save together: a turn may have started while the picker was open.
-                const live = await tx.doc(LiveDoc, id);
+        // nothing that cuts a move short leaves a session judged by a folder it no longer works in. The save's context
+        // checks the wheel again (`app.ts` `admission`): it may have moved meanwhile.
+        const save = () =>
+            app.commit(async (tx) => {
+                if (request.pipPanel === true) {
+                    // Check and save together: a turn may have started while the picker was open.
+                    const live = await tx.doc(LiveDoc, id);
 
-                if (live.run !== undefined || (live.compactions?.length ?? 0) > 0) {
-                    throw new HttpError(409, "PiP is working. Change its model when it is idle.");
+                    if (live.run !== undefined || (live.compactions?.length ?? 0) > 0) {
+                        throw new HttpError(
+                            409,
+                            "PiP is working. Change its model when it is idle.",
+                        );
+                    }
+
+                    Object.assign(await tx.doc(AgentDoc, id), change);
+                } else {
+                    await configureAgent(tx, id, change);
                 }
 
-                Object.assign(await tx.doc(AgentDoc, id), change);
-            } else {
-                await configureAgent(tx, id, change);
-            }
+                if (cwd !== undefined) {
+                    const sessions = await app.sessionsIn(tx);
+                    const meta = sessions.items[String(id)];
 
-            if (cwd !== undefined) {
-                const sessions = await app.sessionsIn(tx);
-                const meta = sessions.items[String(id)];
-
-                if (meta !== undefined) {
-                    meta.cwd = cwd;
-                    // Moved out of a folder someone accesses all sessions in, it leaves them: the tasks they set up
-                    // on it go to who is in charge of its computer, in this same save (`access-changes.ts` `handMoved`).
-                    handed = await app.accessChanges.handMoved(tx, sessions, String(id));
+                    if (meta !== undefined) {
+                        meta.cwd = cwd;
+                        // Moved out of a folder someone accesses all sessions in, it leaves them: the tasks they set
+                        // up on it go to who is in charge of its computer, in this same save (`access-changes.ts`
+                        // `handMoved`).
+                        handed = await app.accessChanges.handMoved(tx, sessions, String(id));
+                    }
                 }
-            }
-        }, saving);
+            }, saving);
+
+        // A move into a worktree that is being removed would leave the session in a folder that is gone.
+        if (cwd !== undefined && cwd !== currentCwd) {
+            await this.#sessions.whileMoving(cwd, save, runner);
+        } else {
+            await save();
+        }
 
         for (const [person, lost] of handed) {
             app.worksFor(person, lost);

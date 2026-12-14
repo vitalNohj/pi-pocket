@@ -604,7 +604,7 @@ export function keptView(id, identity = store.state, kept = keptViews.get(id)) {
     return {
         view: kept.view,
         transcriptFrom: place?.from ?? null,
-        transcriptPlace: place === null ? null : { keep: place.keep },
+        transcriptPlace: place === null ? null : { keep: place.keep, row: place.row ?? null },
         holding: hold ? id : null,
     };
 }

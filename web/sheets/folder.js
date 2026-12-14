@@ -751,6 +751,7 @@ export function CwdSheet({
                 (computer ? ` on ${computer}` : "")
         }
         onClose=${cancel}
+        size="wide"
         className="folder-sheet"
     >
         <div class="fp-bar">
