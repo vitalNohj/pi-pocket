@@ -137,6 +137,36 @@ const settled = async (routes: Map<string, Handler>) => {
     throw new Error("the setup did not end");
 };
 
+test("the call acts only on an answer that says it ended well, and reads SEND and STOP from it", async () => {
+    const { readAnswer, splitEnd } = (await import(join(folder, "voice-call", "index.js"))) as {
+        readAnswer: (text: string) => { say: string; send: string | null; stop: boolean };
+        splitEnd: (text: string) => { words: string; ended: string | null; error: string };
+    };
+
+    assert.deepEqual(splitEnd("Okay.\nSEND: run the tests\n\u001estop"), {
+        words: "Okay.\nSEND: run the tests",
+        ended: "stop",
+        error: "",
+    });
+    assert.deepEqual(splitEnd("Okay.\nSEND: run the te\n\u001elength").ended, "length");
+    assert.deepEqual(splitEnd("Okay.\nSEND: run\n\u001eerror The model call failed"), {
+        words: "Okay.\nSEND: run",
+        ended: "error",
+        error: "The model call failed",
+    });
+    assert.equal(splitEnd("Okay.\nSEND: run the te").ended, null, "cut off: no end line");
+    assert.deepEqual(readAnswer("Okay, I will ask Pi.\nSEND: run the tests"), {
+        say: "Okay, I will ask Pi.",
+        send: "run the tests",
+        stop: false,
+    });
+    assert.deepEqual(readAnswer("Stopping Pi.\nSTOP"), {
+        say: "Stopping Pi.",
+        send: null,
+        stop: true,
+    });
+});
+
 test("the package fits a gallery entry, and pins every download to a version or a commit by SHA-256", () => {
     const walk = (dir: string): string[] =>
         readdirSync(dir).flatMap((name) =>
@@ -282,7 +312,11 @@ test("the talker streams one model call for the person, with the call's lines an
         request({ messages: [{ role: "user", text: "run the tests" }], working: true }),
     )) as Response;
 
-    assert.equal(await response.text(), "Okay. I will ask Pi.\nSEND: run the tests");
+    assert.equal(
+        await response.text(),
+        "Okay. I will ask Pi.\nSEND: run the tests\n\u001estop",
+        "the last line says how the call ended",
+    );
     assert.equal(response.headers.get("x-model"), "faux/faux-1");
     assert.deepEqual(asked!.messages, [{ role: "user", text: "run the tests" }]);
     assert.match(String(asked!.system), /SEND:/);

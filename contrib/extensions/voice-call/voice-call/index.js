@@ -24,9 +24,12 @@ const readChoices = () => {
     }
 };
 
-/** A whole sentence at the start of `text`, and the rest; or null while the sentence goes on. */
+/**
+ * A whole sentence at the start of `text`, and the rest; or null while the sentence goes on. A stop must have a space
+ * after it, so "3." at the end of what came so far waits for the rest of "3.5".
+ */
 function firstSentence(text) {
-    const match = /^[\s\S]*?[.!?](?=\s|$)|^[^\n]*\n/.exec(text);
+    const match = /^[\s\S]*?[.!?](?=\s)|^[^\n]*\n/.exec(text);
 
     return match === null ? null : [match[0], text.slice(match[0].length)];
 }
@@ -45,12 +48,31 @@ export function readAnswer(text) {
             send = sent[1].trim();
         } else if (/^STOP\.?$/i.test(trimmed)) {
             stop = true;
-        } else if (!trimmed.startsWith("[error]")) {
+        } else {
             say.push(line);
         }
     }
 
     return { say: say.join("\n").trim(), send, stop };
+}
+
+/** What starts the line, last in the talker's answer, in which the server says how the model call ended. */
+const END = "\n\u001e";
+
+/**
+ * The talker's words, and how its call ended: `stop` when the model finished its answer, else `length`, `aborted`, or
+ * `error`, with the error's words. An answer that has no such line yet, or that was cut off, did not end well.
+ */
+export function splitEnd(text) {
+    const at = text.indexOf(END);
+
+    if (at === -1) {
+        return { words: text, ended: null, error: "" };
+    }
+
+    const [ended, ...error] = text.slice(at + END.length).split(" ");
+
+    return { words: text.slice(0, at), ended, error: error.join(" ") };
 }
 
 /** The start of a line that asks to act (`SEND:` or `STOP`): the call says nothing after it. */
@@ -156,19 +178,26 @@ export default function setup(pocket) {
         const hearer = makeHearer(choices, {
             heard: (text) => {
                 if (text !== "") {
-                    turn({ role: "user", text });
+                    turn({ role: "user", text, from: "person" });
                 }
             },
-            speech: () => {
-                // The person speaks over the call: it stops talking.
-                speaker.cancel();
-                state.stopTalk?.abort();
-            },
+            // The call does not listen while it thinks or speaks (half duplex): speech is only heard between answers,
+            // and the Interrupt button cuts an answer short.
+            speech: () => {},
             phase: (phase) => set({ phase }),
             error: (message) => set({ note: message }),
         });
 
         state.cleanups.push(() => hearer.close());
+
+        // The person's Interrupt button: the call stops thinking and speaking now, and does nothing it was about to.
+        // Lines that wait (Pi's news) are not answered: the talker reads them with the next line.
+        state.interrupt = () => {
+            state.history.push(...state.pending.map(({ role, text }) => ({ role, text })));
+            state.pending.length = 0;
+            state.stopTalk?.abort();
+            speaker.cancel();
+        };
 
         // ── Pi ──
         state.cleanups.push(
@@ -182,11 +211,15 @@ export default function setup(pocket) {
                     return;
                 }
 
-                turn({ role: "user", text: `[Pi] ${data.text}` });
+                // Pi's words are news for the talker to tell, never the person's request: a turn from Pi cannot act.
+                turn({ role: "user", text: `[Pi] ${data.text}`, from: "pi" });
             }),
         );
 
-        /** One line of the call: the talker answers it, then the call says the answer and does what it asks. */
+        /**
+         * One line of the call: the talker answers it, then the call says the answer. Only an answer to the person's own
+         * words may act (send or stop) as them.
+         */
         function turn(line) {
             state.pending.push(line);
             void drain();
@@ -203,16 +236,16 @@ export default function setup(pocket) {
                 while (state.pending.length > 0 && !state.ended) {
                     const line = state.pending.shift();
 
-                    state.history.push(line);
-                    set(line.text.startsWith("[Pi]") ? {} : { heard: line.text });
-                    await answer();
+                    state.history.push({ role: line.role, text: line.text });
+                    set(line.from === "person" ? { heard: line.text } : {});
+                    await answer(line.from === "person");
                 }
             } finally {
                 state.busy = false;
             }
         }
 
-        async function answer() {
+        async function answer(mayAct) {
             const stop = new AbortController();
 
             state.stopTalk = stop;
@@ -252,8 +285,10 @@ export default function setup(pocket) {
 
                     text += value;
 
+                    const { words } = splitEnd(text);
+
                     // Say each whole sentence as it comes, until a line that asks to act.
-                    for (let sentence = firstSentence(text.slice(spoken)); ;) {
+                    for (let sentence = firstSentence(words.slice(spoken)); ;) {
                         if (sentence === null || CONTROL.test(sentence[0])) {
                             break;
                         }
@@ -262,34 +297,53 @@ export default function setup(pocket) {
 
                         if (sentence[0].trim() !== "") {
                             speaker.say(sentence[0].trim());
-                            set({ said: text.slice(0, spoken).trim() });
+                            set({ said: words.slice(0, spoken).trim() });
                         }
 
-                        sentence = firstSentence(text.slice(spoken));
+                        sentence = firstSentence(words.slice(spoken));
                     }
                 }
 
-                const { say, send, stop: stopRun } = readAnswer(text);
-                const rest = readAnswer(text.slice(spoken)).say;
-                const failed = /\n\[error\] (.*)$/.exec(text);
+                const { words, ended, error } = splitEnd(text);
+                const { say, send, stop: stopRun } = readAnswer(words);
+                const rest = readAnswer(words.slice(spoken)).say;
 
-                if (rest !== "") {
+                if (rest !== "" && !stop.signal.aborted) {
                     speaker.say(rest);
                 }
 
-                set({
-                    said: say,
-                    ...(failed === null ? {} : { note: `The talker failed: ${failed[1]}` }),
-                });
-                state.history.push({ role: "assistant", text: text.trim() || "(silence)" });
+                set({ said: say });
+                state.history.push({ role: "assistant", text: words.trim() || "(silence)" });
 
-                if (stopRun) {
+                // It acts only on a whole answer to the person's own words: never on Pi's news, an answer that failed
+                // or was cut off (a SEND line may hold half a request), or one the person interrupted.
+                const acts = send !== null || stopRun;
+
+                if (ended !== "stop" || stop.signal.aborted) {
+                    set({
+                        note: stop.signal.aborted
+                            ? "Interrupted."
+                            : ended === "error"
+                              ? `The talker failed: ${error || "no answer"}`
+                              : ended === "length"
+                                ? "The talker's answer was too long and was cut off."
+                                : "The talker's answer did not end.",
+                    });
+
+                    if (acts) {
+                        set({ note: `${state.note} Nothing was sent to Pi.` });
+                    }
+                } else if (!mayAct) {
+                    if (acts) {
+                        set({ note: "The call does not act on Pi's news: say it to send it." });
+                    }
+                } else if (stopRun) {
                     const result = await pocket.session.stop();
 
                     set({ note: result.ok ? "Pi stopped." : result.reason });
                 }
 
-                if (send !== null) {
+                if (ended === "stop" && !stop.signal.aborted && mayAct && send !== null) {
                     const result = await pocket.session.send(send, {
                         mode: state.working ? "steer" : "followUp",
                     });
@@ -372,6 +426,8 @@ export default function setup(pocket) {
         let next = 0;
         let played = 0;
         let playAt = 0;
+        /** Pieces asked for before this one were cancelled: they never play, though their sound came already. */
+        let cutoff = 0;
 
         let settle = () => {};
 
@@ -413,7 +469,7 @@ export default function setup(pocket) {
                     waiting.delete(id);
                     played++;
 
-                    if (message === null) {
+                    if (message === null || id < cutoff) {
                         check();
 
                         return;
@@ -443,6 +499,8 @@ export default function setup(pocket) {
                     ? Promise.resolve()
                     : new Promise((resolve) => (settle = resolve)),
             cancel() {
+                cutoff = next;
+
                 for (const source of sources) {
                     source.stop();
                 }
@@ -450,6 +508,7 @@ export default function setup(pocket) {
                 sources.clear();
                 waiting.forEach(({ resolve }) => resolve(null));
                 playAt = 0;
+                check();
             },
             close() {
                 this.cancel();
@@ -541,6 +600,13 @@ export default function setup(pocket) {
         let context = null;
         let node = null;
         let epoch = 0;
+        /** The call ended: a start still at work (the browser may still ask for the microphone) lets go of it all. */
+        let closed = false;
+
+        const release = () => {
+            stream?.getTracks().forEach((track) => track.stop());
+            void context?.close();
+        };
 
         worker.onmessage = (event) => {
             const message = event.data;
@@ -564,8 +630,22 @@ export default function setup(pocket) {
                 stream = await navigator.mediaDevices.getUserMedia({
                     audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 },
                 });
+
+                if (closed) {
+                    release();
+
+                    return;
+                }
+
                 context = new AudioContext({ sampleRate: 16000 });
                 await context.audioWorklet.addModule(new URL("./capture.js", import.meta.url));
+
+                if (closed) {
+                    release();
+
+                    return;
+                }
+
                 node = new AudioWorkletNode(context, "voice-call-capture");
 
                 const channel = new MessageChannel();
@@ -579,8 +659,8 @@ export default function setup(pocket) {
                 node?.port.postMessage({ muted: value, epoch });
             },
             close() {
-                stream?.getTracks().forEach((track) => track.stop());
-                void context?.close();
+                closed = true;
+                release();
                 worker.terminate();
             },
         };
@@ -718,7 +798,8 @@ export default function setup(pocket) {
             setChoices(next);
         };
 
-        // A choice whose engine is gone from the server falls back to the browser's own.
+        // An engine whose files are not on the server: the person must pick another one. The call never moves to the
+        // browser's own on its own, as browser dictation can send the audio away.
         const usable = (list, id) => {
             const engine = list.find((each) => each.id === id);
 
@@ -731,11 +812,12 @@ export default function setup(pocket) {
             );
         };
 
-        const picked = {
-            ...choices,
-            hear: usable(HEARING, choices.hear) ? choices.hear : "browser",
-            speak: usable(SPEAKING, choices.speak) ? choices.speak : "browser",
-        };
+        const missing = [
+            ...(usable(HEARING, choices.hear) ? [] : [HEARING.find((e) => e.id === choices.hear)]),
+            ...(usable(SPEAKING, choices.speak)
+                ? []
+                : [SPEAKING.find((e) => e.id === choices.speak)]),
+        ].map((engine) => engine?.label ?? "An engine");
 
         if (current !== null) {
             return html`<div class="voice-call">
@@ -745,9 +827,18 @@ export default function setup(pocket) {
                 ${current.heard ? html`<p><span class="muted">You:</span> ${current.heard}</p>` : null}
                 ${current.said ? html`<p><span class="muted">Call:</span> ${current.said}</p>` : null}
                 ${current.note ? html`<p class="muted small">${current.note}</p>` : null}
-                <button class="button danger" onClick=${() => current.end(null)}>
-                    <${Icon} name="stop" /> End call
-                </button>
+                <div class="voice-call-actions">
+                    <button
+                        class="button"
+                        disabled=${current.phase !== "thinking" && current.phase !== "speaking"}
+                        onClick=${() => current.interrupt()}
+                    >
+                        Interrupt
+                    </button>
+                    <button class="button danger" onClick=${() => current.end(null)}>
+                        <${Icon} name="stop" /> End call
+                    </button>
+                </div>
             </div>`;
         }
 
@@ -758,12 +849,19 @@ export default function setup(pocket) {
             </p>
             <button
                 class="button primary"
-                disabled=${status === null}
-                onClick=${() => startCall(picked)}
+                disabled=${status === null || missing.length > 0}
+                onClick=${() => startCall(choices)}
             >
                 <${Icon} name="phone" /> Start call
             </button>
-            <${Engines} status=${status} choices=${picked} choose=${choose} />
+            ${
+                status !== null && missing.length > 0
+                    ? html`<p class="error-box small">
+                          ${`${missing.join(" and ")} is not set up on the server: pick another engine below.`}
+                      </p>`
+                    : null
+            }
+            <${Engines} status=${status} choices=${choices} choose=${choose} />
         </div>`;
     }
 

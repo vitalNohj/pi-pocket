@@ -14,11 +14,13 @@ Copy `voice-call.ts` and the `voice-call/` folder into `~/.pi-pocket/extensions/
 - Your tap on **Start call** opens a grant. While the grant is open, an item under the message box says "Voice call: sending as you". Tap that item to end the grant. The call ends with it.
 - The grant also ends when you end the call, go to another session, or close the tab. It ends after 10 minutes in which the call sends nothing and stops nothing, too.
 - The talker sends only what you ask for. Each message that it sends shows in the session as your message, with "Sent to Pi" in the call's panel.
+- The call acts only on a whole answer to your own words. It never acts on its answer to Pi's news, on an answer that failed or was cut off, or on one that you interrupted.
+- When an engine that you picked is not on the server any more, the call does not start until you pick another one. It never moves to **Browser dictation** on its own.
 
 ## Microphone
 
 - The call uses the microphone only while a call is open. The browser asks you for it first.
-- The call is half duplex: it does not listen while it thinks or speaks, so it does not hear itself. Speak after it is done, or tap **End call**.
+- The call is half duplex: it does not listen while it thinks or speaks, so it does not hear itself. Speak after it is done. To cut it short, tap **Interrupt**: it stops at once and does nothing that it was about to do.
 - **Browser dictation** is the browser's own speech recognition. In Chrome and Edge it sends the audio to the browser maker's speech service (Google or Microsoft). Use Moonshine or Whisper to keep the audio on this device.
 - With **Moonshine** or **Whisper**, the audio stays on this device: the browser runs the engine, and no audio goes to the server or to another host.
 - No audio is kept. The words that the call heard go to the talker model.

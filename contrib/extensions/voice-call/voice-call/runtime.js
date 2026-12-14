@@ -42,9 +42,17 @@ async function openCache() {
     }
 }
 
+/** The SHA-256 of `blob`, in hex. */
+async function sha256(blob) {
+    const digest = await crypto.subtle.digest("SHA-256", await blob.arrayBuffer());
+
+    return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
 /**
  * The files of `pack`, by their path in it. Each one comes from the browser's cache, or from the module's route,
- * and is checked against its pinned SHA-256 before it is kept. `progress` hears the bytes that came.
+ * and is checked against its pinned SHA-256 each time, wherever it came from: a cached copy that does not match is
+ * dropped and fetched again. `progress` hears the bytes that came.
  */
 export async function loadPack(module, pack, progress = () => {}) {
     const files = (await packs())[pack]?.files;
@@ -59,6 +67,11 @@ export async function loadPack(module, pack, progress = () => {}) {
     for (const [index, file] of files.entries()) {
         const key = `${location.origin}/voice-call-cache/${file.sha256}`;
         let blob = await (await cache?.match(key))?.blob();
+
+        if (blob !== undefined && (await sha256(blob)) !== file.sha256) {
+            await cache?.delete(key).catch(() => {});
+            blob = undefined;
+        }
 
         if (blob === undefined) {
             const response = await realFetch(`/api/x/${module}/file/${pack}/${index}`, {
@@ -75,12 +88,7 @@ export async function loadPack(module, pack, progress = () => {}) {
 
             blob = await response.blob();
 
-            const digest = await crypto.subtle.digest("SHA-256", await blob.arrayBuffer());
-            const hex = [...new Uint8Array(digest)]
-                .map((b) => b.toString(16).padStart(2, "0"))
-                .join("");
-
-            if (hex !== file.sha256) {
+            if ((await sha256(blob)) !== file.sha256) {
                 throw new Error(`${file.path} does not match its pinned SHA-256`);
             }
 

@@ -317,15 +317,23 @@ export default function voiceCall(host: Host, web: Web) {
                 new ReadableStream({
                     async start(controller) {
                         for await (const piece of stream) {
-                            controller.enqueue(encoder.encode(piece));
+                            controller.enqueue(encoder.encode(piece.replaceAll("\u001e", "")));
                         }
 
                         const done = await stream.done;
 
-                        if (done.stopReason === "error") {
-                            controller.enqueue(encoder.encode(`\n[error] ${done.error ?? ""}`));
-                        }
-
+                        // Last, one line (after a record separator, which a model does not write) says how the call
+                        // ended. The browser acts on the answer only when it says `stop`: a cut-off SEND line is not
+                        // a request.
+                        controller.enqueue(
+                            encoder.encode(
+                                `\n\u001e${done.stopReason}${
+                                    done.error === undefined
+                                        ? ""
+                                        : ` ${done.error.replace(/\s+/g, " ")}`
+                                }`,
+                            ),
+                        );
                         controller.close();
                     },
                 }),

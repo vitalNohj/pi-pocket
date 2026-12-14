@@ -6,6 +6,15 @@
     padding: 12px;
 }
 
+.voice-call-actions {
+    display: flex;
+    gap: 8px;
+}
+
+.voice-call-actions .button {
+    flex: 1;
+}
+
 .voice-call-phase {
     font-size: 1.1em;
     text-transform: capitalize;
