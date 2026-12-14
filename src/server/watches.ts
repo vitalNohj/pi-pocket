@@ -359,7 +359,7 @@ export class Watches {
         asking: ConversationId,
         personId: string | undefined,
         request: WatchRequest = {},
-        // The context of its save; a person's carries their check (`app.ts` `admission`).
+        // Commit with the caller's abort signal and, for a person, the check from app.admission.
         saving: Context = context,
     ): Promise<PrWatch> {
         const app = this.#app;

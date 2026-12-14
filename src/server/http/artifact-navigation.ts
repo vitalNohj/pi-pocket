@@ -14,7 +14,7 @@ export const ARTIFACT_NAVIGATION = String.raw`(send, listen, { root, pages, asse
     const URLOf = URL;
     const bundle = new Set(pages);
     const allowed = bundle.has.bind(bundle);
-    const bundleRoot = root && new URLOf(root);
+    const bundleRoot = root && new URLOf(root, location.href);
     const folder = asset === null ? "" : asset.slice(0, asset.lastIndexOf("/") + 1);
     const bundledBase = bundleRoot && bundleRoot.href + folder;
     const address = new URLOf(location.href);

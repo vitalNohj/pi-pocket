@@ -60,7 +60,7 @@ function delivery(kind: Delivery) {
             return reports;
         }
 
-        return kind === LinkedSessionCallsDoc ? calls : { items: [] };
+        return kind === LinkedSessionCallsDoc ? calls : { items: [], pending: {} };
     };
 
     const tx = {

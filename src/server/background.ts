@@ -58,6 +58,7 @@ import { HttpError } from "./errors.ts";
 import { defang, quoted } from "./fence.ts";
 import { BACKGROUND_MARKER, type TaskProcesses, type TaskRef, taskProcesses } from "./processes.ts";
 import { requestFor } from "./requests.ts";
+import { afterStops } from "./resend.ts";
 
 export type { BackgroundJobSummary, BackgroundTask } from "./docs.ts";
 
@@ -527,8 +528,34 @@ export class BackgroundTasks {
                         }
 
                         Object.assign(stored, output);
-                        // Stopped, not ended of itself: Pi did it, or someone here, so no message about it is needed.
-                        stored.notify = false;
+
+                        if (stored.personStop && stored.notify) {
+                            // A person stopped it, and Pi may wait for it: told in this commit, so a restart loses
+                            // no message. A quiet limit or runaway output that stopped it first keeps its reason.
+                            if (stored.why === undefined) {
+                                stored.by = "person";
+                            }
+
+                            stored.untold = true;
+                            stored.taskId = await this.#tellTask(tx, conversationId, id);
+                        } else {
+                            // Stopped by Pi, so no message about it is needed.
+                            stored.notify = false;
+                        }
+                    } else if (
+                        stored !== undefined &&
+                        stored.taskId === task.id &&
+                        stored.notify &&
+                        stored.untold === true &&
+                        stored.toldAt === undefined
+                    ) {
+                        // It ended by itself, and this watch went on to tell Pi, before the stop reached it: another
+                        // task tells Pi now (a batch it saved goes again under its own id, which Pi Durable places once).
+                        stored.taskId = await this.#tellTask(tx, conversationId, id);
+                    }
+
+                    if (stored !== undefined) {
+                        delete stored.personStop;
                     }
 
                     pruned = await this.#prune(doc, tx, conversationId);
@@ -539,6 +566,15 @@ export class BackgroundTasks {
                 await this.#removeFiles(conversationId, pruned);
             },
         });
+    }
+
+    /** A new watch for task `id` that goes straight to telling Pi that it ended (`#watch` finds it ended). */
+    #tellTask(tx: Tx, conversationId: ConversationId, id: string): Promise<TaskId> {
+        return tx.createTask(
+            this.task,
+            { backgroundId: id },
+            { ownership: { kind: "conversation" }, background: true, conversationId },
+        );
     }
 
     /** Whether background tasks run now: their extension is on. */
@@ -1663,22 +1699,31 @@ export class BackgroundTasks {
                     await Promise.all(sent.map((item) => this.#message(conversationId, item)))
                 ).join("\n\n");
 
-                await runtime.commit(async (tx) => {
-                    if (sent.every((item) => this.#askable(conversationId, item))) {
-                        await conversation.admit(tx, {
-                            type: "input",
-                            content,
-                            whenBusy: "steer",
-                            requestId,
-                        });
-                    } else {
-                        // A limit or a lost right to steer since the batch was chosen: the next look sorts it out.
-                        held = true;
-                        heldFor = sent[0]?.requestedBy;
-                    }
+                // A Stop under way would withdraw the message, or leave it behind a run that ends aborted, and the
+                // task would be marked told: it goes in once the Stop has ended the run (`RunQueue.gate`).
+                await afterStops(
+                    () =>
+                        runtime.commit(async (tx) => {
+                            await app.commands.gate(tx, conversationId);
 
-                    return undefined;
-                }, context);
+                            if (sent.every((item) => this.#askable(conversationId, item))) {
+                                await conversation.admit(tx, {
+                                    type: "input",
+                                    content,
+                                    whenBusy: "steer",
+                                    requestId,
+                                });
+                            } else {
+                                // A limit or a lost right to steer since the batch was chosen: the next look sorts it
+                                // out.
+                                held = true;
+                                heldFor = sent[0]?.requestedBy;
+                            }
+
+                            return undefined;
+                        }, context),
+                    context,
+                );
             }
 
             if (!held) {
@@ -3209,6 +3254,28 @@ export class BackgroundTasks {
         }
 
         authorize?.();
+
+        // Saved before the stop starts, so the watch's stop tells Pi even when a restart cuts this call off. Any other
+        // stop clears one that a restart left from a person's stop that never began.
+        if ((by === "person" && item.notify) || item.personStop) {
+            await this.#app.harness.commit(async (tx) => {
+                const stored = (await tx.doc(BackgroundDoc, conversationId)).items[id];
+
+                if (stored === undefined) {
+                    return;
+                }
+
+                if (
+                    by === "person" &&
+                    (stored.status === "running" || stored.status === "starting")
+                ) {
+                    stored.personStop = true;
+                } else if (by !== "person") {
+                    delete stored.personStop;
+                }
+            }, context);
+        }
+
         // Durable checks this context when its queued abort enters the mutation line. After admission,
         // the watch owns cleanup even if the requester changes.
         const stopContext: Context =
@@ -3254,6 +3321,19 @@ export class BackgroundTasks {
                     stored.endedAt = this.#app.now();
                     recordObservation(stored, observation);
                     Object.assign(stored, output);
+
+                    // As the watch's stop does: a person's is told in this commit. A quiet limit or runaway output that
+                    // stopped it first keeps its reason, and is told too: no later step tells a row with a reason.
+                    if (by === "person" && stored.personStop && stored.notify) {
+                        if (stored.why === undefined) {
+                            stored.by = "person";
+                        }
+
+                        stored.untold = true;
+                        stored.taskId = await this.#tellTask(tx, conversationId, id);
+                    }
+
+                    delete stored.personStop;
                 }
             }, context);
             now = await this.#stored(conversationId, id);
@@ -3263,7 +3343,12 @@ export class BackgroundTasks {
             await this.#app.harness.commit(async (tx) => {
                 const stored = (await tx.doc(BackgroundDoc, conversationId)).items[id];
 
-                if (stored?.status !== "stopped" || stored.toldAt !== undefined) {
+                if (
+                    stored?.status !== "stopped" ||
+                    stored.toldAt !== undefined ||
+                    stored.by === "person" ||
+                    stored.why !== undefined
+                ) {
                     return;
                 }
 

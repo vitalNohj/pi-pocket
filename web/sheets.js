@@ -441,7 +441,7 @@ function sheetBody(sheet) {
             break;
         case "artifact-share":
             body = view.conversation
-                ? html`<${ArtifactShareSheet} id=${sheet.id} version=${sheet.version} />`
+                ? html`<${ArtifactShareSheet} id=${sheet.id} version=${sheet.version} back=${sheet.back} />`
                 : null;
             break;
         case "providers":

@@ -143,6 +143,7 @@ import { setComponentSource } from "./surfaces/components.ts";
 import { PendingActions } from "./surfaces/pending.ts";
 import type { Surface } from "./surfaces/types.ts";
 import { PipCompaction } from "./pip-compact.ts";
+import { SessionCompaction } from "./session-compact.ts";
 import { RepoWatches } from "./repo-watches.ts";
 import { snippet } from "./projection.ts";
 import type { PromptTemplate, SkillCommand } from "./prompts.ts";
@@ -159,6 +160,7 @@ import {
 import { RouteQuotaStore } from "./route-quota.ts";
 import { CacheKeeper } from "./cache-keeper.ts";
 import { measureModelStreams } from "./timing.ts";
+import { createModelRuntime } from "./pi-only-providers.ts";
 import { Providers } from "./providers.ts";
 import { CustomProviders } from "./custom-providers.ts";
 import { type EmbedderMessage, PushStore } from "./push.ts";
@@ -198,6 +200,7 @@ import { Shell } from "./shell.ts";
 import type { ProjectTrust, TrustChoice } from "./skills.ts";
 import { Spend } from "./spend.ts";
 import { Transcripts } from "./transcripts.ts";
+import { TranscriptRecall } from "./transcript-recall.ts";
 import { Watches } from "./watches.ts";
 import { Workspace } from "./workspace.ts";
 import {
@@ -227,6 +230,7 @@ import {
     setExtensionExtraFolders,
     setExtensionSettings,
     setLimitWaitHours,
+    setModelAutoCompactAt,
     setPipCompactAt,
     setSubagentModels,
     setThemeDefault,
@@ -720,6 +724,8 @@ export interface OpenOptions {
     usageFetch?: typeof fetch;
     /** The clock durable work runs by, such as scheduled messages. Tests move it ahead. */
     now?: () => number;
+    /** How often to look whether the clock jumped ahead, in milliseconds (`watchClock`). Tests make it short. */
+    clockCheckMs?: number;
     /** The browser to run for the Browser panel and tool; null for none. Undefined finds one on this machine. */
     browser?: string | null;
     /** The home folder, whose `.agents/skills/` every session has. Undefined is Pi's: `$HOME`. Tests use their own. */
@@ -872,6 +878,8 @@ export class PocketApp {
     readonly workspace = new Workspace(this);
     /** The conversation's stored history, as people read it. */
     readonly transcripts = new Transcripts(this);
+    /** Authorized current-session pre-compaction recall and compaction source verification (`transcript-recall.ts`). */
+    readonly transcriptRecall = new TranscriptRecall(this);
 
     /** Which sessions worked in which git worktrees on this server, for the Work map board (`work-map.ts`). */
     readonly workMaps = new WorkMaps(this);
@@ -883,6 +891,8 @@ export class PocketApp {
     readonly assistantTurns = new AssistantTurns(this);
     /** PiP's context kept small: compacted sooner than a session's, with summaries of its own (`pip-compact.ts`). */
     readonly pipCompaction = new PipCompaction(this);
+    /** Ordinary sessions' compactions: bounded, tail-preserving, tool-labeled serialization (`session-compact.ts`). */
+    readonly sessionCompaction = new SessionCompaction(this);
     /** Sessions' watches of their pull requests (`watches.ts`). */
     readonly watches = new Watches(this);
     /** PiP's standing orders on GitHub repositories: what happens there goes to PiP or a session (`repo-watches.ts`). */
@@ -1024,6 +1034,13 @@ export class PocketApp {
     #usageTimer: NodeJS.Timeout | undefined;
     #pipTuneTimer: NodeJS.Timeout | undefined;
     #seenPruneTimer: NodeJS.Timeout | undefined;
+    #clockTimer: NodeJS.Timeout | undefined;
+    readonly #clockCheckMs: number;
+    /** The harness clock's time of the earliest sleep not yet due, and the timer that resumes the harness then. */
+    #wakeAt: number | undefined;
+    #wakeTimer: NodeJS.Timeout | undefined;
+    /** Whether startup resumed the harness: before, no wake resumes it (`#armWake`). */
+    #resumed = false;
     #moveUpTimer: NodeJS.Timeout | undefined;
     readonly #pendingMoveUp = new Map<ConversationId, number>();
     /** The extensions installed now: every conversation runs with them, except PiP's own, which PiP alone selects. */
@@ -1039,6 +1056,7 @@ export class PocketApp {
     #releaseLock: (() => void) | undefined;
     #db: NodeSqliteDatabase | undefined;
     #dbPath: string | undefined;
+    #storage: Storage | undefined;
     #openingStorage: Storage | undefined;
     #restoredThrough = 0;
     #closing: Promise<void> | undefined;
@@ -1075,6 +1093,7 @@ export class PocketApp {
         this.#bootHead = readGitHeadSync(this.#appRoot);
         this.home = options.home ?? (process.env.HOME || homedir());
         this.now = options.now ?? Date.now;
+        this.#clockCheckMs = options.clockCheckMs ?? 30_000;
         this.dataDir = options.dataDir;
         this.defaultCwd = options.defaultCwd;
         this.#realDefault = options.defaultCwd;
@@ -1620,7 +1639,8 @@ export class PocketApp {
             this.#log(`HTTP setup failed, using Node defaults: ${describe(error)}`);
         }
 
-        this.models = await ModelRuntime.create();
+        // Pi's runtime without the sign-ins Pi's own clients hold for Pi alone (`pi-only-providers.ts`).
+        this.models = await createModelRuntime();
         // Innermost: observe the adapter payload only after the caller and all extension shapers finish.
         this.cacheKeeper.installPayloadObserver(this.models);
         installRequestShaping(this.models, this.#shapers, this.#log);
@@ -1631,6 +1651,8 @@ export class PocketApp {
         this.limits.install(this.models);
         // Outermost: it sees each real request finish, and replays it through the wrappers below.
         this.cacheKeeper.install(this.models);
+        // Shapes Pi Durable's ordinary-session `CompactionTask.summarize` input without altering its lifecycle.
+        this.sessionCompaction.install(this.models);
         await this.models.getAvailable().catch(() => []);
 
         const registry = createRegistry();
@@ -1803,6 +1825,7 @@ export class PocketApp {
 
         this.#db = db;
         this.#dbPath = dbPath;
+        this.#storage = storage;
         this.#openingStorage = storage;
         this.harness = await Harness.open(
             storage,
@@ -1810,8 +1833,17 @@ export class PocketApp {
                 models: this.models,
                 registry,
                 settings: this.#harnessSettings(),
+                telemetry: this.sessionCompaction.telemetry,
                 now: this.now,
+                // Pocket arms the wake for sleeping tasks itself, so a clock jump can arm it again (`#armWake`).
+                onWake: (wake) => this.#armWake(wake.at),
                 env: async ({ conversationId, cwd }, context) => {
+                    // Find a pending removal before other waits can let it finish. Otherwise keep the supplied cwd.
+                    const folder = await this.commands.worktreeFolderFor(
+                        conversationId,
+                        cwd ?? this.defaultCwd,
+                        context.abortSignal,
+                    );
                     // Offline is offline (`docs/runners.md`): a turn or tool call of a session on another computer waits
                     // here until that computer is back, rather than failing. Stop ends the wait.
                     const runner = this.runnerOf(conversationId);
@@ -1822,7 +1854,7 @@ export class PocketApp {
                         await this.#uploads.get(conversationId as ConversationId);
                     }
 
-                    return this.#wrapped(conversationId, cwd ?? this.defaultCwd);
+                    return this.#wrapped(conversationId, folder);
                 },
                 conversationCreated: async (tx, conversation) => {
                     // Every conversation gets the app's documents up front, so views can read them from the start.
@@ -1945,8 +1977,21 @@ export class PocketApp {
         await expire();
         // A restart must not resume work for a person who no longer has steering access.
         await this.#cancelRevoked(conversations);
-        // Work a previous process left unfinished continues now.
+        // A worktree that a stop left half made goes first: a session's removed worktree must not look half made.
+        await this.commands
+            .recoverWorktrees()
+            .catch((error: unknown) =>
+                this.#log(`Worktrees could not be recovered: ${describe(error)}`),
+            );
+        // A Remove worktree that a stop cut off goes on before any work can start in the folder that is gone.
+        await this.commands
+            .finishWorktreeRemovals()
+            .catch((error: unknown) =>
+                this.#log(`Worktree removals could not go on: ${describe(error)}`),
+            );
         this.harness.resume();
+        this.#resumed = true;
+        this.#armWake(this.#wakeAt);
         this.#accountExpiryTimer = setInterval(() => {
             this.#expiringAccounts ??= expire().finally(() => {
                 this.#expiringAccounts = undefined;
@@ -1955,6 +2000,7 @@ export class PocketApp {
         this.surfacePending.resume();
         this.#seenPruneTimer = setInterval(() => this.seen.prune(), 3_600_000);
         this.#seenPruneTimer.unref();
+        this.#watchClock();
         void this.linkedSessions
             .sweep()
             .catch((error: unknown) =>
@@ -2195,6 +2241,9 @@ export class PocketApp {
         if (sessionsChanged) {
             this.#scheduleSessions();
         }
+
+        // Keep the in-memory recall control index synchronized with committed entries (zero DB reads/writes).
+        this.transcriptRecall.observeCommit(publication);
 
         // After `#endedBy` is set above: a turn that wakes for its run's end reads when PiP became idle.
         for (const id of touched) {
@@ -2628,8 +2677,14 @@ export class PocketApp {
             return this.#modelCache!.models;
         };
 
-        // Every model Pi knows, so each gets room for its summary when Pi's settings set no reserve (`compaction.ts`).
-        const compaction = compactionReader(settings, (line) => this.#log(line), knownModels);
+        // Every model Pi knows, so each gets room for its summary when Pi's settings set no reserve (`compaction.ts`),
+        // plus any owner-chosen per-model ordinary-session auto-compaction thresholds.
+        const compaction = compactionReader(
+            settings,
+            (line) => this.#log(line),
+            knownModels,
+            () => this.config.modelAutoCompactAt,
+        );
 
         return {
             // A phase can wait for hours without changing state; repeated process kills must not park it.
@@ -3137,7 +3192,7 @@ export class PocketApp {
         if (placed !== undefined) {
             const folder = cwd ?? this.cwdOf(placed.conversation);
 
-            requirePlaced(this, placed.conversation, placed.place, this.cwdOf(placed.conversation));
+            requirePlaced(this, placed.conversation, placed.place, folder);
 
             return {
                 [SCOPE_CONVERSATION]: placed.conversation,
@@ -3147,14 +3202,8 @@ export class PocketApp {
             };
         }
 
-        // Everything a session does on its computer goes through this scope, so it runs only while the person who
-        // started it may still use that computer (`Runners.mayUse`): a removed grant, a person made a viewer, or a
-        // removed person stops their sessions there, also ones already running, their subagents, and their schedules.
-        if (meta?.runner !== undefined) {
-            this.requireRunnerAccess(meta);
-        }
-
-        const folder = cwd ?? this.cwdOf(root);
+        const current = this.cwdOf(root);
+        const folder = cwd ?? current;
         const path =
             meta?.runner !== undefined && this.runners.link(meta.runner).platform().os === "windows"
                 ? win32
@@ -3166,13 +3215,24 @@ export class PocketApp {
             relative !== ".." &&
             !relative.startsWith(".." + path.sep) &&
             !path.isAbsolute(relative);
+        const scopeFolder = inWorktree ? meta!.worktree!.source : folder;
+
+        // A session runs only while its starter may still use the computer. If the session moved during an online
+        // wait, also check that the starter may still work in the folder the run kept, or its worktree's source.
+        if (meta?.runner !== undefined) {
+            this.requireRun(
+                meta.runner,
+                [this.policy.starter(meta)],
+                folder === current ? undefined : scopeFolder,
+            );
+        }
 
         const app = this;
 
         return {
             [SCOPE_CONVERSATION]: root,
             id: meta?.runnerPermission ?? String(root),
-            folder: inWorktree ? meta!.worktree!.source : folder,
+            folder: scopeFolder,
             person: this.config.userById(this.policy.starter(meta ?? {}))?.name ?? "The owner",
             // RunnerEnv can outlive a settings change or a reconnect. Read the grants at each send.
             get extra() {
@@ -3320,7 +3380,7 @@ export class PocketApp {
         const base =
             runner === undefined
                 ? this.#env(cwd)
-                : this.runners.env(runner, cwd, this.runnerScope(id));
+                : this.runners.env(runner, cwd, this.runnerScope(id, cwd));
 
         return withQuietLimit(
             wrapEnv(
@@ -4521,6 +4581,27 @@ export class PocketApp {
                 ...[...this.#agents.keys()].filter((id) => this.rootOf(id) === root),
             ]),
         ];
+    }
+
+    /** Known conversations by session, for callers that check many sessions in one pass. */
+    conversationsByRoot(): Map<ConversationId, ConversationId[]> {
+        const groups = new Map<ConversationId, ConversationId[]>();
+
+        for (const id of this.#agents.keys()) {
+            const root = this.rootOf(id);
+            let group = groups.get(root);
+
+            if (group === undefined) {
+                group = [root];
+                groups.set(root, group);
+            }
+
+            if (id !== root) {
+                group.push(id);
+            }
+        }
+
+        return groups;
     }
 
     /** The conversation that spawned a subagent's; undefined for any other conversation. */
@@ -6551,6 +6632,8 @@ export class PocketApp {
                 pip: this.pip.available(user),
                 // Tokens of context above which PiP compacts itself once idle; 0: only as sessions do.
                 pipCompactAt: this.pipCompaction.compactAt,
+                // Optional per-model auto-compaction thresholds for ordinary sessions (`provider/modelId` → tokens).
+                modelAutoCompactAt: { ...this.config.modelAutoCompactAt },
                 // The most hours a run waits for a provider's limit to clear; 0: it does not wait (`limit-gate.ts`).
                 limitWaitHours: this.config.limitWaitHours,
                 // Keeping prompt caches warm once a run ends (`keep-warm.ts`): the owner's time limit.
@@ -7216,6 +7299,11 @@ export class PocketApp {
             : undefined;
     }
 
+    /** Internal read-only reference to the official Durable `Storage` handle (for `findLatestHeadMarker` / `entry`). */
+    durableStorage(): Storage | undefined {
+        return this.#storage;
+    }
+
     /** The catalogue entry of a session; undefined for subagents and other conversations. */
     sessionMeta(id: ConversationId): SessionMeta | undefined {
         return this.#sessions[String(id)];
@@ -7623,14 +7711,21 @@ export class PocketApp {
         const stops = [...this.#busy]
             .filter(([, task]) => revoked.has(task))
             .map(async ([id, task]) => {
-                try {
-                    await this.noteStop(
-                        id,
-                        { by: "access", ...(who === undefined ? {} : { who }) },
-                        task,
-                    );
-                } finally {
-                    await this.harness.abortTask(task, context);
+                // The stop's reason goes first, as it is kept only while the run goes; the abort follows at once, not
+                // after that commit, so a call that the run starts meanwhile does not run for a person who lost access.
+                const noted = this.noteStop(
+                    id,
+                    { by: "access", ...(who === undefined ? {} : { who }) },
+                    task,
+                );
+
+                const aborted = this.harness.abortTask(task, context);
+                const results = await Promise.allSettled([noted, aborted]);
+
+                for (const result of results) {
+                    if (result.status === "rejected") {
+                        throw result.reason;
+                    }
                 }
             });
 
@@ -8528,6 +8623,14 @@ export class PocketApp {
         return setPipCompactAt(this, this.#owner, user, tokens);
     }
 
+    setModelAutoCompactAt(
+        user: User,
+        model: unknown,
+        tokens: unknown,
+    ): Promise<Readonly<Record<string, number>>> {
+        return setModelAutoCompactAt(this, this.#owner, user, model, tokens);
+    }
+
     setThemeDefault(user: User, choice: unknown): Promise<void> {
         return setThemeDefault(this, this.#owner, user, choice);
     }
@@ -8597,10 +8700,90 @@ export class PocketApp {
         return { conversationId: Number(conversationId), ...state };
     }
 
+    /**
+     * Resume the harness at `at`, its earliest sleep not yet due. The delay is counted on the monotonic clock, so a
+     * clock jump makes it wrong: `#watchClock` arms it again.
+     */
+    #armWake(at: number | undefined): void {
+        clearTimeout(this.#wakeTimer);
+        this.#wakeTimer = undefined;
+        this.#wakeAt = at;
+
+        // The harness calls `onWake` from its open on: startup's work (revoked people, secrets, PiP) comes before any
+        // sleep runs, and startup's own resume arms the wake.
+        if (at === undefined || this.#closing !== undefined || !this.#resumed) {
+            return;
+        }
+
+        // A delay longer than a timer holds is waited for in steps.
+        const delay = Math.min(Math.max(0, at - this.now()), 2_147_483_647);
+
+        this.#wakeTimer = setTimeout(() => {
+            this.#wakeTimer = undefined;
+
+            if (this.now() < at) {
+                this.#armWake(at);
+
+                return;
+            }
+
+            this.#resumeHarness();
+        }, delay);
+    }
+
+    #resumeHarness(): void {
+        if (this.#closing !== undefined || !this.#resumed) {
+            return;
+        }
+
+        try {
+            this.harness.resume();
+        } catch (error) {
+            this.#log(`Sleeping work could not be resumed: ${describe(error)}`);
+        }
+    }
+
+    /**
+     * Wake durable work whose time came while the machine slept, and keep the wake for the rest on time. Timers run on
+     * the monotonic clock, which stops during a suspend on Linux: a sleep's timer fires that much later than its
+     * wall-clock time, so a scheduled message due during or after a night's suspend would wait for hours. When the
+     * clock moved further than the timers did, the harness looks again for sleeps that are due, and the wake for the
+     * next one is armed again from the clock. On macOS and Windows the monotonic clock goes on in a suspend, but a
+     * wait for events does not: this check, every 30 seconds, also ends such a wait.
+     */
+    #watchClock(): void {
+        let wall = this.now();
+        let monotonic = performance.now();
+
+        this.#clockTimer = setInterval(() => {
+            const jumped = this.now() - wall - (performance.now() - monotonic) > 1_000;
+
+            wall = this.now();
+            monotonic = performance.now();
+
+            if (jumped) {
+                this.#armWake(this.#wakeAt);
+                this.#resumeHarness();
+            }
+        }, this.#clockCheckMs);
+        this.#clockTimer.unref();
+    }
+
     // ─── Shutdown ───────────────────────────────────────────────────────────
 
     close(): Promise<void> {
         this.#closing ??= (async () => {
+            // First, while everything still works: a worktree removal that git runs ends with its commit. Not for long:
+            // the rest must close too, and the next start finishes a removal that a stop cut off after git.
+            let removalsLimit: NodeJS.Timeout | undefined;
+
+            await Promise.race([
+                this.commands.removalsSettled(),
+                new Promise<void>((resolve) => {
+                    removalsLimit = setTimeout(resolve, CLEANUP_LIMIT_MS);
+                }),
+            ]);
+            clearTimeout(removalsLimit);
             clearInterval(this.#accountExpiryTimer);
             await this.#expiringAccounts;
             // A PiP being given its extensions writes to the storage that closes below.
@@ -8613,6 +8796,8 @@ export class PocketApp {
             clearTimeout(this.#moveUpTimer);
             this.#pendingMoveUp.clear();
             clearInterval(this.#seenPruneTimer);
+            clearInterval(this.#clockTimer);
+            clearTimeout(this.#wakeTimer);
             this.#stopWebWatch?.();
             this.alerts.close();
             this.assistantTurns.close();
@@ -8663,6 +8848,19 @@ export class PocketApp {
             let storageClosed = false;
 
             try {
+                // Persist any dirty compact recall control checkpoints before closing storage.
+                if (this.harness !== undefined && this.transcriptRecall.enabled()) {
+                    let flushLimit: NodeJS.Timeout | undefined;
+
+                    await Promise.race([
+                        this.transcriptRecall.flushDirty().catch(() => {}),
+                        new Promise<void>((resolve) => {
+                            flushLimit = setTimeout(resolve, 1_500);
+                        }),
+                    ]);
+                    clearTimeout(flushLimit);
+                }
+
                 // Close writes no outcome: running work resumes when the next process opens the storage.
                 if (this.harness !== undefined) {
                     await this.harness.close(context);

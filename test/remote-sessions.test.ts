@@ -91,6 +91,10 @@ const route: FauxResponseStep = (context) => {
         return call("codemode", { code: 'text("remote-output-".repeat(6000));' });
     }
 
+    if (text.includes("read the admitted note")) {
+        return call("read", { path: "note.txt" });
+    }
+
     if (text.includes("write the note")) {
         return call("write", { path: "note.txt", content: "made on the runner\n" });
     }
@@ -588,6 +592,10 @@ describe("a session on another computer", () => {
             assert.equal(app.cwdOf(session as never), folder);
             assert.equal(asked.length, 0, "a move asks nothing");
             assert.equal(app.folderApprovals.get(String(session))?.folder, folder);
+
+            app.config.setGivenFolders(runnerId, mover.id, [folder]);
+            assert.throws(() => app.runnerScope(session, there), /can no longer use Laptop/);
+            assert.equal(app.runnerScope(session, folder).folder, folder);
         } finally {
             answer = () => true;
             app.config.setUsers(runnerId, []);
@@ -1082,6 +1090,110 @@ describe("a session on another computer", () => {
         } finally {
             await app.watches.stop(session);
             app.watches.gh = previous;
+        }
+    });
+
+    it("a run waiting for its computer keeps its folder unless that folder's worktree was removed", async (t) => {
+        const user = owner(app);
+        const initial = join(there, "admitted-folder");
+        const other = join(there, "changed-folder");
+
+        mkdirSync(initial);
+        mkdirSync(other);
+        const { id } = await app.commands.createSession(user, { cwd: initial, runner: runnerId });
+        const link = app.runners.link(runnerId);
+        const whenOnline = link.whenOnline.bind(link);
+        const waiting = Promise.withResolvers<void>();
+        const resume = Promise.withResolvers<void>();
+
+        // Delay the environment's wait for the runner independently of the requests that save the new folder.
+        t.mock.method(link, "whenOnline", async (signal?: AbortSignal) => {
+            if (signal !== undefined) {
+                waiting.resolve();
+                await resume.promise;
+            }
+
+            await whenOnline(signal);
+        });
+        const { submissionId } = await app.commands.submit(id, user, {
+            text: "keep the admitted folder",
+            requestId: crypto.randomUUID(),
+        });
+        const done = (await app.harness.submission(submissionId, context))!.wait(context);
+
+        void done.catch(() => {});
+
+        try {
+            await waiting.promise;
+            await app.commands.configure(id, user, { cwd: other });
+            assert.equal(app.cwdOf(id), other);
+            resume.resolve();
+            await done;
+            assert.equal(
+                sections.environment
+                    ?.split("\n")
+                    .find((line) => line.startsWith("Working directory: ")),
+                `Working directory: ${initial}, on the computer "Laptop"`,
+            );
+        } finally {
+            resume.resolve();
+            await done.catch(() => {});
+        }
+    });
+
+    it("a relative read waiting for its computer uses the folder supplied to the read", async (t) => {
+        const user = owner(app);
+        const initial = join(there, "read-admitted-folder");
+        const other = join(there, "read-changed-folder");
+
+        mkdirSync(initial);
+        mkdirSync(other);
+        writeFileSync(join(initial, "note.txt"), "note from the admitted folder\n");
+        writeFileSync(join(other, "note.txt"), "note from the changed folder\n");
+        const { id } = await app.commands.createSession(user, { cwd: initial, runner: runnerId });
+        const link = app.runners.link(runnerId);
+        const whenOnline = link.whenOnline.bind(link);
+        const waiting = Promise.withResolvers<void>();
+        const resume = Promise.withResolvers<void>();
+        let environments = 0;
+
+        // The first environment builds the model's prompt. Hold the next one, for the model's read call.
+        t.mock.method(link, "whenOnline", async (signal?: AbortSignal) => {
+            if (signal !== undefined && ++environments === 2) {
+                waiting.resolve();
+                await resume.promise;
+            }
+
+            await whenOnline(signal);
+        });
+        const { submissionId } = await app.commands.submit(id, user, {
+            text: "read the admitted note",
+            requestId: crypto.randomUUID(),
+        });
+        const done = (await app.harness.submission(submissionId, context))!.wait(context);
+
+        void done.catch(() => {});
+
+        try {
+            await Promise.race([waiting.promise, done]);
+            assert.equal(environments, 2, "the read reached its wait for the runner");
+            assert.equal(
+                sections.environment
+                    ?.split("\n")
+                    .find((line) => line.startsWith("Working directory: ")),
+                `Working directory: ${initial}, on the computer "Laptop"`,
+            );
+            await app.commands.configure(id, user, { cwd: other });
+            assert.equal(app.cwdOf(id), other);
+            resume.resolve();
+            await done;
+            const result = await lastToolText(id);
+
+            assert.match(result, /note from the admitted folder/);
+            assert.doesNotMatch(result, /note from the changed folder/);
+        } finally {
+            resume.resolve();
+            await done.catch(() => {});
         }
     });
 

@@ -23,8 +23,10 @@ import {
     AgentDoc,
     AssistantEntry,
     CompactionEntry,
+    type CompactionPolicy,
     type ConversationId,
     type Cursor,
+    DEFAULT_COMPACTION_POLICY,
     defineTask,
     InboxDoc,
     LiveDoc,
@@ -36,6 +38,7 @@ import {
 import { THIS_SERVER } from "./access.ts";
 import { ComputerRefusal, lineOf, linesOf, startable, startTarget } from "./agent-computers.ts";
 import type { PocketApp } from "./app.ts";
+import { normalCompactionReserve } from "./compaction.ts";
 import type { User } from "./config.ts";
 import { AuthorsDoc, FollowsDoc, PipAskedDoc, SessionsDoc } from "./docs.ts";
 import { presentationOptions, presentationPip } from "./entry-presentation.ts";
@@ -50,6 +53,7 @@ import { homePath } from "./paths.ts";
 import { type ClientEntry, projectEntry, snippet } from "./projection.ts";
 import type { RepoWatchRequest, RepoWatchView } from "./repo-watches.ts";
 import { clientKey, requestFor } from "./requests.ts";
+import { afterStops } from "./resend.ts";
 import { describeMoment, describeRepeat } from "./when.ts";
 
 const context = BACKGROUND_CONTEXT;
@@ -452,20 +456,58 @@ export class Pip {
         return [...new Set([...own, ...added])];
     }
 
-    /** Set PiP's extensions and tools when its person gains or loses a computer, or a module comes or goes. */
+    /** Normal per-model compaction overrides so ordinary-session thresholds never affect PiP. */
+    #pipCompaction(): { modelOverrides: Record<string, Partial<CompactionPolicy>> } | undefined {
+        const modelOverrides: Record<string, Partial<CompactionPolicy>> = {};
+
+        for (const spec of Object.keys(this.#app.config.modelAutoCompactAt).sort()) {
+            const slash = spec.indexOf("/");
+            const model =
+                slash > 0
+                    ? this.#app.models.getModel(spec.slice(0, slash), spec.slice(slash + 1))
+                    : undefined;
+
+            if (model !== undefined) {
+                modelOverrides[spec] = {
+                    reserveTokens: normalCompactionReserve(this.#app.settings, model),
+                    backgroundTokens: DEFAULT_COMPACTION_POLICY.backgroundTokens,
+                };
+            }
+        }
+
+        return Object.keys(modelOverrides).length === 0 ? undefined : { modelOverrides };
+    }
+
+    /** Give PiP the extensions, tools, and compaction isolation this version runs it with. */
     async #tune(id: ConversationId, userId = this.ownerOf(id)): Promise<void> {
-        const app = this.#app;
-
-        // Compare with stored state, not the app's copy, which might not include a concurrent tune's commit yet.
-        await app.harness.commit(async (tx) => {
+        // Compared in the commit, not with the app's copy of the agent, which a commit just made may not have reached:
+        // two tunes close together then both see what is stored. One that changes nothing writes nothing.
+        await this.#app.harness.commit(async (tx) => {
             const state = await tx.doc(AgentDoc, id);
-            const user = userId === undefined ? undefined : app.config.userById(userId);
+            const user = userId === undefined ? undefined : this.#app.config.userById(userId);
             const extensions = this.extensions(user);
-            const want = JSON.stringify({ extensions, tools: { remove: PIP_WITHOUT } });
+            const compaction = this.#pipCompaction();
+            const want = JSON.stringify({
+                extensions,
+                tools: { remove: PIP_WITHOUT },
+                compaction,
+            });
 
-            if (JSON.stringify({ extensions: state.extensions, tools: state.tools }) !== want) {
+            if (
+                JSON.stringify({
+                    extensions: state.extensions,
+                    tools: state.tools,
+                    compaction: state.compaction,
+                }) !== want
+            ) {
                 state.extensions = extensions;
                 state.tools = { remove: [...PIP_WITHOUT] };
+
+                if (compaction === undefined) {
+                    delete state.compaction;
+                } else {
+                    state.compaction = compaction;
+                }
             }
         }, context);
     }
@@ -1962,34 +2004,72 @@ export class Pip {
         this.#looked(pipId, input.sessionId);
 
         if (pip !== undefined && canReport()) {
+            let off = false;
+
             try {
-                if (this.#app.spend.heldBack(pipId, input.userId) === undefined) {
-                    await pip.submit(
-                        { type: "input", content: text, whenBusy: "followUp", requestId },
-                        context,
-                    );
-                } else {
-                    await pip.submit(
-                        {
-                            type: "write",
-                            entry: {
-                                kind: NOTE_ENTRY,
-                                data: { text, by: "pip", name: PIP_NAME },
-                                model: [
-                                    {
-                                        role: "user",
-                                        content: [{ type: "text", text }],
-                                        timestamp: Date.now(),
+                // A Stop of PiP under way would withdraw a report that goes in now, and the follow is settled after it:
+                // the report waits for the Stop (`RunQueue.gate`), and goes in after it. What it checked before is
+                // asked again in the commit, as the Stop can take a while: PiP turned off, the session gone, a limit.
+                await afterStops(
+                    () =>
+                        this.#app.harness.commit(async (tx) => {
+                            const now = this.#app.steeringUser(pipId, input.userId);
+
+                            if (now === undefined || !canReport()) {
+                                return;
+                            }
+
+                            if (!this.available(now)) {
+                                off = true;
+
+                                return;
+                            }
+
+                            if (this.#app.spend.heldBack(pipId, input.userId) !== undefined) {
+                                await pip.admit(tx, {
+                                    type: "write",
+                                    entry: {
+                                        kind: NOTE_ENTRY,
+                                        data: { text, by: "pip", name: PIP_NAME },
+                                        model: [
+                                            {
+                                                role: "user",
+                                                content: [{ type: "text", text }],
+                                                timestamp: Date.now(),
+                                            },
+                                        ],
                                     },
-                                ],
-                            },
-                            requestId,
-                        },
-                        context,
-                    );
-                }
+                                    requestId,
+                                });
+
+                                return;
+                            }
+
+                            await this.#app.commands.gate(tx, pipId);
+                            await pip.admit(tx, {
+                                type: "input",
+                                content: text,
+                                whenBusy: "followUp",
+                                requestId,
+                            });
+                        }, context),
+                    context,
+                );
             } catch (error) {
+                // A close or an abort ends the task here, the follow kept: it reports once the server is back.
+                if (context.abortSignal?.aborted === true || this.#app.isClosingError(error)) {
+                    throw error;
+                }
+
                 runtime.report(new Error(`PiP's report was not delivered: ${describe(error)}`));
+            }
+
+            if (off) {
+                return runtime.sleepUntil(
+                    runtime.now() + this.holdMs,
+                    { phase: "report", text },
+                    context,
+                );
             }
         }
 
