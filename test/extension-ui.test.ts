@@ -897,9 +897,13 @@ test("Lancet Guard stays on until its inline confirmation is accepted", real, as
 test(
     "pocket.pip.ask drafts into PiP's box, sends only right after a tap, and tells a guest PiP is not there",
     real,
-    async () => {
+    async (t) => {
         await page.navigate(`${base}/s/${session}`);
         await meterReady();
+        // PiP stays open across navigation in this tab. Do not leave it over the next test's controls.
+        t.after(async () => {
+            await page.evaluate(`(await import("/pip.js")).closePip()`);
+        });
         // The submit goes nowhere: the test is about what the app sends, not about PiP's answer.
         await page.evaluate(`
             (await import("/person-storage.js")).personStorage.set("pip.draft", null);
