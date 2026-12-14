@@ -122,7 +122,10 @@ export default function setup(pocket) {
             heard: "",
             said: "",
             note: "",
-            working: false,
+            /** Whether Pi works now: null until the call hears a run start or end. */
+            working: null,
+            /** The hearer's own state, which shows between answers. */
+            hearing: "starting",
             history: [],
             pending: [],
             busy: false,
@@ -184,7 +187,15 @@ export default function setup(pocket) {
             // The call does not listen while it thinks or speaks (half duplex): speech is only heard between answers,
             // and the Interrupt button cuts an answer short.
             speech: () => {},
-            phase: (phase) => set({ phase }),
+            // The hearer's own state (loading, listening) shows only between answers: while the call thinks or speaks,
+            // its phase stays, and so does the Interrupt button. The answer's end shows what the hearer said last.
+            phase: (phase) => {
+                state.hearing = phase;
+
+                if (state.phase !== "thinking" && state.phase !== "speaking") {
+                    set({ phase });
+                }
+            },
             error: (message) => set({ note: message }),
         });
 
@@ -345,7 +356,9 @@ export default function setup(pocket) {
 
                 if (ended === "stop" && !stop.signal.aborted && mayAct && send !== null) {
                     const result = await pocket.session.send(send, {
-                        mode: state.working ? "steer" : "followUp",
+                        // Steer: it joins a run that goes on now, and starts one when Pi is idle. The call may have
+                        // started in the middle of a run, which it did not hear begin.
+                        mode: "steer",
                     });
 
                     set({ note: result.ok ? `Sent to Pi: ${send}` : result.reason });
@@ -363,7 +376,7 @@ export default function setup(pocket) {
             } finally {
                 state.stopTalk = null;
                 hearer.mute(false);
-                set({ phase: "listening" });
+                set({ phase: state.hearing });
             }
         }
 

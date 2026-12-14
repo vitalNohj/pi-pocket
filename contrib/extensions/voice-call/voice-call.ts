@@ -303,7 +303,11 @@ export default function voiceCall(host: Host, web: Web) {
             const body = request.body as TalkBody;
             const model = String(web.setting("talkerModel") ?? "").trim();
             const system = `${TALKER}\n\nThe session: "${request.conversation.title}". ${
-                body.working === true ? "Pi works now." : "Pi waits for the person now."
+                body.working === true
+                    ? "Pi works now."
+                    : body.working === false
+                      ? "Pi waits for the person now."
+                      : "Whether Pi works now is not known yet."
             }`;
             const stream = await request.streamModel({
                 system,
