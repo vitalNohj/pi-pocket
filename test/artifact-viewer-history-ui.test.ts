@@ -160,29 +160,42 @@ MessagePort.prototype.postMessage = function (message, ...transfer) {
 /**
  * Make the next frame's load event reach the app before its bridge's hello. A frame's message and its load event are
  * separate tasks, so either can come first. Until the frame has loaded, the hello reads as no data, so every listener
- * (the bridge's comes first) skips it; then the same hello, with its port, goes to the app again.
+ * (the bridge's comes first) skips it; then the same hello, with its port, goes to the app again. The frame confirms
+ * that it took the initial visit with a position report on that port. Replaying the hello alone does not confirm it.
  */
 async function holdHelloUntilLoad() {
     await page.evaluate(`
 const real = Object.getOwnPropertyDescriptor(MessageEvent.prototype, 'data');
 const mount = document.querySelector('.viewer iframe').dataset.viewerMount;
 const stop = new AbortController();
+const observe = new AbortController();
 let held = null;
 let loaded = false;
+let replayed = false;
+const unhold = () => {
+    stop.abort();
+    Object.defineProperty(MessageEvent.prototype, 'data', real);
+};
 const hold = (window.heldHello = {
     order: [],
-    done: false,
+    ready: false,
     restore() {
-        stop.abort();
-        Object.defineProperty(MessageEvent.prototype, 'data', real);
+        unhold();
+        observe.abort();
     },
 });
 const release = () => {
-    if (held && loaded && !hold.done) {
-        hold.done = true;
-        hold.restore();
+    if (held && loaded && !replayed && !observe.signal.aborted) {
+        replayed = true;
+        unhold();
         hold.order.push('hello');
         const { source, ports } = held;
+        ports[0].addEventListener('message', ({ data }) => {
+            if (data?.type === 'pocket-viewer-position' && data.hash === '') {
+                hold.ready = true;
+                observe.abort();
+            }
+        }, { signal: observe.signal });
         dispatchEvent(new MessageEvent('message', { data: { type: 'pocket-bridge' }, source, ports: [...ports] }));
     }
 };
@@ -1087,8 +1100,8 @@ document.getElementById('far').addEventListener('click', () => scrollTo(0, scrol
                     );
                     await showing("v2");
                     await until(
-                        () => inPage<boolean>(`window.heldHello.done`),
-                        "the held hello to reach the app after the frame's load",
+                        () => inPage<boolean>(`window.heldHello.ready`),
+                        "the new frame to report its position after the held hello",
                         SLOW,
                     );
                 } finally {
@@ -1100,13 +1113,16 @@ document.getElementById('far').addEventListener('click', () => scrollTo(0, scrol
                     "hello",
                 ]);
                 await availability(true, false);
-                // The late line still tracks the page: an anchor is a step, and Back returns from it.
+                // The late line still tracks the page: an anchor is a step that Back and Forward can restore.
                 await tap(0);
                 await showing("v2", "#one");
                 await availability(true, false);
                 await page.click({ selector: back });
                 await showing("v2");
                 await availability(true, true);
+                await page.click({ selector: forward });
+                await showing("v2", "#one");
+                await availability(true, false);
             },
         );
     },
