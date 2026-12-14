@@ -182,6 +182,11 @@ test("the call acts only on an answer that says it ended well, and reads SEND an
     assert.equal(isNo("Don't send it."), true, "a whole refusal of the action");
     assert.equal(isNo("Don't stop it"), true);
     assert.equal(isNo("Cancel that, thanks"), true);
+    assert.equal(isNo("No, no thanks."), true);
+    assert.equal(isNo("No, that's all, thanks."), true);
+    assert.equal(isNo("No no no"), true);
+    assert.equal(isNo("No, never mind, don't send it."), true);
+    assert.equal(isNo("No thanks, run the linter"), false, "a request after the closings");
     assert.equal(isNo("Nobody asked"), false, "a word that only starts like no");
     assert.equal(isNo("Yes"), false);
 

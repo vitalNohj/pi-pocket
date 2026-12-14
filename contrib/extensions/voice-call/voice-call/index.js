@@ -141,23 +141,42 @@ export const isYes = (text, kind) => {
     return PLAIN_YES.includes(words) || (ACTION_YES[kind] ?? []).includes(words);
 };
 
+/** The phrases of a list, longest first, so that "dont send it" is taken whole before "dont". */
+const longestFirst = (list) => [...list].sort((one, other) => other.length - one.length);
+const REFUSALS = longestFirst(PLAIN_NO);
+const ENDINGS = longestFirst([...PLAIN_NO, ...CLOSINGS]);
+
 /**
- * Whether `text` is only a no: one of the whole replies above, or one of them with a closing ("No, that's all"). A no
- * ends there: it drops the action and asks the talker nothing, so it costs no model call and brings no other action.
- * A no with a request after it ("No, stop Pi") is not only a no: it drops the action and goes on as the person's next
- * turn.
+ * Whether `text` is only a no: it starts with a refusal, and the rest is refusals and closings in any order ("No, no
+ * thanks", "Cancel that, that's all"). A no ends there: it drops the action and asks the talker nothing, so it costs no
+ * model call and brings no other action. A no with anything else in it ("No, stop Pi") is not only a no: it drops the
+ * action and goes on as the person's next turn.
  */
 export const isNo = (text) => {
-    const words = normal(text);
+    let words = normal(text);
 
-    return (
-        PLAIN_NO.includes(words) ||
-        PLAIN_NO.some((no) => {
-            const rest = words.startsWith(`${no} `) ? words.slice(no.length + 1) : null;
+    /** Take one phrase of `list` from the start of the words; false when none starts them. */
+    const take = (list) => {
+        const found = list.find((phrase) => words === phrase || words.startsWith(`${phrase} `));
 
-            return rest !== null && (CLOSINGS.includes(rest) || PLAIN_NO.includes(rest));
-        })
-    );
+        if (found === undefined) {
+            return false;
+        }
+
+        words = words.slice(found.length).trim();
+
+        return true;
+    };
+
+    if (!take(REFUSALS)) {
+        return false;
+    }
+
+    while (words !== "" && take(ENDINGS)) {
+        // Each closing or refusal more is taken.
+    }
+
+    return words === "";
 };
 
 /** The start of a line that asks to act (`SEND:` or `STOP`): the call says nothing after it. */
