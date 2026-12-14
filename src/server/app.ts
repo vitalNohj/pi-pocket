@@ -4583,6 +4583,27 @@ export class PocketApp {
         ];
     }
 
+    /** Known conversations by session, for callers that check many sessions in one pass. */
+    conversationsByRoot(): Map<ConversationId, ConversationId[]> {
+        const groups = new Map<ConversationId, ConversationId[]>();
+
+        for (const id of this.#agents.keys()) {
+            const root = this.rootOf(id);
+            let group = groups.get(root);
+
+            if (group === undefined) {
+                group = [root];
+                groups.set(root, group);
+            }
+
+            if (id !== root) {
+                group.push(id);
+            }
+        }
+
+        return groups;
+    }
+
     /** The conversation that spawned a subagent's; undefined for any other conversation. */
     parentOf(id: ConversationId): ConversationId | undefined {
         return this.#parents.get(id);

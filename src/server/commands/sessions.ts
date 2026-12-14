@@ -31,6 +31,7 @@ import {
     removeWorktree,
     sourceFolders,
     type Worktree,
+    worktreeIsUnregistered,
     worktreeLeftovers,
 } from "../worktrees.ts";
 import { randomUUID } from "node:crypto";
@@ -870,9 +871,20 @@ export class SessionCommands {
                     throw new HttpError(409, "Pi is working in the worktree: stop it first.");
                 }
 
+                const conversations = app.conversationsByRoot();
                 const sessions = app.sessions().filter((session) => session.id !== Number(id));
                 const shared = await Promise.all(
-                    sessions.map((session) => inside(session.id as unknown as ConversationId)),
+                    sessions.map(async (session) => {
+                        const root = session.id as unknown as ConversationId;
+
+                        for (const each of conversations.get(root) ?? [root]) {
+                            if (await inside(each)) {
+                                return true;
+                            }
+                        }
+
+                        return false;
+                    }),
                 );
                 const sharing = sessions.find((_session, index) => shared[index]);
 
@@ -1151,8 +1163,18 @@ export class SessionCommands {
 
             try {
                 this.#checkWorktree(worktree);
+
+                if (!(await worktreeIsUnregistered(worktree))) {
+                    continue;
+                }
+
                 const inside = (cwd: string) => inWorktree(worktree, cwd);
                 const back = await sourceFolders(worktree);
+
+                if (existsSync(worktree.path)) {
+                    continue;
+                }
+
                 // A folder that is gone counts as in it, too: one spelled through another link never stays behind.
                 const moves = app
                     .conversationsOf(id)

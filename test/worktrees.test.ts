@@ -23,6 +23,7 @@ import {
     readdirSync,
     readFileSync,
     realpathSync,
+    renameSync,
     rmSync,
     symlinkSync,
     writeFileSync,
@@ -1633,6 +1634,44 @@ test("a Remove worktree that a restart cut off goes on at the next start", async
         assert.equal(next.cwdOf(id), join(repo, "app"), "it works in the original folder again");
     } finally {
         await next.close();
+    }
+});
+
+test("startup keeps a missing worktree that Git still registers", async () => {
+    const dataDir = join(root, "registered-worktree-data");
+    const first = await openApp(scriptedModel(route), dataDir);
+    const { id } = await first.commands.createSession(owner(first), {
+        cwd: join(repo, "app"),
+        worktree: true,
+    });
+    const worktree = first.sessionMeta(id)!.worktree!;
+    const cwd = first.cwdOf(id);
+
+    await first.close();
+    const away = join(root, "registered-worktree-away");
+
+    // An unmounted folder also leaves Git's registration in place. Changing the folder name gives that state in a test.
+    renameSync(worktree.path, away);
+    let next: App | undefined;
+
+    try {
+        assert.equal(existsSync(worktree.path), false);
+        assert.ok(
+            gitIn(repo, "worktree", "list", "--porcelain", "-z")
+                .split("\0")
+                .some(
+                    (field) =>
+                        field.startsWith("worktree ") && field.endsWith(basename(worktree.path)),
+                ),
+            "Git still registers the missing folder",
+        );
+
+        next = await openApp(scriptedModel(route), dataDir);
+        assert.deepEqual(next.sessionMeta(id)?.worktree, worktree);
+        assert.equal(next.cwdOf(id), cwd, "startup does not send the session to another folder");
+    } finally {
+        await next?.close();
+        renameSync(away, worktree.path);
     }
 });
 

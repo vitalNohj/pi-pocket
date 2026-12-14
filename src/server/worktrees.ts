@@ -917,10 +917,28 @@ export function inWorktree(
     return folder === base || folder.startsWith(base + sep);
 }
 
-/**
- * Where each folder of a worktree is in the folder it was made from: the same place in the repository, and the
- * session's folder as it was given. A folder that is only in the worktree maps to the session's folder.
- */
+/** A missing path is not proof of removal: Git can still register an unavailable worktree. */
+export async function worktreeIsUnregistered(worktree: Worktree): Promise<boolean> {
+    const gitDir = worktree.gitDir ?? (await gitCommonDirOf(worktree.source));
+
+    if (gitDir === undefined) {
+        return false;
+    }
+
+    const list = await git(gitDir, ["--git-dir", gitDir, "worktree", "list", "--porcelain", "-z"]);
+    const paths = list
+        .split("\0")
+        .flatMap((field) =>
+            field.startsWith("worktree ") ? [field.slice("worktree ".length)] : [],
+        );
+    const target = real(worktree.path);
+
+    return (
+        paths.length > 0 &&
+        paths.every((path) => isAbsolute(path) && relative(real(path), target) !== "")
+    );
+}
+
 /**
  * The folder a worktree was made from, while it is still in the repository. A worktree made from another worktree that
  * was removed since falls back to the repository's main checkout, found from the worktree itself, when both share the

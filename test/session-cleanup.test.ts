@@ -20,9 +20,9 @@ import fs from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import { basename, join } from "node:path";
 import { after, before, test } from "node:test";
-import type { ConversationId } from "@earendil-works/pi-durable";
+import { configure as configureAgent, type ConversationId } from "@earendil-works/pi-durable";
 import { PocketApp } from "../src/server/app.ts";
-import { DeletedDoc, SessionsDoc, SurfacesDoc } from "../src/server/docs.ts";
+import { DeletedDoc, SessionsDoc, SubagentsDoc, SurfacesDoc } from "../src/server/docs.ts";
 import { THIS_SERVER } from "../src/server/access.ts";
 import { newIdentity } from "../src/server/runner-link/secure-link.ts";
 import { createHandler } from "../src/server/http.ts";
@@ -495,6 +495,35 @@ test("a removed session's shared worktree goes to the oldest session that works 
     assert.equal(last!.done, true, JSON.stringify(last));
     assert.equal(existsSync(worktree.path), false);
     assert.match(gitIn(repo, "branch", "--list", worktree.branch), /pocket\//, "the branch stays");
+});
+
+test("cleanup keeps a worktree used only by a surviving session's subagent", async () => {
+    const id = await worktreeSession("Shares with a subagent");
+    const worktree = app.sessionMeta(id)!.worktree!;
+    const survivor = await newSession(app, repo);
+    const subagent = await app.commit(async (tx) => {
+        const { id: child } = await tx.createConversation({ ownership: { kind: "ownerless" } });
+
+        await configureAgent(tx, child, { cwd: worktree.path });
+        (await tx.doc(SubagentsDoc, survivor)).agents.reader = {
+            conversationId: child,
+            reported: [],
+        };
+
+        return child;
+    }, context);
+
+    assert.deepEqual(app.conversationsOf(survivor), [survivor, subagent]);
+    assert.equal(app.cwdOf(survivor), repo);
+    assert.equal(app.cwdOf(subagent), worktree.path);
+    await archive(id);
+    const { data } = await call("/api/x/session-cleanup/plan", { ids: [id] });
+    const [outcome] = await app.sessionCleanup.remove(owner(app).id, [id]);
+
+    assert.equal(outcome!.done, true, JSON.stringify(outcome));
+    assert.ok(existsSync(worktree.path), "the subagent still works in the folder");
+    assert.deepEqual(app.sessionMeta(survivor)?.worktree, worktree, "its session takes ownership");
+    assert.equal(data.sessions[0].worktree.state, "shared", "the plan sees the subagent too");
 });
 
 test("a worktree handed to a session while its own removal is planned refuses that removal", async () => {

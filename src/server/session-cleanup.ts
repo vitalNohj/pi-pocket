@@ -650,7 +650,7 @@ export class SessionCleanup {
         return result;
     }
 
-    /** Sessions outside `leaving` that work in `worktree` (a fork without one of its own), oldest first. */
+    /** Sessions outside `leaving` with any conversation in `worktree`, oldest first. */
     async #sharers(
         items: Record<string, SessionMeta>,
         worktree: Worktree,
@@ -658,18 +658,42 @@ export class SessionCleanup {
         runner: string | undefined,
         access: FolderAccess,
     ): Promise<[string, SessionMeta][]> {
+        const app = this.#app;
+        const conversations = app.conversationsByRoot();
         const candidates = Object.entries(items).filter(
-            ([key, other]) =>
-                !leaving.has(Number(key)) && other.pip === undefined && other.runner === runner,
+            ([key, other]) => !leaving.has(Number(key)) && other.pip === undefined,
         );
+        const checks = new Map<string, boolean | Promise<boolean>>();
+
+        const inside = (cwd: string) => {
+            const known = checks.get(cwd);
+
+            if (known !== undefined) {
+                return known;
+            }
+
+            const check = inWorktree(worktree, cwd, access);
+
+            checks.set(cwd, check);
+
+            return check;
+        };
+
         const matches = await Promise.all(
             candidates.map(async ([key, other]) => {
-                const cwd = this.#app.cwdOf(Number(key) as unknown as ConversationId);
+                const root = Number(key) as unknown as ConversationId;
 
-                return (
-                    (await inWorktree(worktree, other.cwd, access)) ||
-                    (await inWorktree(worktree, cwd, access))
-                );
+                if (other.runner === runner && (await inside(other.cwd))) {
+                    return true;
+                }
+
+                for (const id of conversations.get(root) ?? [root]) {
+                    if (app.runnerOf(id) === runner && (await inside(app.cwdOf(id)))) {
+                        return true;
+                    }
+                }
+
+                return false;
             }),
         );
 
@@ -731,12 +755,7 @@ export class SessionCleanup {
         if (await anyInside(app.busyConversations())) {
             state = "busy";
         } else if (
-            await anyInside(
-                app
-                    .sessions()
-                    .filter((session) => !mine.has(session.id))
-                    .map((session) => session.id as unknown as ConversationId),
-            )
+            (await this.#sharers(app.sessionCatalogue(), worktree, mine, runner, access)).length > 0
         ) {
             state = "shared";
         } else {
@@ -1501,7 +1520,16 @@ export class SessionCleanup {
                 (clean === undefined && plan.worktree?.state !== "shared")
                     ? []
                     : await this.#sharers(sessions.items, own, numbers, runner, worktreeAccess);
-            const heir = sharers.find(([, other]) => other.worktree === undefined);
+            const heir = sharers.find(
+                ([, other]) => other.runner === runner && other.worktree === undefined,
+            );
+
+            if (sharers.length > 0 && heir === undefined) {
+                throw new HttpError(
+                    409,
+                    "Other sessions use this worktree and cannot take it. Move them to another folder first.",
+                );
+            }
 
             if (heir !== undefined && own !== undefined) {
                 heir[1].worktree = { ...own };
@@ -1798,10 +1826,12 @@ export class SessionCleanup {
                 return;
             }
 
-            const next = sharers.find(([, other]) => other.worktree === undefined);
+            const next = sharers.find(
+                ([, other]) => other.runner === undefined && other.worktree === undefined,
+            );
 
             if (next === undefined) {
-                throw new Error("Sessions with worktrees of their own work in it.");
+                throw new Error("Other sessions use this worktree and cannot take it.");
             }
 
             next[1].worktree = { ...tree };
