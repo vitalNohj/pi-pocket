@@ -204,6 +204,146 @@ test("a worktree Pi is working in stays until Pi stops", async () => {
     await app.commands.removeWorktree(id, owner(app), true);
 });
 
+test("Remove worktree stops if a run starts while it reads the source folder", async () => {
+    const reading = Promise.withResolvers<void>();
+    const read = Promise.withResolvers<void>();
+    const asking = Promise.withResolvers<void>();
+    const answer = Promise.withResolvers<void>();
+    const local = await openApp(
+        scriptedModel(async () => {
+            asking.resolve();
+            await answer.promise;
+
+            return fauxAssistantMessage([fauxText("done")]);
+        }),
+        join(root, "remove-during-admission"),
+    );
+
+    try {
+        const user = owner(local);
+        const { id } = await local.commands.createSession(user, {
+            cwd: join(repo, "app"),
+            worktree: true,
+        });
+
+        await local.commands.configure(id, user, {
+            model: { provider: "faux", modelId: "faux-1" },
+        });
+        const tree = local.sessionMeta(id)!.worktree!;
+
+        setWorktreeGitForTest(async (cwd, args, options) => {
+            if (cwd === tree.source && args.join(" ") === "rev-parse --show-toplevel") {
+                reading.resolve();
+                await read.promise;
+            }
+
+            return runGit(cwd, args, options);
+        });
+        const removal = assert.rejects(local.commands.removeWorktree(id, user, true), {
+            status: 409,
+            message: /Pi is working in the worktree/,
+        });
+
+        try {
+            await reading.promise;
+            await local.commands.submit(id, user, {
+                text: "begin a run",
+                requestId: "before-remove",
+            });
+            await asking.promise;
+            read.resolve();
+            await removal;
+            assert.ok(existsSync(tree.path));
+            assert.equal(local.sessionMeta(id)?.worktree?.path, tree.path);
+        } finally {
+            read.resolve();
+            answer.resolve();
+            await removal.catch(() => {});
+        }
+    } finally {
+        setWorktreeGitForTest();
+        await local.close();
+    }
+});
+
+test("a run admitted during the Git removal uses the replacement folder", async (t) => {
+    const local = await openApp(scriptedModel(route), join(root, "remove-with-new-run"));
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const waiting = Promise.withResolvers<void>();
+    let folderReady = false;
+
+    try {
+        const user = owner(local);
+        const cwd = join(repo, "app");
+        const { id } = await local.commands.createSession(user, { cwd, worktree: true });
+
+        await local.commands.configure(id, user, {
+            model: { provider: "faux", modelId: "faux-1" },
+        });
+        const tree = local.sessionMeta(id)!.worktree!;
+        const original = local.commands.worktreeFolderSettled.bind(local.commands);
+
+        t.mock.method(
+            local.commands,
+            "worktreeFolderSettled",
+            (target: typeof id, signal?: AbortSignal) => {
+                const result = original(target, signal);
+
+                if (target === id) {
+                    void result.then(
+                        () => {
+                            folderReady = true;
+                        },
+                        () => {},
+                    );
+                    waiting.resolve();
+                }
+
+                return result;
+            },
+        );
+        setWorktreeGitForTest(async (folder, args, options) => {
+            if (args[0] === "worktree" && args[1] === "remove" && args.at(-1) === tree.path) {
+                entered.resolve();
+                await release.promise;
+            }
+
+            return runGit(folder, args, options);
+        });
+        const removal = local.commands.removeWorktree(id, user, true);
+
+        void removal.catch(() => {});
+
+        try {
+            await entered.promise;
+            const { submissionId } = await local.commands.submit(id, user, {
+                text: "write the plan",
+                requestId: "during-remove",
+            });
+
+            await waiting.promise;
+            assert.ok(local.isBusy(id), "the new run was admitted while Git waited");
+            assert.equal(folderReady, false, "the run still waits for the replacement folder");
+            assert.equal(local.cwdOf(id), join(tree.path, "app"));
+
+            release.resolve();
+            await removal;
+            await (await local.harness.submission(submissionId, context))!.wait(context);
+            assert.equal(local.cwdOf(id), cwd);
+            assert.equal(existsSync(tree.path), false);
+            assert.equal(readFileSync(join(cwd, "plan.md"), "utf8"), "approach B\n");
+        } finally {
+            release.resolve();
+            await removal.catch(() => {});
+            rmSync(join(cwd, "plan.md"), { force: true });
+        }
+    } finally {
+        setWorktreeGitForTest();
+        await local.close();
+    }
+});
+
 test("a worktree another session reaches through a symbolic link stays too", async () => {
     const { id } = await app.commands.createSession(owner(app), {
         cwd: join(repo, "app"),

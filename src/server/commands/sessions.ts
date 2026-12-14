@@ -34,6 +34,7 @@ import {
     worktreeLeftovers,
 } from "../worktrees.ts";
 import { randomUUID } from "node:crypto";
+import { addAbortListener } from "node:events";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { withAbortSignal } from "@earendil-works/chord/context";
@@ -80,6 +81,8 @@ export class SessionCommands {
     readonly #removalEnded: (() => void)[] = [];
     /** The removals in `#removing`, as they run: a stop waits for them (`removalsSettled`). */
     readonly #inFlight = new Set<Promise<unknown>>();
+    /** A conversation must not build its execution environment while Git removes the folder it still has saved. */
+    readonly #worktreeMoves = new Map<ConversationId, Promise<void>>();
     #stopping = false;
     /** Folders that a session without a worktree of its own is being made in now (`inPlace`). */
     readonly #placing: { cwd: string; runner: string | undefined }[] = [];
@@ -853,17 +856,49 @@ export class SessionCommands {
                     }
                 }
 
+                const moving = new Set(moves.map((move) => move.id));
+
                 const check = () => {
                     app.recheck(id, user);
+
+                    if (
+                        app
+                            .busyConversations()
+                            .some(
+                                (each) =>
+                                    app.runnerOf(each) === runner &&
+                                    (runner === undefined
+                                        ? inWorktree(worktree, app.cwdOf(each))
+                                        : moving.has(each)),
+                            )
+                    ) {
+                        throw new HttpError(409, "Pi is working in the worktree: stop it first.");
+                    }
 
                     if (runner === undefined) {
                         this.#checkWorktree(worktree);
                     }
                 };
 
-                await removeWorktree(worktree, force === true, access, check);
+                const settled = Promise.withResolvers<void>();
 
-                return this.#forget(id, moves);
+                for (const each of moving) {
+                    this.#worktreeMoves.set(each, settled.promise);
+                }
+
+                try {
+                    await removeWorktree(worktree, force === true, access, check);
+
+                    return await this.#forget(id, moves);
+                } finally {
+                    for (const each of moving) {
+                        if (this.#worktreeMoves.get(each) === settled.promise) {
+                            this.#worktreeMoves.delete(each);
+                        }
+                    }
+
+                    settled.resolve();
+                }
             },
             { runner },
         );
@@ -873,6 +908,31 @@ export class SessionCommands {
             user,
             `removed the worktree; the branch ${worktree.branch} stays, and Pi works in ${homePath(cwd)} again`,
         );
+    }
+
+    /** If Git is removing this conversation's folder, wait until its replacement is saved or the removal fails. */
+    async worktreeFolderSettled(id: ConversationId, signal?: AbortSignal): Promise<void> {
+        while (true) {
+            const move = this.#worktreeMoves.get(id);
+
+            if (move === undefined) {
+                return;
+            }
+
+            if (signal === undefined) {
+                await move;
+            } else {
+                signal.throwIfAborted();
+                const stopped = Promise.withResolvers<never>();
+                const listener = addAbortListener(signal, () => stopped.reject(signal.reason));
+
+                try {
+                    await Promise.race([move, stopped.promise]);
+                } finally {
+                    listener[Symbol.dispose]();
+                }
+            }
+        }
     }
 
     /**

@@ -281,6 +281,11 @@ export class Commands {
         return this.#sessions.removeWorktree(id, user, force);
     }
 
+    /** Wait before using a folder that Remove worktree is about to replace. */
+    worktreeFolderSettled(id: ConversationId, signal?: AbortSignal): Promise<void> {
+        return this.#sessions.worktreeFolderSettled(id, signal);
+    }
+
     /** Run `remove` as the one removal of `worktree` (`SessionCommands.whileRemoving`). */
     whileRemoving<T>(
         worktree: Worktree,

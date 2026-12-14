@@ -1848,7 +1848,13 @@ export class PocketApp {
                         await this.#uploads.get(conversationId as ConversationId);
                     }
 
-                    return this.#wrapped(conversationId, cwd ?? this.defaultCwd);
+                    // A run admitted while Git removes its worktree uses the saved replacement folder.
+                    await this.commands.worktreeFolderSettled(conversationId, context.abortSignal);
+
+                    return this.#wrapped(
+                        conversationId,
+                        this.#agents.get(conversationId)?.cwd ?? cwd ?? this.defaultCwd,
+                    );
                 },
                 conversationCreated: async (tx, conversation) => {
                     // Every conversation gets the app's documents up front, so views can read them from the start.
