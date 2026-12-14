@@ -99,17 +99,32 @@ const ACTION_YES = {
     send: ["send", "send it", "yes send", "yes send it", "send it please"],
     stop: ["stop", "stop it", "stop pi", "yes stop", "yes stop it", "yes stop pi"],
 };
+
+/** Replies that are each, whole, a no to the action that waits. */
 const PLAIN_NO = [
     "no",
     "nope",
     "cancel",
-    "no thanks",
+    "cancel it",
+    "cancel that",
     "dont",
     "do not",
+    "dont send",
+    "dont send it",
+    "do not send it",
+    "dont stop",
+    "dont stop it",
+    "dont stop pi",
+    "do not stop it",
     "never mind",
     "nevermind",
     "forget it",
+    "not now",
+    "leave it",
 ];
+
+/** What may follow a plain "no" and still leave it only a no: a closing, not a request. */
+const CLOSINGS = ["thanks", "thank you", "thats all", "that is all", "thats it", "not that"];
 
 /** The words of a reply, for the lists above: lower case, letters, digits, and single spaces. */
 const normal = (text) =>
@@ -126,47 +141,23 @@ export const isYes = (text, kind) => {
     return PLAIN_YES.includes(words) || (ACTION_YES[kind] ?? []).includes(words);
 };
 
-/** What may follow a no and still leave it only a no: a closing, not a request. */
-const CLOSINGS = [
-    "thanks",
-    "thank you",
-    "thats all",
-    "that is all",
-    "thats it",
-    "never mind",
-    "nevermind",
-    "not now",
-    "not that",
-    "leave it",
-    "forget it",
-    "dont",
-    "dont send it",
-    "dont send",
-    "dont stop",
-    "dont stop it",
-];
-
 /**
- * Whether `text` is only a no: a word of refusal, alone or with a closing ("No, that's all"). A no ends there: it drops
- * the action and asks the talker nothing, so it costs no model call and brings no other action. A no with a request
- * after it ("No, stop Pi") is not only a no: it drops the action and goes on as the person's next turn.
+ * Whether `text` is only a no: one of the whole replies above, or one of them with a closing ("No, that's all"). A no
+ * ends there: it drops the action and asks the talker nothing, so it costs no model call and brings no other action.
+ * A no with a request after it ("No, stop Pi") is not only a no: it drops the action and goes on as the person's next
+ * turn.
  */
 export const isNo = (text) => {
     const words = normal(text);
 
-    return PLAIN_NO.some((no) => {
-        if (words === no) {
-            return true;
-        }
+    return (
+        PLAIN_NO.includes(words) ||
+        PLAIN_NO.some((no) => {
+            const rest = words.startsWith(`${no} `) ? words.slice(no.length + 1) : null;
 
-        if (!words.startsWith(`${no} `)) {
-            return false;
-        }
-
-        const rest = words.slice(no.length + 1).replace(/^(no|nope)\s+/, "");
-
-        return CLOSINGS.includes(rest) || PLAIN_NO.includes(rest);
-    });
+            return rest !== null && (CLOSINGS.includes(rest) || PLAIN_NO.includes(rest));
+        })
+    );
 };
 
 /** The start of a line that asks to act (`SEND:` or `STOP`): the call says nothing after it. */

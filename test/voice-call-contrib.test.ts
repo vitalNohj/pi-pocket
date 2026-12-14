@@ -179,6 +179,9 @@ test("the call acts only on an answer that says it ended well, and reads SEND an
     assert.equal(isNo("No, no."), true);
     assert.equal(isNo("No, stop Pi."), false, "a no with a request goes on as the next turn");
     assert.equal(isNo("No, send it to staging instead"), false);
+    assert.equal(isNo("Don't send it."), true, "a whole refusal of the action");
+    assert.equal(isNo("Don't stop it"), true);
+    assert.equal(isNo("Cancel that, thanks"), true);
     assert.equal(isNo("Nobody asked"), false, "a word that only starts like no");
     assert.equal(isNo("Yes"), false);
 
