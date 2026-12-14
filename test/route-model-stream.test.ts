@@ -34,6 +34,10 @@ let base = "";
 /** What the model was asked last: its system prompt and the newest message. */
 let asked: { system?: string; text: string; messages: number } | undefined;
 const kept = globalThis as unknown as { keptStream?: (request: unknown) => Promise<unknown> };
+/** A call that asks "hold" waits for this to open: it runs as long as a test needs. */
+let opened: Promise<void> = Promise.resolve();
+
+let open = () => {};
 
 before(async () => {
     const data = join(root, "data");
@@ -77,7 +81,7 @@ export default (_host, web) => {
 `,
     );
     app = await openApp(
-        scriptedModel((request) => {
+        scriptedModel(async (request) => {
             const last = lastText(request as never);
             // The system prompt comes as a system message first (Pi AI's transcript context).
             const system = request.messages.find(
@@ -107,9 +111,10 @@ export default (_host, web) => {
                 });
             }
 
-            if (last.text === "long") {
-                // About 2 seconds at the faux model's speed: the call is still running when the next one asks.
-                return fauxAssistantMessage([fauxText("word ".repeat(4000))]);
+            if (last.text === "hold") {
+                await opened;
+
+                return fauxAssistantMessage([fauxText("Held.")]);
             }
 
             return fauxAssistantMessage([fauxText(`You said ${last.text}. That is all.`)]);
@@ -313,8 +318,12 @@ test("refuses a viewer, a person without the wheel, and a spent session", async 
     assert.match(wheel.data.error!, /wheel/);
 });
 
-test("one call at a time for a person and for a session, so calls side by side cannot pass a spend limit together", async () => {
+test("one call at a time for a person and for a session, so calls side by side cannot pass a spend limit together", async (t) => {
     const id = await newSession(app);
+
+    opened = new Promise((resolve) => (open = resolve));
+    t.after(() => open());
+
     const first = fetch(`${base}/streamed/${id}`, {
         method: "POST",
         headers: {
@@ -322,7 +331,7 @@ test("one call at a time for a person and for a session, so calls side by side c
             "x-pocket": "1",
             "content-type": "application/json",
         },
-        body: JSON.stringify({ messages: [{ role: "user", text: "long" }], maxTokens: 8192 }),
+        body: JSON.stringify({ messages: [{ role: "user", text: "hold" }] }),
     });
     const started = await first;
 
@@ -352,7 +361,9 @@ test("one call at a time for a person and for a session, so calls side by side c
         app.config.removeUser(member.user.id);
     }
 
-    await started.text();
+    // The first call is held until now: everything above ran while it held its slots.
+    open();
+    assert.equal(await started.text(), "Held.");
     await until(async () => (await say(id, hello)).status === 200, "a call after the first ended");
     assert.equal((await say(other, hello)).status, 200);
 });
