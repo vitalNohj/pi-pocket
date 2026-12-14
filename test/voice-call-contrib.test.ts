@@ -138,29 +138,43 @@ const settled = async (routes: Map<string, Handler>) => {
 };
 
 test("the call acts only on an answer that says it ended well, and reads SEND and STOP from it", async () => {
-    const { readAnswer, splitEnd, isYes } = (await import(
+    const { readAnswer, splitEnd, isYes, isNo } = (await import(
         join(folder, "voice-call", "index.js")
     )) as {
         readAnswer: (text: string) => { say: string; send: string | null; stop: boolean };
         splitEnd: (text: string) => { words: string; ended: string | null; error: string };
-        isYes: (text: string) => boolean;
+        isYes: (text: string, kind: "send" | "stop") => boolean;
+        isNo: (text: string) => boolean;
     };
 
-    // Once Pi's words are in the call, an action waits for the person's own yes, matched by these rules.
-    for (const yes of ["Yes", "yes, send it.", "OK", "Go ahead", "Sure, please"]) {
-        assert.equal(isYes(yes), true, yes);
+    // Once Pi's words are in the call, an action waits for the person's own yes: the whole reply, a plain yes or the
+    // words of that very action, never the other action's.
+    for (const [text, kind] of [
+        ["Yes", "send"],
+        ["yes, send it.", "send"],
+        ["OK!", "stop"],
+        ["Go ahead", "send"],
+        ["Stop it.", "stop"],
+        ["Send", "send"],
+    ] as const) {
+        assert.equal(isYes(text, kind), true, `${text} for ${kind}`);
     }
 
-    for (const no of [
-        "No",
-        "yes, but not that",
-        "OK wait",
-        "Send something else",
-        "Sure, cancel it",
-        "",
-    ]) {
-        assert.equal(isYes(no), false, no);
+    for (const [text, kind] of [
+        ["Stop it", "send"],
+        ["Send it", "stop"],
+        ["yes, but not that", "send"],
+        ["OK wait", "send"],
+        ["Sure, please run the linter instead", "send"],
+        ["Yes send it to staging", "send"],
+        ["", "send"],
+    ] as const) {
+        assert.equal(isYes(text, kind), false, `${text} for ${kind}`);
     }
+
+    assert.equal(isNo("No."), true);
+    assert.equal(isNo("Never mind"), true);
+    assert.equal(isNo("No, stop Pi"), false, "a no with more is the person's next turn");
 
     assert.deepEqual(splitEnd("Okay.\nSEND: run the tests\n\u001estop"), {
         words: "Okay.\nSEND: run the tests",

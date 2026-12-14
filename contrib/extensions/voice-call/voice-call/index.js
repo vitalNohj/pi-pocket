@@ -79,14 +79,55 @@ export function splitEnd(text) {
 
 /**
  * The person's yes, or no, to an action the call asks them to confirm: their own words, matched here, never by a model.
- * A yes is short, starts with a yes word, and has no word of refusal in it.
+ * The whole reply must be one of these, after case and punctuation are dropped: a plain yes, or the words of that very
+ * action. "Stop it" never confirms a send, nor "send it" a stop, and a yes with anything more ("yes, but") is not one.
  */
-const YES_START =
-    /^(yes|yeah|yep|yup|sure|ok|okay|send it|stop it|do it|go ahead|please do|confirm)\b/i;
-const REFUSAL = /\b(no|nope|not|don'?t|cancel|wait|never ?mind|forget)\b/i;
-const NO = /^(no|nope|cancel|don'?t|do not|never ?mind|forget it)\b/i;
+const PLAIN_YES = [
+    "yes",
+    "yes please",
+    "yeah",
+    "yep",
+    "yup",
+    "ok",
+    "okay",
+    "sure",
+    "go ahead",
+    "do it",
+    "confirm",
+];
+const ACTION_YES = {
+    send: ["send", "send it", "yes send", "yes send it", "send it please"],
+    stop: ["stop", "stop it", "stop pi", "yes stop", "yes stop it", "yes stop pi"],
+};
+const PLAIN_NO = [
+    "no",
+    "nope",
+    "cancel",
+    "no thanks",
+    "dont",
+    "do not",
+    "never mind",
+    "nevermind",
+    "forget it",
+];
 
-export const isYes = (text) => text.length <= 40 && YES_START.test(text) && !REFUSAL.test(text);
+/** The words of a reply, for the lists above: lower case, letters, digits, and single spaces. */
+const normal = (text) =>
+    text
+        .toLowerCase()
+        .replace(/[^\p{L}\p{N}\s]/gu, "")
+        .replace(/\s+/g, " ")
+        .trim();
+
+/** Whether `text` says yes to an action of `kind` (`send` or `stop`). */
+export const isYes = (text, kind) => {
+    const words = normal(text);
+
+    return PLAIN_YES.includes(words) || (ACTION_YES[kind] ?? []).includes(words);
+};
+
+/** Whether `text` says no. */
+export const isNo = (text) => PLAIN_NO.includes(normal(text));
 
 /** The start of a line that asks to act (`SEND:` or `STOP`): the call says nothing after it. */
 const CONTROL = /^\s*(SEND:|STOP\b)/i;
@@ -203,19 +244,34 @@ export default function setup(pocket) {
                 const proposal = state.proposal;
 
                 if (proposal !== null) {
+                    // A spoken yes counts only once the call has said the whole action aloud. Before that, the action
+                    // stays on the panel, where a tap on its button confirms it.
+                    if (isYes(text, proposal.kind) && !proposal.readBack) {
+                        set({
+                            heard: text,
+                            note: "The call did not finish saying it: tap the button to confirm.",
+                        });
+
+                        return;
+                    }
+
                     set({ proposal: null, heard: text });
 
-                    if (isYes(text.trim())) {
+                    if (isYes(text, proposal.kind)) {
                         void act(proposal);
 
                         return;
                     }
 
-                    if (NO.test(text.trim())) {
+                    if (isNo(text)) {
                         set({ note: "Nothing was sent to Pi." });
 
                         return;
                     }
+
+                    // Anything else drops the action, and is the person's next turn ("stop it" while a send waits
+                    // asks the talker for a stop, which waits for its own yes).
+                    set({ note: "Nothing was sent to Pi." });
                 }
 
                 turn({ role: "user", text, from: "person" });
@@ -260,11 +316,11 @@ export default function setup(pocket) {
 
         // The person's Interrupt button: the call stops thinking and speaking now, and does nothing it was about to.
         // Lines that wait (Pi's news) are not answered: the talker reads them with the next line.
+        // An action that waits stays on the panel: its spoken yes counts only if its readback was heard in full.
         state.interrupt = () => {
             state.heardPi ||= state.pending.some((line) => line.from === "pi");
             state.history.push(...state.pending.map(({ role, text }) => ({ role, text })));
             state.pending.length = 0;
-            set({ proposal: null });
             state.stopTalk?.abort();
             speaker.cancel();
         };
@@ -274,6 +330,12 @@ export default function setup(pocket) {
             pocket.on("run", (data) => {
                 if (data?.conversationId === conversationId) {
                     set({ working: data.working === true });
+
+                    // A stop that waits was for the run that went on then: a run that ends, or another that starts,
+                    // is not the one the person was asked about.
+                    if (state.proposal?.kind === "stop") {
+                        set({ proposal: null, note: "Pi's run changed: ask again to stop it." });
+                    }
                 }
             }),
             pocket.on("pi", (data) => {
@@ -449,12 +511,20 @@ export default function setup(pocket) {
                     if (state.heardPi) {
                         // Pi's words, which come from outside the person, are in what the talker read: they could
                         // have led it to this. The call says the exact action, and the person says yes or taps.
-                        set({ proposal: action, note: "" });
-                        speaker.say(
-                            action.kind === "stop"
-                                ? "Should I stop Pi? Say yes, or tap Stop."
-                                : `Should I send this to Pi: ${action.text}? Say yes, or tap Send.`,
-                        );
+                        const proposal = { ...action, readBack: false };
+
+                        set({ proposal, note: "" });
+                        // A spoken yes counts only after this was said in full: if the voice fails or is cut, only
+                        // the panel's button can confirm it.
+                        void speaker
+                            .say(
+                                proposal.kind === "stop"
+                                    ? "Should I stop Pi? Say yes, or tap Stop."
+                                    : `Should I send this to Pi: ${proposal.text}? Say yes, or tap Send.`,
+                            )
+                            .then((played) => {
+                                proposal.readBack = played;
+                            });
                     } else {
                         await act(action);
                     }
@@ -493,20 +563,26 @@ export default function setup(pocket) {
             let settle = () => {};
 
             return {
+                /** Say `text`; true once it was said in full, false when it failed or was cut. */
                 say(text) {
                     const utterance = new SpeechSynthesisUtterance(text);
 
                     left++;
 
-                    utterance.onend = utterance.onerror = () => {
-                        left--;
+                    return new Promise((resolve) => {
+                        const finish = (played) => {
+                            left--;
+                            resolve(played);
 
-                        if (left === 0) {
-                            settle();
-                        }
-                    };
+                            if (left === 0) {
+                                settle();
+                            }
+                        };
 
-                    speechSynthesis.speak(utterance);
+                        utterance.onend = () => finish(true);
+                        utterance.onerror = () => finish(false);
+                        speechSynthesis.speak(utterance);
+                    });
                 },
                 done: () =>
                     left === 0 ? Promise.resolve() : new Promise((resolve) => (settle = resolve)),
@@ -595,9 +671,14 @@ export default function setup(pocket) {
         let chain = Promise.resolve();
 
         return {
+            /** Say `text`; true once it was played in full, false when it failed or was cut. */
             say(text) {
                 const id = next++;
                 const piece = new Promise((resolve) => waiting.set(id, { resolve }));
+
+                let heard = () => {};
+
+                const result = new Promise((resolve) => (heard = resolve));
 
                 void ready.then(() => worker.postMessage({ type: "say", id, text, voice }));
                 chain = chain.then(async () => {
@@ -607,6 +688,7 @@ export default function setup(pocket) {
                     played++;
 
                     if (message === null || id < cutoff) {
+                        heard(false);
                         check();
 
                         return;
@@ -626,10 +708,14 @@ export default function setup(pocket) {
                     sources.add(source);
 
                     source.onended = () => {
+                        // `cancel` stops it before its end: then it was not heard in full.
+                        heard(sources.has(source) && id >= cutoff);
                         sources.delete(source);
                         check();
                     };
                 });
+
+                return result;
             },
             done: () =>
                 played === next && sources.size === 0
