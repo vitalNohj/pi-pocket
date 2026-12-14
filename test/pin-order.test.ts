@@ -6,26 +6,31 @@ import { test } from "node:test";
 // @ts-expect-error: browser module without declarations.
 import * as order from "../web/pin-order.js";
 
-const { placedPin, pinMoves, pinIndexAt, rowDrop, tabDrop, tabStep } = order as {
-    placedPin: (pinned: number[], id: number, index: number) => number[];
-    pinMoves: (pinned: number[], id: number, index: number) => boolean;
-    pinIndexAt: (pinned: number[], shown: number[], id: number, gap: number) => number;
-    rowDrop: (shown: number[], pinned: number[], id: number, gap: number) => number | null;
-    tabDrop: (
-        tabs: number[],
-        pinned: number[],
-        fixed: number,
-        id: number,
-        gap: number,
-    ) => number | null;
-    tabStep: (
-        tabs: number[],
-        pinned: number[],
-        fixed: number,
-        id: number,
-        by: number,
-    ) => number | null;
-};
+const { placedPin, pinMoves, pinIndexAt, rowDrop, rowStep, stripSeam, tabDrop, tabStep } =
+    order as {
+        placedPin: (pinned: number[], id: number, index: number) => number[];
+        pinMoves: (pinned: number[], id: number, index: number) => boolean;
+        pinIndexAt: (pinned: number[], shown: number[], id: number, gap: number) => number;
+        rowDrop: (shown: number[], pinned: number[], id: number, gap: number) => number | null;
+        tabDrop: (
+            tabs: number[],
+            pinned: number[],
+            fixed: number,
+            id: number,
+            gap: number,
+            seam?: number,
+        ) => number | null;
+        tabStep: (
+            tabs: number[],
+            pinned: number[],
+            fixed: number,
+            id: number,
+            by: number,
+            seam?: number,
+        ) => number | null;
+        rowStep: (shown: number[], pinned: number[], id: number, by: number) => number | null;
+        stripSeam: (tabs: number[], order: number[]) => number;
+    };
 
 /** The pins after dropping `id` at `gap` of the strip, or the same list when the drop changes nothing. */
 const dropTab = (tabs: number[], pinned: number[], fixed: number, id: number, gap: number) => {
@@ -147,4 +152,53 @@ test("Alt+Shift+←/→ moves a tab a place by the same rule", () => {
         [2, 1, 3],
     );
     assert.equal(tabStep([1, 2, 3], [1, 2, 3], 0, 1, -1), null);
+});
+
+test("sidebar rows: a drop beside itself changes nothing, even with a hidden pin after it", () => {
+    // 9 is pinned and archived: it does not show between 2 and 3.
+    const pinned = [1, 2, 9, 3];
+
+    assert.equal(rowDrop([1, 2, 3], pinned, 2, 1), null);
+    assert.equal(rowDrop([1, 2, 3], pinned, 2, 2), null);
+    assert.deepEqual(
+        placedPin(pinned, 2, rowDrop([1, 2, 3], pinned, 2, 3) as number),
+        [1, 9, 3, 2],
+    );
+});
+
+test("Alt+Shift+←/→ on a sidebar row moves it among the rows its group shows", () => {
+    // 50 is a linked pin shown in the group too.
+    const shown = [50, 1, 2];
+    const pinned = [50, 1, 2];
+
+    assert.deepEqual(placedPin(pinned, 1, rowStep(shown, pinned, 1, -1) as number), [1, 50, 2]);
+    assert.deepEqual(placedPin(pinned, 50, rowStep(shown, pinned, 50, 1) as number), [1, 50, 2]);
+    assert.equal(rowStep(shown, pinned, 50, -1), null, "the first goes no further up");
+    assert.equal(rowStep(shown, pinned, 2, 1), null, "the last goes no further down");
+    assert.equal(rowStep(shown, pinned, 7, 1), null, "not one of them");
+});
+
+test("tabs: past the seam where the open session takes the last place, a tab does not jump", () => {
+    // Pins 1…10, 10 open: the strip shows 1…8, then 10 in place of 9.
+    const pins = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+    const tabs = [1, 2, 3, 4, 5, 6, 7, 8, 10];
+    const seam = stripSeam(tabs, pins);
+
+    assert.equal(seam, 8);
+    assert.equal(stripSeam([1, 2, 3], [1, 2, 3, 4]), 3, "no seam: the end");
+    assert.equal(tabStep(tabs, pins, 0, 8, 1, seam), null, "8 does not hop past 9 to after 10");
+    assert.deepEqual(
+        placedPin(pins, 7, tabStep(tabs, pins, 0, 7, 1, seam) as number),
+        [1, 2, 3, 4, 5, 6, 8, 7, 9, 10],
+    );
+    assert.equal(tabDrop(tabs, pins, 0, 3, 9, seam), null, "nor does a drag past it");
+    assert.deepEqual(
+        placedPin(pins, 3, tabDrop(tabs, pins, 0, 3, 8, seam) as number),
+        [1, 2, 4, 5, 6, 7, 8, 3, 9, 10],
+    );
+    // The open one, past the seam, still moves among the pins it shows by.
+    assert.deepEqual(
+        placedPin(pins, 10, tabStep(tabs, pins, 0, 10, -1, seam) as number),
+        [1, 2, 3, 4, 5, 6, 7, 10, 8, 9],
+    );
 });

@@ -41,6 +41,13 @@ export function pinIndexAt(pinned, shown, id, gap) {
 
 /** A pinned row dropped at `gap` of the sidebar's pins (`shown`): its index among the other pins, or null for no change. */
 export function rowDrop(shown, pinned, id, gap) {
+    const from = shown.indexOf(id);
+
+    // Let go where it was: nothing moved, not even past a pin that does not show (an archived one between).
+    if (from !== -1 && (gap === from || gap === from + 1)) {
+        return null;
+    }
+
     const index = pinIndexAt(pinned, shown, id, gap);
 
     return pinMoves(pinned, id, index) ? index : null;
@@ -51,12 +58,18 @@ export function rowDrop(shown, pinned, id, gap) {
  * other pins for `placePin`, or null when nothing changes. The first `fixed` tabs are shortcuts, which neither move nor
  * let anything in front of them; the pinned ones follow, then the rest by recency. A drop among the pins, or right after
  * the last, puts it there (and pins it, if it was not); a drop further on, where recency orders, does nothing.
+ * From `seam` on, the strip skips sessions to show the open one last (`tabSessions`): a tab in front of it goes no
+ * further than the seam, since past it its neighbours are not the ones the pins hold next.
  */
-export function tabDrop(tabs, pinned, fixed, id, gap) {
+export function tabDrop(tabs, pinned, fixed, id, gap, seam = tabs.length) {
     const from = tabs.indexOf(id);
 
     if (from < fixed || gap < fixed) {
         return null;
+    }
+
+    if (from < seam && seam < tabs.length) {
+        return gap > seam ? null : tabDrop(tabs.slice(0, seam), pinned, fixed, id, gap);
     }
 
     const pins = new Set(pinned);
@@ -77,8 +90,25 @@ export function tabDrop(tabs, pinned, fixed, id, gap) {
 }
 
 /** Alt+Shift+← (`by` -1) or → (1) on the tab `id`: one place along, by the same rule as a drop. */
-export function tabStep(tabs, pinned, fixed, id, by) {
+export function tabStep(tabs, pinned, fixed, id, by, seam = tabs.length) {
     const from = tabs.indexOf(id);
 
-    return from === -1 ? null : tabDrop(tabs, pinned, fixed, id, by < 0 ? from - 1 : from + 2);
+    return from === -1
+        ? null
+        : tabDrop(tabs, pinned, fixed, id, by < 0 ? from - 1 : from + 2, seam);
+}
+
+/** Alt+Shift+← (`by` -1) or → (1) on the pinned row `id` of the sidebar's pinned `shown`: one place along. */
+export function rowStep(shown, pinned, id, by) {
+    const from = shown.indexOf(id);
+    const gap = by < 0 ? from - 1 : from + 2;
+
+    return from === -1 || gap < 0 || gap > shown.length ? null : rowDrop(shown, pinned, id, gap);
+}
+
+/** Where `tabs` (the strip's ids) stops following `order` (the workspace's): the open session put last, or the end. */
+export function stripSeam(tabs, order) {
+    const at = tabs.findIndex((each, index) => order[index] !== each);
+
+    return at === -1 ? tabs.length : at;
 }

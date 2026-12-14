@@ -52,12 +52,18 @@ function Tabs() {
                 style=${`--folder:${folderColor(session.cwd, session.runner)}`}
                 ...${sessionReadEvents(session.id, {
                     onPress: (event) => {
-                        if (drags) {
+                        // The strip pressed in, not the ref: once it leaves the screen, the ref is null.
+                        const here = strip.current;
+
+                        if (drags && here) {
                             startPinDrag(event, {
                                 id: session.id,
                                 axis: "x",
-                                slots: () => [...strip.current.querySelectorAll(".tabstrip-tab")],
-                                scroller: strip.current,
+                                slots: () =>
+                                    here.isConnected
+                                        ? [...here.querySelectorAll(".tabstrip-tab")]
+                                        : [],
+                                scroller: here,
                                 drop: (ids, gap) => tabDropAt(ids, session.id, gap),
                             });
                         }

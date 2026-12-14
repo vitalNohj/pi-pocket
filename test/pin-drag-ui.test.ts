@@ -324,6 +324,59 @@ test(
         await page.press("Alt+Shift+ArrowLeft");
         await becomes(() => pinned(page), [first, second, third], "the open tab, a place left");
 
+        // Another control has the focus: the keys are its own, and the open tab stays.
+        await page.evaluate(
+            `document.querySelector(".sidebar .session-row:not([data-pin]) > .session").focus(); return "true";`,
+        );
+        await page.press("Alt+Shift+ArrowRight");
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        assert.deepEqual(await pinned(page), [first, second, third], "a focused unpinned row");
+
+        // The strip leaves the screen mid-drag (home, on a phone-sized step): the drag ends with it, nothing moves.
+        const from = middle(await boxOf(page, tab(third)));
+
+        await page.input([
+            { type: "mouse", action: "move", ...from },
+            { type: "mouse", action: "down", ...from },
+            { type: "mouse", action: "move", pressed: true, x: from.x - 30, y: from.y },
+        ]);
+        assert.equal(
+            await inPage<boolean>(
+                page,
+                `return JSON.stringify(document.documentElement.classList.contains("pin-dragging"))`,
+            ),
+            true,
+            "dragging",
+        );
+        await page.evaluate(`
+            const { navigate } = await import("/store.js");
+
+            navigate(null);
+
+            return "true";
+        `);
+        await until(
+            async () =>
+                !(await inPage<boolean>(
+                    page,
+                    `return JSON.stringify(!!document.querySelector(".tabstrip"))`,
+                )),
+            "the strip gone",
+        );
+        await page.input([
+            { type: "mouse", action: "move", pressed: true, x: from.x - 60, y: from.y },
+            { type: "mouse", action: "up", x: from.x - 60, y: from.y },
+        ]);
+        assert.deepEqual(
+            await inPage<{ dragging: boolean; marker: boolean }>(
+                page,
+                `return JSON.stringify({ dragging: document.documentElement.classList.contains("pin-dragging"), marker: !!document.querySelector(".pin-drop-marker") })`,
+            ),
+            { dragging: false, marker: false },
+            "nothing of the drag is left",
+        );
+        assert.deepEqual(await pinned(page), [first, second, third], "the drop went nowhere");
+
         await page.evaluate(`
         const { setPrefs } = await import("/theme.js");
 
@@ -422,14 +475,23 @@ test("with pins synced, another browser shows the new order", real, async () => 
     const [first, second, third] = ids as [number, number, number];
     const a = await opened(1, DESKTOP);
     const b = await opened(2, DESKTOP);
+    // Turning sync on needs who is signed in, which comes after the list: try until it takes.
     const sync = (page: BrowserPage) =>
-        page.evaluate(`
-            const { syncPins } = await import("/theme.js");
+        until(
+            async () =>
+                await inPage<boolean>(
+                    page,
+                    `
+                    const { store } = await import("/store.js");
+                    const { syncPins } = await import("/theme.js");
 
-            syncPins(true);
+                    syncPins(true);
 
-            return "true";
-        `);
+                    return JSON.stringify(store.state.pinSyncFor !== null && store.state.pinSyncFor !== undefined);
+                `,
+                ),
+            "pin sync on",
+        );
 
     await load(a, "/", ".sidebar");
     await load(b, "/", ".sidebar");

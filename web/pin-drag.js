@@ -5,7 +5,7 @@
 // (`stepPin`). Where it goes is `pin-order.js`'s; the change goes through `placePin`, so synced pins follow everywhere.
 import { openId, store, workspaceOrder, workspaceShortcuts } from "./store.js";
 import { isPinned, placePin, prefs } from "./theme.js";
-import { rowDrop, tabDrop, tabStep } from "./pin-order.js";
+import { rowDrop, rowStep, stripSeam, tabDrop, tabStep } from "./pin-order.js";
 import { TAB_MAX, tabSessions } from "./tab-order.js";
 
 /** How long a finger rests before it drags, and how far it may stray meanwhile (more is a scroll). */
@@ -71,8 +71,17 @@ export function startPinDrag(event, { id, axis, slots, scroller, drop }) {
           }, HOLD_MS)
         : 0;
 
+    /** Where it would land now. False when the places are gone (the strip left the screen): the drag is over. */
     const update = () => {
-        const places = slots();
+        const places = source.isConnected ? slots() : [];
+
+        if (places.length === 0) {
+            target = null;
+            end();
+
+            return false;
+        }
+
         const ids = places.map((each) => Number(each.dataset.id));
         const boxes = places.map((each) => each.getBoundingClientRect());
         const zone = boxes.reduce(
@@ -91,16 +100,31 @@ export function startPinDrag(event, { id, axis, slots, scroller, drop }) {
             point.y >= zone.top - ZONE_PAD &&
             point.y <= zone.bottom + ZONE_PAD;
         const along = axis === "x" ? point.x : point.y;
+        // Places scrolled out of their box are still there, but not under the pointer: a drop counts only on the box.
+        const view = scroller?.getBoundingClientRect();
+        const seen =
+            view === undefined ||
+            (axis === "x"
+                ? along >= view.left && along <= view.right
+                : along >= view.top && along <= view.bottom);
         const gap = boxes.filter((box) =>
             axis === "x" ? box.left + box.width / 2 < along : box.top + box.height / 2 < along,
         ).length;
-        const index = inside ? drop(ids, gap) : null;
+        const index = inside && seen ? drop(ids, gap) : null;
 
         target = index === null ? null : { index };
         showMarker(index === null ? null : { axis, boxes, gap, zone });
+
+        return true;
     };
 
     const scroll = () => {
+        if (!source.isConnected) {
+            end();
+
+            return;
+        }
+
         const box = scroller?.getBoundingClientRect();
 
         if (box) {
@@ -123,7 +147,9 @@ export function startPinDrag(event, { id, axis, slots, scroller, drop }) {
                     scroller.scrollTop += by;
                 }
 
-                update();
+                if (!update()) {
+                    return;
+                }
             }
         }
 
@@ -169,8 +195,10 @@ export function startPinDrag(event, { id, axis, slots, scroller, drop }) {
 
         if (state === "dragging") {
             point = { x: each.clientX, y: each.clientY };
-            update();
-            land();
+
+            if (update()) {
+                land();
+            }
         } else if (state === "cancelled") {
             eatClick();
         }
@@ -252,16 +280,30 @@ export function startPinDrag(event, { id, axis, slots, scroller, drop }) {
     addEventListener("contextmenu", quiet, true);
 }
 
-/** The click the lift of a drag may make is not a tap on what lies under it. */
+/**
+ * The click the lift of a drag may make is not a tap on what lies under it. Only that one: a browser may make none, so
+ * the next press, or a click from the keyboard (`detail` 0), is someone's own and goes through.
+ */
 function eatClick() {
-    const eat = (each) => {
-        each.preventDefault();
-        each.stopPropagation();
+    const done = () => {
         removeEventListener("click", eat, true);
+        removeEventListener("pointerdown", done, true);
+        clearTimeout(timer);
     };
 
+    const eat = (each) => {
+        done();
+
+        if (each.detail !== 0) {
+            each.preventDefault();
+            each.stopPropagation();
+        }
+    };
+
+    const timer = setTimeout(done, 400);
+
     addEventListener("click", eat, true);
-    setTimeout(() => removeEventListener("click", eat, true), 400);
+    addEventListener("pointerdown", done, true);
 }
 
 let marker = null;
@@ -392,7 +434,24 @@ export function tabDrags(order, id) {
 
 /** Where a tab dropped at `gap` of the strip's `ids` goes among the pins. */
 export function tabDropAt(ids, id, gap) {
-    return tabDrop(ids, store.state.pinned, Math.min(workspaceShortcuts(), ids.length), id, gap);
+    const fixed = Math.min(workspaceShortcuts(), ids.length);
+    const seam = stripSeam(
+        ids,
+        workspaceOrder().map((each) => each.id),
+    );
+
+    return tabDrop(ids, store.state.pinned, fixed, id, gap, seam);
+}
+
+/** The ids of the pinned rows `row` drags among: its own Pinned group's, as the screen shows them. */
+function rowIds(row) {
+    const group = row.closest(".session-group");
+
+    return group
+        ? [...group.querySelectorAll(".session-row[data-pin]")].map((each) =>
+              Number(each.dataset.id),
+          )
+        : [];
 }
 
 /** Where a sidebar row dropped at `gap` of the pinned rows' `ids` goes among the pins. */
@@ -401,45 +460,73 @@ export function rowDropAt(ids, id, gap) {
 }
 
 /**
- * Alt+Shift+← (`by` -1) or → (1): the focused tab or pinned row, else the open session, one place along, by the rule a
- * drop follows. False when there is nothing here to move, so the keys keep doing what they did.
+ * Alt+Shift+← (`by` -1) or → (1): the focused tab or pinned row, one place along, by the rule a drop follows. With
+ * nothing focused, the open session: its tab in Tabs mode, else its row among the pinned ones of the sidebar. False when
+ * there is nothing here to move (another control has the focus, say), so the keys keep doing what they did.
  */
 export function stepPin(focus, by) {
-    const place = focus?.closest?.(".tabstrip-tab[data-id], .session-row[data-pin]");
+    const place = focus?.closest?.(".tabstrip-tab[data-id], .session-row[data-pin]") ?? null;
+    const idle = focus === null || focus === undefined || focus === document.body;
+
+    if (place === null && !idle) {
+        return false;
+    }
+
     const id = place ? Number(place.dataset.id) : openId();
-    const order = workspaceOrder();
-    const fixed = workspaceShortcuts();
-    const tabs = prefs().sessionTabs && !place?.matches(".session-row");
+    const tabs = place ? place.matches(".tabstrip-tab") : prefs().sessionTabs;
     let index = null;
 
+    if (id === null) {
+        return false;
+    }
+
     if (tabs) {
+        const order = workspaceOrder();
+
         if (!tabDrags(order, id)) {
             return false;
         }
 
-        const strip = tabSessions(order, openId(), TAB_MAX, store.state.sessions);
-        const ids = strip.map((each) => each.id);
+        const ids = tabSessions(order, openId(), TAB_MAX, store.state.sessions).map(
+            (each) => each.id,
+        );
 
         if (!ids.includes(id)) {
             return false;
         }
 
-        index = tabStep(ids, store.state.pinned, Math.min(fixed, ids.length), id, by);
+        const fixed = Math.min(workspaceShortcuts(), ids.length);
+        const seam = stripSeam(
+            ids,
+            order.map((each) => each.id),
+        );
+
+        index = tabStep(ids, store.state.pinned, fixed, id, by, seam);
     } else {
-        const pins = order.slice(fixed).filter((each) => isPinned(each.id));
-        const ids = pins.map((each) => each.id);
+        const row =
+            place ??
+            document.querySelector(`.sidebar .session-row[data-pin][data-id="${id}"]`) ??
+            document.querySelector(`.session-row[data-pin][data-id="${id}"]`);
 
-        if (!ids.includes(id)) {
+        // No list on the screen (a phone's conversation): the pins in the order the list draws them.
+        const shown =
+            row === null
+                ? workspaceOrder()
+                      .slice(workspaceShortcuts())
+                      .filter((each) => isPinned(each.id))
+                      .map((each) => each.id)
+                : rowIds(row);
+
+        if (!shown.includes(id)) {
             return false;
         }
 
-        index = tabStep(ids, store.state.pinned, 0, id, by);
+        index = rowStep(shown, store.state.pinned, id, by);
     }
 
     if (index !== null) {
         const was = isPinned(id);
-        const focused =
-            place !== null && place !== undefined && place.contains(document.activeElement);
+        const focused = place !== null && place.contains(document.activeElement);
 
         placePin(id, index);
         announce(id, was);
