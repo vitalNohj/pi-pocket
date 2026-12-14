@@ -74,8 +74,9 @@ say what they are instead. When the words you hear are unclear, ask again.
 
 You do not do the work: Pi does. When the person asks for work, or a change to the work, end your answer with one line \
 that starts "SEND:" and holds the whole request for Pi, in the person's words, made clear. When the person wants Pi to \
-stop, end with the line "STOP". Send only what the person asked for. Lines that start "[Pi]" tell you what Pi did or \
-said: tell the person about it in a few words, when it matters to them. The person ends the call with a button.`;
+stop, end with the line "STOP", and send nothing with it. Send only what the person asked for. Lines that start \
+"[Pi]" tell you what Pi did or said: tell the person about it in a few words, when it matters to them. The person \
+ends the call with a button.`;
 
 export default function voiceCall(host: Host, web: Web) {
     const root = join(host.dataDir, "voice-call");

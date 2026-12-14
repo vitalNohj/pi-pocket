@@ -160,6 +160,11 @@ test("the call acts only on an answer that says it ended well, and reads SEND an
         send: "run the tests",
         stop: false,
     });
+    assert.deepEqual(readAnswer("Stopping Pi.\nSEND: run the tests again\nSTOP"), {
+        say: "Stopping Pi.",
+        send: null,
+        stop: true,
+    });
     assert.deepEqual(readAnswer("Stopping Pi.\nSTOP"), {
         say: "Stopping Pi.",
         send: null,

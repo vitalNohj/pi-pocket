@@ -286,7 +286,8 @@ onmessage = async (event) => {
         try {
             await load(message);
         } catch (error) {
-            tell({ type: "error", message: String(error?.message ?? error) });
+            // Without its engine the call cannot hear: the call ends, and lets go of the microphone.
+            tell({ type: "error", message: String(error?.message ?? error), fatal: true });
         }
     } else if (message.type === "port") {
         message.port.onmessage = (frameEvent) => {

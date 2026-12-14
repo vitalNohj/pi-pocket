@@ -53,7 +53,9 @@ export function readAnswer(text) {
         }
     }
 
-    return { say: say.join("\n").trim(), send, stop };
+    // A stop is the whole of what it asks: a SEND beside it is dropped, so a run does not start again just after the
+    // person asked Pi to stop.
+    return { say: say.join("\n").trim(), send: stop ? null : send, stop };
 }
 
 /** What starts the line, last in the talker's answer, in which the server says how the model call ended. */
@@ -179,8 +181,10 @@ export default function setup(pocket) {
 
         // ── Hearing ──
         const hearer = makeHearer(choices, {
+            // Only words heard while the call listens: once an answer starts, the rest of a batch of results (browser
+            // dictation can give several at once) is not the person's next request.
             heard: (text) => {
-                if (text !== "") {
+                if (text !== "" && !state.busy && state.pending.length === 0) {
                     turn({ role: "user", text, from: "person" });
                 }
             },
@@ -197,6 +201,8 @@ export default function setup(pocket) {
                 }
             },
             error: (message) => set({ note: message }),
+            // The engine could not load: the call ends, with the microphone and the grant.
+            fatal: (message) => end(`${message}. The call ended.`),
         });
 
         state.cleanups.push(() => hearer.close());
@@ -349,6 +355,7 @@ export default function setup(pocket) {
                         set({ note: "The call does not act on Pi's news: say it to send it." });
                     }
                 } else if (stopRun) {
+                    // `readAnswer` drops a SEND beside a STOP.
                     const result = await pocket.session.stop();
 
                     set({ note: result.ok ? "Pi stopped." : result.reason });
@@ -639,7 +646,7 @@ export default function setup(pocket) {
             } else if (message.type === "heard") {
                 on.heard(message.text);
             } else if (message.type === "error") {
-                on.error(`Hearing failed: ${message.message}`);
+                (message.fatal ? on.fatal : on.error)(`Hearing failed: ${message.message}`);
             }
         };
 
