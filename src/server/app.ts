@@ -3192,7 +3192,7 @@ export class PocketApp {
         if (placed !== undefined) {
             const folder = cwd ?? this.cwdOf(placed.conversation);
 
-            requirePlaced(this, placed.conversation, placed.place, this.cwdOf(placed.conversation));
+            requirePlaced(this, placed.conversation, placed.place, folder);
 
             return {
                 [SCOPE_CONVERSATION]: placed.conversation,
@@ -3202,14 +3202,8 @@ export class PocketApp {
             };
         }
 
-        // Everything a session does on its computer goes through this scope, so it runs only while the person who
-        // started it may still use that computer (`Runners.mayUse`): a removed grant, a person made a viewer, or a
-        // removed person stops their sessions there, also ones already running, their subagents, and their schedules.
-        if (meta?.runner !== undefined) {
-            this.requireRunnerAccess(meta);
-        }
-
-        const folder = cwd ?? this.cwdOf(root);
+        const current = this.cwdOf(root);
+        const folder = cwd ?? current;
         const path =
             meta?.runner !== undefined && this.runners.link(meta.runner).platform().os === "windows"
                 ? win32
@@ -3221,13 +3215,24 @@ export class PocketApp {
             relative !== ".." &&
             !relative.startsWith(".." + path.sep) &&
             !path.isAbsolute(relative);
+        const scopeFolder = inWorktree ? meta!.worktree!.source : folder;
+
+        // A session runs only while its starter may still use the computer. If the session moved during an online
+        // wait, also check that the starter may still work in the folder the run kept, or its worktree's source.
+        if (meta?.runner !== undefined) {
+            this.requireRun(
+                meta.runner,
+                [this.policy.starter(meta)],
+                folder === current ? undefined : scopeFolder,
+            );
+        }
 
         const app = this;
 
         return {
             [SCOPE_CONVERSATION]: root,
             id: meta?.runnerPermission ?? String(root),
-            folder: inWorktree ? meta!.worktree!.source : folder,
+            folder: scopeFolder,
             person: this.config.userById(this.policy.starter(meta ?? {}))?.name ?? "The owner",
             // RunnerEnv can outlive a settings change or a reconnect. Read the grants at each send.
             get extra() {
@@ -3375,7 +3380,7 @@ export class PocketApp {
         const base =
             runner === undefined
                 ? this.#env(cwd)
-                : this.runners.env(runner, cwd, this.runnerScope(id));
+                : this.runners.env(runner, cwd, this.runnerScope(id, cwd));
 
         return withQuietLimit(
             wrapEnv(
