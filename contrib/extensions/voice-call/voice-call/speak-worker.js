@@ -292,6 +292,12 @@ onmessage = async (event) => {
             tell({ type: "audio", id: message.id, rate: RATE, audio: copy }, [copy.buffer]);
         }
     } catch (error) {
-        tell({ type: "error", id: message.id, message: String(error?.message ?? error) });
+        // Without its engine the voice cannot speak at all: the call ends.
+        tell({
+            type: "error",
+            id: message.id,
+            message: String(error?.message ?? error),
+            ...(message.type === "load" ? { fatal: true } : {}),
+        });
     }
 };

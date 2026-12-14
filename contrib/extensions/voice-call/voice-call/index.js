@@ -174,13 +174,8 @@ export default function setup(pocket) {
 
         state.end = end;
 
-        // ── Speaking ──
-        const speaker = makeSpeaker(choices, (error) => set({ note: error }));
-
-        state.cleanups.push(() => speaker.close());
-
-        // ── Hearing ──
-        const hearer = makeHearer(choices, {
+        /** What the hearer tells the call. */
+        const hearing = {
             // Only words heard while the call listens: once an answer starts, the rest of a batch of results (browser
             // dictation can give several at once) is not the person's next request.
             heard: (text) => {
@@ -203,9 +198,28 @@ export default function setup(pocket) {
             error: (message) => set({ note: message }),
             // The engine could not load: the call ends, with the microphone and the grant.
             fatal: (message) => end(`${message}. The call ended.`),
-        });
+        };
 
-        state.cleanups.push(() => hearer.close());
+        // ── Speaking and hearing ──
+        // A browser can refuse a worker or an audio context at once: then the call ends here, with its grant, and what
+        // was made before is let go.
+        let speaker;
+        let hearer;
+
+        try {
+            speaker = makeSpeaker(choices, {
+                error: (error) => set({ note: error }),
+                // The voice could not load: the call ends, and lets go of the microphone and the grant.
+                fatal: (error) => end(`${error}. The call ended.`),
+            });
+            state.cleanups.push(() => speaker.close());
+            hearer = makeHearer(choices, hearing);
+            state.cleanups.push(() => hearer.close());
+        } catch (error) {
+            end(`The call could not start: ${error?.message ?? error}`);
+
+            return null;
+        }
 
         // The person's Interrupt button: the call stops thinking and speaking now, and does nothing it was about to.
         // Lines that wait (Pi's news) are not answered: the talker reads them with the next line.
@@ -397,7 +411,7 @@ export default function setup(pocket) {
 
     // ── Speakers: the browser's voices, or an engine in a worker ──
 
-    function makeSpeaker(choices, fail) {
+    function makeSpeaker(choices, on) {
         if (choices.speak === "browser") {
             let left = 0;
 
@@ -436,15 +450,20 @@ export default function setup(pocket) {
         const worker = new Worker(new URL("./speak-worker.js", import.meta.url), {
             type: "module",
         });
-        const audio = new AudioContext({ sampleRate: 24000 });
-        const ready = new Promise((resolve) => {
-            worker.addEventListener("message", function once(event) {
-                if (event.data.type === "ready" || event.data.type === "error") {
-                    worker.removeEventListener("message", once);
-                    resolve();
-                }
-            });
-        });
+        let audio;
+
+        try {
+            audio = new AudioContext({ sampleRate: 24000 });
+        } catch (error) {
+            // Nothing else holds the worker yet.
+            worker.terminate();
+
+            throw error;
+        }
+
+        let loaded = () => {};
+
+        const ready = new Promise((resolve) => (loaded = resolve));
         /** The pieces asked for and not played yet, in order. */
         const waiting = new Map();
         let next = 0;
@@ -463,11 +482,24 @@ export default function setup(pocket) {
             }
         };
 
+        /** The voice cannot speak: every piece asked for settles silent, and the call hears why. */
+        const broken = (why) => {
+            loaded();
+            waiting.forEach(({ resolve }) => resolve(null));
+            on.fatal(`The voice failed: ${why}`);
+        };
+
         worker.onmessage = (event) => {
             const message = event.data;
 
-            if (message.type === "error") {
-                fail(`The voice failed: ${message.message}`);
+            if (message.type === "ready") {
+                loaded();
+            } else if (message.type === "error" && message.fatal) {
+                broken(message.message);
+
+                return;
+            } else if (message.type === "error") {
+                on.error(`The voice failed: ${message.message}`);
             }
 
             if (message.id === undefined || !waiting.has(message.id)) {
@@ -475,6 +507,12 @@ export default function setup(pocket) {
             }
 
             waiting.get(message.id).resolve(message.type === "audio" ? message : null);
+        };
+
+        // The worker's script itself could not load or run: no message comes, only this.
+        worker.onerror = (event) => {
+            event.preventDefault();
+            broken(event.message || "its worker could not start");
         };
 
         worker.postMessage({ type: "load", module, engine: engine.id });
@@ -656,6 +694,12 @@ export default function setup(pocket) {
             } else if (message.type === "error") {
                 (message.fatal ? on.fatal : on.error)(`Hearing failed: ${message.message}`);
             }
+        };
+
+        // The worker's script itself could not load or run: no message comes, only this. The call cannot hear.
+        worker.onerror = (event) => {
+            event.preventDefault();
+            on.fatal(`Hearing failed: ${event.message || "its worker could not start"}`);
         };
 
         return {
