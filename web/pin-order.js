@@ -112,3 +112,17 @@ export function stripSeam(tabs, order) {
 
     return at === -1 ? tabs.length : at;
 }
+
+/**
+ * Alt+Shift+←/→ on the tab `id` of the strip `tabs`, `order` being the whole workspace's ids. Before the seam, along
+ * the strip; the open session put last past it moves along the workspace's order instead, one place among its real
+ * neighbours, not past the ones the strip skips.
+ */
+export function stripStep(tabs, order, pinned, fixed, id, by) {
+    const seam = stripSeam(tabs, order);
+    const from = tabs.indexOf(id);
+
+    return from >= seam && seam < tabs.length
+        ? tabStep(order, pinned, fixed, id, by)
+        : tabStep(tabs, pinned, fixed, id, by, seam);
+}

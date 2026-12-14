@@ -5,7 +5,7 @@
 // (`stepPin`). Where it goes is `pin-order.js`'s; the change goes through `placePin`, so synced pins follow everywhere.
 import { openId, store, workspaceOrder, workspaceShortcuts } from "./store.js";
 import { isPinned, placePin, prefs } from "./theme.js";
-import { rowDrop, rowStep, stripSeam, tabDrop, tabStep } from "./pin-order.js";
+import { rowDrop, rowStep, stripSeam, stripStep, tabDrop } from "./pin-order.js";
 import { TAB_MAX, tabSessions } from "./tab-order.js";
 
 /** How long a finger rests before it drags, and how far it may stray meanwhile (more is a scroll). */
@@ -100,13 +100,15 @@ export function startPinDrag(event, { id, axis, slots, scroller, drop }) {
             point.y >= zone.top - ZONE_PAD &&
             point.y <= zone.bottom + ZONE_PAD;
         const along = axis === "x" ? point.x : point.y;
-        // Places scrolled out of their box are still there, but not under the pointer: a drop counts only on the box.
+        // Places scrolled out of their box are still there, but not under the pointer: a drop counts only on the box,
+        // across it too (a tab let go of under the strip is let go of).
         const view = scroller?.getBoundingClientRect();
         const seen =
             view === undefined ||
-            (axis === "x"
-                ? along >= view.left && along <= view.right
-                : along >= view.top && along <= view.bottom);
+            (point.x >= view.left &&
+                point.x <= view.right &&
+                point.y >= view.top &&
+                point.y <= view.bottom);
         const gap = boxes.filter((box) =>
             axis === "x" ? box.left + box.width / 2 < along : box.top + box.height / 2 < along,
         ).length;
@@ -496,12 +498,15 @@ export function stepPin(focus, by) {
         }
 
         const fixed = Math.min(workspaceShortcuts(), ids.length);
-        const seam = stripSeam(
+
+        index = stripStep(
             ids,
             order.map((each) => each.id),
+            store.state.pinned,
+            fixed,
+            id,
+            by,
         );
-
-        index = tabStep(ids, store.state.pinned, fixed, id, by, seam);
     } else {
         const row =
             place ??

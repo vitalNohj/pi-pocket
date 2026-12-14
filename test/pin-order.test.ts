@@ -6,31 +6,48 @@ import { test } from "node:test";
 // @ts-expect-error: browser module without declarations.
 import * as order from "../web/pin-order.js";
 
-const { placedPin, pinMoves, pinIndexAt, rowDrop, rowStep, stripSeam, tabDrop, tabStep } =
-    order as {
-        placedPin: (pinned: number[], id: number, index: number) => number[];
-        pinMoves: (pinned: number[], id: number, index: number) => boolean;
-        pinIndexAt: (pinned: number[], shown: number[], id: number, gap: number) => number;
-        rowDrop: (shown: number[], pinned: number[], id: number, gap: number) => number | null;
-        tabDrop: (
-            tabs: number[],
-            pinned: number[],
-            fixed: number,
-            id: number,
-            gap: number,
-            seam?: number,
-        ) => number | null;
-        tabStep: (
-            tabs: number[],
-            pinned: number[],
-            fixed: number,
-            id: number,
-            by: number,
-            seam?: number,
-        ) => number | null;
-        rowStep: (shown: number[], pinned: number[], id: number, by: number) => number | null;
-        stripSeam: (tabs: number[], order: number[]) => number;
-    };
+const {
+    placedPin,
+    pinMoves,
+    pinIndexAt,
+    rowDrop,
+    rowStep,
+    stripSeam,
+    stripStep,
+    tabDrop,
+    tabStep,
+} = order as {
+    placedPin: (pinned: number[], id: number, index: number) => number[];
+    pinMoves: (pinned: number[], id: number, index: number) => boolean;
+    pinIndexAt: (pinned: number[], shown: number[], id: number, gap: number) => number;
+    rowDrop: (shown: number[], pinned: number[], id: number, gap: number) => number | null;
+    tabDrop: (
+        tabs: number[],
+        pinned: number[],
+        fixed: number,
+        id: number,
+        gap: number,
+        seam?: number,
+    ) => number | null;
+    tabStep: (
+        tabs: number[],
+        pinned: number[],
+        fixed: number,
+        id: number,
+        by: number,
+        seam?: number,
+    ) => number | null;
+    rowStep: (shown: number[], pinned: number[], id: number, by: number) => number | null;
+    stripSeam: (tabs: number[], order: number[]) => number;
+    stripStep: (
+        tabs: number[],
+        order: number[],
+        pinned: number[],
+        fixed: number,
+        id: number,
+        by: number,
+    ) => number | null;
+};
 
 /** The pins after dropping `id` at `gap` of the strip, or the same list when the drop changes nothing. */
 const dropTab = (tabs: number[], pinned: number[], fixed: number, id: number, gap: number) => {
@@ -200,5 +217,31 @@ test("tabs: past the seam where the open session takes the last place, a tab doe
     assert.deepEqual(
         placedPin(pins, 10, tabStep(tabs, pins, 0, 10, -1, seam) as number),
         [1, 2, 3, 4, 5, 6, 7, 10, 8, 9],
+    );
+});
+
+test("Alt+Shift+←/→ on the open tab past the seam moves it one place in the pins, not past the skipped ones", () => {
+    const pins = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+    const tabs = [1, 2, 3, 4, 5, 6, 7, 8, 10];
+
+    const step = (id: number, by: number) => {
+        const index = stripStep(tabs, pins, pins, 0, id, by);
+
+        return index === null ? null : placedPin(pins, id, index);
+    };
+
+    assert.deepEqual(
+        step(10, -1),
+        [1, 2, 3, 4, 5, 6, 7, 8, 10, 9],
+        "before 9, which the strip skips",
+    );
+    assert.equal(step(10, 1), null, "the last pin goes no further");
+    assert.equal(step(8, 1), null, "8 stops at the seam");
+    assert.deepEqual(step(8, -1), [1, 2, 3, 4, 5, 6, 8, 7, 9, 10]);
+    // An unpinned open session far down steps along the workspace too: into the pins only from right after them.
+    assert.equal(stripStep([1, 2, 30], [1, 2, 20, 21, 30], [1, 2], 0, 30, -1), null);
+    assert.deepEqual(
+        placedPin([1, 2], 30, stripStep([1, 2, 30], [1, 2, 20, 30], [1, 2], 0, 30, -1) as number),
+        [1, 2, 30],
     );
 });

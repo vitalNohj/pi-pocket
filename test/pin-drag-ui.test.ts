@@ -287,6 +287,17 @@ test(
             "the lift opened no tab",
         );
 
+        // Let go of just under the strip, over the first tab's front half: outside the strip, so nowhere.
+        const under = await boxOf(page, tab(second));
+        const stripBox = await boxOf(page, ".tabstrip");
+
+        await mouseDrag(page, middle(await boxOf(page, tab(first))), {
+            x: under.left + 3,
+            y: stripBox.top + stripBox.height + 8,
+        });
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        assert.deepEqual(await pinned(page), [second, first], "a drop under the strip");
+
         // An unpinned tab dropped among the unpinned: nothing changes.
         const fifthBox = await boxOf(page, tab(fifth));
 
