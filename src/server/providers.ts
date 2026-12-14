@@ -391,6 +391,7 @@ export class Providers {
         }
 
         this.#signedInOrOut(id);
+        this.#app.limits.accountsChanged();
         this.#changed();
     }
 
@@ -472,6 +473,7 @@ export class Providers {
                   await pool.add(interaction, {
                       getDeviceId: () => app.settings.getOrCreateDeviceId(),
                   });
+                  app.limits.accountsChanged();
                   this.#changed();
               })
             : this.#signIn(providerId, type, interaction);

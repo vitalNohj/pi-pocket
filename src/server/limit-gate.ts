@@ -202,7 +202,10 @@ type Waiter = {
     tries: number;
     /** Its private backoff, separate from the time and try count for shared gates. */
     retry?: Gate;
+    /** Another account this waiting request could move to now (Use next account), if its model has a pool. */
     another?: () => string | undefined;
+    /** Read the account pool again: one was added or removed while this request waits. */
+    refresh?: () => void;
     switchTo?: string;
     /** The gate this request is in the set of. */
     at?: Gate | undefined;
@@ -620,6 +623,15 @@ export class LimitGate {
         return out;
     }
 
+    /** An account of a pool was added or removed: waiting requests read the pool again. */
+    accountsChanged(): void {
+        for (const gate of this.#gates.values()) {
+            for (const waiter of gate.waiters) {
+                waiter.refresh?.();
+            }
+        }
+    }
+
     useNextAccount(conversationId: number): boolean {
         for (const gate of this.#gates.values()) {
             for (const waiter of gate.waiters) {
@@ -810,11 +822,26 @@ export class LimitGate {
             out.end(message);
         };
 
+        // A pool is only a pool with an extra sign-in: the primary alone is the plain request.
+        const usable = (listed: readonly LimitAccount[] | undefined) =>
+            listed?.some((account) => account.token !== undefined) ? listed : undefined;
+        // Extra accounts whose sign-in failed in this request: it does not pick them again.
+        const failed = new Set<string>();
+        let accounts = usable(pool === undefined ? undefined : await pool);
+        let first = true;
+
+        // Accounts are added and removed while a request waits: read the pool again before each try.
+        const reread = async () => {
+            if (pool !== undefined) {
+                accounts = usable(await this.#deps.accounts?.(model));
+            }
+        };
+
+        waiter.refresh = () => {
+            void reread().then(() => this.#deps.changed());
+        };
+
         try {
-            const listed = pool === undefined ? undefined : await pool;
-            const accounts = listed?.some((account) => account.token !== undefined)
-                ? listed
-                : undefined;
             const assignment =
                 options?.sessionId === undefined
                     ? undefined
@@ -826,10 +853,30 @@ export class LimitGate {
                     return end(failure(model, started, "aborted", "Request was aborted"));
                 }
 
-                const route = this.#route(model, accounts, preferred, wait);
+                if (!first) {
+                    await reread();
+                }
+
+                first = false;
+
+                const choices = accounts?.filter((account) => !failed.has(account.id));
+
+                if (choices !== undefined && choices.length === 0) {
+                    return end(
+                        failure(model, started, "error", "The selected account could not sign in"),
+                    );
+                }
+
+                const route = this.#route(model, choices, preferred, wait);
                 const accountId = route?.token === undefined ? undefined : route.id;
 
-                if (replay && accounts?.length && route?.id !== preferred) {
+                // A cache refresh goes on the account whose cache it keeps, or not at all. With no account kept for the
+                // session, its requests went on the default route, as this one does.
+                if (
+                    replay &&
+                    preferred !== undefined &&
+                    (route?.id ?? model.provider) !== preferred
+                ) {
                     return end(
                         failure(model, started, "error", "No active account for cache refresh"),
                     );
@@ -843,6 +890,7 @@ export class LimitGate {
                         accounts?.find(
                             (candidate) =>
                                 candidate.id !== route?.id &&
+                                !failed.has(candidate.id) &&
                                 this.#closed(
                                     model,
                                     candidate.token === undefined ? undefined : candidate.id,
@@ -883,7 +931,9 @@ export class LimitGate {
                         return end(failure(model, started, "aborted", "Request was aborted"));
                     }
 
-                    if (apiKey === undefined) {
+                    // Its sign-in cannot be renewed: another account takes the request, and the session after it. A
+                    // cache refresh does not move: its cache is on this account.
+                    if (apiKey === undefined && replay) {
                         return end(
                             failure(
                                 model,
@@ -893,12 +943,24 @@ export class LimitGate {
                             ),
                         );
                     }
+
+                    if (apiKey === undefined) {
+                        failed.add(route.id);
+                        this.#leave(waiter);
+
+                        if (preferred === route.id) {
+                            preferred = undefined;
+                        }
+
+                        continue;
+                    }
                 }
 
                 if (route !== undefined) {
                     preferred = route.id;
 
-                    if (assignment !== undefined && !replay && wait) {
+                    // Also without waiting: a cache refresh of the session must find the account its cache is on.
+                    if (assignment !== undefined && !replay) {
                         this.#remember(assignment, route.id);
                     }
                 }
@@ -991,6 +1053,7 @@ export class LimitGate {
                 }
             }
         } finally {
+            delete waiter.refresh;
             this.#leave(waiter);
         }
     }
@@ -1268,8 +1331,13 @@ export class LimitGate {
         const late = existing !== undefined && existing.canary !== waiter;
         const accountQuota = verdict.usage || verdict.subscription;
 
+        // The canary's verdict is the gate's state now: an overload after a quota no longer moves sessions to another
+        // account. A late failure can only add what it saw.
         if (existing !== undefined && accountQuota && !existing.accountQuota) {
             existing.accountQuota = true;
+            this.#save();
+        } else if (existing !== undefined && !accountQuota && existing.accountQuota && !late) {
+            delete existing.accountQuota;
             this.#save();
         }
 
