@@ -214,7 +214,7 @@ A session can let Pi start subagents and linked sessions on another computer tha
 
 Both show only to a person who may start sessions on two computers or more, and only while the Subagents extension or Agent Teams is on. The person who changes it must be able to start sessions on the session's computer, and must hold the turn when turns are on. A person invited to one session cannot change it. PiP has no such switch: see [PiP](#pip-on-other-computers) below.
 
-While the switch is off, a regular session that could use it gets one line in its environment block: `Work on other computers is off for this session; ask before running a task here that was requested elsewhere.` The line names no computer. It is absent when fewer than two computers can be shown to everyone who can see the session. It does not go to linked sessions, subagents, or PiP.
+While the switch is off, a regular session that could use it gets one line in its environment block: `Pocket's switch to start sessions or subagents on the person's other linked Pocket computers is off for this session (the person can turn it on); it does not limit SSH or other remote commands you run yourself. Ask before running a task here that was requested from another Pocket computer.` The line names no computer. It is absent when fewer than two computers can be shown to everyone who can see the session. It does not go to linked sessions, subagents, or PiP.
 
 While it is on, three things change in what Pi reads in that session:
 
