@@ -4,6 +4,7 @@
 // `pocket.themeCache`, the theme's stylesheets included, so a reload never flashes another look.
 import { applyIcons, reportIconsAs } from "./app-icon.js";
 import { THEMES } from "./themes.js";
+import { pinMoves, placedPin } from "./pin-order.js";
 import { onSafeModeEnd, safeMode } from "./safe-mode.js";
 import { api, managesServer, notify, store } from "./store.js";
 
@@ -385,6 +386,13 @@ export function movePin(id, last) {
     const pinned = last ? [...others, id] : [id, ...others];
 
     changePins(pinned);
+}
+
+/** Put `id` at `index` among the other pins (`pin-order.js`), pinning it if it was not: a drag, or Alt+Shift+←/→. */
+export function placePin(id, index) {
+    if (pinMoves(store.state.pinned, id, index)) {
+        changePins(placedPin(store.state.pinned, id, index));
+    }
 }
 
 /** Pins change at once on the screen; with syncing on, the whole list goes to the server after. */

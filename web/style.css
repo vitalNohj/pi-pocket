@@ -1354,6 +1354,52 @@ kbd {
     color: var(--text);
 }
 
+/* A tab that drags into place keeps the finger's long press for itself: no callout, no word selected. */
+.tabstrip-tab[data-drags] {
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+}
+
+/* Dragging a pinned session into place (`pin-drag.js`): what is held dims, and a line in the accent shows where it
+   lands. */
+.tabstrip-tab.pin-held,
+.session-row.pin-held .session {
+    background: var(--hover);
+}
+
+.tabstrip-tab.pin-drag-source,
+.session-row.pin-drag-source {
+    opacity: 0.45;
+}
+
+/* Not `:root.pin-dragging *`: a class on the root that every element matches restyles them all as a drag starts. */
+:root.pin-dragging,
+:root.pin-dragging .pin-drag-source,
+:root.pin-dragging .pin-drag-source * {
+    cursor: grabbing;
+}
+
+.pin-drop-marker {
+    position: fixed;
+    z-index: 100;
+    border-radius: 1px;
+    background: var(--accent);
+    pointer-events: none;
+}
+
+.pin-drag-sr {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+    border: 0;
+}
+
 @media (max-width: 699px) {
     .tabstrip {
         gap: 6px;
@@ -5207,6 +5253,18 @@ pre.diff .del {
     border-radius: var(--r-pill);
     background: var(--ok-soft);
     color: var(--ok);
+    font: inherit;
+}
+
+/* An extension that may send as the person here (`pocket.session.grant`): a tap ends it. */
+.status-line .ext-grant {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 8px;
+    border-radius: var(--r-pill);
+    background: var(--warn-soft);
+    color: var(--warn);
     font: inherit;
 }
 

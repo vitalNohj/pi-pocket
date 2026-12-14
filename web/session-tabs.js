@@ -1,10 +1,12 @@
 // Session tabs: Appearance's "Tabs" switcher puts the sessions in a strip of segments above the conversation's top bar,
 // as the folded sidebar numbers them (`workspaceOrder`: Alt+1…9). One segment each, in the session's folder color; the
-// open one fills, one that works pulses, one that waits for you shows in the warning color.
+// open one fills, one that works pulses, one that waits for you shows in the warning color. A tab drags into another
+// place among the pinned ones, pinning it there if it was not (`pin-drag.js`); linked shortcuts in front stay put.
 import { useEffect, useRef } from "preact/hooks";
 import { folderColor } from "./avatar.js";
 import { isUnread, navigate, openId, sessionReadEvents, store, workspaceOrder } from "./store.js";
 import { TAB_MAX, tabSessions, tabState } from "./tab-order.js";
+import { pinTouchMove, startPinDrag, tabDrags, tabDropAt } from "./pin-drag.js";
 import { drawnFor, html } from "./ui.js";
 
 const STATE_WORDS = { waiting: ", needs you", working: ", working", unread: ", unread", idle: "" };
@@ -34,18 +36,41 @@ function Tabs() {
             const state = tabState(session, open, isUnread(session.id));
             const title = session.title ?? "New session";
             const number = order.findIndex((each) => each.id === session.id) + 1;
+            const drags = tabDrags(order, session.id);
 
             return html`<button
                 key=${session.id}
                 class=${`tabstrip-tab ${open ? "on" : ""}`}
                 data-part="tabstrip-tab"
                 data-state=${state}
+                data-id=${session.id}
+                data-drags=${drags ? "" : undefined}
+                aria-keyshortcuts=${drags ? "Alt+Shift+ArrowLeft Alt+Shift+ArrowRight" : undefined}
                 aria-current=${open ? "page" : undefined}
                 aria-label=${`${title}${STATE_WORDS[state]}`}
                 title=${`${title}${number > 0 && number <= TAB_MAX ? ` (Alt+${number})` : ""}`}
                 style=${`--folder:${folderColor(session.cwd, session.runner)}`}
-                ...${sessionReadEvents(session.id)}
+                ...${sessionReadEvents(session.id, {
+                    onPress: (event) => {
+                        // The strip pressed in, not the ref: once it leaves the screen, the ref is null.
+                        const here = strip.current;
+
+                        if (drags && here) {
+                            startPinDrag(event, {
+                                id: session.id,
+                                axis: "x",
+                                slots: () =>
+                                    here.isConnected
+                                        ? [...here.querySelectorAll(".tabstrip-tab")]
+                                        : [],
+                                scroller: here,
+                                drop: (ids, gap) => tabDropAt(ids, session.id, gap),
+                            });
+                        }
+                    },
+                })}
                 onClick=${() => navigate(session.id)}
+                onTouchMove=${drags ? pinTouchMove : undefined}
             >
                 <span class="tabstrip-bar" aria-hidden="true"></span>
                 <span class="tabstrip-name" data-part="tabstrip-name">${title}</span>

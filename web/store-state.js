@@ -387,6 +387,7 @@ export function workspaceOrder(state = store.state) {
             sessions,
             pinned,
             open,
+            shortcuts: shortcuts.length,
             order: Object.freeze([
                 ...shortcuts,
                 ...pinned.map((id) => byId.get(id)).filter(Boolean),
@@ -399,6 +400,13 @@ export function workspaceOrder(state = store.state) {
 }
 
 let ordered = {};
+
+/** How many of `workspaceOrder` are linked shortcuts, ahead of the pins: they keep their places, and nothing goes before them. */
+export function workspaceShortcuts(state = store.state) {
+    workspaceOrder(state);
+
+    return ordered.shortcuts;
+}
 
 const PROJECT_CHAT_READ_PREFIX = "pocket.projectChatRead.";
 
