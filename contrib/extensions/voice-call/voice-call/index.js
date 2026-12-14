@@ -141,42 +141,30 @@ export const isYes = (text, kind) => {
     return PLAIN_YES.includes(words) || (ACTION_YES[kind] ?? []).includes(words);
 };
 
-/** The phrases of a list, longest first, so that "dont send it" is taken whole before "dont". */
-const longestFirst = (list) => [...list].sort((one, other) => other.length - one.length);
-const REFUSALS = longestFirst(PLAIN_NO);
-const ENDINGS = longestFirst([...PLAIN_NO, ...CLOSINGS]);
+const ENDINGS = [...PLAIN_NO, ...CLOSINGS];
+
+/** Whether `words` split, whole, into phrases of `first` once, then of `rest` any number of times. */
+const splits = (words, first, rest) =>
+    first.some((phrase) => {
+        if (words === phrase) {
+            return true;
+        }
+
+        return words.startsWith(`${phrase} `) && splits(words.slice(phrase.length + 1), rest, rest);
+    });
 
 /**
  * Whether `text` is only a no: it starts with a refusal, and the rest is refusals and closings in any order ("No, no
- * thanks", "Cancel that, that's all"). A no ends there: it drops the action and asks the talker nothing, so it costs no
- * model call and brings no other action. A no with anything else in it ("No, stop Pi") is not only a no: it drops the
- * action and goes on as the person's next turn.
+ * thanks", "Cancel, that is all"). Every way to split it is tried, so "cancel that is all" is "cancel" and "that is
+ * all". A no ends there: it drops the action and asks the talker nothing, so it costs no model call and brings no other
+ * action. A no with anything else in it ("No, stop Pi") is not only a no: it drops the action and goes on as the
+ * person's next turn.
  */
 export const isNo = (text) => {
-    let words = normal(text);
+    const words = normal(text);
 
-    /** Take one phrase of `list` from the start of the words; false when none starts them. */
-    const take = (list) => {
-        const found = list.find((phrase) => words === phrase || words.startsWith(`${phrase} `));
-
-        if (found === undefined) {
-            return false;
-        }
-
-        words = words.slice(found.length).trim();
-
-        return true;
-    };
-
-    if (!take(REFUSALS)) {
-        return false;
-    }
-
-    while (words !== "" && take(ENDINGS)) {
-        // Each closing or refusal more is taken.
-    }
-
-    return words === "";
+    // A no is short: a long reply is a request, and the search over its splits stays small.
+    return words.length <= 80 && splits(words, PLAIN_NO, ENDINGS);
 };
 
 /** The start of a line that asks to act (`SEND:` or `STOP`): the call says nothing after it. */
