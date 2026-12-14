@@ -410,9 +410,11 @@ test("scoped updates check the repo, invited folder, symlinks and base", async (
         ["public/page.txt", "private/page.txt"],
     );
     assert.equal(all?.reconcile, true);
-    await assert.rejects(app.workspace.changeDiff(id, guest, "public/outside-link.txt"), {
-        status: 404,
-    });
+    const linkDiff = await app.workspace.changeDiff(id, guest, "public/outside-link.txt");
+
+    assert.match(linkDiff, /^new file mode 120000$/m);
+    assert.ok(linkDiff.includes("+" + outside), "Git shows the link text, not the linked file");
+    assert.doesNotMatch(linkDiff, /^\+changed$/m);
     await assert.rejects(app.workspace.changeDiff(id, guest, "public/private-link/page.txt"), {
         status: 404,
     });
@@ -450,6 +452,50 @@ test("someone invited to one session sees the changes in its folder, not the res
         ["public/page.txt", "private/secret.txt"],
         "the owner sees them all",
     );
+});
+
+test("Git diffs a changed symlink even if its destination is missing", async () => {
+    const cwd = repository("link-diff", { "page.txt": "hello\n" });
+    const link = join(cwd, "page-link");
+
+    symlinkSync("page.txt", link);
+    execFileSync("git", ["add", "page-link"], { cwd });
+    execFileSync(
+        "git",
+        ["-c", "user.email=t@example.com", "-c", "user.name=T", "commit", "-qm", "add link"],
+        { cwd },
+    );
+    rmSync(link);
+    symlinkSync("gone.txt", link);
+    const id = await newSession(app, cwd);
+    const user = owner(app);
+    const { files } = await app.workspace.changes(id, user);
+
+    assert.deepEqual(
+        files.map(({ path, kind }) => [path, kind]),
+        [["page-link", "modified"]],
+    );
+    const diff = await app.workspace.changeDiff(id, user, "page-link");
+
+    assert.match(diff, /^-page\.txt$/m);
+    assert.match(diff, /^\+gone\.txt$/m);
+});
+
+test("Git diffs a deleted file after a regular file replaces its containing directory", async () => {
+    const cwd = repository("deleted-child-diff", { "docs/page.txt": "old page\n" });
+    const directory = join(cwd, "docs");
+
+    rmSync(directory, { recursive: true });
+    writeFileSync(directory, "replacement\n");
+    const id = await newSession(app, cwd);
+    const user = owner(app);
+    const { files } = await app.workspace.changes(id, user);
+
+    assert.equal(files.find(({ path }) => path === "docs/page.txt")?.kind, "deleted");
+    const diff = await app.workspace.changeDiff(id, user, "docs/page.txt");
+
+    assert.match(diff, /^-old page$/m);
+    assert.doesNotMatch(diff, /replacement/);
 });
 
 test("a renamed file's diff is what changed in it, under both its names", async () => {

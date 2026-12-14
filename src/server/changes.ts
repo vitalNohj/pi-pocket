@@ -4,7 +4,7 @@
  * there, with each file's diff on request.
  */
 import { realpathSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { type FolderAccess, limitParallel, localAccess, Unreachable } from "./folder-access.ts";
 import { GitError, type GitOptions } from "./git.ts";
 import type { ClientEntry } from "./projection.ts";
@@ -596,15 +596,20 @@ function relativeTo(folder: string, file: string): string | undefined {
         : parts.join("/");
 }
 
-/** Check both the written path and its destination. A deleted file can have missing parents, but not a dangling link. */
-async function checkedPath(folder: string, file: string) {
+/** Check the path and its destination. For a Git patch, the link itself is the file, not its destination. */
+async function checkedPath(
+    folder: string,
+    file: string,
+    mode: "tool-path" | "patch-entry" = "tool-path",
+) {
     if (relativeTo(folder, file) === undefined || file.includes("\0")) {
         return undefined;
     }
 
     for (let current = file; ; current = dirname(current)) {
         const info = await localAccess.info(current).catch((error: NodeJS.ErrnoException) => {
-            if (error.code !== "ENOENT") {
+            // A tracked file may be gone because a regular file replaced one of its directories.
+            if (error.code !== "ENOENT" && error.code !== "ENOTDIR") {
                 throw error;
             }
 
@@ -615,14 +620,17 @@ async function checkedPath(folder: string, file: string) {
             continue;
         }
 
-        // Use lstat first. An existing link whose target is missing must not count as a missing path here.
-        const real = await localAccess.realpath(current);
+        const linkEntry = mode === "patch-entry" && current === file && info?.kind === "symlink";
+        const check = linkEntry ? dirname(current) : current;
+        const real = await localAccess.realpath(check);
 
-        if (current === folder ? real !== folder : relativeTo(folder, real) === undefined) {
+        if (check === folder ? real !== folder : relativeTo(folder, real) === undefined) {
             return undefined;
         }
 
-        return current === file ? { real, kind: info?.kind } : { real: file };
+        return current === file
+            ? { real: linkEntry ? file : real, kind: info?.kind }
+            : { real: file };
     }
 }
 
@@ -684,7 +692,7 @@ export async function changesFromSaved(
             return null;
         }
 
-        const here = join(repo.root, repo.prefix);
+        const here = resolve(repo.root, repo.prefix);
         const folder = onlyHere ? here : repo.root;
         const paths = new Map<string, number>();
         const check = limitParallel(COUNTS_AT_ONCE);
@@ -820,13 +828,13 @@ async function changeOf(access: FolderAccess, cwd: string, path: string, onlyHer
 async function patchChangeOf(cwd: string, path: string, onlyHere: boolean) {
     const access = localAccess;
     const { root, prefix } = await repoOf(access, cwd);
-    const folder = onlyHere ? join(root, prefix) : root;
+    const folder = onlyHere ? resolve(root, prefix) : root;
 
     const safe = (name: string) => {
         const file = resolve(root, name);
 
         return relativeTo(root, file) === name
-            ? checkedPath(folder, file).catch(() => undefined)
+            ? checkedPath(folder, file, "patch-entry").catch(() => undefined)
             : undefined;
     };
 

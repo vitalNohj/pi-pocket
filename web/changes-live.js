@@ -211,7 +211,7 @@ function drain(known) {
 }
 
 function scheduleQuiet(known) {
-    if (!known.opaque || !known.watching || !canLook(known) || store.state.view.live.busy) {
+    if (!known.opaque || !canLook(known) || store.state.view.live.busy) {
         clearTimeout(known.quiet);
         known.quiet = undefined;
     } else if (known.quiet === undefined) {
@@ -290,7 +290,8 @@ onAppliedView((before, view, data) => {
     }
 
     if (data.full) {
-        if (known.synced || known.data !== null) {
+        // A read from a kept view can already have sampled Git, even if it has not answered yet.
+        if (known.synced || known.at !== undefined) {
             fullLook(known, true);
         }
 
@@ -368,8 +369,11 @@ export function watchChanges(known, review) {
     return () => {
         if (--known.watching === 0) {
             clearInterval(known.safety);
-            clearTimeout(known.quiet);
-            known.quiet = undefined;
+
+            if (known.remote) {
+                clearTimeout(known.quiet);
+                known.quiet = undefined;
+            }
         }
     };
 }
