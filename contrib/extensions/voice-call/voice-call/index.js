@@ -562,15 +562,23 @@ export default function setup(pocket) {
                 recognizer.interimResults = true;
                 recognizer.lang = navigator.language || "en-US";
 
+                // The final pieces of one event are one thing the person said ("Run the tests", "but only the unit
+                // tests"): the call hears them together, as one turn.
                 recognizer.onresult = (event) => {
+                    const said = [];
+
                     for (let i = event.resultIndex; i < event.results.length; i++) {
                         const result = event.results[i];
 
                         if (result.isFinal) {
-                            on.heard(result[0].transcript.trim());
+                            said.push(result[0].transcript.trim());
                         } else {
                             on.speech();
                         }
+                    }
+
+                    if (said.length > 0) {
+                        on.heard(said.filter((text) => text !== "").join(" "));
                     }
                 };
 
