@@ -1128,11 +1128,11 @@ test(
         );
 
         try {
-            await page.evaluate(`(await import("/taps.js")).spendTap()`);
-            assert.deepEqual(
-                await withMeter(`return JSON.stringify(await pocket.session.send("Five"))`),
-                noTap,
-            );
+            // A tap just before does not let in what asked under the grant that has just ended.
+            assert.deepEqual(await clicked(`return pocket.session.send("Five")`), {
+                ok: false,
+                reason: "The grant ended after 10 minutes with no use",
+            });
             assert.equal(await inPage(`return JSON.stringify(globalThis.ended)`), "idle");
         } finally {
             await page.evaluate(`Date.now = globalThis.realNow;`);

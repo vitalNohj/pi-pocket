@@ -313,7 +313,7 @@ test("refuses a viewer, a person without the wheel, and a spent session", async 
     assert.match(wheel.data.error!, /wheel/);
 });
 
-test("one call at a time for a person in a session, so calls side by side cannot pass a spend limit together", async () => {
+test("one call at a time for a person and for a session, so calls side by side cannot pass a spend limit together", async () => {
     const id = await newSession(app);
     const first = fetch(`${base}/streamed/${id}`, {
         method: "POST",
@@ -333,11 +333,28 @@ test("one call at a time for a person in a session, so calls side by side cannot
     assert.equal(second.status, 429);
     assert.match(second.data.error!, /one call at a time/);
 
+    // The person's own limit covers every session: a call of theirs in another session waits too.
     const other = await newSession(app);
 
-    assert.equal((await say(other, hello)).status, 200, "another session is not held back");
+    assert.equal((await say(other, hello)).status, 429, "the person's limit holds across sessions");
+
+    // And a session's limit covers every person: another person in the same session waits.
+    const member = await addPerson(app, "Member", "guest");
+
+    try {
+        await app.commands.shareSession(id, owner(app), [member.user.id]);
+        approveSession(app, id, member.user);
+
+        const theirs = await say(id, hello, member.token);
+
+        assert.equal(theirs.status, 429, JSON.stringify(theirs.data));
+    } finally {
+        app.config.removeUser(member.user.id);
+    }
+
     await started.text();
     await until(async () => (await say(id, hello)).status === 200, "a call after the first ended");
+    assert.equal((await say(other, hello)).status, 200);
 });
 
 test("a call kept after its request ended is refused", async () => {

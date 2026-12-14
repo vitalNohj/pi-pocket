@@ -51,9 +51,10 @@ export interface ModelStream extends AsyncIterable<string> {
 const context = BACKGROUND_CONTEXT;
 
 /**
- * The calls running now, by app, as `person:source`. A person has one at a time in a session: spend is counted when a
- * call ends, so calls side by side could each pass the limit check and together go far past it. One at a time, a limit
- * is passed by one call at most (`STREAM_MAX_TOKENS`), as by a run of a message.
+ * What the calls running now hold, by app: `person:<id>` for whoever pays, and `family:<id>` for the top session of the
+ * source's linked family (`Spend.teamRoot`). Spend is counted when a call ends, so calls side by side could each pass a
+ * limit check and together go far past it. With one call at a time for each person and each family, a person's limit,
+ * a session's, and a team's are each passed by one call at most (`STREAM_MAX_TOKENS`), as by a run of a message.
  */
 const running = new WeakMap<PocketApp, Set<string>>();
 
@@ -254,17 +255,19 @@ export async function streamModel(
     app.spend.check(user, source);
 
     const calls = running.get(app) ?? new Set<string>();
-    const key = `${user.id}:${String(source)}`;
+    const keys = [`person:${user.id}`, `family:${String(app.spend.teamRoot(app.rootOf(source)))}`];
 
-    if (calls.has(key)) {
+    if (keys.some((key) => calls.has(key))) {
         throw new HttpError(
             429,
-            "streamModel: one call at a time for a person in a session. Wait for the last one to end.",
+            "streamModel: one call at a time for a person, and in a session and the sessions it started. Wait for the last one to end.",
         );
     }
 
-    calls.add(key);
+    keys.forEach((key) => calls.add(key));
     running.set(app, calls);
+
+    const release = () => keys.forEach((key) => calls.delete(key));
 
     // Nothing waits from here to the loop below, which lets the next call in when this one is counted.
     let stream: ReturnType<typeof app.models.streamSimple>;
@@ -288,7 +291,7 @@ export async function streamModel(
             }),
         );
     } catch (error) {
-        calls.delete(key);
+        release();
 
         throw error;
     }
@@ -312,7 +315,7 @@ export async function streamModel(
 
             final ??= await stream.result();
         } catch (error) {
-            calls.delete(key);
+            release();
             // What went wrong inside is for the server's log; the route gets a plain line.
             app.log(`streamModel for session ${String(source)}: ${describe(error)}`);
 
@@ -327,7 +330,7 @@ export async function streamModel(
             app.log(`streamModel usage for session ${String(source)}: ${describe(error)}`);
         } finally {
             // Its spend is counted: the next call's check sees it.
-            calls.delete(key);
+            release();
         }
 
         const text = final.content

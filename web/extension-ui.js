@@ -1122,8 +1122,14 @@ function sendRefusal(record, live) {
     const grant = grants.get(record.module);
 
     if (grant !== undefined && Date.now() >= grant.deadline) {
+        // The grant's end may have ended the module's work (its `onEnd`): what asked under it is refused, not let in by
+        // a tap from before.
         endGrant(record.module, "idle");
-    } else if (grant !== undefined && grant.id === id) {
+
+        return "The grant ended after 10 minutes with no use";
+    }
+
+    if (grant !== undefined && grant.id === id) {
         touchGrant(grant);
 
         return null;

@@ -1889,8 +1889,8 @@ export interface ConversationWebRequest extends WebRequest {
      * Streams one model call for the person who asked: no tools, nothing in the transcript. It uses the source's model,
      * or a model on the owner's list for subagents and linked sessions. The person must be able to steer the source and
      * have the wheel, and spend limits must allow more work. The cost counts as the source's spend, paid by that
-     * person. A person has one call at a time in a session: another one while it runs is refused with a 429. Call it
-     * while the handler runs; the stream can go on after the handler returns.
+     * person. A person has one call at a time, and so has a session with the sessions it started: another one while it
+     * runs is refused with a 429. Call it while the handler runs; the stream can go on after the handler returns.
      * @since next
      * @experimental
      */
