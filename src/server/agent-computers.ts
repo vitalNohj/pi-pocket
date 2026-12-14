@@ -331,7 +331,7 @@ export function computersLine(app: PocketApp, id: ConversationId): string | unde
         return undefined;
     }
 
-    return "Work on other computers is off for this session; ask before running a task here that was requested elsewhere.";
+    return "Pocket's switch to start sessions or subagents on the person's other linked Pocket computers is off for this session (the person can turn it on); it does not limit SSH or other remote commands you run yourself. Ask before running a task here that was requested from another Pocket computer.";
 }
 
 function shownComputers(app: PocketApp, user: User, audience: readonly Pick<User, "id">[]) {

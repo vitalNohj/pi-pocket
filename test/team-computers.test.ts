@@ -223,7 +223,7 @@ async function offered(id: ConversationId, name = "team") {
  * environment, or PiP's.
  */
 const offLine =
-    "Work on other computers is off for this session; ask before running a task here that was requested elsewhere.";
+    "Pocket's switch to start sessions or subagents on the person's other linked Pocket computers is off for this session (the person can turn it on); it does not limit SSH or other remote commands you run yourself. Ask before running a task here that was requested from another Pocket computer.";
 
 function lineIn(marker: string, section = "environment"): string | undefined {
     const request = requests.findLast((each) => each.includes(marker));
