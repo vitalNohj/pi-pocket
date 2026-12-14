@@ -187,6 +187,18 @@ test("the call acts only on an answer that says it ended well, and reads SEND an
     assert.equal(isNo("No no no"), true);
     assert.equal(isNo("Cancel, that is all."), true, "every split is tried");
     assert.equal(isNo("Cancel that, that's it"), true);
+    assert.equal(
+        isNo(
+            "No, no, don't send it. Cancel that. No, don't send it. Never mind, forget it. That's all, thank you.",
+        ),
+        true,
+        "a long reply that is all refusals",
+    );
+    assert.equal(
+        isNo(`${"no ".repeat(500)}run the linter`),
+        false,
+        "a long reply with a request in it",
+    );
     assert.equal(isNo("No, never mind, don't send it."), true);
     assert.equal(isNo("No thanks, run the linter"), false, "a request after the closings");
     assert.equal(isNo("Nobody asked"), false, "a word that only starts like no");

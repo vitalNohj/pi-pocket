@@ -143,28 +143,30 @@ export const isYes = (text, kind) => {
 
 const ENDINGS = [...PLAIN_NO, ...CLOSINGS];
 
-/** Whether `words` split, whole, into phrases of `first` once, then of `rest` any number of times. */
-const splits = (words, first, rest) =>
-    first.some((phrase) => {
-        if (words === phrase) {
-            return true;
-        }
-
-        return words.startsWith(`${phrase} `) && splits(words.slice(phrase.length + 1), rest, rest);
-    });
-
 /**
  * Whether `text` is only a no: it starts with a refusal, and the rest is refusals and closings in any order ("No, no
  * thanks", "Cancel, that is all"). Every way to split it is tried, so "cancel that is all" is "cancel" and "that is
- * all". A no ends there: it drops the action and asks the talker nothing, so it costs no model call and brings no other
- * action. A no with anything else in it ("No, stop Pi") is not only a no: it drops the action and goes on as the
- * person's next turn.
+ * all"; each word position is looked at once, so a long reply costs no more than its length. A no ends there: it drops
+ * the action and asks the talker nothing, so it costs no model call and brings no other action. A no with anything else
+ * in it ("No, stop Pi") is not only a no: it drops the action and goes on as the person's next turn.
  */
 export const isNo = (text) => {
-    const words = normal(text);
+    const words = normal(text).split(" ");
+    /** Each phrase as its words. */
+    const phrases = (list) => list.map((phrase) => phrase.split(" "));
+    const refusals = phrases(PLAIN_NO);
+    const endings = phrases(ENDINGS);
+    const fits = (phrase, at) => phrase.every((word, i) => words[at + i] === word);
+    /** ends[at]: the words from `at` on are refusals and closings, whole. Filled from the end. */
+    const ends = new Array(words.length + 1).fill(false);
 
-    // A no is short: a long reply is a request, and the search over its splits stays small.
-    return words.length <= 80 && splits(words, PLAIN_NO, ENDINGS);
+    ends[words.length] = true;
+
+    for (let at = words.length - 1; at >= 0; at--) {
+        ends[at] = endings.some((phrase) => fits(phrase, at) && ends[at + phrase.length]);
+    }
+
+    return words[0] !== "" && refusals.some((phrase) => fits(phrase, 0) && ends[phrase.length]);
 };
 
 /** The start of a line that asks to act (`SEND:` or `STOP`): the call says nothing after it. */
