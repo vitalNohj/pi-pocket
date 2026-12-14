@@ -49,7 +49,12 @@ import { Automations } from "./commands/automations.ts";
 import { checkModel, Forks } from "./commands/fork.ts";
 import { attachmentLine, MessagePrep } from "./commands/message-prep.ts";
 import { RunQueue, type StopCause } from "./commands/queue.ts";
-import { type Place, requireOtherComputersOffered, SessionCommands } from "./commands/sessions.ts";
+import {
+    type Place,
+    requireOtherComputersOffered,
+    SessionCommands,
+    type WorktreeTarget,
+} from "./commands/sessions.ts";
 import { switched } from "./agent-computers.ts";
 import {
     type Dismissal,
@@ -277,8 +282,13 @@ export class Commands {
     }
 
     /** Remove a session's worktree folder; its branch stays. One with uncommitted changes stays too, unless `force`. */
-    removeWorktree(id: ConversationId, user: User, force: unknown): Promise<void> {
-        return this.#sessions.removeWorktree(id, user, force);
+    removeWorktree(
+        id: ConversationId,
+        user: User,
+        force: unknown,
+        expected?: WorktreeTarget,
+    ): Promise<void> {
+        return this.#sessions.removeWorktree(id, user, force, expected);
     }
 
     /** Wait for a saved replacement only if Remove worktree is taking the run's folder. */

@@ -13,6 +13,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { ConversationId, TaskId } from "@earendil-works/pi-durable";
 import { THIS_SERVER } from "./access.ts";
 import type { PocketApp } from "./app.ts";
+import type { WorktreeTarget } from "./commands/sessions.ts";
 import type { User } from "./config.ts";
 import { retireArtifacts, startAssetSweep } from "./artifacts.ts";
 import {
@@ -1026,7 +1027,10 @@ export class SessionCleanup {
                     continue;
                 }
 
-                await this.#app.commands.removeWorktree(id, user, false);
+                await this.#app.commands.removeWorktree(id, user, false, {
+                    worktree: meta.worktree,
+                    runner: meta.runner,
+                });
                 outcomes.push({ id: Number(id), done: true, bytes });
             } catch (error) {
                 outcomes.push({ id: Number(id), done: false, why: describe(error) });
@@ -1340,7 +1344,11 @@ export class SessionCleanup {
      * and with which permission: its background tasks and their files, and its worktree when that is clean. A removal
      * cut off after this leaves an archived session without its worktree, as a clean-up does.
      */
-    async #clearThere(id: ConversationId, user: User, worktree: boolean): Promise<void> {
+    async #clearThere(
+        id: ConversationId,
+        user: User,
+        worktree: WorktreeTarget | undefined,
+    ): Promise<void> {
         const app = this.#app;
 
         for (const each of app.conversationsOf(id)) {
@@ -1356,8 +1364,8 @@ export class SessionCleanup {
             );
         }
 
-        if (worktree) {
-            await app.commands.removeWorktree(id, user, false);
+        if (worktree !== undefined) {
+            await app.commands.removeWorktree(id, user, false, worktree);
         }
     }
 
@@ -1376,7 +1384,8 @@ export class SessionCleanup {
         const app = this.#app;
         // The worktree the plan sees: one handed to this session (a removal of the session it shares with) while the
         // plan ran would go unseen.
-        let seen = app.sessionMeta(id)?.worktree?.path;
+        const planned = app.sessionMeta(id);
+        let seen = planned?.worktree?.path;
         const plan = await this.#plan(user, id, emptyDocs, { fast: true });
 
         if (plan === undefined) {
@@ -1425,15 +1434,18 @@ export class SessionCleanup {
             worktreeAccess = place.at === "there" ? place.access : undefined;
 
             if (place.at === "there") {
-                const removeTree = plan.worktree?.state === "clean";
+                const worktree =
+                    plan.worktree?.state === "clean" && planned?.worktree !== undefined
+                        ? { worktree: planned.worktree, runner: planned.runner }
+                        : undefined;
 
-                if (removeTree && app.sessionMeta(id)?.worktree?.path !== seen) {
+                if (worktree !== undefined && app.sessionMeta(id)?.worktree?.path !== seen) {
                     throw new HttpError(409, "The session worktree changed during cleanup.");
                 }
 
-                await this.#clearThere(id, user, removeTree);
+                await this.#clearThere(id, user, worktree);
 
-                if (removeTree) {
+                if (worktree !== undefined) {
                     seen = undefined;
                 }
             }

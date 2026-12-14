@@ -18,7 +18,7 @@ import { clampThinkingLevel, type ModelThinkingLevel } from "@earendil-works/pi-
 import type { ConversationId, ModelRef, Tx } from "@earendil-works/pi-durable";
 import type { PocketApp } from "../app.ts";
 import type { User } from "../config.ts";
-import { DeletedDoc, SessionsDoc } from "../docs.ts";
+import { DeletedDoc, type SessionMeta, SessionsDoc } from "../docs.ts";
 import { describe, HttpError, optionalFlag, optionalText } from "../errors.ts";
 import { homePath } from "../paths.ts";
 import { writePiSession } from "../pi-sessions.ts";
@@ -60,6 +60,9 @@ export const oneLine = (title: string): string =>
 
 /** Where a new session works: a folder, and the worktree it is in when the session has one of its own. */
 export type Place = { cwd: string; worktree?: Worktree; skipped: string[] };
+
+/** The worktree seen by a cleanup plan, on the computer it inspected. */
+export type WorktreeTarget = { worktree: Worktree; runner: string | undefined };
 
 /**
  * The switch for work on other computers (`Commands.otherComputers`) has something to switch: Subagents or Agent Teams
@@ -803,12 +806,40 @@ export class SessionCommands {
     }
 
     /** Remove a session's worktree folder; its branch stays. One with uncommitted changes stays too, unless `force`. */
-    async removeWorktree(id: ConversationId, user: User, force: unknown): Promise<void> {
+    async removeWorktree(
+        id: ConversationId,
+        user: User,
+        force: unknown,
+        expected?: WorktreeTarget,
+    ): Promise<void> {
         const app = this.#app;
+
+        const checkTarget = (meta: SessionMeta | undefined) => {
+            if (expected === undefined) {
+                return;
+            }
+
+            const current = meta?.worktree;
+            const target = expected.worktree;
+
+            if (
+                meta?.runner !== expected.runner ||
+                current?.path !== target.path ||
+                current.branch !== target.branch ||
+                current.source !== target.source ||
+                current.gitDir !== target.gitDir ||
+                current.base !== target.base
+            ) {
+                throw new HttpError(409, "The session worktree changed during cleanup.");
+            }
+        };
 
         app.requireSee(user, id);
         await app.requireDriver(id, user);
-        const worktree = app.sessionMeta(id)?.worktree;
+        const meta = app.sessionMeta(id);
+
+        checkTarget(meta);
+        const worktree = meta?.worktree;
 
         if (app.workspaceScheme(app.cwdOf(id)) !== undefined) {
             throw new HttpError(400, "Remote workspaces do not support worktrees.");
@@ -833,6 +864,8 @@ export class SessionCommands {
             worktree,
             async () => {
                 // Take the placement guard before these reads: no fork may enter the worktree while the runner resolves paths.
+                checkTarget(app.sessionMeta(id));
+
                 if ((await Promise.all(app.busyConversations().map(inside))).some(Boolean)) {
                     throw new HttpError(409, "Pi is working in the worktree: stop it first.");
                 }
@@ -868,6 +901,7 @@ export class SessionCommands {
 
                 const check = () => {
                     app.recheck(id, user);
+                    checkTarget(app.sessionMeta(id));
 
                     if (
                         app
@@ -901,7 +935,7 @@ export class SessionCommands {
 
                 try {
                     await removeWorktree(worktree, force === true, access, check);
-                    const folder = await this.#forget(id, moves);
+                    const folder = await this.#forget(id, moves, checkTarget);
 
                     moved = true;
 
@@ -1068,6 +1102,7 @@ export class SessionCommands {
     async #forget(
         id: ConversationId,
         moves: { id: ConversationId; cwd: string }[],
+        checkTarget?: (meta: SessionMeta | undefined) => void,
     ): Promise<string> {
         const app = this.#app;
 
@@ -1076,11 +1111,13 @@ export class SessionCommands {
         // One save: the session and its subagents go back to the folders the worktree came from, and the session's
         // record says so. Nothing that cuts it short leaves the two apart.
         await app.commit(async (tx) => {
+            const meta = (await app.sessionsIn(tx)).items[String(id)];
+
+            checkTarget?.(meta);
+
             for (const move of moves) {
                 await configureAgent(tx, move.id, { cwd: move.cwd });
             }
-
-            const meta = (await app.sessionsIn(tx)).items[String(id)];
 
             if (meta === undefined) {
                 return;
