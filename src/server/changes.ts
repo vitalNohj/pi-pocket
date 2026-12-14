@@ -4,9 +4,9 @@
  * there, with each file's diff on request.
  */
 import { realpathSync } from "node:fs";
-import { basename, dirname, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { type FolderAccess, limitParallel, localAccess, Unreachable } from "./folder-access.ts";
-import type { GitOptions } from "./git.ts";
+import { GitError, type GitOptions } from "./git.ts";
 import type { ClientEntry } from "./projection.ts";
 
 /** How a file changed, as git sees it: `new` is a file git does not track yet. */
@@ -41,7 +41,17 @@ export type Changes = {
     piOnly: { path: string; entryId: number }[];
 };
 
+export type ChangesBase = { root: string; head: string; branch: string };
+
+export type ChangesDelta = {
+    paths: { path: string; entryId: number; file?: ChangedFile }[];
+    /** A result can both name edits and leave other effects unknown. */
+    reconcile: boolean;
+};
+
 const MAX_FILES = 500;
+
+export const MAX_CHANGE_RESULTS = 16;
 const MAX_DIFF = 300_000;
 /** Untracked files are counted again on every look, so a larger one keeps its count unknown. */
 const MAX_COUNTED_BYTES = 2_000_000;
@@ -70,6 +80,62 @@ const DIFF_FLAGS = [
 const EDITORS = new Set(["write", "edit"]);
 /** The codemode tool's name (`extensions/codemode.ts`): its results list the calls a script made. */
 const CODEMODE = "codemode";
+
+type ScriptCall = { name?: unknown; status?: unknown; path?: unknown };
+
+function scriptCalls(details: unknown): readonly (ScriptCall | undefined)[] | undefined {
+    const calls = (details as { calls?: unknown } | undefined)?.calls;
+
+    return Array.isArray(calls)
+        ? calls.map((call: unknown) =>
+              typeof call === "object" && call !== null ? (call as ScriptCall) : undefined,
+          )
+        : undefined;
+}
+
+function editorPath(name: unknown, path: unknown): string | undefined {
+    return typeof name === "string" && EDITORS.has(name) && typeof path === "string" && path !== ""
+        ? path
+        : undefined;
+}
+
+type SavedChange = { paths: string[]; reconcile: boolean };
+
+/** Use the saved call and result, not the tool's reply text or tool-relative patch. */
+export function savedChange(caller: ClientEntry, result: ClientEntry): SavedChange | undefined {
+    if (caller.kind !== "assistant" || result.kind !== "toolResult" || caller.id >= result.id) {
+        return undefined;
+    }
+
+    const call = caller.blocks.find(
+        (block) =>
+            block.type === "toolCall" && block.id === result.callId && block.name === result.name,
+    );
+
+    if (call?.type !== "toolCall") {
+        return undefined;
+    }
+
+    if (result.name === CODEMODE) {
+        const calls = scriptCalls(result.details);
+        const paths = (calls ?? []).flatMap((each) => {
+            const path = each?.status === "ok" ? editorPath(each.name, each.path) : undefined;
+
+            return path === undefined ? [] : [path];
+        });
+
+        return {
+            paths,
+            reconcile: result.isError || calls === undefined || paths.length !== calls.length,
+        };
+    }
+
+    const path = result.isError ? undefined : editorPath(call.name, call.args.path);
+
+    return path === undefined
+        ? { paths: [], reconcile: true }
+        : { paths: [path], reconcile: false };
+}
 
 /** Resolve a possibly missing path through its nearest existing ancestor. */
 function realpathWithMissingTail(path: string): string {
@@ -114,53 +180,26 @@ function piEdits(
 ): Map<string, number> {
     const piEditPath = (path: string) => place(paths.resolve(cwd, path));
     const edits = new Map<string, number>();
-    /** The reply that made each tool call, by call id. */
-    const callers = new Map<string, number>();
-    /** Calls whose results are errors: an edit that could not find its text changed nothing. */
-    const failed = new Set(
-        entries.flatMap((entry) =>
-            entry.kind === "toolResult" && entry.isError ? [entry.callId] : [],
-        ),
-    );
+    const callers = new Map<string, ClientEntry>();
 
     for (const entry of entries) {
         if (entry.kind === "assistant") {
             for (const block of entry.blocks) {
-                if (block.type !== "toolCall") {
-                    continue;
-                }
-
-                callers.set(block.id, entry.id);
-                const path = block.args.path;
-
-                if (
-                    EDITORS.has(block.name) &&
-                    !failed.has(block.id) &&
-                    typeof path === "string" &&
-                    path !== ""
-                ) {
-                    edits.set(piEditPath(path), entry.id);
+                if (block.type === "toolCall") {
+                    callers.set(block.id, entry);
                 }
             }
-        } else if (entry.kind === "toolResult" && entry.name === CODEMODE) {
-            const calls = (entry.details as { calls?: unknown } | undefined)?.calls;
+        } else if (entry.kind === "toolResult") {
+            const caller = callers.get(entry.callId);
 
-            if (!Array.isArray(calls)) {
+            if (caller === undefined) {
                 continue;
             }
 
-            for (const call of calls as { name?: unknown; status?: unknown; path?: unknown }[]) {
-                if (
-                    typeof call.name !== "string" ||
-                    !EDITORS.has(call.name) ||
-                    call.status !== "ok" ||
-                    typeof call.path !== "string" ||
-                    call.path === ""
-                ) {
-                    continue;
-                }
+            for (const path of savedChange(caller, entry)?.paths ?? []) {
+                const key = piEditPath(path);
 
-                edits.set(piEditPath(call.path), callers.get(entry.callId) ?? entry.id);
+                edits.set(key, Math.max(edits.get(key) ?? 0, caller.id));
             }
         }
     }
@@ -183,22 +222,18 @@ export function editFacts(entry: ClientEntry): ClientEntry | undefined {
         return blocks.length === 0 ? undefined : { id: entry.id, kind: "assistant", blocks };
     }
 
-    if (entry.kind === "toolResult" && (entry.isError || entry.name === CODEMODE)) {
+    if (entry.kind === "toolResult" && (EDITORS.has(entry.name) || entry.name === CODEMODE)) {
         const { id, kind, callId, name, isError } = entry;
-        const calls = (entry.details as { calls?: unknown } | undefined)?.calls;
-        const details = Array.isArray(calls)
-            ? {
-                  calls: (calls as unknown[]).flatMap((call) => {
-                      if (typeof call !== "object" || call === null) {
-                          return [];
-                      }
-
-                      const { name, status, path } = call as Record<string, unknown>;
-
-                      return [{ name, status, path }];
-                  }),
-              }
-            : undefined;
+        const calls = scriptCalls(entry.details);
+        const details =
+            calls === undefined
+                ? undefined
+                : {
+                      calls: calls.map(
+                          (call) =>
+                              call && { name: call.name, status: call.status, path: call.path },
+                      ),
+                  };
 
         return { id, kind, callId, name, isError, text: "", details };
     }
@@ -372,11 +407,64 @@ async function piEditsInRepo(
     return edits;
 }
 
-/** Each change git lists in a repository, as `parseStatus` reads them. */
-const statusOf = async (access: FolderAccess, cwd: string) =>
+/** Each change git lists in a repository, or in the literal paths given, as `parseStatus` reads them. */
+const statusOf = async (access: FolderAccess, cwd: string, paths: readonly string[] = []) =>
     parseStatus(
-        await gitIn(access)(cwd, ["status", "--porcelain=v1", "-z", "--untracked-files=all"]),
+        await gitIn(access)(cwd, [
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=all",
+            ...(paths.length === 0 ? [] : ["--", ...paths]),
+        ]),
     );
+
+async function countNew(access: FolderAccess, root: string, path: string) {
+    try {
+        return parseNumstat(
+            await gitIn(access)(
+                root,
+                [
+                    "diff",
+                    "--no-index",
+                    "--numstat",
+                    "-z",
+                    ...DIFF_FLAGS,
+                    "--",
+                    access.devNull,
+                    path,
+                ],
+                { allowExit: [1] },
+            ),
+        ).get(path);
+    } catch {
+        // A file can disappear or become unreadable after status. Keep the list, with its count unknown.
+        return undefined;
+    }
+}
+
+async function listedFile(
+    root: string,
+    { code, path }: ReturnType<typeof parseStatus>[number],
+    head: string | undefined,
+    counts: ReturnType<typeof parseNumstat>,
+    access: FolderAccess,
+    stat: ReturnType<typeof limitParallel>,
+    diff: ReturnType<typeof limitParallel>,
+): Promise<Omit<ChangedFile, "byPi">> {
+    const version = await stat(() => versionOf(access, access.path.join(root, path)));
+    const fresh =
+        (code === "??" || head === undefined) && version && version.size <= MAX_COUNTED_BYTES
+            ? await diff(() => countNew(access, root, path))
+            : undefined;
+
+    return {
+        path,
+        kind: kindOf(code),
+        ...(fresh ?? counts.get(path)),
+        ...(version === undefined ? {} : { version: version.version }),
+    };
+}
 
 /**
  * The changes in a folder's repository, with the files Pi edited according to `entries`. `onlyHere` leaves out the
@@ -407,7 +495,14 @@ export async function changesIn(
         return {
             files: [],
             more: 0,
-            piOnly: [...edits].map(([path, entryId]) => ({ path, entryId })),
+            piOnly: [...edits]
+                .filter(
+                    ([path]) =>
+                        !onlyHere ||
+                        access.id !== localAccess.id ||
+                        relativeTo(cwd, path) !== undefined,
+                )
+                .map(([path, entryId]) => ({ path, entryId })),
         };
     }
 
@@ -440,55 +535,13 @@ export async function changesIn(
             throw numstat.error;
         }
 
-        // HEAD diffs omit untracked files. Count only the visible, permitted files. The same Git diff handles
-        // binary files, attributes, symlinks and final newlines. No index or files are changed.
-        const count = async (path: string) => {
-            try {
-                return parseNumstat(
-                    await git(
-                        root,
-                        [
-                            "diff",
-                            "--no-index",
-                            "--numstat",
-                            "-z",
-                            ...DIFF_FLAGS,
-                            "--",
-                            access.devNull,
-                            path,
-                        ],
-                        { allowExit: [1] },
-                    ),
-                ).get(path);
-            } catch {
-                // A file can disappear or become unreadable after status. Keep the list, with its count unknown.
-                return undefined;
-            }
-        };
-
         const stat = limitParallel(COUNTS_AT_ONCE);
         // Another computer is far: more counts at once there, where each waits mostly on the link.
         const diff = limitParallel(
             access.id === localAccess.id ? COUNTS_AT_ONCE : COUNTS_AT_ONCE * 4,
         );
         const listedFiles = await Promise.all(
-            listed.map(async ({ code, path }) => {
-                const version = await stat(() => versionOf(access, paths.join(root, path)));
-                // A count needs this file's size, not the sizes of the other files.
-                const fresh =
-                    (code === "??" || head === undefined) &&
-                    version !== undefined &&
-                    version.size <= MAX_COUNTED_BYTES
-                        ? await diff(() => count(path))
-                        : undefined;
-
-                return {
-                    path,
-                    kind: kindOf(code),
-                    ...(fresh ?? counts.get(path)),
-                    ...(version === undefined ? {} : { version: version.version }),
-                };
-            }),
+            listed.map((file) => listedFile(root, file, head, counts, access, stat, diff)),
         );
 
         return { head, listedFiles, more: changed.length - listed.length };
@@ -508,8 +561,15 @@ export async function changesIn(
         byPi: edits.has(paths.join(root, file.path)),
     }));
     const shown = new Set(files.map((file) => paths.join(root, file.path)));
+    const scope = paths.join(root, prefix);
     const piOnly = [...edits]
-        .filter(([path]) => !shown.has(path))
+        .filter(
+            ([path]) =>
+                !shown.has(path) &&
+                (!onlyHere ||
+                    access.id !== localAccess.id ||
+                    relativeTo(scope, path) !== undefined),
+        )
         .map(([path, entryId]) => ({ path: paths.relative(root, path), entryId }));
 
     return {
@@ -522,6 +582,204 @@ export async function changesIn(
         more,
         piOnly,
     };
+}
+
+/** A path strictly inside the folder, in git's spelling. Never use the repository's metadata as a file. */
+function relativeTo(folder: string, file: string): string | undefined {
+    const path = relative(folder, file);
+    const parts = path.split(sep);
+
+    return path === "" ||
+        isAbsolute(path) ||
+        parts.some((part) => part === ".." || part.toLowerCase() === ".git")
+        ? undefined
+        : parts.join("/");
+}
+
+/** Check both the written path and its destination. A deleted file can have missing parents, but not a dangling link. */
+async function checkedPath(folder: string, file: string) {
+    if (relativeTo(folder, file) === undefined || file.includes("\0")) {
+        return undefined;
+    }
+
+    for (let current = file; ; current = dirname(current)) {
+        const info = await localAccess.info(current).catch((error: NodeJS.ErrnoException) => {
+            if (error.code !== "ENOENT") {
+                throw error;
+            }
+
+            return undefined;
+        });
+
+        if (info === undefined && current !== folder) {
+            continue;
+        }
+
+        // Use lstat first. An existing link whose target is missing must not count as a missing path here.
+        const real = await localAccess.realpath(current);
+
+        if (current === folder ? real !== folder : relativeTo(folder, real) === undefined) {
+            return undefined;
+        }
+
+        return current === file ? { real, kind: info?.kind } : { real: file };
+    }
+}
+
+/** A staged add/delete may be half of a rename that status cannot see through a one-file pathspec. */
+const ordinaryChange = (code: string) => code === "??" || /^[ M]{2}$/.test(code);
+
+/** The base of the snapshot, in one git call. An unborn repository uses the full list. */
+async function scopedRepo(cwd: string, base: ChangesBase) {
+    const [root, prefix, head, branch] = (
+        await gitIn(localAccess)(cwd, [
+            "rev-parse",
+            "--show-toplevel",
+            "--show-prefix",
+            "HEAD",
+            "--abbrev-ref",
+            "HEAD",
+        ])
+    )
+        .trimEnd()
+        .split("\n");
+
+    return root &&
+        prefix !== undefined &&
+        head === base.head &&
+        branch === base.branch &&
+        root === base.root
+        ? { root, prefix }
+        : undefined;
+}
+
+/** Refresh only paths from completed tool calls. Null means the caller needs a fresh full snapshot. */
+export async function changesFromSaved(
+    cwd: string,
+    base: ChangesBase,
+    edits: readonly (SavedChange & { entryId: number })[],
+    onlyHere: boolean,
+): Promise<ChangesDelta | null> {
+    let reconcile = edits.some((edit) => edit.reconcile);
+    const named = new Map<string, number>();
+
+    for (const { paths, entryId } of edits) {
+        for (const path of paths) {
+            named.set(path, Math.max(entryId, named.get(path) ?? 0));
+
+            if (named.size > MAX_CHANGE_RESULTS) {
+                return null;
+            }
+        }
+    }
+
+    if (named.size === 0) {
+        return { paths: [], reconcile };
+    }
+
+    try {
+        const repo = await scopedRepo(cwd, base);
+
+        if (repo === undefined) {
+            return null;
+        }
+
+        const here = join(repo.root, repo.prefix);
+        const folder = onlyHere ? here : repo.root;
+        const paths = new Map<string, number>();
+        const check = limitParallel(COUNTS_AT_ONCE);
+        const placed = await Promise.all(
+            [...named].map(([path, entryId]) =>
+                check(async () => {
+                    // These forms have extra meaning to Pi's execution environment. Let the full list handle them.
+                    if (/^(?:@|~|file:\/\/)|[\u00a0\u2000-\u200a\u202f\u205f\u3000]/.test(path)) {
+                        return undefined;
+                    }
+
+                    const found = await checkedPath(folder, resolve(here, path)).catch(
+                        () => undefined,
+                    );
+                    const key =
+                        found?.kind === "file" ? relativeTo(repo.root, found.real) : undefined;
+
+                    return key === undefined ? undefined : { key, entryId };
+                }),
+            ),
+        );
+
+        for (const fact of placed) {
+            if (fact === undefined) {
+                reconcile = true;
+            } else {
+                paths.set(fact.key, Math.max(fact.entryId, paths.get(fact.key) ?? 0));
+            }
+        }
+
+        if (paths.size === 0) {
+            return { paths: [], reconcile };
+        }
+
+        const names = [...paths.keys()];
+        const status = await statusOf(localAccess, repo.root, names);
+
+        if (status.some(({ code, path }) => !ordinaryChange(code) || !paths.has(path))) {
+            return null;
+        }
+
+        const tracked = status.filter(({ code }) => code !== "??").map(({ path }) => path);
+        const counts =
+            tracked.length === 0
+                ? new Map()
+                : parseNumstat(
+                      await gitIn(localAccess)(repo.root, [
+                          "diff",
+                          base.head,
+                          "--numstat",
+                          "-z",
+                          ...DIFF_FLAGS,
+                          "--",
+                          ...tracked,
+                      ]),
+                  );
+        const diff = limitParallel(COUNTS_AT_ONCE);
+        const files = new Map(
+            await Promise.all(
+                status.map(
+                    async (change) =>
+                        [
+                            change.path,
+                            {
+                                ...(await listedFile(
+                                    repo.root,
+                                    change,
+                                    base.head,
+                                    counts,
+                                    localAccess,
+                                    check,
+                                    diff,
+                                )),
+                                byPi: true,
+                            },
+                        ] as const,
+                ),
+            ),
+        );
+
+        if ((await scopedRepo(cwd, base)) === undefined) {
+            return null;
+        }
+
+        return {
+            paths: [...paths].map(([path, entryId]) => ({ path, entryId, file: files.get(path) })),
+            reconcile,
+        };
+    } catch (error) {
+        if (error instanceof GitError) {
+            return null;
+        }
+
+        throw error;
+    }
 }
 
 /**
@@ -558,6 +816,47 @@ async function changeOf(access: FolderAccess, cwd: string, path: string, onlyHer
     };
 }
 
+/** A local patch normally needs only one file's status. Keep the whole status for possible renames. */
+async function patchChangeOf(cwd: string, path: string, onlyHere: boolean) {
+    const access = localAccess;
+    const { root, prefix } = await repoOf(access, cwd);
+    const folder = onlyHere ? join(root, prefix) : root;
+
+    const safe = (name: string) => {
+        const file = resolve(root, name);
+
+        return relativeTo(root, file) === name
+            ? checkedPath(folder, file).catch(() => undefined)
+            : undefined;
+    };
+
+    const missing = () => new Error("That file has no uncommitted changes");
+    const target = await safe(path);
+
+    if (target === undefined) {
+        throw missing();
+    }
+
+    const [status, hasHead] = await Promise.all([
+        statusOf(access, root, target.kind === "directory" ? [] : [path]),
+        hasHeadIn(access, root),
+    ]);
+    let change = status.find((each) => each.path === path);
+
+    if (target.kind !== "directory" && change !== undefined && !ordinaryChange(change.code)) {
+        change = (await statusOf(access, root)).find((each) => each.path === path);
+    }
+
+    if (
+        change === undefined ||
+        (change.from !== undefined && (await safe(change.from)) === undefined)
+    ) {
+        throw missing();
+    }
+
+    return { root, change, hasHead };
+}
+
 /**
  * The diff of one changed file of the repository `cwd` is in, against the last commit; a new file's whole content.
  * Only files that git lists as changed: the path cannot point anywhere else. With `onlyHere`, only files in `cwd`.
@@ -569,7 +868,9 @@ export async function diffOf(
     access: FolderAccess = localAccess,
 ): Promise<string> {
     const git = gitIn(access);
-    const { root, change, hasHead } = await changeOf(access, cwd, path, onlyHere);
+    const { root, change, hasHead } = await (access.id === localAccess.id
+        ? patchChangeOf(cwd, path, onlyHere)
+        : changeOf(access, cwd, path, onlyHere));
     // `--no-index` exits with 1 when the files differ, which is the point. A renamed file is both its paths: given
     // both, git shows what changed in it, not a whole new file.
     const paths = change.from === undefined ? [path] : [change.from, path];

@@ -13,12 +13,13 @@ import {
 } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import type { FauxResponseStep } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import type { ConversationId } from "@earendil-works/pi-durable";
+import { localAccess } from "../src/server/folder-access.ts";
 
 /** The model edits one file and writes another, as asked. */
 const route: FauxResponseStep = (request) => {
@@ -42,6 +43,32 @@ const route: FauxResponseStep = (request) => {
         );
     }
 
+    const named = /\bwrite named ([^\n]+)$/.exec(text)?.[1];
+
+    if (named !== undefined || text.endsWith("restore it")) {
+        return fauxAssistantMessage(
+            [
+                fauxToolCall("write", {
+                    path: named ?? "keep.txt",
+                    content: named === undefined ? "a\nb\n" : "changed\n",
+                }),
+            ],
+            { stopReason: "toolUse" },
+        );
+    }
+
+    if (text.endsWith("fail edit")) {
+        return fauxAssistantMessage(
+            [
+                fauxToolCall("edit", {
+                    path: "keep.txt",
+                    edits: [{ oldText: "not there", newText: "changed" }],
+                }),
+            ],
+            { stopReason: "toolUse" },
+        );
+    }
+
     if (text.endsWith("write outside")) {
         return fauxAssistantMessage(
             [fauxToolCall("write", { path: "../outside.txt", content: "x\n" })],
@@ -54,6 +81,17 @@ const route: FauxResponseStep = (request) => {
             [
                 fauxToolCall("codemode", {
                     code: 'await tools.write({ path: "scripted.txt", content: "x\\n" });\nawait tools.write({ path: "../scripted-outside.txt", content: "y\\n" });',
+                }),
+            ],
+            { stopReason: "toolUse" },
+        );
+    }
+
+    if (text.endsWith("mixed script")) {
+        return fauxAssistantMessage(
+            [
+                fauxToolCall("codemode", {
+                    code: 'await tools.write({ path: "nested.txt", content: "written\\n" });\nawait tools.bash({ command: "printf shell > shell.txt" });\nthrow new Error("after the writes");',
                 }),
             ],
             { stopReason: "toolUse" },
@@ -202,6 +240,191 @@ function repository(name: string, files: Record<string, string>): string {
     return folder;
 }
 
+async function savedResults(id: ConversationId, after = 0) {
+    const entries = await app.transcripts.allEntries(id, false);
+
+    return entries.flatMap((result) => {
+        if (result.kind !== "toolResult" || result.id <= after) {
+            return [];
+        }
+
+        const caller = entries.findLast(
+            (entry) =>
+                entry.id < result.id &&
+                entry.kind === "assistant" &&
+                entry.blocks.some(
+                    (block) =>
+                        block.type === "toolCall" &&
+                        block.id === result.callId &&
+                        block.name === result.name,
+                ),
+        );
+
+        assert.ok(caller);
+
+        return [{ caller: caller.id, result: result.id }];
+    });
+}
+
+test("saved writes check only their paths, including no-op writes and restores to HEAD", async (t) => {
+    const cwd = repository("scoped-writes", { "keep.txt": "a\nb\n", "other.txt": "original\n" });
+    const id = await newSession(app, cwd);
+    const user = owner(app);
+    const { repo } = await app.workspace.changes(id, user);
+    const check = async (after?: number) =>
+        app.workspace.changesForResults(id, user, {
+            cwd,
+            repo,
+            results: await savedResults(id, after),
+        });
+    const git = localAccess.git;
+    const commands: string[][] = [];
+
+    t.mock.method(
+        localAccess,
+        "git",
+        (cwd: string, args: string[], options: Parameters<typeof git>[2]) => {
+            commands.push(args);
+
+            return git(cwd, args, options);
+        },
+    );
+    writeFileSync(join(cwd, "other.txt"), "outside Pi\n");
+    await say(app, id, "restore it");
+    const noOp = await check();
+
+    assert.deepEqual(
+        noOp?.paths.map(({ path, file }) => [path, file]),
+        [["keep.txt", undefined]],
+    );
+    assert.equal(noOp.reconcile, false);
+    await say(app, id, "edit it");
+    const changed = await check();
+    const [file] = changed?.paths ?? [];
+
+    assert.equal(changed?.paths.length, 1);
+    assert.deepEqual(
+        [file?.path, file?.file?.kind, file?.file?.added, file?.file?.removed, file?.file?.byPi],
+        ["keep.txt", "modified", 1, 1, true],
+    );
+    assert.match(await app.workspace.changeDiff(id, user, "keep.txt"), /^-b\n\+c$/m);
+    assert.ok(commands.some(([command]) => command === "status"));
+    assert.ok(
+        commands
+            .filter(([command]) => command === "status" || command === "diff")
+            .every((args) => args.at(-2) === "--" && args.at(-1) === "keep.txt"),
+    );
+    await say(app, id, "restore it");
+    const restored = await check();
+
+    assert.equal(restored?.paths[0]?.file, undefined);
+    assert.ok(restored!.paths[0]!.entryId > file!.entryId);
+    assert.deepEqual(
+        (await app.workspace.changes(id, user)).files.map(({ path }) => path),
+        ["other.txt"],
+    );
+});
+
+test("failed and opaque results do not invent a path; successful nested writes still count", async () => {
+    const cwd = repository("unknown-results", { "keep.txt": "a\nb\n" });
+    const id = await newSession(app, cwd);
+    const user = owner(app);
+    const { repo } = await app.workspace.changes(id, user);
+
+    await say(app, id, "fail edit");
+    const failed = await savedResults(id);
+
+    assert.deepEqual(
+        await app.workspace.changesForResults(id, user, { cwd, repo, results: failed }),
+        { paths: [], reconcile: true },
+    );
+    assert.deepEqual((await app.workspace.changes(id, user)).piOnly, []);
+    await say(app, id, "mixed script");
+    const batch = { cwd, repo, results: await savedResults(id, failed[0]!.result) };
+    const delta = await app.workspace.changesForResults(id, user, batch);
+
+    assert.deepEqual(
+        delta?.paths.map(({ path, file }) => [path, file?.kind]),
+        [["nested.txt", "new"]],
+    );
+    assert.equal(delta?.reconcile, true);
+    assert.deepEqual(
+        (await app.workspace.changes(id, user)).files.map(({ path, byPi }) => [path, byPi]),
+        [
+            ["nested.txt", true],
+            ["shell.txt", false],
+        ],
+    );
+    const other = await newSession(app, cwd);
+
+    assert.deepEqual(
+        await app.workspace.changesForResults(other, user, batch),
+        { paths: [], reconcile: true },
+        "another session's saved IDs do not grant a path",
+    );
+    await assert.rejects(
+        app.workspace.changesForResults(id, user, {
+            ...batch,
+            results: Array(17).fill(batch.results[0]),
+        }),
+        { status: 400 },
+    );
+});
+
+test("scoped updates check the repo, invited folder, symlinks and base", async () => {
+    const top = repository("scoped-boundaries", {
+        "public/page.txt": "hello\n",
+        "private/page.txt": "private\n",
+    });
+    const cwd = join(top, "public");
+    const id = await newSession(app, cwd);
+    const user = owner(app);
+    const guest = app.config.addUser("Scoped editor", "guest", [String(id)]).user;
+    const { repo } = await app.workspace.changes(id, guest);
+    const outside = join(root, "scoped-outside.txt");
+
+    writeFileSync(outside, "outside\n");
+    symlinkSync(outside, join(cwd, "outside-link.txt"));
+    symlinkSync(join(top, "private"), join(cwd, "private-link"), "dir");
+    await say(app, id, "write named page.txt");
+    await say(app, id, "write named ../private/page.txt");
+    await say(app, id, "write named private-link/page.txt");
+    await say(app, id, "write named outside-link.txt");
+    await say(app, id, `write named ${outside}`);
+    const batch = { cwd, repo, results: await savedResults(id) };
+
+    assert.ok(repo?.head, "a committed repository");
+    assert.equal(batch.results.length, 5, "all five fixture calls have a result");
+    const scoped = await app.workspace.changesForResults(id, guest, batch);
+
+    assert.deepEqual(
+        scoped?.paths.map(({ path }) => path),
+        ["public/page.txt"],
+    );
+    assert.equal(scoped?.reconcile, true);
+    assert.deepEqual((await app.workspace.changes(id, guest)).piOnly, []);
+    const all = await app.workspace.changesForResults(id, user, batch);
+
+    assert.deepEqual(
+        all?.paths.map(({ path }) => path),
+        ["public/page.txt", "private/page.txt"],
+    );
+    assert.equal(all?.reconcile, true);
+    await assert.rejects(app.workspace.changeDiff(id, guest, "public/outside-link.txt"), {
+        status: 404,
+    });
+    await assert.rejects(app.workspace.changeDiff(id, guest, "public/private-link/page.txt"), {
+        status: 404,
+    });
+    assert.equal(await app.workspace.changesForResults(id, user, { ...batch, cwd: top }), null);
+    execFileSync("git", ["switch", "-qc", "another"], { cwd });
+    assert.equal(
+        await app.workspace.changesForResults(id, user, batch),
+        null,
+        "branch changed at the same HEAD",
+    );
+});
+
 test("someone invited to one session sees the changes in its folder, not the rest of the repository", async () => {
     const shared = repository("shared", {
         "public/page.txt": "hello\n",
@@ -242,6 +465,31 @@ test("a renamed file's diff is what changed in it, under both its names", async 
     assert.match(diff, /^rename from "caf\\303\\251\.txt"$/m);
     assert.match(diff, /^\+four$/m);
     assert.doesNotMatch(diff, /^\+one$/m, "not the whole file as new");
+});
+
+test("a saved edit to a rename needs the whole list; a scoped guest does not see the other end", async () => {
+    const top = repository("scoped-move", {
+        "private/old.txt": "one\ntwo\nthree\n",
+        "public/keep.txt": "keep\n",
+    });
+    const cwd = join(top, "public");
+    const id = await newSession(app, cwd);
+    const user = owner(app);
+    const { repo } = await app.workspace.changes(id, user);
+    const guest = app.config.addUser("Scoped reader", "guest", [String(id)]).user;
+
+    execFileSync("git", ["mv", "private/old.txt", "public/new.txt"], { cwd: top });
+    await say(app, id, "write named new.txt");
+    assert.equal(
+        await app.workspace.changesForResults(id, user, {
+            cwd,
+            repo,
+            results: await savedResults(id),
+        }),
+        null,
+    );
+    assert.match(await app.workspace.changeDiff(id, user, "public/new.txt"), /private\/old\.txt/);
+    await assert.rejects(app.workspace.changeDiff(id, guest, "public/new.txt"), { status: 404 });
 });
 
 test("each look finds Pi's edits since the last one, in a fork too", async () => {
