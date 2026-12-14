@@ -61,6 +61,7 @@ import { markOf, StateMark } from "./state-mark.js";
 import { dismiss as dismissSubagent } from "./subagents.js";
 import { finishedUnseen, fromServer, markSeen, restoreSeen, seenSnapshot } from "./seen.js";
 import { isPinned, isRailPinned, prefs, setPrefs, SIDEBAR_WIDTH, togglePin } from "./theme.js";
+import { pinTouchMove, startRowDrag } from "./pin-drag.js";
 import {
     APPLE,
     dragWidth,
@@ -1154,6 +1155,7 @@ function SessionRow({
     onAnswer,
     onDismiss,
     rowActions = NO_ACTIONS,
+    pin = false,
 }) {
     // Where it rises in, in turn, when it is new to this page; null when it shows as it was.
     const [arrival] = useState(() => {
@@ -1217,6 +1219,7 @@ function SessionRow({
         data-part="session-row"
         data-state=${ROW_STATES[mark.shape.split(" ")[0]]}
         data-id=${session.id}
+        data-pin=${pin ? "" : undefined}
         data-linked-depth=${depth > 0 ? depth : undefined}
         style=${acts.length > 0 ? [style, `--acts:${acts.length}`].filter(Boolean).join(";") : style}
     >
@@ -1226,11 +1229,20 @@ function SessionRow({
             data-part="session-button"
             aria-current=${open ? "page" : undefined}
             ...${sessionReadEvents(session.id, {
-                onPress: (event) => onSelect(event, session.id, setPressing),
+                onPress: (event) => {
+                    // A pinned row drags among the pins: at once with a mouse, after a rest with a finger.
+                    if (pin && !event.currentTarget.closest(".tap-selecting")) {
+                        startRowDrag(event, session.id);
+                    }
+
+                    onSelect(event, session.id, setPressing);
+                },
                 enabled: (button) => !button.closest(".tap-selecting"),
             })}
             onClick=${(event) => onPick(event, session.id)}
             onContextMenu=${(event) => onMenu(event, session.id)}
+            aria-keyshortcuts=${pin ? "Alt+Shift+ArrowLeft Alt+Shift+ArrowRight" : undefined}
+            onTouchMove=${pin ? pinTouchMove : undefined}
             title=${tip}
         >
             <span class="session-mark">
@@ -2802,6 +2814,14 @@ function AllSessions({ compact = false, explorer = null }) {
             hit: hitOf(session, needle, home),
             needle: searchMarks ? undefined : needle,
             folders: tab === "folders" && needle === "",
+            // Pinned rows of the sidebar's own Pinned group drag into another place among the pins.
+            pin:
+                !explorer &&
+                !needle &&
+                view === "base" &&
+                group.key === "pinned" &&
+                depth === 0 &&
+                pins.has(session.id),
         };
         const kept = drawnRows.current.last[view].get(session.id);
 
@@ -2869,6 +2889,7 @@ function AllSessions({ compact = false, explorer = null }) {
             onAnswer=${onAnswer}
             onDismiss=${onDismiss}
             rowActions=${rowActions}
+            pin=${place.pin}
         />`;
 
         drawnRows.current[view].rows.set(session.id, { place, row });
