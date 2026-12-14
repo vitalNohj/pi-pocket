@@ -199,7 +199,7 @@ const quota = {
         "Ask the user to try again after their usage limit resets or use an API key instead.",
 };
 
-test("an account added while a request waits is offered to it", async () => {
+test("an account added while a request waits for a quota takes the request", async () => {
     const accounts = pool();
     const g = gate({
         ...accounts.deps,
@@ -217,8 +217,7 @@ test("an account added while a request waits is offered to it", async () => {
         assert.equal(g.waitFor(1)?.nextAccount, undefined);
         accounts.add("x");
         g.accountsChanged();
-        await until(() => g.waitFor(1)?.nextAccount === true);
-        assert.equal(g.useNextAccount(1), true);
+        // Nobody presses Use next account: the quota's waiter moves by itself, long before the gate's next try.
         assert.equal((await result).stopReason, "stop");
         assert.deepEqual(
             rt.calls.map(({ apiKey }) => apiKey),
@@ -292,14 +291,40 @@ test("with waiting off, a cache refresh goes on the route the session's requests
             (await ask(rt, "m", "p", noWait({ sessionId: "1" }, true))).stopReason,
             "stop",
         );
-        // A session with no account kept (evicted, or before this version) refreshes on the default route.
+        assert.equal(rt.calls.length, 2);
+
+        // A session with no account kept (an evicted assignment) may have its cache on any account: nothing is sent.
+        const unknown = await ask(rt, "m", "p", noWait({ sessionId: "2" }, true));
+
+        assert.equal(unknown.errorMessage, "No active account for cache refresh");
+        assert.deepEqual(
+            rt.calls.map(({ apiKey }) => apiKey),
+            [undefined, undefined],
+        );
+    } finally {
+        g.close();
+    }
+});
+
+test("once the last extra account is gone, a turn on the primary is what a cache refresh keeps", async () => {
+    const accounts = pool("x");
+    const g = gate({ ...accounts.deps, tuning: { ...TUNING, subscriptionBackoffMs: 60_000 } });
+    const rt = fake([quota], { ok: true });
+
+    g.install(rt.models);
+
+    try {
+        assert.equal((await ask(rt, "m", "p", { sessionId: "1" })).stopReason, "stop");
+        accounts.remove("x");
+        g.reset("x");
+        assert.equal((await ask(rt, "m", "p", { sessionId: "1" })).stopReason, "stop");
         assert.equal(
-            (await ask(rt, "m", "p", noWait({ sessionId: "2" }, true))).stopReason,
+            (await ask(rt, "m", "p", noWait({ sessionId: "1" }, true))).stopReason,
             "stop",
         );
         assert.deepEqual(
             rt.calls.map(({ apiKey }) => apiKey),
-            [undefined, undefined, undefined],
+            [undefined, "x-key", undefined, undefined],
         );
     } finally {
         g.close();

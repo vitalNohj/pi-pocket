@@ -206,6 +206,8 @@ type Waiter = {
     another?: () => string | undefined;
     /** Read the account pool again: one was added or removed while this request waits. */
     refresh?: () => void;
+    /** The pool changed while it waited: leave the gate and choose the route again. */
+    reroute?: true;
     switchTo?: string;
     /** The gate this request is in the set of. */
     at?: Gate | undefined;
@@ -838,7 +840,15 @@ export class LimitGate {
         };
 
         waiter.refresh = () => {
-            void reread().then(() => this.#deps.changed());
+            void reread().then(() => {
+                // A waiter (not the canary, whose request is out) routes again: a new account may take it now.
+                if (waiter.at !== undefined && waiter.at.canary !== waiter) {
+                    waiter.reroute = true;
+                    waiter.poke?.();
+                }
+
+                this.#deps.changed();
+            });
         };
 
         try {
@@ -870,13 +880,12 @@ export class LimitGate {
                 const route = this.#route(model, choices, preferred, wait);
                 const accountId = route?.token === undefined ? undefined : route.id;
 
-                // A cache refresh goes on the account whose cache it keeps, or not at all. With no account kept for the
-                // session, its requests went on the default route, as this one does.
-                if (
-                    replay &&
-                    preferred !== undefined &&
-                    (route?.id ?? model.provider) !== preferred
-                ) {
+                // A cache refresh goes on the account whose cache it keeps, or not at all. A session with no account kept
+                // used the primary only if there is no extra account now: else its account is not known (an evicted
+                // assignment), and nothing is sent.
+                const kept = preferred ?? (accounts === undefined ? model.provider : undefined);
+
+                if (replay && pool !== undefined && (route?.id ?? model.provider) !== kept) {
                     return end(
                         failure(model, started, "error", "No active account for cache refresh"),
                     );
@@ -899,6 +908,7 @@ export class LimitGate {
                     const turn = await this.#wait(gate, waiter);
 
                     delete waiter.another;
+                    delete waiter.reroute;
 
                     if (waiter.switchTo !== undefined) {
                         preferred = waiter.switchTo;
@@ -958,11 +968,18 @@ export class LimitGate {
 
                 if (route !== undefined) {
                     preferred = route.id;
+                }
 
-                    // Also without waiting: a cache refresh of the session must find the account its cache is on.
-                    if (assignment !== undefined && !replay) {
-                        this.#remember(assignment, route.id);
-                    }
+                // While there is an extra account, every request keeps its route, the primary too and also without
+                // waiting: a cache refresh of the session must find the account its cache is on. With none left, a kept
+                // route is replaced by the primary. A pool of the primary alone keeps nothing (no write per session).
+                if (
+                    assignment !== undefined &&
+                    !replay &&
+                    pool !== undefined &&
+                    (accounts !== undefined || this.#assigned.has(assignment))
+                ) {
+                    this.#remember(assignment, route?.id ?? model.provider);
                 }
 
                 // The canary's first content opens its gate, while the answer still streams: the others need not wait for
@@ -1600,7 +1617,7 @@ export class LimitGate {
                     return (turn = "aborted");
                 }
 
-                if (waiter.switchTo !== undefined) {
+                if (waiter.switchTo !== undefined || waiter.reroute) {
                     return (turn = "go");
                 }
 
