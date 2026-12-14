@@ -282,13 +282,13 @@ test("a run admitted during the Git removal uses the replacement folder", async 
             model: { provider: "faux", modelId: "faux-1" },
         });
         const tree = local.sessionMeta(id)!.worktree!;
-        const original = local.commands.worktreeFolderSettled.bind(local.commands);
+        const original = local.commands.worktreeFolderFor.bind(local.commands);
 
         t.mock.method(
             local.commands,
-            "worktreeFolderSettled",
-            (target: typeof id, signal?: AbortSignal) => {
-                const result = original(target, signal);
+            "worktreeFolderFor",
+            (target: typeof id, folder: string, signal?: AbortSignal) => {
+                const result = original(target, folder, signal);
 
                 if (target === id) {
                     void result.then(

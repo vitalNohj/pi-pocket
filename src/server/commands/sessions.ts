@@ -81,8 +81,11 @@ export class SessionCommands {
     readonly #removalEnded: (() => void)[] = [];
     /** The removals in `#removing`, as they run: a stop waits for them (`removalsSettled`). */
     readonly #inFlight = new Set<Promise<unknown>>();
-    /** A conversation must not build its execution environment while Git removes the folder it still has saved. */
-    readonly #worktreeMoves = new Map<ConversationId, Promise<void>>();
+    /** A conversation must not build its execution environment for the folder Git is removing. */
+    readonly #worktreeMoves = new Map<
+        ConversationId,
+        { from: string; to: string; saved: Promise<boolean> }
+    >();
     #stopping = false;
     /** Folders that a session without a worktree of its own is being made in now (`inPlace`). */
     readonly #placing: { cwd: string; runner: string | undefined }[] = [];
@@ -848,11 +851,16 @@ export class SessionCommands {
                 }
 
                 const back = await sourceFolders(worktree, access);
-                const moves: { id: ConversationId; cwd: string }[] = [];
+                const moves: { id: ConversationId; from: string; cwd: string }[] = [];
 
                 for (const each of app.conversationsOf(id)) {
-                    if (await inside(each)) {
-                        moves.push({ id: each, cwd: await back(app.cwdOf(each)) });
+                    const from = app.cwdOf(each);
+
+                    if (
+                        app.runnerOf(each) === runner &&
+                        (await inWorktree(worktree, from, access))
+                    ) {
+                        moves.push({ id: each, from, cwd: await back(from) });
                     }
                 }
 
@@ -880,24 +888,32 @@ export class SessionCommands {
                     }
                 };
 
-                const settled = Promise.withResolvers<void>();
+                const saved = Promise.withResolvers<boolean>();
+                let moved = false;
 
-                for (const each of moving) {
-                    this.#worktreeMoves.set(each, settled.promise);
+                for (const move of moves) {
+                    this.#worktreeMoves.set(move.id, {
+                        from: move.from,
+                        to: move.cwd,
+                        saved: saved.promise,
+                    });
                 }
 
                 try {
                     await removeWorktree(worktree, force === true, access, check);
+                    const folder = await this.#forget(id, moves);
 
-                    return await this.#forget(id, moves);
+                    moved = true;
+
+                    return folder;
                 } finally {
                     for (const each of moving) {
-                        if (this.#worktreeMoves.get(each) === settled.promise) {
+                        if (this.#worktreeMoves.get(each)?.saved === saved.promise) {
                             this.#worktreeMoves.delete(each);
                         }
                     }
 
-                    settled.resolve();
+                    saved.resolve(moved);
                 }
             },
             { runner },
@@ -910,28 +926,42 @@ export class SessionCommands {
         );
     }
 
-    /** If Git is removing this conversation's folder, wait until its replacement is saved or the removal fails. */
-    async worktreeFolderSettled(id: ConversationId, signal?: AbortSignal): Promise<void> {
+    /** Keep the run's folder unless Git removes that exact folder and its replacement is saved. */
+    async worktreeFolderFor(
+        id: ConversationId,
+        cwd: string,
+        signal?: AbortSignal,
+    ): Promise<string> {
+        let folder = cwd;
+
         while (true) {
             const move = this.#worktreeMoves.get(id);
 
-            if (move === undefined) {
-                return;
+            if (move?.from !== folder) {
+                return folder;
             }
 
+            let saved: boolean;
+
             if (signal === undefined) {
-                await move;
+                saved = await move.saved;
             } else {
                 signal.throwIfAborted();
                 const stopped = Promise.withResolvers<never>();
                 const listener = addAbortListener(signal, () => stopped.reject(signal.reason));
 
                 try {
-                    await Promise.race([move, stopped.promise]);
+                    saved = await Promise.race([move.saved, stopped.promise]);
                 } finally {
                     listener[Symbol.dispose]();
                 }
             }
+
+            if (!saved) {
+                return folder;
+            }
+
+            folder = move.to;
         }
     }
 

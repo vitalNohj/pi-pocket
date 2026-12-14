@@ -1838,6 +1838,12 @@ export class PocketApp {
                 // Pocket arms the wake for sleeping tasks itself, so a clock jump can arm it again (`#armWake`).
                 onWake: (wake) => this.#armWake(wake.at),
                 env: async ({ conversationId, cwd }, context) => {
+                    // Find a pending removal before other waits can let it finish. Otherwise keep the supplied cwd.
+                    const folder = await this.commands.worktreeFolderFor(
+                        conversationId,
+                        cwd ?? this.defaultCwd,
+                        context.abortSignal,
+                    );
                     // Offline is offline (`docs/runners.md`): a turn or tool call of a session on another computer waits
                     // here until that computer is back, rather than failing. Stop ends the wait.
                     const runner = this.runnerOf(conversationId);
@@ -1848,13 +1854,7 @@ export class PocketApp {
                         await this.#uploads.get(conversationId as ConversationId);
                     }
 
-                    // A run admitted while Git removes its worktree uses the saved replacement folder.
-                    await this.commands.worktreeFolderSettled(conversationId, context.abortSignal);
-
-                    return this.#wrapped(
-                        conversationId,
-                        this.#agents.get(conversationId)?.cwd ?? cwd ?? this.defaultCwd,
-                    );
+                    return this.#wrapped(conversationId, folder);
                 },
                 conversationCreated: async (tx, conversation) => {
                     // Every conversation gets the app's documents up front, so views can read them from the start.

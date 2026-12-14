@@ -1085,6 +1085,54 @@ describe("a session on another computer", () => {
         }
     });
 
+    it("a run waiting for its computer keeps its folder unless that folder's worktree was removed", async (t) => {
+        const user = owner(app);
+        const initial = join(there, "admitted-folder");
+        const other = join(there, "changed-folder");
+
+        mkdirSync(initial);
+        mkdirSync(other);
+        const { id } = await app.commands.createSession(user, { cwd: initial, runner: runnerId });
+        const link = app.runners.link(runnerId);
+        const whenOnline = link.whenOnline.bind(link);
+        const waiting = Promise.withResolvers<void>();
+        const resume = Promise.withResolvers<void>();
+
+        // Delay the environment's wait for the runner independently of the requests that save the new folder.
+        t.mock.method(link, "whenOnline", async (signal?: AbortSignal) => {
+            if (signal !== undefined) {
+                waiting.resolve();
+                await resume.promise;
+            }
+
+            await whenOnline(signal);
+        });
+        const { submissionId } = await app.commands.submit(id, user, {
+            text: "keep the admitted folder",
+            requestId: crypto.randomUUID(),
+        });
+        const done = (await app.harness.submission(submissionId, context))!.wait(context);
+
+        void done.catch(() => {});
+
+        try {
+            await waiting.promise;
+            await app.commands.configure(id, user, { cwd: other });
+            assert.equal(app.cwdOf(id), other);
+            resume.resolve();
+            await done;
+            assert.equal(
+                sections.environment
+                    ?.split("\n")
+                    .find((line) => line.startsWith("Working directory: ")),
+                `Working directory: ${initial}, on the computer "Laptop"`,
+            );
+        } finally {
+            resume.resolve();
+            await done.catch(() => {});
+        }
+    });
+
     it("offline is offline: a message waits for the computer, Stop ends the wait, and it goes on when back", async (t) => {
         // Online, nothing outside the session holds it up.
         assert.equal(app.waitsOutside(id as never), false);
