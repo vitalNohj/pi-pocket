@@ -209,12 +209,12 @@ A project's own `.pi/settings.json` and prompt templates on that computer are no
 
 A session can let Pi start subagents and linked sessions on another computer than its own, or in another folder. It is off in every session until a person turns it on:
 
-- **New session:** tick **Work on other computers**, after **Own git worktree**.
-- **A session that exists:** Menu → **Workspace** → **Work on other computers**, **On** or **Off**.
+- **New session:** tick **Start subagents and linked teammates on other computers**, after **Own git worktree**.
+- **A session that exists:** Menu → **Workspace** → **Start subagents and linked teammates on other computers**, **On** or **Off**.
 
 Both show only to a person who may start sessions on two computers or more, and only while the Subagents extension or Agent Teams is on. The person who changes it must be able to start sessions on the session's computer, and must hold the turn when turns are on. A person invited to one session cannot change it. PiP has no such switch: see [PiP](#pip-on-other-computers) below.
 
-While the switch is off, a regular session that could use it gets one line in its environment block: `Pocket's switch to start sessions or subagents on the person's other linked Pocket computers is off for this session (the person can turn it on); it does not limit SSH or other remote commands you run yourself. Ask before running a task here that was requested from another Pocket computer.` The line names no computer. It is absent when fewer than two computers can be shown to everyone who can see the session. It does not go to linked sessions, subagents, or PiP.
+While the switch is off, a regular session that could use it gets one line in its environment block: `Pi Pocket cannot start subagents or linked teammates on another computer from this session. If asked to start one there, say it is unavailable; do not start it here instead. This setting does not change the normal shell or approval rules for SSH.` The line names no computer. It is absent when fewer than two computers can be shown to everyone who can see the session. It does not go to linked sessions, subagents, or PiP.
 
 While it is on, three things change in what Pi reads in that session:
 
