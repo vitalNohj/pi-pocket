@@ -25,7 +25,17 @@ import {
     switchBranch,
     validBranchName,
 } from "./branches.ts";
-import { type Changes, changesIn, diffOf, editFacts, revertFile } from "./changes.ts";
+import {
+    type Changes,
+    type ChangesDelta,
+    changesFromSaved,
+    changesIn,
+    diffOf,
+    editFacts,
+    MAX_CHANGE_RESULTS,
+    revertFile,
+    savedChange,
+} from "./changes.ts";
 import type { User } from "./config.ts";
 import { describe, HttpError } from "./errors.ts";
 import { matchesUpload, type ReadableFile, type UploadContent } from "./upload-content.ts";
@@ -42,7 +52,7 @@ import {
 import { GitError } from "./git.ts";
 import { displayPath, expandFolder, expandHome } from "./paths.ts";
 import { reveal, revealOn } from "./reveal.ts";
-import type { ClientEntry } from "./projection.ts";
+import { type ClientEntry, projectEntry } from "./projection.ts";
 import { isImagePath } from "./http/assets.ts";
 import { RunnerImages, type ImageSource } from "./runner-images.ts";
 
@@ -1046,6 +1056,88 @@ export class Workspace {
         this.#changesUnderWay.set(key, pending);
 
         return pending;
+    }
+
+    /** A local snapshot can be brought up to date from completed calls in this session. No path comes from the client. */
+    async changesForResults(
+        id: ConversationId,
+        user: User,
+        body: {
+            cwd?: unknown;
+            repo?: { root?: unknown; branch?: unknown; head?: unknown } | null;
+            results?: unknown;
+        },
+    ): Promise<ChangesDelta | null> {
+        this.#app.requireSteer(user, id);
+        this.#app.requireReach(user, id);
+        this.requireLocal(id);
+
+        const { repo, results } = body;
+        const validId = (value: unknown): value is number =>
+            typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+
+        if (
+            typeof body.cwd !== "string" ||
+            typeof repo?.root !== "string" ||
+            typeof repo.branch !== "string" ||
+            typeof repo.head !== "string" ||
+            !Array.isArray(results) ||
+            results.length === 0 ||
+            results.length > MAX_CHANGE_RESULTS ||
+            !results.every(
+                (ref: { caller?: unknown; result?: unknown } | null) =>
+                    validId(ref?.caller) && validId(ref?.result),
+            )
+        ) {
+            throw new HttpError(
+                400,
+                "Send the Changes snapshot's base and a batch of saved tool results.",
+            );
+        }
+
+        const cwd = this.#app.cwdOf(id);
+        const onlyHere = this.#app.readableFolders(user, id) !== undefined;
+        const stillLocal = () =>
+            this.#app.runnerOf(id) === undefined && this.#app.cwdOf(id) === cwd;
+
+        if (body.cwd !== cwd || !stillLocal()) {
+            return null;
+        }
+
+        const entry = (entryId: number) => this.#app.transcripts.visibleEntry(id, entryId);
+        const edits = await Promise.all(
+            (results as { caller: number; result: number }[]).map(async (ref) => {
+                const [call, reply] = await Promise.all([entry(ref.caller), entry(ref.result)]);
+
+                if (
+                    call === undefined ||
+                    reply === undefined ||
+                    call.conversationId !== id ||
+                    reply.conversationId !== id
+                ) {
+                    return { paths: [], reconcile: true, entryId: ref.caller };
+                }
+
+                const caller = projectEntry(call);
+                const result = projectEntry(reply);
+                const edit = caller && result && savedChange(caller, result);
+
+                return { ...(edit ?? { paths: [], reconcile: true }), entryId: ref.caller };
+            }),
+        );
+        const delta = await changesFromSaved(
+            cwd,
+            { root: repo.root, branch: repo.branch, head: repo.head },
+            edits,
+            onlyHere,
+        );
+
+        this.#app.requireSteer(user, id);
+        this.#app.requireReach(user, id);
+
+        return stillLocal() && (this.#app.readableFolders(user, id) !== undefined) === onlyHere
+            ? delta
+            : null;
     }
 
     /** A session's history as far as Changes reads it, oldest first, read from storage since the last look. */

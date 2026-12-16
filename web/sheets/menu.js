@@ -93,7 +93,7 @@ function Places({ common = false }) {
 
 /** Only people who can open Files request its shared changes data, just as the top bar does. */
 function PlacesWithChanges({ common }) {
-    const { changes } = useChanges({ refresh: true });
+    const { changes } = useChanges();
 
     return html`<${PlacesGrid} changes=${changes} common=${common} />`;
 }

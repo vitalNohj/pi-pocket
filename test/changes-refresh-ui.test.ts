@@ -12,6 +12,8 @@ import {
     type ChangesTiming,
 } from "./changes-refresh-fixture.ts";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, test, type TestContext } from "node:test";
 import { setTimeout as wait } from "node:timers/promises";
@@ -74,12 +76,18 @@ async function open(id: ConversationId) {
             ),
         "the clean Changes list",
     );
+    await until(
+        () =>
+            check(`(await import("/view-cache.js")).viewSynced(${Number(id)}) &&
+            !(await import("/changes-live.js")).changesCache.get(${Number(id)})?.work`),
+        "the first live view and its Changes reads to settle",
+    );
 }
 
 async function turn(id: ConversationId, file: string) {
     const before = await page.evaluate(`${appView}.order.at(-1)`);
 
-    await say(lab.app, id, `write ${file}`);
+    await say(lab.app, id, file);
     await until(
         () =>
             check(`await (async () => {
@@ -93,143 +101,281 @@ async function turn(id: ConversationId, file: string) {
     );
 }
 
-/** Hold a real snapshot after Git has read it, so it cannot already include files written while it waits. */
+/** Hold a real answer after Git has read it. New writes cannot already be in it. */
 function trackLists(t: TestContext) {
-    type Call = { id: ConversationId; active: number; ready: boolean; release: () => void };
+    type Call = { id: ConversationId; scoped: boolean; ready: boolean; release: () => void };
     const calls: Call[] = [];
-    const read = lab.app.workspace.changes.bind(lab.app.workspace);
+    const list = lab.app.workspace.changes.bind(lab.app.workspace);
+    const paths = lab.app.workspace.changesForResults.bind(lab.app.workspace);
     const hold = new Set<ConversationId>();
-    const active = new Map<ConversationId, number>();
 
-    t.mock.method(lab.app.workspace, "changes", async (...args: Parameters<typeof read>) => {
-        const [id] = args;
-        const count = (active.get(id) ?? 0) + 1;
+    const track = async <T>(id: ConversationId, scoped: boolean, read: Promise<T>) => {
         const gate = Promise.withResolvers<void>();
-        const call = { id, active: count, ready: false, release: gate.resolve };
+        const call = { id, scoped, ready: false, release: gate.resolve };
         const delayed = hold.delete(id);
 
         calls.push(call);
-        active.set(id, count);
+        const snapshot = await read;
 
-        try {
-            const snapshot = await read(...args);
+        call.ready = true;
 
-            call.ready = true;
-
-            if (delayed) {
-                await gate.promise;
-            }
-
-            return snapshot;
-        } finally {
-            active.set(id, (active.get(id) ?? 1) - 1);
+        if (delayed) {
+            await gate.promise;
         }
-    });
+
+        return snapshot;
+    };
+
+    t.mock.method(lab.app.workspace, "changes", (...args: Parameters<typeof list>) =>
+        track(args[0], false, list(...args)),
+    );
+    t.mock.method(lab.app.workspace, "changesForResults", (...args: Parameters<typeof paths>) =>
+        track(args[0], true, paths(...args)),
+    );
     t.after(() => calls.forEach((call) => call.release()));
 
-    const forSession = (id: ConversationId) => calls.filter((call) => call.id === id);
-
-    return { hold, forSession };
+    return { hold, forSession: (id: ConversationId) => calls.filter((call) => call.id === id) };
 }
 
-test("Changes shows a tool's new row well before the old 1200 ms quiet wait", real, async () => {
-    const id = await changesSession(lab.app, ["fast.txt"]);
+test(
+    "Changes shows the saved edit through a scoped request, without a full scan",
+    real,
+    async () => {
+        const id = await changesSession(lab.app, ["fast.txt"]);
 
-    await open(id);
-    await page.type({ selector: composer }, "write fast.txt");
-    await until(() => has(send), "Send to enable");
-    const timing = JSON.parse(
-        await page.evaluate(`JSON.stringify(await ${measureChange("fast.txt")})`),
-    ) as ChangesTiming;
+        await open(id);
+        await page.type({ selector: composer }, "edit fast.txt");
+        await until(() => has(send), "Send to enable");
+        const timing = JSON.parse(
+            await page.evaluate(`JSON.stringify(await ${measureChange("fast.txt")})`),
+        ) as ChangesTiming;
+        const savedAt = lab.committed.get(timing.resultId);
 
-    assert.ok(
-        timing.idleToRow < 900,
-        `idle to row: ${Math.round(timing.idleToRow)} ms (idle to request: ${Math.round(timing.idleToRequest)} ms)`,
-    );
-});
+        assert.ok(savedAt);
+        assert.equal(timing.scoped, 1);
+        assert.equal(timing.full, 0);
+        assert.ok(
+            timing.rowAt - savedAt < 1200,
+            `saved result to row: ${timing.rowAt - savedAt} ms`,
+        );
+    },
+);
 
-test("several tool turns behind one Changes read need just one trailing read", real, async (t) => {
-    const files = ["first.txt", "second.txt", "third.txt", "fourth.txt"];
+test("results that arrive during a full read get one scoped follow-up", real, async (t) => {
+    const files = ["first.txt", "second.txt", "third.txt"];
     const id = await changesSession(lab.app, files);
 
     await open(id);
     const { hold, forSession } = trackLists(t);
 
     hold.add(id);
-    await turn(id, files[0]!);
-    await until(() => forSession(id)[0]?.ready === true, "the first held Changes snapshot");
+    await tap(`${changesPanel} [aria-label="Refresh"]`);
+    await until(() => forSession(id)[0]?.ready === true, "the held Changes snapshot");
 
-    for (const file of files.slice(1)) {
-        await turn(id, file);
+    for (const file of files) {
+        await turn(id, `write ${file}`);
     }
 
-    // Let the quiet timer expire while the first snapshot is still held.
-    await wait(1400);
-    assert.equal(forSession(id).length, 1, "one list read while its result is held");
+    assert.equal(forSession(id).length, 1, "no scoped read can overtake the full read");
     forSession(id)[0]!.release();
-
-    await until(
-        () => has(changeRow("fourth.txt")),
-        "the last change to show without a manual refresh",
-    );
+    await until(() => has(changeRow("third.txt")), "the last change after the held read");
 
     for (const file of files) {
         assert.equal(await has(changeRow(file)), true, file);
     }
 
     assert.deepEqual(
-        forSession(id).map((call) => call.active),
-        [1, 1],
+        forSession(id).map((call) => call.scoped),
+        [false, true],
     );
 });
 
-test("switching away and back keeps a newer change behind an older response", real, async (t) => {
-    const a = await changesSession(lab.app, ["old.txt", "while-away.txt"]);
-    const b = await changesSession(lab.app, ["new.txt"]);
+test("the first live view refreshes a full read from the kept session", real, async (t) => {
+    const file = "before-first-view.txt";
+    const id = await changesSession(lab.app, [file]);
 
-    await open(a);
+    await open(id);
+    await turn(id, "a reply to keep");
+    await page.evaluate('(await import("/store.js")).navigate(null)');
+    await until(
+        () => [...lab.app.clients].every((client) => client.conversationId !== id),
+        "the tab to leave the session",
+    );
+
+    const { hold, forSession } = trackLists(t);
+    const view = Promise.withResolvers<void>();
+    const switchTo = lab.app.switchTo.bind(lab.app);
+    let returning = false;
+
+    t.after(() => view.resolve());
+    t.mock.method(lab.app, "switchTo", (...args: Parameters<typeof switchTo>) => {
+        if (args[2] !== id) {
+            return switchTo(...args);
+        }
+
+        returning = true;
+        void view.promise.then(() => switchTo(...args));
+
+        return true;
+    });
+
+    hold.add(id);
+    await page.evaluate(`(await import("/store.js")).navigate(${Number(id)})`);
+    await until(
+        () => returning && forSession(id)[0]?.ready === true,
+        "the kept view's first snapshot, already read by Git",
+    );
+    await say(lab.app, id, `edit ${file}`);
+    view.resolve();
+    await until(
+        () =>
+            check(`[...${appView}.entries.values()].some((entry) => entry.kind === "toolResult")`),
+        "the saved edit in the first live view",
+    );
+    assert.equal(forSession(id).length, 1, "only the older read is in flight");
+    forSession(id)[0]!.release();
+    await until(() => has(changeRow(file)), "the edit from the trailing full read");
+    assert.deepEqual(
+        forSession(id).map((call) => call.scoped),
+        [false, false],
+    );
+});
+
+test(
+    "late scoped answers cannot overwrite a different session or a later visit",
+    real,
+    async (t) => {
+        const a = await changesSession(lab.app, ["old.txt"]);
+        const b = await changesSession(lab.app, ["new.txt"]);
+
+        await open(a);
+        const { hold, forSession } = trackLists(t);
+
+        hold.add(a);
+        await turn(a, "write old.txt");
+        await until(() => forSession(a)[0]?.ready === true, "session A's old scoped answer");
+        assert.equal(forSession(a)[0]?.scoped, true);
+        await open(b);
+        await turn(b, "write new.txt");
+        await until(() => has(changeRow("new.txt")), "session B's own change");
+        writeFileSync(join(lab.app.cwdOf(a), "old.txt"), "original\n");
+        await open(a);
+        forSession(a)[0]!.release();
+        await wait(200);
+        assert.equal(await has(changeRow("old.txt")), false);
+        assert.equal(await has(changeRow("new.txt")), false);
+    },
+);
+
+test("late scoped answers do not replace the list for a new branch", real, async (t) => {
+    const id = await changesSession(lab.app, ["old.txt"]);
+
+    await open(id);
     const { hold, forSession } = trackLists(t);
 
-    hold.add(a);
-    await turn(a, "old.txt");
-    await until(() => forSession(a)[0]?.ready === true, "session A's old snapshot");
-    await open(b);
-    await turn(b, "new.txt");
+    hold.add(id);
+    await turn(id, "write old.txt");
+    await until(() => forSession(id)[0]?.ready === true, "the old branch's scoped answer");
+    assert.equal(forSession(id)[0]?.scoped, true);
+    const cwd = lab.app.cwdOf(id);
+
+    writeFileSync(join(cwd, "old.txt"), "original\n");
+    execFileSync("git", ["switch", "-qc", "other-base"], { cwd });
+    await turn(id, "no more tools");
     await until(
-        () => has(changeRow("new.txt")),
-        "session B to refresh while session A's read waits",
+        () =>
+            check(
+                `${expressionFor(changesPanel)}?.textContent.includes("No uncommitted changes on other-base") === true`,
+            ),
+        "the new branch's clean snapshot",
     );
+    forSession(id)[0]!.release();
+    await wait(200);
     assert.equal(await has(changeRow("old.txt")), false);
-    await say(lab.app, a, "write while-away.txt");
-    await page.evaluate(`(await import("/store.js")).navigate(${Number(a)})`);
-    await until(() => check(`${appView}.conversation?.id === ${Number(a)}`), "back in session A");
-
-    if (!(await has(changesPanel))) {
-        await tap(menu);
-        await tap(changesPlace);
-    }
-
-    await wait(1400);
-    forSession(a)[0]!.release();
-    await until(() => has(changeRow("while-away.txt")), "the newer change after returning to A");
-    assert.deepEqual(
-        forSession(a).map((call) => call.active),
-        [1, 1],
-    );
-    assert.equal(await has(changeRow("new.txt")), false);
 });
 
-test("a tool turn does not scan Changes while the Files tab is selected", real, async (t) => {
+test("failed tools and opaque shell work get a quiet full scan", real, async (t) => {
+    const id = await changesSession(lab.app, ["keep.txt"]);
+
+    await open(id);
+    const { forSession } = trackLists(t);
+
+    await turn(id, "fail keep.txt");
+    await until(() => forSession(id)[0]?.ready === true, "the full scan after the failed edit");
+    assert.equal(await has(changeRow("keep.txt")), false);
+    await turn(id, "shell shell.txt");
+    await until(() => has(changeRow("shell.txt")), "a shell change found by a full scan");
+    assert.deepEqual(
+        forSession(id).map((call) => call.scoped),
+        [false, false],
+    );
+});
+
+test(
+    "the visible Changes safety interval finds an external edit without transcript activity",
+    real,
+    async (t) => {
+        const id = await changesSession(lab.app, ["external.txt"]);
+
+        await open(id);
+        await tap('.files-tabs [role="tab"]:first-child');
+        await until(() => check(`!${expressionFor(changesPanel)}`), "Files is selected");
+        const { forSession } = trackLists(t);
+
+        // Let the review's safety interval run sooner than 30 s, without changing its registration or cleanup.
+        await page.evaluate(`window.changesOriginalInterval = window.setInterval;
+        window.setInterval = (fn, ms, ...args) => window.changesOriginalInterval(fn, ms === 30000 ? 500 : ms, ...args)`);
+
+        try {
+            await tap('.files-tabs [role="tab"]:last-child');
+            await until(
+                () => forSession(id)[0]?.ready === true,
+                "the full read from opening Changes",
+            );
+            writeFileSync(join(lab.app.cwdOf(id), "external.txt"), "from the editor\n");
+            await until(() => has(changeRow("external.txt")), "the edit found on the safety tick");
+            assert.ok(
+                forSession(id).length >= 2,
+                "another list read without a new transcript entry",
+            );
+        } finally {
+            await tap('.files-tabs [role="tab"]:first-child');
+            await page.evaluate(
+                "window.setInterval = window.changesOriginalInterval; delete window.changesOriginalInterval",
+            );
+        }
+    },
+);
+
+test("the badge refreshes after shell work with Changes closed", real, async (t) => {
+    const id = await changesSession(lab.app, ["shell.txt"]);
+
+    await open(id);
+    await tap('.files-tabs [role="tab"]:first-child');
+    await until(() => check(`!${expressionFor(changesPanel)}`), "Changes is closed");
+    const { forSession } = trackLists(t);
+
+    await turn(id, "shell shell.txt");
+    await until(() => has('.changes-button[aria-label^="Changes: 1 file"]'), "the fresh badge");
+    assert.deepEqual(
+        forSession(id).map((call) => call.scoped),
+        [false],
+    );
+});
+
+test("a write turn uses no full scan while the Files tab is selected", real, async (t) => {
     const id = await changesSession(lab.app, ["hidden.txt"]);
 
     await open(id);
     await tap('.files-tabs [role="tab"]:first-child');
     const { forSession } = trackLists(t);
 
-    await turn(id, "hidden.txt");
-    // Opening Changes would itself scan, so no same-path barrier proves the hidden tab stayed quiet.
-    await wait(1400);
-    assert.equal(forSession(id).length, 0, "no scan for the hidden Changes tab");
+    await turn(id, "write hidden.txt");
+    await until(() => forSession(id)[0]?.ready === true, "the scoped update shared with the badge");
+    assert.ok(
+        forSession(id).every((call) => call.scoped),
+        "no full scan for the hidden Changes tab",
+    );
     await tap('.files-tabs [role="tab"]:last-child');
     await until(
         () => has(changeRow("hidden.txt")),
