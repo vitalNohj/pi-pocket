@@ -11,6 +11,7 @@ const FOLD_LINES = 10;
 const FOLD_CHARS = 900;
 const OUTPUT_LINES = 8;
 
+/** The pieces of a card's body that run longer than it folds to. */
 function folding(body) {
     const lines = body.text.split("\n").length;
 

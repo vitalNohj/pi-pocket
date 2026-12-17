@@ -208,7 +208,7 @@ test("native Continue preserves the detailed error and adds only the answer", re
         page.evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
 
     assert.equal(await detail(), DETAIL);
-    assert.deepEqual(await controls(), ["Continue", "Switch model"]);
+    assert.deepEqual(await controls(), ["Continue", "Switch model…"]);
     const beforePick = await stored();
 
     assert.deepEqual(recoveryInputs, [[FAILED_PROMPT]]);

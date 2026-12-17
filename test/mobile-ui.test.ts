@@ -364,7 +364,12 @@ async function expectBrowserToolbar() {
         JSON.stringify(layout),
     );
 
-    for (const name of ["Back", "Reload", "Console", "Close the browser", ...viewportModes]) {
+    // Beside the conversation it closes with ×; over it (a phone), Done takes the person back.
+    const leave = layout.controls.includes("Close the browser")
+        ? "Close the browser"
+        : "Done: back to the conversation";
+
+    for (const name of ["Page back", "Reload", "Console", leave, ...viewportModes]) {
         assert.ok(layout.controls.includes(name), `the ${name} button is visible`);
     }
 }
@@ -447,7 +452,8 @@ test(
                 await expectBrowserSize(id, after, "Fit after both stage dimensions changed");
             }
 
-            await page.click({ selector: browserButton("Close the browser") });
+            // On a phone, Done closes the browser (no ×).
+            await page.click({ selector: browserButton("Done: back to the conversation") });
             await until(
                 () =>
                     inPage<boolean>(
@@ -920,9 +926,10 @@ test(
                     }));
             `);
 
+        // 0.35's touch sizes: 40 px tabs and search, and 44 px rows at the default density ("Keep a full tap").
         assert.deepEqual(
             (await boxes(".home-list .session-row > .session"))[0],
-            [12, 187, 366, 40],
+            [12, 200, 366, 44],
         );
         assert.deepEqual(await boxes(".mobile-rail .rail-place"), [
             [8, 796, 72, 44],
@@ -1449,7 +1456,8 @@ test("failed replies show the stored message time", real, async () => {
     await until(
         () =>
             inPage<boolean>(`
-                const error = document.querySelector(".reply .error-box > div:first-child");
+                // 0.35: a heading, then the provider's words.
+                const error = document.querySelector(".reply .error-box > strong + div");
                 return JSON.stringify(error?.textContent === "Scripted request failed.");
             `),
         "the failed reply",
@@ -2840,7 +2848,8 @@ test(
 
                 return JSON.stringify({
                     frames,
-                    enter: document.querySelectorAll('[data-part="transcript"] .user-row.enter').length,
+                    // Someone else's message enters; one this person sent enters as sent (0.35).
+                    enter: document.querySelectorAll('[data-part="transcript"] .user-row:is(.enter, .sent)').length,
                     came: text.includes(${JSON.stringify(long(n + 1))}),
                     held,
                 });
@@ -3212,7 +3221,18 @@ test("a call's mark keeps its circle while it waits for an approval", real, asyn
                 padding: shape.paddingTop, border: shape.borderTopWidth, size });
         `);
 
-    await until(async () => (await mark()) !== null, "the call waiting", 20_000);
+    // The approval card repeats the command, so its step arrives folded under "Pending command": open it.
+    await until(
+        async () =>
+            (await mark()) !== null ||
+            (await inPage<boolean>(`
+                const head = document.querySelector('[data-part="activity-head"][aria-expanded="false"]');
+                head?.click();
+                return JSON.stringify(false);
+            `)),
+        "the call waiting",
+        20_000,
+    );
     const shape = await mark();
 
     // The circle is the size the look gives every step mark (19px in the app's own, 20px in Pocket's).

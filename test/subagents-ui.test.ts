@@ -747,6 +747,8 @@ test(
         );
         await settled();
         await page.click({ selector: "[data-part='running-schedule'] .button.danger" });
+        // 0.35 asks first in place (`Confirm`, a back layer): a tap right after one that opened it is held back.
+        await settled();
         await page.click({ selector: "[data-part='running-schedule'] .button.danger" });
         await see(
             `return JSON.stringify(document.querySelector(".rb-sched") === null)`,

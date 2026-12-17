@@ -511,6 +511,7 @@ for (const annotated of [false, true]) {
             requireSee: () => {},
             requireSteer: (user: unknown) => assert.equal(user, owner),
             requireDriver: async () => {},
+            requireTurn: async () => {},
             sessionMeta: () => ({}),
             agentState: async () => ({ model: { provider: "fixture", modelId: "fixture" } }),
             models: { getModel: () => ({ input: ["text"] }) },

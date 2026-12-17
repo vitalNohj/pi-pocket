@@ -925,7 +925,10 @@ export class SessionCleanup {
                     id,
                     meta.worktree,
                     place,
-                    options.fast !== true && (background > 0 || backgroundUncertain),
+                    // Tasks keep a worktree here. On another computer, removal stops them there first (`#clearThere`).
+                    options.fast !== true &&
+                        app.runnerOf(id) === undefined &&
+                        (background > 0 || backgroundUncertain),
                 );
             } catch (error) {
                 if (error instanceof Unreachable) {

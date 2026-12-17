@@ -1684,8 +1684,16 @@ export function Transcript() {
         !document.hidden &&
         !isAssistantOpen() &&
         motionLevel() !== "reduced";
+    // What came while away rises in too, as a kept session catches up: its rows land with the column's glide.
+    const catchingUp =
+        open &&
+        catching() &&
+        !hiddenPane.current &&
+        !document.hidden &&
+        !isAssistantOpen() &&
+        motionLevel() !== "reduced";
 
-    settle(arriving ? conversationId : null);
+    settle(arriving || catchingUp ? conversationId : null);
 
     // Only measure on a change of group or step, not on each chunk of text or output.
     const tail = items.at(-1);
@@ -1935,7 +1943,7 @@ export function Transcript() {
     >
         <span class="reply-status" role="status" aria-live="polite" ref=${replyStatus}></span>
         <div
-            class=${`transcript ${entrance.current}`}
+            class=${`transcript ${entrance.current} ${catching() ? "catching" : ""}`}
             data-part="transcript"
             ref=${column}
             onAnimationEnd=${landed}

@@ -1069,6 +1069,10 @@ test("a move into a worktree that has not committed yet holds off its removal an
     const moving = async (session: typeof id) => {
         const held = gate();
 
+        // The new session's repository note (`recordRepo`) commits in the background: let it land first, so the commit
+        // held here is the move's.
+        await app.commands.reposNoted();
+
         app.harness.commit = (async (...args: Parameters<typeof commit>) => {
             app.harness.commit = commit;
             held.enter();

@@ -49,6 +49,12 @@ import { memoryAvailable } from "./memory.js";
 /** What each mode is called where a person chooses it. */
 const MODE_NAMES = { open: "Show", folded: "Fold", hidden: "Hide" };
 
+// An unfinished edit of a message, kept for that message alone until it is sent (`OwnMessageSheet`): closing the sheet,
+// or a session switch that unmounts it, loses nothing. Kept at input time, per person, session, and message.
+const edits = new Map();
+
+addEventListener("pocket:signedOut", () => edits.clear());
+
 /**
  * How this browser shows inputs of one kind a module presents: as messages, folded to a line, or hidden until Find.
  * It changes every row of that kind in this browser.
@@ -410,9 +416,12 @@ function OwnMessageSheet({ entry, canBranch, text, waiting }) {
     const offer = undoOffer(view, entry);
     // A message of files alone has no words: there is nothing to copy.
     const filesAlone = text.trim() === "";
+    const key = `${store.state.me?.id}:${sessionId}:${entry.id}`;
+    // An edit kept from before, while the message it edits is still the same.
+    const kept = edits.get(key);
     const { draft, choices } = usePlace(sessionId, `message:${sessionId}:${entry.id}`, {
         enabled: again,
-        extra: () => ({ text: null }),
+        extra: () => ({ text: kept?.source === text ? kept.value : null }),
     });
     // The text as the person has it now: the original until they type (or until its whole text comes).
     const written = draft.text ?? text;
@@ -428,19 +437,23 @@ function OwnMessageSheet({ entry, canBranch, text, waiting }) {
         }
 
         setBusy(true);
-        startCopy(
-            (signal) =>
-                actions.resend(
-                    entry.id,
-                    {
-                        ...(outgoing === text ? {} : { text: outgoing }),
-                        place: placeOf(now),
-                    },
-                    signal,
-                ),
-            "Opened the new session. The original is unchanged.",
-        ).finally(() => setBusy(false));
-    }, [again, busy, draft, entry.id, text]);
+        startCopy(async (signal) => {
+            const created = await actions.resend(
+                entry.id,
+                {
+                    ...(outgoing === text ? {} : { text: outgoing }),
+                    place: placeOf(now),
+                },
+                signal,
+            );
+
+            if (created) {
+                edits.delete(key);
+            }
+
+            return created;
+        }, "Opened the new session. The original is unchanged.").finally(() => setBusy(false));
+    }, [again, busy, draft, entry.id, key, text]);
 
     useMainKey("message", go);
 
@@ -460,7 +473,17 @@ function OwnMessageSheet({ entry, canBranch, text, waiting }) {
                       placeholder=${filesAlone ? "(attachments only)" : ""}
                       value=${written}
                       disabled=${busy}
-                      onInput=${(event) => updateDraft({ text: event.currentTarget.value })}
+                      onInput=${(event) => {
+                          const value = event.currentTarget.value;
+
+                          if (value === text) {
+                              edits.delete(key);
+                          } else {
+                              edits.set(key, { source: text, value });
+                          }
+
+                          updateDraft({ text: value });
+                      }}
                   ></textarea>`
                 : html`<div class="copy-what copy-preview">
                       ${filesAlone ? "(attachments)" : waiting ? "…" : text}

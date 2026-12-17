@@ -293,9 +293,12 @@ export function fitDock(dock) {
         }
     } else if (queue) {
         // The queue takes what the bars leave: one row at least, a few rows' height at most (more with one open), or
-        // the room a short conversation leaves unused.
+        // the room a short conversation leaves unused, up to `READING` still.
         const spare = Math.max(0, together - fixed - conversationHeight(pane, rem) - queueMargin);
-        const most = Math.max(queueMost(QUEUE), Math.min(queueAll, spare));
+        const most = Math.max(
+            queueMost(QUEUE),
+            Math.min(queueAll, spare, innerHeight * READING.share, READING.rem * rem),
+        );
 
         queueHeight = clamp(Math.max(room, spare) - queueMargin, row, most);
 

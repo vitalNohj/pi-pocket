@@ -1437,7 +1437,7 @@ test("Antigravity offers a custom agent when its catalog is empty", real, async 
             await inPage(
                 `return JSON.stringify([...document.querySelector("#agy-agent-select").options].map((option) => option.textContent.trim()))`,
             ),
-            ["Antigravity's default agent", "Custom agent name…"],
+            ["Use default agent", "Custom agent name…"],
         );
     } finally {
         await app.setExtensionEnabled(owner(app), "antigravity.ts", false);

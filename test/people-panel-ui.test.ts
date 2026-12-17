@@ -4,6 +4,7 @@ import {
     loopback,
     newSession,
     openApp,
+    owner,
     root,
     scriptedModel,
     until,
@@ -12,12 +13,13 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { test } from "node:test";
+import { THIS_SERVER } from "../src/server/access.ts";
 import { Browsers } from "../src/server/browser.ts";
 import { findBrowser } from "../src/server/browser/discovery.ts";
 import { VIEWPORTS } from "../src/server/browser/viewport.ts";
 import { createHandler } from "../src/server/http.ts";
 
-test("People panel: a hidden page leaves chat unread, and access asks first", async (t) => {
+test("People panel: a hidden page leaves chat unread", async (t) => {
     if (!findBrowser()) {
         t.skip("Chromium not installed");
 
@@ -34,8 +36,12 @@ test("People panel: a hidden page leaves chat unread, and access asks first", as
     });
     const id = await newSession(app);
     const mara = app.config.addUser("Mara", "guest").user;
-    const reader = app.config.addUser("Reader", "viewer").user;
     const maraTab = fakeTab(id, mara);
+
+    // A session is its maker's until it is shared: Mara is chosen for this server, then it is shared with her.
+    app.config.setUsers(THIS_SERVER, [...(app.config.server.users ?? []), mara.id]);
+    app.accessChanged();
+    await app.commands.shareSession(id, owner(app), [mara.id]);
 
     t.after(async () => {
         await browsers.closeAll({ final: true });
@@ -76,7 +82,10 @@ test("People panel: a hidden page leaves chat unread, and access asks first", as
             Object.defineProperty(document, "visibilityState", { value: "${visible ? "visible" : "hidden"}", configurable: true });
             document.dispatchEvent(new Event("visibilitychange"));
         `);
-        await ready(`window.pocketStore.state.streamId !== ${JSON.stringify(before)}`);
+        // A reconnect clears the id (`null`) until the new stream says hello: wait for the new one itself.
+        await ready(
+            `![null, ${JSON.stringify(before)}].includes(window.pocketStore.state.streamId)`,
+        );
         const stream = await value(`window.pocketStore.state.streamId`);
 
         await until(
@@ -93,13 +102,5 @@ test("People panel: a hidden page leaves chat unread, and access asks first", as
     assert.equal(await value(unread), "1");
     await reconnectAndShow(true);
     await ready(`${unread} === 0`);
-
-    await page.evaluate(`(await import("/store.js")).openSheet({ type: "people" })`);
-    await ready(`!!document.querySelector(".person-role.role-viewer")`);
-    await page.evaluate(`window.asked = []; window.confirm = (q) => (window.asked.push(q), false)`);
-    await page.evaluate(
-        `[...document.querySelectorAll(".person-actions button")].find((b) => b.textContent.trim() === "Allow steering").click()`,
-    );
-    assert.match(await value(`window.asked[0]`), /^Let Reader steer Pi\?/);
-    assert.equal(app.config.users.find((user) => user.id === reader.id)?.role, "viewer");
+    // That a viewer is let steer only after a question is the People page's (people-sheet-ui.test.ts).
 });

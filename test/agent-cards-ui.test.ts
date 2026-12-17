@@ -232,9 +232,9 @@ test("a long message folds, and Show all opens it", real, async () => {
     const folded = await cards().then((shown) =>
         shown.find((card) => card.more !== null && card.body.startsWith("Verdict")),
     );
-    const lines = ANSWER.split("\n").length;
 
-    assert.equal(folded!.more, `Show all · ${String(lines)} lines`);
+    // Prose folds to a height, so its button counts no lines: only a command's output tail does.
+    assert.equal(folded!.more, "Show all");
 
     const card = `.acard:has(.acard-more):has(.acard-outcome)`;
     const height = () =>

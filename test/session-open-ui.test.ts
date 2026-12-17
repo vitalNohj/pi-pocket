@@ -870,7 +870,10 @@ test(
     `);
 
         await find(output);
-        await until(() => sheetSays("Nothing here says"), "no session Find result for tool output");
+        await until(
+            () => sheetSays("No matches in this session"),
+            "no session Find result for tool output",
+        );
         await inPage(`(await import('/store.js')).closeSheet(); return 'null';`);
         await until(
             () =>

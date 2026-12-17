@@ -25,6 +25,7 @@ import { createServer, type Server } from "node:http";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import type { ConversationId, TaskId } from "@earendil-works/pi-durable";
+import { THIS_SERVER } from "../src/server/access.ts";
 import type { BackgroundView } from "../src/server/background.ts";
 import { ConfigStore } from "../src/server/config.ts";
 import { DeletedDoc, SessionsDoc } from "../src/server/docs.ts";
@@ -136,6 +137,13 @@ before(async () => {
 
     guestToken = added.token;
     guestUserId = added.user.id;
+    // A guest makes sessions only on a computer they are chosen for...
+    app.config.setUsers(THIS_SERVER, [...(app.config.server.users ?? []), guestUserId]);
+    app.accessChanged();
+    // ...in a folder they were given.
+    await app.accessChanges.giveFolders(owner(app), THIS_SERVER, guestUserId, [repo]);
+    // ...and a new session there asks no one first.
+    app.config.setStopAsking(THIS_SERVER, true);
 });
 
 after(async () => {

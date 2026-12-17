@@ -13,6 +13,7 @@ import { useDragToClose } from "./gestures.js";
 import { createPipDraft } from "./pip-attachments.js";
 import { personStorage } from "./person-storage.js";
 import { QuoteStripText } from "./quote-box.js";
+import { isViewer } from "./roles.js";
 import { splitQuote, withQuote } from "./quote-text.js";
 import {
     cancelSend,
@@ -1445,7 +1446,7 @@ export function PipBoardBox({ children }) {
         agent?.reasoning && agent.thinkingLevel && agent.thinkingLevel !== "off"
             ? agent.thinkingLevel
             : "";
-    const canChangeModel = ready && me?.role !== "viewer" && !busy && !compacting;
+    const canChangeModel = ready && !isViewer(me) && !busy && !compacting;
 
     return html`<footer class="composer-wrap pip-board-box" data-part="composer">
         <div class="pip-waiting"><${Waiting} id=${id} view=${view} busy=${busy} /></div>

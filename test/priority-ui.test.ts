@@ -20,6 +20,7 @@ import { after, before, test } from "node:test";
 import type { FauxResponseStep } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai/providers/faux";
 import type { ConversationId } from "@earendil-works/pi-durable";
+import { THIS_SERVER } from "../src/server/access.ts";
 import { Browsers } from "../src/server/browser.ts";
 import { findBrowser } from "../src/server/browser/discovery.ts";
 import type { BrowserPage } from "../src/server/browser/page.ts";
@@ -860,6 +861,12 @@ test("Back counts other waiting sessions without asking a viewer to act", real, 
     const here = await finished("review the draft");
     const other = await finished("check the changes");
     const reader = app.config.addUser("Observer", "viewer");
+
+    // A viewer sees what is shared with them, on a computer they are chosen for.
+    app.config.setUsers(THIS_SERVER, [...(app.config.server.users ?? []), reader.user.id]);
+    app.accessChanged();
+    await app.commands.shareSession(here, owner(app), [reader.user.id]);
+    await app.commands.shareSession(other, owner(app), [reader.user.id]);
     const guest = await browsers.open(2, { viewport: VIEWPORTS.mobile });
     const answer = ask(other, "check changes", Date.now());
     const call = app.approvals.forConversation(other)[0]!;

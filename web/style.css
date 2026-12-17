@@ -2179,6 +2179,12 @@ button.pop-menu-row.on[data-touch-press] {
     animation: arrive var(--t-fade) var(--ease-out);
 }
 
+/* What came while away, as a kept session catches up: it arrives as long as the column glides to it (`GLIDE_LONG_MS` in
+   transcript.js), in every motion but reduced. */
+:root:not([data-motion="reduced"]) .transcript.catching .enter:not([data-arrived]) {
+    animation-duration: 0.9s;
+}
+
 @keyframes arrive {
     from {
         opacity: 0.5;
@@ -15316,7 +15322,6 @@ div.group-head {
 
 .viewer-tools {
     display: flex;
-    flex-wrap: wrap;
     align-items: center;
     gap: 8px;
 }
@@ -15548,30 +15553,6 @@ div.group-head {
 
 .viewer-pick-empty {
     padding: 12px 10px;
-}
-
-.viewer-actions {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: inherit;
-}
-
-/* Measure after safe areas and window controls. Keep the version, Reload and Close with the title. */
-@container viewer-head (max-width: 660px) {
-    .viewer-actions {
-        order: 1;
-        flex-basis: 100%;
-    }
-}
-
-@container viewer-head (max-width: 340px) {
-    .viewer-actions {
-        gap: 4px;
-    }
-    .viewer-actions .button.small {
-        padding-inline: 7px;
-    }
 }
 
 .artifact-grid {

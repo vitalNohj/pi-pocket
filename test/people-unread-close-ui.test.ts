@@ -4,6 +4,7 @@ import {
     loopback,
     newSession,
     openApp,
+    owner,
     root,
     scriptedModel,
     until,
@@ -11,6 +12,7 @@ import {
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { test } from "node:test";
+import { THIS_SERVER } from "../src/server/access.ts";
 import { Browsers } from "../src/server/browser.ts";
 import { findBrowser } from "../src/server/browser/discovery.ts";
 import { VIEWPORTS } from "../src/server/browser/viewport.ts";
@@ -34,6 +36,11 @@ test("A chat message that comes while the People panel or Chat sheet slides out 
     const id = await newSession(app);
     const mara = app.config.addUser("Mara", "guest").user;
     const maraTab = fakeTab(id, mara);
+
+    // A session is its maker's until it is shared: Mara is chosen for this server, then it is shared with her.
+    app.config.setUsers(THIS_SERVER, [...(app.config.server.users ?? []), mara.id]);
+    app.accessChanged();
+    await app.commands.shareSession(id, owner(app), [mara.id]);
 
     t.after(async () => {
         await browsers.closeAll({ final: true });
