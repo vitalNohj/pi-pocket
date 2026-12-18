@@ -2106,6 +2106,10 @@ for (const changed of [false, true]) {
                     !changed,
                     "revalidation precedes any session connection response",
                 );
+
+                if (changed) {
+                    await page.evaluate(`window.beforeTheChange = true`);
+                }
             } finally {
                 retryMe = undefined;
                 events.release();
@@ -2113,6 +2117,16 @@ for (const changed of [false, true]) {
             }
 
             if (changed) {
+                // The held stream and poll answer as the signed-in person, not the one the retry gave the page: the
+                // page reloads itself to start again. A read during that reload fails, so wait for its end first.
+                await until(
+                    async () =>
+                        await inPage<boolean>(
+                            `return JSON.stringify(window.beforeTheChange !== true)`,
+                        ).catch(() => false),
+                    "the page's reload for the change of person",
+                    15_000,
+                );
                 await ready();
             }
 
