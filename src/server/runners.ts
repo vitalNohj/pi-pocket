@@ -319,6 +319,11 @@ export class RunnerLink {
     allowHttp = false;
     /** Who waits for the computer to be online with a daemon that said hello (`whenOnline`). */
     readonly #waiting = new Set<{ resolve: () => void; reject: (error: Error) => void }>();
+    /**
+     * Since when it is offline (`Date.now()`), for a session's live line (`web/live-offline.js`); undefined while it is
+     * online. A link starts offline: from when this server first asked for it, until its runner connects.
+     */
+    #offlineSince: number | undefined = Date.now();
 
     constructor(id: string, runners: Runners) {
         this.id = id;
@@ -366,6 +371,11 @@ export class RunnerLink {
 
     get online(): boolean {
         return this.#socket !== undefined;
+    }
+
+    /** Since when the computer is offline (`Date.now()`); undefined while it is online. */
+    get offlineSince(): number | undefined {
+        return this.online ? undefined : this.#offlineSince;
     }
 
     /** Offline with work waiting: its daemon session is kept until it is back. */
@@ -722,6 +732,7 @@ export class RunnerLink {
         }
 
         this.#socket = socket;
+        this.#offlineSince = undefined;
         this.allowHttp = hello.allowHttp === true;
         this.#runners.toolsSeen(this.id, hello.tools);
 
@@ -869,6 +880,7 @@ export class RunnerLink {
             }
 
             this.#socket = undefined;
+            this.#offlineSince = Date.now();
             this.#network = undefined;
             this.#runners.changed();
 

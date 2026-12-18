@@ -314,7 +314,7 @@ This server follows the same rules, as **This server** in Menu → **Access** (`
 
 ## When the computer is offline
 
-Offline is offline. While a linked computer is offline, its sessions are offline too: there is no grace period, and nothing fails because the computer is away. The server keeps the link's work and waits. The session shows "<computer> offline, reconnecting…", and its mark in the session list is dimmed.
+Offline is offline. While a linked computer is offline, its sessions are offline too: there is no grace period, and nothing fails because the computer is away. The server keeps the link's work and waits. The session shows "<computer> offline, reconnecting…", and its mark in the session list is dimmed. While Pi works and waits for the computer, the live line under the conversation says "Waiting for <computer> to reconnect", with how long the computer is offline, instead of Thinking. After 3 minutes it offers **Stop**, which ends the run. When the computer is back, the line is the run's again. A model that streams its answer goes on: only what needs the computer waits.
 
 | What happens                                             | What happens to the work                                                                                                                                            |
 | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

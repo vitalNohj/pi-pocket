@@ -6,6 +6,7 @@ import { prefs } from "./theme.js";
 import { formatDuration, html, Icon } from "./ui.js";
 import { clock, COARSE, keep, Memo } from "./transcript-shared.js";
 import { allowsOwn } from "./store.js";
+import { runnerWait } from "./live-offline.js";
 
 /** When the runs this tab saw started, per conversation: the newest message then, and the time. */
 const runsSeen = new Map();
@@ -286,6 +287,12 @@ export function LiveLine({ live, approvals, start, entries, conversationId, send
     const working = (live.tools ?? []).some((slot) => slot.status !== "done");
     const waiting = approvals.length > 0;
     const seconds = retry ? Math.ceil((fromServer(retry.at) - Date.now()) / 1000) : 0;
+    // The session's computer is offline and the run waits for it (`live-offline.js`): not Thinking. An approval, a
+    // limit, or a retry says what it waits for first.
+    const away =
+        waiting || limit || retry
+            ? undefined
+            : runnerWait(live, store.state.view.conversation, Date.now(), fromServer);
     let state;
 
     if (waiting) {
@@ -303,6 +310,8 @@ export function LiveLine({ live, approvals, start, entries, conversationId, send
         state = "Waiting to retry";
     } else if (retry) {
         state = "Retrying";
+    } else if (away) {
+        state = `Waiting for ${away.name} to reconnect`;
     } else if ((live.compactions ?? []).length > 0) {
         state = "Compacting context";
     } else if (sending && !live.busy) {
@@ -355,7 +364,7 @@ export function LiveLine({ live, approvals, start, entries, conversationId, send
             <${LiveThought} generation=${live.generation} entries=${entries} id=${thoughtId} />
         <//>`
     }
-        <div class=${`live-line ${waiting ? "waiting" : ""}`} data-part="live-line" ref=${line}>
+        <div class=${`live-line ${waiting || away ? "waiting" : ""}`} data-part="live-line" ref=${line}>
         ${
             thinking &&
             html`<button
@@ -380,7 +389,20 @@ export function LiveLine({ live, approvals, start, entries, conversationId, send
                 }
             </span>`
         }
-        ${start !== undefined && html`<span class="live-time" aria-hidden="true">${formatDuration(Date.now() - start)}</span>`}
+        ${
+            away
+                ? away.since !== undefined &&
+                  html`<span
+                      class="live-time"
+                      data-part="live-offline-time"
+                      title="How long the computer is offline"
+                      aria-hidden="true"
+                  >
+                      ${formatDuration(Date.now() - away.since)}
+                  </span>`
+                : start !== undefined &&
+                  html`<span class="live-time" aria-hidden="true">${formatDuration(Date.now() - start)}</span>`
+        }
         ${
             trying !== undefined &&
             html`<span class="live-why" data-part="live-sending" title=${`Trying again, after: ${trying}`}>
@@ -430,6 +452,16 @@ export function LiveLine({ live, approvals, start, entries, conversationId, send
             html`<button
                 class="live-retry live-stop"
                 data-part="live-stop"
+                onClick=${() => attempt(actions.abort)}
+            >Stop</button>`
+        }
+        ${
+            away?.offerStop &&
+            canSteer() &&
+            html`<button
+                class="live-retry live-stop"
+                data-part="live-offline-stop"
+                title=${`Stop this run. Nothing waits for ${away.name} then.`}
                 onClick=${() => attempt(actions.abort)}
             >Stop</button>`
         }
