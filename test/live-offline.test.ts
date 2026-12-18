@@ -78,6 +78,16 @@ test("a model that streams its answer is not waiting for the computer", () => {
     );
 });
 
+test("a blocking compaction is the run's work on this server; one in the background still leaves it waiting", () => {
+    const compacting = (blocking: boolean) => ({
+        busy: true,
+        compactions: [{ reason: "threshold", blocking, attempt: 0 }],
+    });
+
+    assert.equal(runnerWait(compacting(true), offline(5_000), NOW), undefined);
+    assert.equal(runnerWait(compacting(false), offline(5_000), NOW)?.name, "Monolith");
+});
+
 test("an offline time not known yet still waits, and offers Stop only once it is known", () => {
     assert.deepEqual(runnerWait(busy, { ...offline(0), runnerOfflineSince: undefined }, NOW), {
         name: "Monolith",
