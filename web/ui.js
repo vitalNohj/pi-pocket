@@ -20,7 +20,7 @@ import {
     renderAccess,
     store,
 } from "./store.js";
-import { markdownThemeRevision } from "./theme.js";
+import { markdownThemeRevision, motionLevel } from "./theme.js";
 
 // `this[0] = 3` stops htm from keeping the elements a template makes: a kept element keeps the app's tree it was first
 // drawn in, and through the rows of the session list, every tree after it. Templates stay parsed once.
@@ -704,32 +704,60 @@ export function Markdown({
 
     useEffect(() => mountMath(root.current));
 
-    // Growing text, block by block (`liveBlocks`); a whole page is fenced as one block (`fencePage`), as before.
-    if (!cache && fencePage(text) === text) {
+    // Growing text, block by block (`liveBlocks`); a whole page is fenced as one block (`fencePage`), as before. When
+    // the text stops growing while some of it is selected, the same blocks stay, so the selection does too.
+    const selection = cache && live.current && getSelection();
+    const selected =
+        selection?.rangeCount &&
+        !selection.isCollapsed &&
+        selection.getRangeAt(0).intersectsNode(root.current);
+    let saved;
+    let blocks;
+
+    if ((!cache || selected) && fencePage(text) === text) {
         const renderer = `${revision}:${scope}`;
         const settings = JSON.stringify([renderer, conversationId ?? null, base, breaks]);
 
-        if (live.current?.settings !== settings) {
+        if (!cache && live.current?.settings !== settings) {
             live.current = { settings, kept: new Map() };
         }
 
-        const blocks = liveBlocks(text, conversationId, base, breaks, live.current.kept);
+        if (live.current?.settings === settings) {
+            blocks = liveBlocks(text, conversationId, base, breaks, live.current.kept);
 
-        return html`<div
-            key=${renderer}
-            ref=${root}
-            class=${`md ${className}`}
-        >
-            ${blocks.flatMap(({ key, parts }) =>
-                parts
-                    .filter((part) => part.kind !== undefined || part.html.trim() !== "")
-                    .map((part, index) => drawPart(part, `${key}.${index}`, true)),
-            )}
-        </div>`;
+            // Joining the live blocks into a single HTML run disconnects the selected
+            // nodes. Keep their keys only if the final, sanitized run is identical.
+            if (cache) {
+                saved = markdownParts(text, conversationId, true, base, breaks, revision);
+
+                if (
+                    saved.parts.length !== 1 ||
+                    saved.parts[0].kind !== undefined ||
+                    saved.parts[0].html !==
+                        blocks.flatMap(({ parts }) => parts.map((part) => part.html)).join("")
+                ) {
+                    blocks = null;
+                }
+            }
+        }
+
+        if (blocks) {
+            return html`<div
+                key=${renderer}
+                ref=${root}
+                class=${`md ${className}`}
+            >
+                ${blocks.flatMap(({ key, parts }) =>
+                    parts
+                        .filter((part) => part.kind !== undefined || part.html.trim() !== "")
+                        .map((part, index) => drawPart(part, `${key}.${index}`, !cache)),
+                )}
+            </div>`;
+        }
     }
 
     live.current = null;
-    const saved = markdownParts(text, conversationId, cache, base, breaks, revision);
+    saved ??= markdownParts(text, conversationId, cache, base, breaks, revision);
     const { parts } = saved;
     const renderer = `${saved.revision}:${scope}`;
 
@@ -1768,38 +1796,72 @@ export function useScrollMore() {
 
 /**
  * Keep showing a value for `ms` after it goes away (null or undefined), so what it shows can animate out. Returns the
- * value to show and whether it is leaving.
+ * value to show and whether it is leaving. Keeps the latest live snapshot in a ref rather than mirroring it into state,
+ * so fresh objects or VNodes passed while present never schedule extra renders or effects.
  */
 export function usePresence(value, ms = 200) {
-    const [kept, setKept] = useState(value ?? null);
-    const [leaving, setLeaving] = useState(false);
+    const kept = useRef(value ?? null);
+    const [, setTick] = useState(0);
     const timer = useRef(0);
+    const present = value !== null && value !== undefined;
+    const instant =
+        ms <= 0 ||
+        motionLevel() === "reduced" ||
+        document.documentElement.dataset.backShown === "on";
+
+    if (present) {
+        kept.current = value;
+    } else if (instant) {
+        kept.current = null;
+    }
 
     useEffect(() => {
         clearTimeout(timer.current);
+        timer.current = 0;
 
-        if (value !== null && value !== undefined) {
-            setKept(value);
-            setLeaving(false);
-        } else if (kept !== null) {
-            if (document.documentElement.dataset.motion === "reduced") {
-                setKept(null);
-
-                return;
-            }
-
-            setLeaving(true);
-            timer.current = setTimeout(() => {
-                setKept(null);
-                setLeaving(false);
-            }, ms);
+        if (present || kept.current === null || instant) {
+            return;
         }
-    }, [value]);
+
+        timer.current = setTimeout(() => {
+            timer.current = 0;
+            kept.current = null;
+            setTick((n) => n + 1);
+        }, ms);
+    }, [present, ms, instant]);
     useEffect(() => () => clearTimeout(timer.current), []);
 
-    return value !== null && value !== undefined
-        ? [value, false]
-        : [kept, leaving || kept !== null];
+    if (present) {
+        return [value, false];
+    }
+
+    return kept.current === null ? [null, false] : [kept.current, true];
+}
+
+export function Collapse({ open, ms = 140, className = "", id, animateOnMount = true, children }) {
+    const initial = useRef(open);
+    const settled = initial.current && !animateOnMount;
+
+    if (!open) {
+        initial.current = false;
+    }
+
+    const content = open ? (typeof children === "function" ? children() : children) : null;
+    const [shown, leaving] = usePresence(content, ms);
+
+    if (shown === null) {
+        return null;
+    }
+
+    return html`<div
+        id=${id}
+        class=${`inline-collapse ${leaving ? "leaving" : ""} ${settled ? "settled" : ""} ${className}`.trim()}
+        data-state=${leaving ? "closing" : "open"}
+        inert=${leaving || undefined}
+        aria-hidden=${leaving ? "true" : undefined}
+    >
+        <div class="inline-collapse-clip">${shown}</div>
+    </div>`;
 }
 
 /**
@@ -2260,7 +2322,7 @@ export function Sheet({
     const info = useContext(SheetInfo);
 
     const beside = info?.navigation === "sidebar";
-    const hosted = info !== null;
+    const hosted = info !== null && !info.standalone;
     // Any size but the standard one also takes the desktop dialog layout (`.dialog`).
     const layout = size !== null && size !== "standard";
     const sized = DIALOG_SIZES.has(size) ? "dialog" : "standard";
@@ -2297,7 +2359,7 @@ export function Sheet({
     useEffect(() => {
         const sheet = ref.current;
 
-        if (sheet && !sheet.contains(document.activeElement)) {
+        if (!info?.closing && sheet && !sheet.contains(document.activeElement)) {
             const field = matchMedia("(pointer: coarse)").matches
                 ? null
                 : sheet.querySelector("[autofocus]");
@@ -2316,7 +2378,7 @@ export function Sheet({
                 };
             }
         }
-    }, [beside, hosted]);
+    }, [beside, hosted, info?.closing]);
 
     return html`<div
         class="overlay"
@@ -2434,7 +2496,7 @@ addEventListener("keydown", (event) => {
  * a menu's height. Null, for the middle of the screen, when the control is gone or scrolled away, or has too little
  * room on either side.
  */
-export function popAnchor(selector) {
+export function popAnchor(selector, maxWidth = 420) {
     const rect = document.querySelector(selector)?.getBoundingClientRect();
 
     if (!rect || rect.width === 0) {
@@ -2449,7 +2511,7 @@ export function popAnchor(selector) {
         return null;
     }
 
-    const width = Math.min(420, innerWidth - 16);
+    const width = Math.min(maxWidth, innerWidth - 16);
     const left = Math.max(8, Math.min(rect.left, innerWidth - width - 8));
     const at = Math.min(rect.top, bottom - 8);
     const above = at - top - 14;
@@ -2552,7 +2614,12 @@ export const shortModelName = (name) =>
 export function focusLost() {
     const active = document.activeElement;
 
-    return active === null || active === document.body || !active.isConnected;
+    return (
+        active === null ||
+        active === document.body ||
+        !active.isConnected ||
+        Boolean(active.closest("[inert]"))
+    );
 }
 
 /** An on and off switch, named for screen readers by `label`. */

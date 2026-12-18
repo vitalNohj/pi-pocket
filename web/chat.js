@@ -6,6 +6,7 @@ import { useContext, useEffect, useLayoutEffect, useRef, useState } from "preact
 import { Avatar, personColor } from "./avatar.js";
 import { shortPath } from "./folder-paths.js";
 import { notesDrafts } from "./notes-drafts.js";
+import { isLiveChat } from "./people-state.js";
 import {
     actions,
     attempt,
@@ -34,14 +35,18 @@ import {
 } from "./store.js";
 import {
     clockTime,
+    Collapse,
     copyText,
     html,
     Icon,
     Loader,
     Sheet,
     SheetInfo,
+    Slide,
     Spinner,
     timeAgo,
+    usePresence,
+    useSlide,
 } from "./ui.js";
 
 const coarse = matchMedia("(pointer: coarse)").matches;
@@ -144,14 +149,19 @@ function typingText(people, where, me) {
 export function TypingLine({ where }) {
     const { presence, me } = store.state;
     const text = typingText(presence, where, me);
+    const [shown, leaving] = usePresence(text, 140);
 
-    if (!text) {
+    if (!shown) {
         return null;
     }
 
-    return html`<div class="typing-line" aria-live="polite">
+    return html`<div
+        class=${`typing-line ${leaving ? "leaving" : ""}`}
+        aria-live="polite"
+        aria-hidden=${leaving ? "true" : undefined}
+    >
         <span class="typing-dots"><span></span><span></span><span></span></span>
-        ${text}
+        ${shown}
     </div>`;
 }
 
@@ -230,14 +240,48 @@ function show(entryId, jump, quiet) {
                 : found;
 
             // A long one from its top, where it starts: centered, its middle would show, and what was found may be above.
-            const tall = element.getBoundingClientRect().height > innerHeight / 2;
+            const scroller = element.closest(".scroller");
             const still = document.documentElement.dataset.motion === "reduced";
 
-            element.scrollIntoView({
-                block: tall ? "start" : "center",
-                behavior: still ? "auto" : "smooth",
-            });
-            element.classList.remove("flash");
+            if (scroller) {
+                const rect = element.getBoundingClientRect();
+                const box = scroller.getBoundingClientRect();
+                const tall = rect.height > box.height / 2;
+                const offset = tall ? 16 : Math.max(16, (box.height - rect.height) / 2);
+                const max = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+                const target = Math.max(
+                    0,
+                    Math.min(max, scroller.scrollTop + (rect.top - box.top) - offset),
+                );
+                const distance = target - scroller.scrollTop;
+
+                if (still) {
+                    scroller.scrollTop = target;
+                } else if (Math.abs(distance) > box.height * 1.5) {
+                    // Long-distance jump: reposition beside the target first, then glide locally so the cue lands in view.
+                    const local = Math.min(180, Math.round(box.height * 0.25));
+
+                    scroller.scrollTop = Math.max(
+                        0,
+                        Math.min(max, target - Math.sign(distance) * local),
+                    );
+                    scroller.scrollTo({ top: target, behavior: "smooth" });
+                } else {
+                    scroller.scrollTo({ top: target, behavior: "smooth" });
+                }
+            } else {
+                const tall = element.getBoundingClientRect().height > innerHeight / 2;
+
+                element.scrollIntoView({
+                    block: tall ? "start" : "center",
+                    behavior: still ? "auto" : "smooth",
+                });
+            }
+
+            for (const prior of (scroller ?? document).querySelectorAll(".flash:not(.step)")) {
+                prior.classList.remove("flash");
+            }
+
             void element.offsetWidth;
             element.classList.add("flash");
             resolve(true);
@@ -578,14 +622,22 @@ class ChatLine extends Component {
     shouldComponentUpdate(next) {
         const now = this.props;
 
-        return !["message", "grouped", "open", "pinned", "users", "me", "steer", "onSelect"].every(
-            (key) => now[key] === next[key],
-        );
+        return ![
+            "message",
+            "grouped",
+            "open",
+            "pinned",
+            "fresh",
+            "users",
+            "me",
+            "steer",
+            "onSelect",
+        ].every((key) => now[key] === next[key]);
     }
 
-    render({ message, grouped, open, pinned, users, me, steer, onSelect }) {
+    render({ message, grouped, open, pinned, fresh, users, me, steer, onSelect }) {
         if (message.kind === "event") {
-            return html`<div class="chat-event">
+            return html`<div class=${`chat-event ${fresh ? "chat-fresh" : ""}`}>
                 <span style=${`color:${personColor(message.userId)}`}>${message.userId === me?.id ? "You" : senderName(message, users)}</span> ${message.text} · ${clock(message.at)}
             </div>`;
         }
@@ -594,7 +646,7 @@ class ChatLine extends Component {
 
         return html`<div
             data-chat=${message.id}
-            class=${`chat-msg ${mine ? "mine" : ""} ${grouped ? "grouped" : ""} ${open ? "open" : ""} ${message.mentions?.includes(me?.id) ? "mentions-me" : ""}`}
+            class=${`chat-msg ${mine ? "mine" : ""} ${grouped ? "grouped" : ""} ${open ? "open" : ""} ${fresh ? "chat-fresh" : ""} ${message.mentions?.includes(me?.id) ? "mentions-me" : ""}`}
             style=${`--who:${personColor(message.userId)}`}
         >
             ${
@@ -638,9 +690,8 @@ class ChatLine extends Component {
                     me=${me}
                 />
             </div>
-            ${
-                open &&
-                html`<div class="chat-actions">
+            <${Collapse} open=${open} ms=${130} className="chat-actions-wrap">
+                ${() => html`<div class="chat-actions">
                     ${
                         steer &&
                         html`<button
@@ -670,8 +721,8 @@ class ChatLine extends Component {
                     >
                         Copy
                     </button>
-                </div>`
-            }
+                </div>`}
+            <//>
         </div>`;
     }
 }
@@ -884,6 +935,7 @@ function ChatView({ project, highlight, focus, leaving = false }) {
     }, [newest, leaving]);
     useLayoutEffect(() => (leaving || project ? undefined : chatLogShown()), [leaving]);
     const { log, hasNew, resume } = useFollowLog(newest, highlight);
+    const [jumpShown, jumpLeaving] = usePresence(hasNew ? true : null, 150);
 
     useEffect(() => {
         if (focus && !coarse) {
@@ -1060,8 +1112,15 @@ function ChatView({ project, highlight, focus, leaving = false }) {
     <div class="chat-log" ref=${log}>
         ${
             chat.every((message) => message.kind === "event") &&
-            html`<div class="muted small">
-                ${project ? "No messages yet." : "No messages yet. Talk here with the people in this session: Pi does not see this chat."}
+            html`<div class="people-empty">
+                <${Icon} name="chat" size=${18} />
+                <span>No messages yet</span>
+                ${
+                    !project &&
+                    html`<p class="muted small">
+                        Talk here with the people in this session. Pi does not see this chat.
+                    </p>`
+                }
             </div>`
         }
         ${chat.map((message, index) => {
@@ -1079,6 +1138,7 @@ function ChatView({ project, highlight, focus, leaving = false }) {
                 grouped=${grouped}
                 open=${!project && selected === message.id}
                 pinned=${!project && pinned.has(message.id)}
+                fresh=${!project && isLiveChat(conversationId, message.id)}
                 users=${users}
                 me=${me}
                 steer=${canSteer()}
@@ -1087,29 +1147,32 @@ function ChatView({ project, highlight, focus, leaving = false }) {
         })}
     </div>
     ${
-        hasNew &&
+        jumpShown &&
         html`<button
             type="button"
-            class="chat-jump button small"
+            class=${`chat-jump button small ${jumpLeaving ? "leaving" : ""}`}
+            disabled=${jumpLeaving}
+            inert=${jumpLeaving || undefined}
             onClick=${resume}
         >
             New messages ↓
         </button>`
     }
 ${!project && html`<${TypingLine} where="chat" />`}
-    ${
-        chatQuote &&
-        html`<div class="quote-draft">
-            <span class="muted small">Discussing</span> <span class="quote-text">${chatQuote.text}</span>
-            <button
-                class="icon-button small"
-                aria-label="Stop quoting"
-                onClick=${() => store.set({ chatQuote: null })}
-            >
-                <${Icon} name="close" size=${12} />
-            </button>
-        </div>`
-    }
+    <${Collapse} open=${Boolean(chatQuote)} ms=${140} animateOnMount=${false}>
+        ${() =>
+            chatQuote &&
+            html`<div class="quote-draft">
+                <span class="muted small">Discussing</span> <span class="quote-text">${chatQuote.text}</span>
+                <button
+                    class="icon-button small"
+                    aria-label="Stop quoting"
+                    onClick=${() => store.set({ chatQuote: null })}
+                >
+                    <${Icon} name="close" size=${12} />
+                </button>
+            </div>`}
+    <//>
     <div class="chat-entry">
         ${
             mention &&
@@ -1211,9 +1274,11 @@ function PinsTab({ onShowChat }) {
     const by = (id) => users.find((user) => user.id === id)?.name ?? "someone";
 
     if (pins.length === 0) {
-        return html`<p class="muted">
-            Nothing pinned yet. Pin a reply or chat message to save it here.
-        </p>`;
+        return html`<div class="people-empty">
+            <${Icon} name="pin" size=${18} />
+            <span>Nothing pinned yet</span>
+            <p class="muted small">Pin a reply or chat message to save it here.</p>
+        </div>`;
     }
 
     return html`<div class="pin-list">
@@ -1292,9 +1357,8 @@ function NotesTab() {
         Shared with everyone here. Pi doesn’t see this unless you send it.
     </p>
     ${error && html`<div class="error-box small" role="status">${NOTES_WARNINGS[error]}</div>`}
-    ${
-        changedMeanwhile &&
-        html`<div class="error-box small notes-conflict" role="status">
+    <${Collapse} open=${changedMeanwhile} ms=${140}>
+        ${() => html`<div class="error-box small notes-conflict" role="status">
             <span>${by ?? "Someone"} saved the notes while you were editing.</span>
             <span class="notes-conflict-actions">
                 <button class="button small" disabled=${Boolean(saving)} onClick=${discard}>
@@ -1308,8 +1372,8 @@ function NotesTab() {
                     Keep mine
                 </button>
             </span>
-        </div>`
-    }
+        </div>`}
+    <//>
     <textarea
         class="notes"
         rows="10"
@@ -1386,8 +1450,16 @@ function PeopleRoster() {
         <${Icon} name="chevron" size=${12} stroke=${2.2} class="people-summary-caret" />
     </button>
     <div id=${foldId} class=${`people-fold ${open ? "open" : ""}`}>
-        ${PeopleList({ presence, users, me })}
-        ${PeopleTurns({ turns, presence, users, me, canToggle })}
+        <div class="people-fold-slot people-fold-roster">
+            <div class="people-fold-clip">
+                ${PeopleList({ presence, users, me })}
+            </div>
+        </div>
+        <div class=${`people-fold-slot people-fold-turns ${turns?.on ? "on" : ""}`}>
+            <div class="people-fold-clip">
+                ${PeopleTurns({ turns, presence, users, me, canToggle })}
+            </div>
+        </div>
     </div>`;
 }
 
@@ -1467,25 +1539,30 @@ function PeopleTurns({ turns, presence, users, me, canToggle }) {
                 }
             </span>
             ${
-                mine &&
-                asks.length > 0 &&
-                html`<button
-                    class="button small primary"
-                    aria-label=${`Hand over to ${name(asks[0])}`}
-                    onClick=${() => attempt(() => actions.turns("handover", asks[0]))}
-                >
-                    Hand over
-                </button>`
-            }
-            ${
-                canToggle &&
-                !alone &&
-                html`<button
-                    class=${`button small ${turns?.on ? "" : "primary"}`}
-                    onClick=${() => attempt(() => actions.turns(turns?.on ? "off" : "on"))}
-                >
-                    ${turns?.on ? "Turn off" : "Start"}
-                </button>`
+                ((mine && asks.length > 0) || (canToggle && !alone)) &&
+                html`<span class="people-turns-actions">
+                    ${
+                        mine &&
+                        asks.length > 0 &&
+                        html`<button
+                            class="button small primary"
+                            aria-label=${`Hand over to ${name(asks[0])}`}
+                            onClick=${() => attempt(() => actions.turns("handover", asks[0]))}
+                        >
+                            Hand over
+                        </button>`
+                    }
+                    ${
+                        canToggle &&
+                        !alone &&
+                        html`<button
+                            class=${`button small ${turns?.on ? "" : "primary"}`}
+                            onClick=${() => attempt(() => actions.turns(turns?.on ? "off" : "on"))}
+                        >
+                            ${turns?.on ? "Turn off" : "Start"}
+                        </button>`
+                    }
+                </span>`
             }
         </div>`
     );
@@ -1495,23 +1572,35 @@ function PeopleTurns({ turns, presence, users, me, canToggle }) {
 function PeopleTabs({ ask, focus, leaving = false }) {
     const { view } = store.state;
     const [tab, setTab] = useState(ask.tab ?? "chat");
+    const [switched, setSwitched] = useState(false);
     const [highlight, setHighlight] = useState(ask.highlight ?? null);
+    const tabsRef = useRef(null);
+    const tabSlide = useSlide(tabsRef, "button.on", "x", tab);
     const pins = view.pins?.length ?? 0;
     // Messages arriving while another tab is open: the top bar's badge counts them, and so does the tab.
     const unread = tab === "chat" ? 0 : chatUnread();
+
+    const pickTab = (next) => {
+        if (next !== tab) {
+            setSwitched(true);
+            setTab(next);
+        }
+    };
+
     const tabs = collab()
-        ? html`<div class="segmented tabs">
+        ? html`<div class="segmented tabs has-slide" ref=${tabsRef}>
+            <${Slide} box=${tabSlide} axis="x" />
             <button
                 class=${tab === "chat" ? "on" : ""}
                 aria-label=${unread > 0 ? `Chat, ${unread} new` : null}
-                onClick=${() => setTab("chat")}
+                onClick=${() => pickTab("chat")}
             >
                 Chat${unread > 0 && html`<span class="tab-unread">${unread}</span>`}
             </button>
-            <button class=${tab === "pins" ? "on" : ""} onClick=${() => setTab("pins")}>
+            <button class=${tab === "pins" ? "on" : ""} onClick=${() => pickTab("pins")}>
                 Pinned${pins > 0 ? ` ${pins}` : ""}
             </button>
-            <button class=${tab === "notes" ? "on" : ""} onClick=${() => setTab("notes")}>
+            <button class=${tab === "notes" ? "on" : ""} onClick=${() => pickTab("notes")}>
                 Notes
             </button>
         </div>`
@@ -1520,26 +1609,31 @@ function PeopleTabs({ ask, focus, leaving = false }) {
     return html`<div class="people-content">
         <${PeopleRoster} />
         <div class="people-tabs-row">${tabs}</div>
-        ${
-            tab === "chat" &&
-            html`<${ChatTab}
-                key=${highlight ?? "chat"}
-                highlight=${highlight}
-                focus=${focus}
-                onHighlight=${setHighlight}
-                leaving=${leaving}
-            />`
-        }
-        ${
-            tab === "pins" &&
-            html`<${PinsTab}
-                onShowChat=${(chatId) => {
-                    setHighlight(chatId);
-                    setTab("chat");
-                }}
-            />`
-        }
-        ${tab === "notes" && html`<${NotesTab} />`}
+        <div
+            key=${tab}
+            class=${`people-tab-stage ${switched ? "switched" : ""}`}
+        >
+            ${
+                tab === "chat" &&
+                html`<${ChatTab}
+                    key=${highlight ?? "chat"}
+                    highlight=${highlight}
+                    focus=${focus}
+                    onHighlight=${setHighlight}
+                    leaving=${leaving}
+                />`
+            }
+            ${
+                tab === "pins" &&
+                html`<${PinsTab}
+                    onShowChat=${(chatId) => {
+                        setHighlight(chatId);
+                        pickTab("chat");
+                    }}
+                />`
+            }
+            ${tab === "notes" && html`<${NotesTab} />`}
+        </div>
     </div>`;
 }
 

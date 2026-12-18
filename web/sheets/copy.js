@@ -21,6 +21,7 @@ import {
 } from "../store.js";
 import { html, Icon, Sheet, Switch } from "../ui.js";
 import { isOwner } from "../roles.js";
+import { useWorktreePreview, WorktreePreview } from "../worktree-preview.js";
 
 // ─── Rows ─────────────────────────────────────────────────────────────────────────
 
@@ -304,12 +305,37 @@ export function usePlace(sessionId, key, { enabled = true, extra = () => ({}) } 
  * first. `verb`, the action in the folder picker's title ("Fork", "Send again").
  */
 export function PlaceRows({ sessionId, draft, choices, verb }) {
-    const { runners, me } = store.state;
+    const { runners, me, server } = store.state;
     const owner = isOwner(me);
     const runner = draft.runner;
     const name = runner === undefined ? "…" : computerName(runner);
     const there = runner !== null && runner !== undefined;
     const allowed = runner !== undefined && canStart(runner);
+    const worktreesEnabled = server?.worktreesEnabled !== false;
+    // A new worktree on this server is checked first (room, place), and the main button waits for that check
+    // (`copyReady`). The check reads this server's folders only: on another computer, the worktree is made unchecked.
+    const previewing = draft.worktree && runner === null && allowed && !!draft.cwd;
+    const sourceFolder = draft.source?.runner === null && draft.cwd === draft.source.cwd;
+    const worktreePreview = useWorktreePreview({
+        enabled: previewing,
+        // The session's own folder is checked as the session's (a sandbox or a workspace has no worktree there).
+        endpoint: !previewing
+            ? null
+            : sourceFolder
+              ? `c/${sessionId}/worktree-preview`
+              : `worktree-preview?cwd=${encodeURIComponent(draft.cwd)}`,
+        key: draft.cwd ?? "",
+        worktreesEnabled,
+    });
+    const checked = previewing && worktreePreview.ready ? draft.cwd : undefined;
+
+    useEffect(() => {
+        const now = copyDraft();
+
+        if (now?.places === draft.places && now.worktreeChecked !== checked) {
+            updateDraft({ worktreeChecked: checked });
+        }
+    }, [draft.places, checked]);
 
     useEffect(() => {
         // The linked computers, when this tab has not got the list yet.
@@ -380,11 +406,23 @@ export function PlaceRows({ sessionId, draft, choices, verb }) {
             <${SwitchRow}
                 label="Own git worktree"
                 on=${draft.worktree}
-                disabled=${!allowed || !draft.cwd || (!there && !draft.inRepository)}
-                note=${draft.inRepository === false ? "not a git repository" : null}
+                disabled=${
+                    !allowed ||
+                    !draft.cwd ||
+                    (!there && !draft.inRepository) ||
+                    (!there && !worktreesEnabled && !draft.worktree)
+                }
+                note=${
+                    draft.inRepository === false
+                        ? "not a git repository"
+                        : !there && !worktreesEnabled && !draft.worktree
+                          ? "turned off by the owner"
+                          : null
+                }
                 onChange=${() => updateDraft({ worktree: !draft.worktree })}
             />
         <//>
+        <${WorktreePreview} active=${previewing} state=${worktreePreview} owner=${owner} compact=${true} />
         ${
             there &&
             allowed &&
@@ -482,9 +520,16 @@ export function useMainKey(type, press) {
     }, [type, press]);
 }
 
-/** The main action needs a complete place and the right to start a session on its computer. */
+/**
+ * The main action needs a complete place and the right to start a session on its computer; and, for a new worktree on
+ * this server, its check for that folder done (`PlaceRows`).
+ */
 export const copyReady = (draft) =>
-    !!draft?.source && !!draft.cwd && draft.runner !== undefined && canStart(draft.runner);
+    !!draft?.source &&
+    !!draft.cwd &&
+    draft.runner !== undefined &&
+    canStart(draft.runner) &&
+    (!draft.worktree || draft.runner !== null || draft.worktreeChecked === draft.cwd);
 
 /** Read the place again at the tap or keypress, in case the rows have not drawn the latest choice yet. */
 export function readyDraft(draft) {

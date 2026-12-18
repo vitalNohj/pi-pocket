@@ -28,6 +28,8 @@ export type GitOptions = {
     /** Disable hooks and file-protocol handlers for read-only metadata inspection. */
     safeReadOnly?: boolean;
     signal?: AbortSignal;
+    env?: Record<string, string>;
+    input?: string | Buffer;
 };
 
 /** A git command that failed, with what git said (or why it did not run) as its message. */
@@ -49,13 +51,15 @@ export function git(cwd: string, args: string[], options: GitOptions = {}): Prom
         maxBuffer = GIT_MAX_BUFFER,
         safeReadOnly = false,
         signal,
+        env,
+        input,
     } = options;
     const prefix = safeReadOnly
         ? [...GIT_ARGS, "-c", "core.hooksPath=/dev/null", "-c", "protocol.file.allow=never"]
         : GIT_ARGS;
 
     return new Promise((resolve, reject) => {
-        execFile(
+        const child = execFile(
             "git",
             [...prefix, ...args],
             {
@@ -63,7 +67,7 @@ export function git(cwd: string, args: string[], options: GitOptions = {}): Prom
                 timeout: timeoutMs,
                 maxBuffer,
                 ...(signal === undefined ? {} : { signal }),
-                env: { ...process.env, ...GIT_ENV },
+                env: { ...process.env, ...GIT_ENV, ...env },
             },
             (error, stdout, stderr) => {
                 const code = typeof error?.code === "number" ? error.code : undefined;
@@ -75,5 +79,10 @@ export function git(cwd: string, args: string[], options: GitOptions = {}): Prom
                 }
             },
         );
+
+        if (input !== undefined) {
+            child.stdin?.on("error", () => {});
+            child.stdin?.end(input);
+        }
     });
 }

@@ -138,7 +138,7 @@ async function shared(t: TestContext, also?: ConversationId) {
 /** Open the file in the Files tile, which writes both of its sessionStorage keys, and read the folder's file names. */
 async function openInFiles(page: BrowserPage, id: ConversationId) {
     await click(page, changes);
-    await click(page, '.files-tabs [role="tab"]:first-child');
+    await click(page, '.files-tabs button[role="tab"]:nth-of-type(1)');
     await click(page, `.ft-row[data-path$="/${file}"]`);
     assert.ok(await check(page, `${tree(id)} !== null`), "the Files tree key was set");
     assert.ok(await check(page, `${opened(id)} !== null`), "the open-file key was set");
@@ -159,7 +159,7 @@ for (const openChanges of [false, true]) {
             await openInFiles(page, id);
 
             if (openChanges) {
-                await click(page, '.files-tabs [role="tab"]:last-child');
+                await click(page, '.files-tabs button[role="tab"]:nth-of-type(2)');
                 const diff = select(
                     `[aria-label="Changes"]:not([hidden]) .dr-file[data-path="${file}"]`,
                 );

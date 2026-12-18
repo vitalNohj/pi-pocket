@@ -221,7 +221,7 @@ test("a chosen Queue stays chosen for the next run", real, async () => {
     await page.navigate(`${base}/s/${Number(one)}`);
     await opened(one);
     await setBusy(true);
-    await page.click({ selector: '.mode-switch [role="radio"]:nth-child(2)' });
+    await page.click({ selector: '.mode-switch button[role="radio"]:nth-of-type(2)' });
     assert.equal((await modes()).Queue, "true");
     await setBusy(false);
     await setBusy(true);

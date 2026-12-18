@@ -717,7 +717,7 @@ test(
         await until(
             () =>
                 inPage<boolean>(
-                    `return JSON.stringify(document.querySelector('.scroller .jump') !== null);`,
+                    `return JSON.stringify(document.querySelector('.topbar .jump') !== null);`,
                 ),
             "the button back to the bottom",
         );
@@ -871,7 +871,7 @@ test(
 
         await find(output);
         await until(
-            () => sheetSays("No matches in this session"),
+            () => sheetSays(`No matches for “${output}”`),
             "no session Find result for tool output",
         );
         await inPage(`(await import('/store.js')).closeSheet(); return 'null';`);

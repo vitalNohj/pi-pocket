@@ -16,6 +16,16 @@ const AUTO_AGES = [
     { days: 60, label: "60 days" },
     { days: 90, label: "90 days" },
 ];
+const ROOT_KIND_LABELS = {
+    "data-dir": "Data folder",
+    "project-volume": "Project drive",
+    override: "Configured override",
+};
+const ROOT_STATE_LABELS = {
+    verified: "Verified",
+    unavailable: "Unavailable",
+    untrusted: "Untrusted",
+};
 const GIT_STATE_LABELS = {
     clean: "Clean",
     changes: "Uncommitted changes",
@@ -602,7 +612,7 @@ export default function setup(pocket) {
 
             if (limits.truncatedEntries) {
                 limitNotes.push(
-                    `Listed the first ${limits.maxEntries} entries in the managed worktrees folder.`,
+                    `Listed the first ${limits.maxEntries} entries across managed worktree roots.`,
                 );
             }
 
@@ -623,6 +633,9 @@ export default function setup(pocket) {
             }
         }
 
+        const roots = Array.isArray(inventory?.roots) ? inventory.roots : [];
+        const unavailableRoots = roots.filter((root) => root.state === "unavailable").length;
+        const untrustedRoots = roots.filter((root) => root.state === "untrusted").length;
         const busy = scanning || removingId !== null;
 
         return html`<section
@@ -641,7 +654,7 @@ export default function setup(pocket) {
                 </button>
             </div>
             <p class="muted small">
-                ${"Reconciles Pocket's managed worktrees folder, session records, stale Git registrations, and retained Pocket branches across known local repositories on demand. Orphans, ambiguous entries, branches, and Git records are read-only and never deleted here."}
+                ${"Reconciles Pocket's managed worktree roots, session records, stale Git registrations, and retained Pocket branches across known local repositories on demand. Orphans, ambiguous entries, branches, and Git records are read-only and never deleted here."}
             </p>
             ${error && html`<div class="error-box small">${error}</div>`}
             ${
@@ -659,6 +672,16 @@ export default function setup(pocket) {
                                 : ""
                         }
                         ${
+                            unavailableRoots > 0
+                                ? ` · ${plural(unavailableRoots, "unavailable root")}`
+                                : ""
+                        }
+                        ${
+                            untrustedRoots > 0
+                                ? ` · ${plural(untrustedRoots, "untrusted root")}`
+                                : ""
+                        }
+                        ${
                             inventory.summary.staleRegistrationCount > 0
                                 ? ` · ${plural(inventory.summary.staleRegistrationCount, "stale Git record")}`
                                 : ""
@@ -669,6 +692,53 @@ export default function setup(pocket) {
                                 : ""
                         }
                     </p>
+                    ${
+                        roots.length > 0 &&
+                        html`<details
+                            class="cleanup-stays"
+                            data-section="worktree-roots"
+                            open=${unavailableRoots > 0 || untrustedRoots > 0 || roots.length > 1}
+                        >
+                            <summary>
+                                ${`Managed worktree roots (${roots.length}${unavailableRoots > 0 ? ` · ${unavailableRoots} unavailable` : ""}${untrustedRoots > 0 ? ` · ${untrustedRoots} untrusted` : ""})`}
+                            </summary>
+                            <ul>
+                                ${roots.map(
+                                    (root) =>
+                                        html`<li
+                                            key=${`${root.kind}:${root.path}`}
+                                            data-root-state=${root.state}
+                                        >
+                                            <div class="cleanup-inv-top">
+                                                <span class="cleanup-inv-name">
+                                                    ${ROOT_KIND_LABELS[root.kind] ?? root.kind}
+                                                </span>
+                                                <span
+                                                    class=${`cleanup-pill${root.state === "verified" ? " on" : root.state === "unavailable" ? " warn" : " err"}`}
+                                                >
+                                                    ${ROOT_STATE_LABELS[root.state] ?? root.state}
+                                                </span>
+                                            </div>
+                                            <span class="cleanup-inv-path muted small mono">
+                                                ${root.path}
+                                            </span>
+                                            <span class="muted small">
+                                                ${
+                                                    root.state === "verified"
+                                                        ? plural(
+                                                              root.folderCount,
+                                                              "entry",
+                                                              "entries",
+                                                          )
+                                                        : (root.reason ??
+                                                          "Drive or folder is currently unavailable.")
+                                                }
+                                            </span>
+                                        </li>`,
+                                )}
+                            </ul>
+                        </details>`
+                    }
                     ${
                         (limitNotes.length > 0 || inventory.errors.length > 0) &&
                         html`<div class="cleanup-note small" role="status">
@@ -705,7 +775,7 @@ export default function setup(pocket) {
                     ${
                         inventory.folders.length === 0
                             ? html`<p class="muted small">
-                                  ${"No folders found in Pocket's managed worktrees root."}
+                                  ${"No worktree folders found across available managed worktree roots."}
                               </p>`
                             : html`<ul class="cleanup-inv-list" aria-label="Worktree folders">
                                   ${inventory.folders.map((item) => {
@@ -858,7 +928,7 @@ export default function setup(pocket) {
                                                 ${entry.branch}
                                             </span>
                                             <span class="muted small">
-                                                ${`${entry.repoPath} · ${entry.commit} · Commit: ${formatAge(entry.lastCommitAt)} · ${entry.state === "active-worktree" ? "Checked out" : entry.state === "retained" ? "Retained" : "Unmatched"}`}
+                                                ${`${entry.repoPath} · ${entry.commit} · Commit: ${formatAge(entry.lastCommitAt)} · ${entry.state === "active-worktree" ? "Checked out" : entry.state === "retained" ? "Retained" : "Checkout status unknown"}`}
                                             </span>
                                             <span class="muted small">
                                                 ${branchOwnershipLabel(entry.ownership)}

@@ -13,7 +13,7 @@ import {
     viewerSheet,
 } from "./store.js";
 import { prefs } from "./theme.js";
-import { html, Icon } from "./ui.js";
+import { html, Icon, usePresence } from "./ui.js";
 
 /** Which of the pill's buttons show: each has its own switch in Appearance, and PiP's orb needs PiP on. */
 const buttons = () => ({
@@ -171,12 +171,13 @@ function place(passage, shown, session) {
         Math.min(innerWidth, file || frame ? (view?.right ?? innerWidth) : innerWidth) - 8;
     const left = Math.max(leftEdge, Math.min(anchor - (below ? width : 0), rightEdge - width));
 
-    return { ...passage, top, left, shown, session };
+    return { ...passage, top, left, below, shown, session };
 }
 
 export function QuoteReplyButton() {
     const [at, setAt] = useState(null);
     const page = useRef(null);
+    const [shownAt, leaving] = usePresence(at, 150);
 
     useEffect(() => {
         let timer = 0;
@@ -247,9 +248,11 @@ export function QuoteReplyButton() {
         };
     }, []);
 
-    const stillHere = () => at && at.session === store.state.conversationId && visible(at.from);
+    // Drawn while it leaves too (`shownAt`); the buttons act only on the passage selected now (`at`).
+    const stillHere = (what = at) =>
+        what && what.session === store.state.conversationId && visible(what.from);
 
-    if (!stillHere()) {
+    if (!shownAt || !stillHere(shownAt)) {
         return null;
     }
 
@@ -310,21 +313,24 @@ export function QuoteReplyButton() {
     const keep = (event) => event.preventDefault();
 
     return html`<div
-        class="quote-reply-button"
+        class=${`quote-reply-button ${leaving ? "leaving" : ""}`}
         data-part="quote-reply-button"
-        style=${`top:${at.top}px;left:${at.left}px`}
+        data-placement=${shownAt.below ? "below" : "above"}
+        data-state=${leaving ? "closing" : undefined}
+        inert=${leaving}
+        style=${`top:${shownAt.top}px;left:${shownAt.left}px`}
         onPointerDown=${keep}
         onMouseDown=${keep}
     >
         ${
-            at.shown.reply &&
+            shownAt.shown.reply &&
             html`<button type="button" class="quote-reply-action" onClick=${reply}>
                 <${Icon} name="reply" size=${14} stroke=${2} />
                 <span>Reply</span>
             </button>`
         }
         ${
-            at.shown.pip &&
+            shownAt.shown.pip &&
             html`<button
                 type="button"
                 class="quote-reply-action quote-reply-pip"

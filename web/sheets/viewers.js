@@ -214,6 +214,7 @@ function useViewer(active = true) {
         // Focus that moves behind it comes back; a layer after it (the launcher, PiP, a notice) keeps its own.
         const keepFocus = ({ target }) => {
             if (
+                store.state.sheet &&
                 !covered() &&
                 box.compareDocumentPosition(target) & Node.DOCUMENT_POSITION_PRECEDING
             ) {
@@ -259,7 +260,10 @@ function useViewer(active = true) {
                 !store.state.sheet &&
                 displaced?.isConnected &&
                 (now === document.body || box.contains(now)) &&
-                !matchMedia("(pointer: coarse)").matches
+                !(
+                    matchMedia("(pointer: coarse)").matches &&
+                    displaced.matches("input, textarea, [contenteditable]")
+                )
             ) {
                 displaced.focus({ preventScroll: true });
             }
@@ -769,10 +773,12 @@ export function ArtifactShareSheet({ id, version, back }) {
 
 /** An image full screen. Tap anywhere to close; Open shows it in its own tab to zoom, save, or share. */
 export function ImageViewer({ src, alt }) {
+    const info = useContext(SheetInfo);
     const viewer = useViewer();
 
     return html`<div
         class="lightbox"
+        data-state=${info?.closing ? "closing" : undefined}
         ref=${viewer}
         tabindex="-1"
         role="dialog"

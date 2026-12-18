@@ -12,6 +12,7 @@ import {
     signInAnswered,
     store,
 } from "../store.js";
+import { motionLevel } from "../theme.js";
 import { DESKTOP, html, Icon, Loader, MODEL_SEARCH_AT, Sheet } from "../ui.js";
 import { RefreshModelsButton, RefreshModelsStatus } from "../model-refresh.js";
 import { favoriteModels, setModelFavorite } from "../model-favorites.js";
@@ -415,7 +416,7 @@ function RowPanel({ open, children }) {
             return undefined;
         }
 
-        const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+        const still = motionLevel() === "reduced";
         const timer = setTimeout(
             () => {
                 kept.current = null;
@@ -868,8 +869,7 @@ function AuthFrame({ title, onClose, inline, focusKey, children }) {
         : html`<${Sheet} title=${title} size="dialog" onClose=${onClose}>${content}<//>`;
 }
 
-export function AuthDialog({ inline = false }) {
-    const { auth } = store.state;
+export function AuthDialog({ inline = false, auth = store.state.auth }) {
     const [value, setValue] = useState("");
 
     // Each question starts empty, also one that came before the reply to the answer before it.

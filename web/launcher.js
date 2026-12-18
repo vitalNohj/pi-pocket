@@ -51,6 +51,7 @@ import {
     openId,
     store,
     workspaceOrder,
+    worktreeReleasedOf,
 } from "./store.js";
 import {
     BASE_LOOK,
@@ -84,7 +85,7 @@ import {
     timeAgo,
     useLayerViewport,
 } from "./ui.js";
-import { isViewer } from "./roles.js";
+import { isOwner, isViewer } from "./roles.js";
 
 /** How far a letter that does not begin a word may be from the one before it, in a match that is not contiguous. */
 const MAX_GAP = 3;
@@ -162,6 +163,8 @@ function actionItems() {
             (collab() && sessionUnread(sessionEntry)));
     // The folder a session starts in "here": the one the open session works in. Issue #96, reported by @poncardasm.
     const here = view.agent?.cwd ?? conversation?.cwd ?? null;
+    const releasedWorktree = worktreeReleasedOf(conversationId);
+    const released = Boolean(releasedWorktree);
     // As the folder picker names them: folders of one name get their parent's too.
     const favoriteNames = recentLabels(folderFavorites, server?.home);
     const wide = matchMedia("(min-width: 960px)").matches;
@@ -173,7 +176,8 @@ function actionItems() {
             run: () => openSheet({ type: "cwd", mode: "new" }),
         },
         canStart &&
-            here !== null && {
+            here !== null &&
+            !released && {
                 label: "New session here",
                 detail: shortPath(here, server?.home),
                 keywords: "in this folder",
@@ -329,7 +333,8 @@ function actionItems() {
         session &&
             // As the session menu's Fork…: its sheet picks the computer and folder the copy runs in (`copy.js`).
             steer &&
-            !scoped() && {
+            !scoped() &&
+            !released && {
                 label: "Fork session",
                 detail: "up to the last reply",
                 icon: "fork",
@@ -373,7 +378,7 @@ function actionItems() {
                       navigate(null);
                   },
               },
-        conversation?.worktree && steer
+        !released && conversation?.worktree && steer
             ? {
                   label: "Worktree",
                   detail: conversation.worktree.branch,
@@ -381,16 +386,25 @@ function actionItems() {
                   icon: "fork",
                   run: () => openSheet({ type: "worktree" }),
               }
-            : conversation &&
-              steer &&
-              driving &&
-              !scoped() && {
-                  label: "Working directory",
-                  detail: shortPath(view.agent?.cwd, server?.home),
-                  keywords: "folder cwd",
-                  icon: "folder",
-                  run: () => openSheet({ type: "cwd", mode: "change" }),
-              },
+            : releasedWorktree && steer
+              ? {
+                    label: "Worktree",
+                    detail: `released · ${releasedWorktree.branch}`,
+                    keywords: "git branch released",
+                    icon: "fork",
+                    run: () => openSheet({ type: "worktree" }),
+                }
+              : conversation &&
+                steer &&
+                driving &&
+                !scoped() &&
+                !released && {
+                    label: "Working directory",
+                    detail: shortPath(view.agent?.cwd, server?.home),
+                    keywords: "folder cwd",
+                    icon: "folder",
+                    run: () => openSheet({ type: "cwd", mode: "change" }),
+                },
         session && {
             label: "Extra folders",
             detail: `${conversation.extraFolders?.length ?? 0} added`,
@@ -567,6 +581,20 @@ function actionItems() {
                 icon: "reload",
                 run: () => openSheet({ type: "keep-warm" }),
             },
+        isOwner(me) && {
+            label: "Worktrees",
+            detail:
+                server?.worktreesEnabled === false
+                    ? "new worktrees off"
+                    : server?.worktreeCleanupOnComplete === false
+                      ? "new worktrees on · worker cleanup off"
+                      : typeof server?.worktreeCleanupDelayHours === "number"
+                        ? `new worktrees on · release after ${server.worktreeCleanupDelayHours}h`
+                        : "allow new worktrees and worker cleanup",
+            keywords: "git worktree settings allow cleanup release",
+            icon: "fork",
+            run: () => openSheet({ type: "worktree" }),
+        },
         modelRefreshAvailable() && {
             label: "Refresh models",
             detail: store.state.modelRefresh.loading ? "refresh in progress" : undefined,
@@ -690,6 +718,7 @@ function sessionItems() {
                 [
                     session.id === openId() ? "Current" : null,
                     waiting ?? (session.busy ? "Working" : null),
+                    worktreeReleasedOf(session) ? "Released" : null,
                     session.archived ? "Archived" : null,
                 ]
                     .filter(Boolean)
@@ -787,7 +816,7 @@ function resultDetail(item, hits) {
 
 const optionId = (item) => `launcher-option-${encodeURIComponent(item.key)}`;
 
-export function Launcher({ leaving, returnTo }) {
+export function Launcher({ leaving, returnTo, over = null }) {
     const [query, setQuery] = useState("");
     const [pick, setPick] = useState(0);
     const [announcement, setAnnouncement] = useState("");
@@ -1010,24 +1039,30 @@ export function Launcher({ leaving, returnTo }) {
             for (const [child, owner] of blocked) {
                 restore(child, owner);
             }
-        };
-    }, [leaving]);
-    useEffect(
-        () => () => {
+
             if (!chosen.current) {
                 preview(null);
             }
 
+            // Waiting for unmount would lose the first keystroke in the underlying sheet, picker or composer.
             const active = document.activeElement;
             const lost =
                 active === null ||
                 active === document.body ||
                 active === input.current ||
-                active === dialog.current;
+                active === dialog.current ||
+                Boolean(overlay?.contains(active));
             const sheet = document.querySelector(
-                ".sheet-host:not(.leaving) :is(.sheet, .pop-menu)",
+                '.sheet-host:not(.leaving, [data-navigation="sidebar"], [data-navigation="beside"]) :is(.sheet, .pop-menu)',
             );
-            const opener = sheet?.contains(returnTo) ? returnTo : (sheet ?? returnTo);
+            // Sheet and usePicker skip initial focus if the shell already has it.
+            const touch = matchMedia("(pointer: coarse)").matches;
+            const field = touch
+                ? null
+                : sheet?.querySelector("[autofocus], .pop-menu-search input");
+            const opener = sheet?.contains(returnTo)
+                ? returnTo
+                : (field ?? sheet?.querySelector(".pop-menu-list") ?? sheet ?? returnTo);
             const back =
                 opener && opener !== document.body
                     ? opener
@@ -1039,16 +1074,12 @@ export function Launcher({ leaving, returnTo }) {
                 lost &&
                 back?.isConnected &&
                 typeof back.focus === "function" &&
-                !(
-                    matchMedia("(pointer: coarse)").matches &&
-                    back.matches("input, textarea, [contenteditable]")
-                )
+                !(touch && back.matches("input, textarea, [contenteditable]"))
             ) {
                 back.focus({ preventScroll: true });
             }
-        },
-        [],
-    );
+        };
+    }, [leaving]);
     useEffect(() => {
         if (leaving) {
             if (!chosen.current) {
@@ -1219,6 +1250,7 @@ export function Launcher({ leaving, returnTo }) {
         class=${`launcher-overlay ${leaving ? "leaving" : ""}`}
         data-part="scrim"
         data-for="launcher"
+        data-over=${over ?? undefined}
         inert=${leaving}
         onMouseDown=${scrimPress(close)}
     >

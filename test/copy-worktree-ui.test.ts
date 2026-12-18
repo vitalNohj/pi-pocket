@@ -10,6 +10,7 @@ const STUBS: Record<string, string> = {
     "../runner-wait.js": `export const waitOnComputer = () => {};`,
     "../store.js": `export const actions = {}; export const api = () => {}; export const attempt = () => {}; export const canStart = () => true; export const canSteer = () => {}; export const closeSheet = () => {}; export const navigate = () => {}; export const notify = () => {}; export const openSheet = () => {}; export const serverTitle = () => "This server"; export const scoped = () => {}; export const store = {};`,
     "../ui.js": `export const html = () => {}; export const Icon = () => {}; export const Sheet = () => {}; export const Switch = () => {};`,
+    "../worktree-preview.js": `export const useWorktreePreview = () => {}; export const WorktreePreview = () => {};`,
 };
 const hooks = registerHooks({
     resolve(specifier, context, next) {

@@ -1744,7 +1744,10 @@ export class BackgroundTasks {
                         runtime.commit(async (tx) => {
                             await app.commands.gate(tx, conversationId);
 
-                            if (sent.every((item) => this.#askable(conversationId, item))) {
+                            if (
+                                app.releasedWorktreeMessage(conversationId) === undefined &&
+                                sent.every((item) => this.#askable(conversationId, item))
+                            ) {
                                 await conversation.admit(tx, {
                                     type: "input",
                                     content,

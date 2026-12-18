@@ -15,6 +15,7 @@ import {
     notify,
     openSheet,
     store,
+    worktreeReleasedOf,
 } from "../store.js";
 import {
     copyText,
@@ -277,11 +278,13 @@ export function MessageSheet({ entryId }) {
         <//>`;
     }
 
-    // Only sessions have copies. The place rows decide where this person may start one.
-    const canBranch = view.conversation?.kind === "session";
+    // Only sessions have copies, and not one whose worktree was released: its folder is gone. The place rows decide
+    // where this person may start one.
+    const released = Boolean(worktreeReleasedOf(store.state.conversationId));
+    const canBranch = view.conversation?.kind === "session" && !released;
 
     if (entry.kind === "assistant") {
-        return html`<${ReplySheet} entry=${entry} canBranch=${canBranch} />`;
+        return html`<${ReplySheet} entry=${entry} canBranch=${canBranch} released=${released} />`;
     }
 
     // What an agent or the app sent shows as a card; here is the exact text Pi received.
@@ -306,6 +309,7 @@ export function MessageSheet({ entryId }) {
     return html`<${OwnMessageSheet}
         entry=${entry}
         canBranch=${canBranch}
+        released=${released}
         text=${whole?.written ?? writtenText(entry)}
         waiting=${clipped && whole === undefined}
     />`;
@@ -348,7 +352,7 @@ function RawSheet({ entry, text, waiting, failed, retry }) {
 }
 
 /** Pi's reply: a short preview, fork from here with its place rows, then Remember and Copy. */
-function ReplySheet({ entry, canBranch }) {
+function ReplySheet({ entry, canBranch, released = false }) {
     const { view } = store.state;
     const sessionId = view.conversation.id;
     const text = replyText(entry);
@@ -376,6 +380,12 @@ function ReplySheet({ entry, canBranch }) {
 
     return html`<${Sheet} title="Reply" size="dialog" onClose=${closeSheet} className="copy-sheet">
         <div class="copy-what copy-preview">${empty ? "(no text)" : plainText(text)}</div>
+        ${
+            released &&
+            html`<p class="muted small copy-asks">
+                Worktree released. Start a new session or worker to continue.
+            </p>`
+        }
         ${
             canBranch &&
             html`<${PlaceRows} sessionId=${sessionId} draft=${draft} choices=${choices} verb="Fork" />
@@ -409,7 +419,7 @@ function ReplySheet({ entry, canBranch }) {
  * A message to Pi: its text, editable at once, send it again in a new session with its place rows, then Copy. An input
  * a module stored as its own kind is shown and copied, never sent again.
  */
-function OwnMessageSheet({ entry, canBranch, text, waiting }) {
+function OwnMessageSheet({ entry, canBranch, released = false, text, waiting }) {
     const { view } = store.state;
     const sessionId = view.conversation.id;
     const again = canBranch && resendable(entry) && !waiting;
@@ -490,6 +500,12 @@ function OwnMessageSheet({ entry, canBranch, text, waiting }) {
                   </div>`
         }
         ${entry.presentation && html`<${PresentationChoice} presentation=${entry.presentation} />`}
+        ${
+            released &&
+            html`<p class="muted small copy-asks">
+                Worktree released. Start a new session or worker to continue.
+            </p>`
+        }
         ${
             again &&
             html`<${PlaceRows} sessionId=${sessionId} draft=${draft} choices=${choices} verb="Send again" />

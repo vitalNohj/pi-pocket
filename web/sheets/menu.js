@@ -34,6 +34,7 @@ import {
     scoped,
     setUnread,
     store,
+    worktreeReleasedOf,
 } from "../store.js";
 import { defineItem, slotItems } from "../slots.js";
 import { moduleDictationAvailable } from "../voice.js";
@@ -46,7 +47,7 @@ import { canShare, sharedHint } from "./session-share.js";
 import { memoryAvailable, memoryHint, useMemory } from "./memory.js";
 import { defaultLabel, defaultsKept } from "./model.js";
 import { copyText, html, Icon, item, PlaceTile, Sheet, shortPath, Switch } from "../ui.js";
-import { isViewer } from "../roles.js";
+import { isOwner, isViewer } from "../roles.js";
 
 // Key hints are for people with a keyboard: a touch screen has none.
 const touch = matchMedia("(pointer: coarse)").matches;
@@ -622,31 +623,48 @@ function overview(places) {
     ];
 }
 
+function worktreesHint(server) {
+    if (server?.worktreesEnabled === false) {
+        return "off";
+    }
+
+    if (server?.worktreeCleanupOnComplete === false) {
+        return "on · worker cleanup off";
+    }
+
+    return typeof server?.worktreeCleanupDelayHours === "number"
+        ? `on · ${server.worktreeCleanupDelayHours}h`
+        : "on";
+}
+
 function workspaceGroups() {
-    const { server, view } = store.state;
+    const { server, view, conversationId } = store.state;
     const { conversation, steer, driving } = sessionAccess();
     const { turns } = view;
     const on = conversation?.otherComputers === true;
     const editable =
         conversation?.canChangeFolders && (!turns?.on || turns.driver === store.state.me?.id);
+    const releasedWorktree = worktreeReleasedOf(conversationId);
 
     return [
         menuGroup("Workspace", [
-            conversation?.worktree && steer
+            !releasedWorktree && conversation?.worktree && steer
                 ? item(
                       "Worktree",
                       () => openSheet({ type: "worktree" }),
                       conversation.worktree.branch,
                   )
-                : conversation &&
-                  steer &&
-                  driving &&
-                  !scoped() &&
-                  item(
-                      "Working directory",
-                      () => openSheet({ type: "cwd", mode: "change" }),
-                      shortPath(view.agent?.cwd, server?.home),
-                  ),
+                : releasedWorktree && steer
+                  ? item("Worktree", () => openSheet({ type: "worktree" }), "released")
+                  : conversation &&
+                    steer &&
+                    driving &&
+                    !scoped() &&
+                    item(
+                        "Working directory",
+                        () => openSheet({ type: "cwd", mode: "change" }),
+                        shortPath(view.agent?.cwd, server?.home),
+                    ),
             conversation?.kind === "session" &&
                 html`<button
                 class="list-item extra-folders-settings"
@@ -1033,6 +1051,8 @@ function settings() {
             canManage &&
                 keepWarmAvailable() &&
                 item("Keep warm", () => openSheet({ type: "keep-warm" }), keepWarmHint()),
+            isOwner(me) &&
+                item("Worktrees", () => openSheet({ type: "worktree" }), worktreesHint(server)),
             item("Pocket Models", () => openSheet({ type: "models" }), "local models"),
             modelRefreshAvailable() &&
                 item(

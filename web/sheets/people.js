@@ -608,7 +608,7 @@ export function InviteSheet({ session = null }) {
         }
         ${
             invite
-                ? html`<${InviteShown} invite=${invite} />`
+                ? html`<${InviteShown} key=${invite.code} invite=${invite} />`
                 : failed
                   ? html`<p class="muted small">
                         ${`No invite yet. Tap ${custom ? "Make invite" : "New invite"} to try again.`}
@@ -650,7 +650,7 @@ function InviteShown({ invite, code = "Invite code", again = "invite" }) {
         }
     }, [invite.code]);
 
-    return html`<div class="invite">
+    return html`<div class="invite invite-appear">
         ${
             invite.local &&
             html`<div class="error-box">
@@ -824,7 +824,7 @@ function DeviceLink({ person }) {
                       </button>`
             }
         <//>
-        ${made && html`<${InviteShown} invite=${made} code="Sign-in code" again="link" />`}
+        ${made && html`<${InviteShown} key=${made.code} invite=${made} code="Sign-in code" again="link" />`}
     </div>`;
 }
 
@@ -1023,7 +1023,9 @@ export function ordered(users) {
     return [...users].sort(
         (a, b) =>
             Number(Boolean(b.online)) - Number(Boolean(a.online)) ||
-            (b.lastSeen ?? 0) - (a.lastSeen ?? 0),
+            (b.lastSeen ?? 0) - (a.lastSeen ?? 0) ||
+            a.name.localeCompare(b.name) ||
+            a.id.localeCompare(b.id),
     );
 }
 

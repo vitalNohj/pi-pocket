@@ -1395,6 +1395,8 @@ test(
             await load(DESKTOP);
             await openAt("settings", THIS_SERVER);
             await settled("192.0.2.7");
+            // A sheet's section opens with a short transition: it is seen once that ends.
+            await until(async () => (await limits()).seen, "the banned section to be seen");
 
             const banned = await limits();
 

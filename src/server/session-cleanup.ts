@@ -8,7 +8,7 @@
 import { randomUUID } from "node:crypto";
 import { type BigIntStats, lstatSync } from "node:fs";
 import { lstat, opendir, rmdir, unlink } from "node:fs/promises";
-import { basename, join, resolve } from "node:path";
+import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { ConversationId, TaskId } from "@earendil-works/pi-durable";
 import { THIS_SERVER } from "./access.ts";
@@ -57,6 +57,19 @@ import { inWorktree, remoteWorktrees, removeWorktree, type Worktree } from "./wo
 const context = BACKGROUND_CONTEXT;
 
 const ENV_STAYS = "Its worktree has an env file that git ignores. Move or delete it first.";
+const NO_ELIGIBLE_HEIR =
+    "Another session still points to this worktree and cannot take ownership of it. Remove or move that session first.";
+
+function canInheritWorktree(meta: SessionMeta): boolean {
+    return meta.worktree === undefined && meta.worktreeReleased === undefined;
+}
+
+function hasPendingWorktreeRelease(meta: SessionMeta): boolean {
+    return (
+        meta.worktreeReleased?.state === "releasing" ||
+        (meta.worktree !== undefined && meta.worktreeReleased !== undefined)
+    );
+}
 
 /** The most files a size counts in one folder tree: a huge one shows as at least that much. */
 const MAX_COUNTED = 200_000;
@@ -755,32 +768,21 @@ export class SessionCleanup {
             .sort(([a, x], [b, y]) => x.createdAt - y.createdAt || Number(a) - Number(b));
     }
 
-    #worktreeName(worktree: Worktree): string {
-        const name = basename(worktree.path);
-
-        if (
-            !name ||
-            name === "." ||
-            name === ".." ||
-            resolve(this.#app.dataDir, "worktrees", name) !== worktree.path
-        ) {
-            throw new Error("Not a managed worktree folder.");
-        }
-
-        return name;
-    }
-
     #worktreeFolder(worktree: Worktree): string | undefined {
-        return this.#app.managedStorage.folder("worktrees", this.#worktreeName(worktree));
+        return this.#app.managedStorage.worktreeFolder(worktree.path);
     }
 
-    /** Undefined when it is not there, here or on a computer that is `gone`: it stays where it is. */
+    /**
+     * Undefined when it is not there, here or on a computer that is `gone`: it stays where it is. `heir` says, for a
+     * "shared" worktree, whether a session that works in it (its own folder or one of its subagents', on the same
+     * computer) can take it (`#removeOne` gives it to the oldest such session).
+     */
     async #worktree(
         id: ConversationId,
         worktree: Worktree,
         place: Place,
         backgroundBlocked = false,
-    ): Promise<SessionPlan["worktree"]> {
+    ): Promise<{ plan: NonNullable<SessionPlan["worktree"]>; heir: boolean } | undefined> {
         // Here, only a worktree in the managed folder; one on a session's computer is in that computer's own folder.
         if (
             (place.at !== "here" && place.at !== "there") ||
@@ -805,13 +807,19 @@ export class SessionCleanup {
             ).some(Boolean);
         const mine = new Set(app.conversationsOf(id).map(Number));
         let state: WorktreeState = "clean";
+        let heir = false;
+        const sharers = (await anyInside(app.busyConversations()))
+            ? undefined
+            : await this.#sharers(app.sessionCatalogue(), worktree, mine, runner, access);
 
-        if (await anyInside(app.busyConversations())) {
+        if (sharers === undefined) {
             state = "busy";
-        } else if (
-            (await this.#sharers(app.sessionCatalogue(), worktree, mine, runner, access)).length > 0
-        ) {
+        } else if (sharers.length > 0) {
             state = "shared";
+            // As `#removeOne` chooses its heir: on the worktree's computer, free to take it.
+            heir = sharers.some(
+                ([, other]) => other.runner === runner && canInheritWorktree(other),
+            );
         } else {
             // A computer that cannot be reached, or a worktree git cannot read: the plan says why it stays.
             const status = await access.git(worktree.path, ["status", "--porcelain"]);
@@ -834,11 +842,14 @@ export class SessionCleanup {
         }
 
         return {
-            path: worktree.path,
-            branch: worktree.branch,
-            // A worktree on another computer is not sized: that would read every file of it over the link.
-            bytes: place.at === "here" ? await sizeOf(worktree.path) : 0,
-            state,
+            plan: {
+                path: worktree.path,
+                branch: worktree.branch,
+                // A worktree on another computer is not sized: that would read every file of it over the link.
+                bytes: place.at === "here" ? await sizeOf(worktree.path) : 0,
+                state,
+            },
+            heir,
         };
     }
 
@@ -916,12 +927,14 @@ export class SessionCleanup {
             place.at === "away" && (meta.worktree !== undefined || background > 0)
                 ? place.why
                 : undefined;
+        const pendingRelease = hasPendingWorktreeRelease(meta);
         let worktree: SessionPlan["worktree"];
+        let heir = false;
         let unverified: string | undefined;
 
-        if (meta.worktree !== undefined) {
+        if (meta.worktree !== undefined && !pendingRelease) {
             try {
-                worktree = await this.#worktree(
+                const found = await this.#worktree(
                     id,
                     meta.worktree,
                     place,
@@ -930,6 +943,9 @@ export class SessionCleanup {
                         app.runnerOf(id) === undefined &&
                         (background > 0 || backgroundUncertain),
                 );
+
+                worktree = found?.plan;
+                heir = found?.heir ?? false;
             } catch (error) {
                 if (error instanceof Unreachable) {
                     away = `${app.runners.name(meta.runner ?? "")} could not be reached. Try again.`;
@@ -939,21 +955,27 @@ export class SessionCleanup {
             }
         }
 
+        // Kept for sessions that work in it, none of which can take it: the removal would refuse (`#removeOne`).
+        const noEligibleHeir = worktree?.state === "shared" && !heir;
         const busy = tree.some((each) => app.isBusy(each));
         const blocked =
             meta.archived !== true
                 ? "Archive it first."
-                : busy
-                  ? "Pi is working in it. Stop it first."
-                  : away !== undefined
-                    ? away
-                    : worktree?.state === "busy"
-                      ? "Pi is working in its worktree. Stop it first."
-                      : worktree?.state === "changes"
-                        ? "Its worktree has uncommitted changes. Commit or discard them first."
-                        : worktree?.state === "env"
-                          ? ENV_STAYS
-                          : unverified;
+                : pendingRelease
+                  ? "Its worktree is awaiting automatic release recovery. Restart the server or wait for recovery first."
+                  : busy
+                    ? "Pi is working in it. Stop it first."
+                    : away !== undefined
+                      ? away
+                      : worktree?.state === "busy"
+                        ? "Pi is working in its worktree. Stop it first."
+                        : worktree?.state === "changes"
+                          ? "Its worktree has uncommitted changes. Commit or discard them first."
+                          : worktree?.state === "env"
+                            ? ENV_STAYS
+                            : noEligibleHeir
+                              ? NO_ELIGIBLE_HEIR
+                              : unverified;
 
         let dbBytes = 0;
 
@@ -1092,6 +1114,15 @@ export class SessionCleanup {
                     !this.#app.canSee(user, id)
                 ) {
                     outcomes.push({ id: Number(id), done: false, why: "It is not archived." });
+                    continue;
+                }
+
+                if (hasPendingWorktreeRelease(meta)) {
+                    outcomes.push({
+                        id: Number(id),
+                        done: false,
+                        why: "Its worktree is awaiting automatic release recovery.",
+                    });
                     continue;
                 }
 
@@ -1587,6 +1618,10 @@ export class SessionCleanup {
                 throw new HttpError(409, "It is not archived.");
             }
 
+            if (hasPendingWorktreeRelease(meta)) {
+                throw new HttpError(409, "Its worktree is awaiting automatic release recovery.");
+            }
+
             const deleted = await tx.doc(DeletedDoc);
             // A fork can finish while the plan runs. Include it before queuing any removal.
             const retention = uploadRetention(sessions.items, deleted.items, leaving);
@@ -1619,19 +1654,19 @@ export class SessionCleanup {
                 (clean === undefined && plan.worktree?.state !== "shared")
                     ? []
                     : await this.#sharers(sessions.items, own, numbers, runner, worktreeAccess);
+            // An heir is on the worktree's computer, and has no worktree of its own or one being released.
             const heir = sharers.find(
-                ([, other]) => other.runner === runner && other.worktree === undefined,
+                ([, other]) => other.runner === runner && canInheritWorktree(other),
             );
 
-            if (sharers.length > 0 && heir === undefined) {
-                throw new HttpError(
-                    409,
-                    "Other sessions use this worktree and cannot take it. Move them to another folder first.",
-                );
-            }
+            if (sharers.length > 0 && own !== undefined) {
+                if (heir === undefined) {
+                    throw new HttpError(409, NO_ELIGIBLE_HEIR);
+                }
 
-            if (heir !== undefined && own !== undefined) {
                 heir[1].worktree = { ...own };
+                delete heir[1].worktreeAutoRelease;
+                delete heir[1].worktreeReleaseHandoff;
                 heirs.push({ id: Number(heir[0]), worktree: { ...own } });
             }
 
@@ -1653,10 +1688,7 @@ export class SessionCleanup {
             }
 
             if (worktree !== undefined) {
-                folders.worktree = app.managedStorage.capture(
-                    "worktrees",
-                    this.#worktreeName(worktree),
-                );
+                folders.worktree = app.managedStorage.captureWorktree(worktree.path);
             }
 
             delete sessions.items[String(id)];
@@ -1719,6 +1751,8 @@ export class SessionCleanup {
         const by = app.config.userById(user.id);
 
         for (const heir of heirs) {
+            this.autoWorktreeCleanup.cancelCompletionRelease(heir.id as unknown as ConversationId);
+
             if (by !== undefined) {
                 await app.collab
                     .activity(
@@ -1791,9 +1825,8 @@ export class SessionCleanup {
 
         if (tree !== undefined) {
             await step(`its worktree ${tree.path}`, async () => {
-                const name = this.#worktreeName(tree);
                 const checkedFolder = () =>
-                    app.managedStorage.verifiedFolder("worktrees", name, record.folders?.worktree);
+                    app.managedStorage.verifiedWorktreeFolder(tree.path, record.folders?.worktree);
                 const folder = checkedFolder();
 
                 if (folder === undefined) {
@@ -1926,14 +1959,18 @@ export class SessionCleanup {
             }
 
             const next = sharers.find(
-                ([, other]) => other.runner === undefined && other.worktree === undefined,
+                ([, other]) => other.runner === undefined && canInheritWorktree(other),
             );
 
             if (next === undefined) {
-                throw new Error("Other sessions use this worktree and cannot take it.");
+                throw new Error(
+                    "Sessions that cannot take ownership of this worktree still work in it.",
+                );
             }
 
             next[1].worktree = { ...tree };
+            delete next[1].worktreeAutoRelease;
+            delete next[1].worktreeReleaseHandoff;
             heir = Number(next[0]);
             const item = (await tx.doc(DeletedDoc)).items[String(id)];
 
@@ -1947,6 +1984,7 @@ export class SessionCleanup {
             return false;
         }
 
+        this.autoWorktreeCleanup.cancelCompletionRelease(heir as unknown as ConversationId);
         app.log(
             `Session ${String(id)} was removed; session ${String(heir)} works in its worktree and has it now`,
         );

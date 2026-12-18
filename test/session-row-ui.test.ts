@@ -1412,11 +1412,12 @@ test(
             localStorage.removeItem("pocket.narrowSidebar");
         `);
         await fresh();
+        // Not a width anyone chose: it is dropped, and today's usual width shows (saved only on a resize).
         assert.equal(
-            await inPage<number>(
-                `return JSON.stringify(JSON.parse(localStorage.getItem("pocket.appearance")).sidebarWidth)`,
+            await inPage<boolean>(
+                `return JSON.stringify("sidebarWidth" in JSON.parse(localStorage.getItem("pocket.appearance")))`,
             ),
-            312,
+            false,
             "0.31's usual width moves to today's",
         );
         await page.evaluate(`(await import("/theme.js")).setPrefs({ density: "comfortable" })`);

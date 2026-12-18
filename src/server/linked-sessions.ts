@@ -7,15 +7,18 @@ import { lstat, realpath } from "node:fs/promises";
 import { openNoFollow } from "./no-follow.ts";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
-import type { AssistantMessage, ModelThinkingLevel } from "@earendil-works/pi-ai";
+import type { AssistantMessage, Message, ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
 import { checkedContext } from "./admission.ts";
 import {
     AgentDoc,
     type AgentState,
     AssistantEntry,
+    type ContextEdit,
     type ConversationId,
+    type Cursor,
     type EntryId,
+    type EntryRecord,
     InboxDoc,
     LiveDoc,
     type LiveRun,
@@ -25,6 +28,8 @@ import {
     type Tx,
 } from "@earendil-works/pi-durable";
 import type { PocketApp } from "./app.ts";
+import { liveBackgroundTaskState } from "./background.ts";
+import { detectClippedSource, isCitableEntry } from "./compaction-evidence.ts";
 import type { User } from "./config.ts";
 import type {
     HumanLinkedSessions,
@@ -34,6 +39,8 @@ import type {
     LinkedAdoptLookup,
     LinkedAdoptOne,
     LinkedAdoptWorker,
+    LinkedHistoryItem,
+    LinkedHistoryResult,
     LinkedSession,
     LinkedSessionsApi,
 } from "./host.ts";
@@ -42,6 +49,7 @@ import {
     AuthorsDoc,
     BackgroundDoc,
     type BackgroundTask,
+    HeldDoc,
     LinkedSessionCallsDoc,
     LinkedSessionPeersDoc,
     LinkedSessionReportsDoc,
@@ -55,8 +63,15 @@ import { THIS_SERVER } from "./access.ts";
 import { noComputer, noSandbox, requireOnline, startTarget, switched } from "./agent-computers.ts";
 import { ChooseModelError, describe, HttpError } from "./errors.ts";
 import { EXTRA_FOLDERS_PERMISSION } from "./extension-settings.ts";
-import { UPLOAD_INPUT } from "./entry-format.ts";
+import {
+    CONTEXT_BLOCK,
+    FILE_BLOCK,
+    FROM_PREFIX,
+    splitAttachments,
+    UPLOAD_INPUT,
+} from "./entry-format.ts";
 import { defang, INVISIBLE_CLASS, quoted } from "./fence.ts";
+import { isPrivateManagedWorktreePath } from "./file-policy.ts";
 import { isThinkingLevel, levelFor, resolveModel, THINKING_LEVELS } from "./models.ts";
 import { observable } from "./limit-gate.ts";
 import type { RouteQuota } from "./route-quota.ts";
@@ -64,7 +79,8 @@ import { snippet } from "./projection.ts";
 import { requestFor, requestPerson } from "./requests.ts";
 import { afterStops } from "./resend.ts";
 import { callTimeoutMs, progressOf, recentWork, waitingOn } from "./stall-facts.ts";
-import { worktreeReportFacts } from "./worktrees.ts";
+import { rawEntryChars } from "./transcript-recall.ts";
+import { inWorktree, worktreeReportFacts } from "./worktrees.ts";
 
 const context = BACKGROUND_CONTEXT;
 
@@ -122,7 +138,154 @@ const REPORT_HEAD = 3_000;
 const REPORT_TAIL = MAX_REPORT - REPORT_HEAD;
 /** Maximum characters returned by one read-only `linkedSessions.read` page. */
 const MAX_READ_SLICE = 12_000;
+const MIN_HISTORY_SLICE = 200;
+const MAX_HISTORY_SLICE = 8_000;
+const HISTORY_SCAN_PAGE_SIZE = 64;
+const MAX_HISTORY_SCAN_ENTRIES = 512;
+const MAX_HISTORY_SCAN_CHARS = 2_000_000;
+const MAX_HISTORY_ITEMS = 20;
+const MIN_HISTORY_CHUNK = 160;
+const HISTORY_LINE_FROM_PREFIX = /^([ \t]*)\[from:\s*([^\]\n]{1,60})\]/gm;
+const HISTORY_VISIBLE_KINDS: ReadonlySet<string> = new Set([
+    "pi.user",
+    UPLOAD_INPUT,
+    "pi.assistant",
+]);
 const INVISIBLE = new RegExp(`[${INVISIBLE_CLASS}]`, "gu");
+
+type ExtractedHistoryEntry = {
+    entryId: number;
+    role: "human" | "automated" | "assistant";
+    author?: string;
+    at?: number;
+    text: string;
+    edited: boolean;
+    storageClipped: boolean;
+};
+
+function extractVisibleHistoryEntry(
+    entry: EntryRecord,
+    edit: ContextEdit | undefined,
+    effectiveMessages: readonly Message[],
+    authorsEntries: Readonly<Record<string, string>>,
+): ExtractedHistoryEntry | undefined {
+    if (
+        edit?.action === "omit" ||
+        !HISTORY_VISIBLE_KINDS.has(entry.kind) ||
+        effectiveMessages.length === 0
+    ) {
+        return undefined;
+    }
+
+    const entryId = Number(entry.id);
+    let role: "human" | "automated" | "assistant" | undefined;
+    let author: string | undefined;
+    let at: number | undefined;
+    const segments: string[] = [];
+
+    for (const message of effectiveMessages) {
+        let body: string;
+        let nextRole: "human" | "automated" | "assistant";
+
+        if (message.role === "user") {
+            const raw =
+                typeof message.content === "string"
+                    ? message.content
+                    : Array.isArray(message.content)
+                      ? message.content
+                            .flatMap((part, index) =>
+                                part.type === "text" &&
+                                typeof part.text === "string" &&
+                                part.text !== "" &&
+                                (index === 0 ||
+                                    (!part.text.startsWith(FILE_BLOCK) &&
+                                        !part.text.startsWith(CONTEXT_BLOCK)))
+                                    ? [part.text]
+                                    : [],
+                            )
+                            .join("\n")
+                      : "";
+
+            body = splitAttachments(raw)[0];
+            const from = FROM_PREFIX.exec(body);
+
+            if (from !== null) {
+                author ??= from[1]!;
+                body = body.slice(from[0].length);
+            }
+
+            nextRole =
+                edit === undefined && Object.hasOwn(authorsEntries, String(entryId))
+                    ? "human"
+                    : "automated";
+        } else if (
+            message.role === "assistant" &&
+            isCitableEntry(entry, message) &&
+            Array.isArray(message.content)
+        ) {
+            body = message.content
+                .flatMap((part) =>
+                    part.type === "text" && typeof part.text === "string" && part.text !== ""
+                        ? [part.text]
+                        : [],
+                )
+                .join("\n");
+            nextRole = "assistant";
+        } else {
+            continue;
+        }
+
+        if (body.trim() === "") {
+            continue;
+        }
+
+        role ??= nextRole;
+
+        if (at === undefined && typeof message.timestamp === "number" && message.timestamp > 0) {
+            at = message.timestamp;
+        }
+
+        segments.push(body.replace(HISTORY_LINE_FROM_PREFIX, "$1[quoted-from: $2]"));
+    }
+
+    if (role === undefined || segments.length === 0) {
+        return undefined;
+    }
+
+    const text = segments.join("\n\n").trim();
+
+    if (text === "") {
+        return undefined;
+    }
+
+    const { clipped: storageClipped } = detectClippedSource(entry, text);
+
+    return {
+        entryId,
+        role,
+        ...(author === undefined ? {} : { author }),
+        ...(at !== undefined && Number.isFinite(at) ? { at } : {}),
+        text,
+        edited: edit?.action === "replace",
+        storageClipped,
+    };
+}
+
+function isHistoryProviderWithheld(
+    entryProvider: string | undefined,
+    recipientProvider: string | undefined,
+    crossProvider: boolean,
+): boolean {
+    if (crossProvider) {
+        return false;
+    }
+
+    return (
+        recipientProvider === undefined ||
+        entryProvider === undefined ||
+        entryProvider !== recipientProvider
+    );
+}
 
 function tooLong(message: string): void {
     if (message.length > MAX_MESSAGE) {
@@ -148,6 +311,7 @@ type CallOutcome =
     | StopReceipt
     | { archived: boolean; repeating: number }
     | { adopted: AdoptionReceipt }
+    | { accepted: boolean; scheduled: boolean; delayHours?: number }
     | { take: boolean }
     | { sent: { busy: boolean; queued: number } }
     | { compaction: { status: "started" | "running"; taskId: number } };
@@ -593,8 +757,10 @@ export class LinkedSessions implements LinkedSessionsApi {
                 this.#start(source, request, key, undefined, mayGiveFolders, signal),
             send: this.send.bind(this),
             read: this.read.bind(this),
+            readHistory: this.readHistory.bind(this),
             stop: this.stop.bind(this),
             archive: this.archive.bind(this),
+            accept: this.accept.bind(this),
             adopt: this.adopt.bind(this),
             reports: this.reports.bind(this),
             list: this.list.bind(this),
@@ -1429,6 +1595,13 @@ export class LinkedSessions implements LinkedSessionsApi {
                     worktreeNote = `${worktreeNote} ${facts.mergeNote}`;
                 }
             }
+
+            if (
+                app.config.worktreeCleanupOnComplete &&
+                app.sessionMeta(id)?.worktreeAutoRelease === true
+            ) {
+                worktreeNote = `${worktreeNote} Once you have reviewed or integrated this work and need no follow-up, call team archive on this worker to release its temporary worktree folder (its branch and transcript stay).`;
+            }
         }
 
         if (stranded > 0) {
@@ -1467,6 +1640,16 @@ export class LinkedSessions implements LinkedSessionsApi {
         if (this.#owed.delete(owed)) {
             app.scheduleRoom?.(lead);
         }
+    }
+
+    hasPendingReport(id: ConversationId): boolean {
+        for (const owed of this.#owed.values()) {
+            if (owed.id === id) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /** Why linked-session reports to `lead` are currently held back (spend limit), or undefined if none wait. */
@@ -1654,7 +1837,8 @@ export class LinkedSessions implements LinkedSessionsApi {
                         !items.some((item) => item.onAbort === "keep") ||
                         live.run !== undefined ||
                         (live.runFailure !== undefined && live.runFailure.reason !== "aborted") ||
-                        app.spend.heldBack(id) !== undefined
+                        app.spend.heldBack(id) !== undefined ||
+                        meta.worktreeReleased !== undefined
                     ) {
                         return;
                     }
@@ -1678,6 +1862,11 @@ export class LinkedSessions implements LinkedSessionsApi {
                         }
                     }
 
+                    if (meta?.worktreeReleaseHandoff !== undefined) {
+                        delete meta.worktreeReleaseHandoff;
+                    }
+
+                    app.sessionCleanup.autoWorktreeCleanup.cancelCompletionRelease(id);
                     await app.commands.gate(tx, id);
                     await conversation.admit(tx, { type: "continue" });
                 }, context);
@@ -2101,7 +2290,7 @@ export class LinkedSessions implements LinkedSessionsApi {
                 const id = each.id as unknown as ConversationId;
 
                 return audience.every((user) => app.canSee(user, id))
-                    ? this.#state(id, each)
+                    ? this.#state(source, id, each)
                     : undefined;
             }),
         );
@@ -2147,6 +2336,7 @@ export class LinkedSessions implements LinkedSessionsApi {
 
     /** What a lead reads of a team member's state beyond busy and failed: why it stopped, what waits, what runs. */
     async #state(
+        source: ConversationId,
         id: ConversationId,
         each: { busy?: boolean; waiting?: boolean; jobs?: number },
     ): Promise<Partial<LinkedSession>> {
@@ -2155,6 +2345,29 @@ export class LinkedSessions implements LinkedSessionsApi {
         const queued = app.inboxCount(id);
         const live = each.busy === true ? await app.harness.snapshot(LiveDoc, id, context) : null;
         const since = each.busy === true ? app.runAt(id) : undefined;
+        const meta = app.sessionMeta(id);
+        let worktree: LinkedSession["worktree"];
+
+        if (meta?.worktreeReleased !== undefined) {
+            const historyReadable = this.#frozenHistoryMeta(source, Number(id)) !== undefined;
+
+            worktree = {
+                branch: meta.worktreeReleased.branch,
+                state: meta.worktreeReleased.state,
+                ...(historyReadable ? { history: true as const } : {}),
+            };
+        } else if (meta?.worktree !== undefined) {
+            const handoff = meta.worktreeReleaseHandoff;
+            const accepted =
+                handoff?.trigger === "accept" &&
+                app.config.worktreeCleanupOnComplete &&
+                handoff.policyGen === app.config.worktreeCleanupOnCompleteGeneration;
+
+            worktree = {
+                branch: meta.worktree.branch,
+                state: accepted ? "accepted" : "active",
+            };
+        }
 
         return {
             ...(stopped === undefined ? {} : { stopped }),
@@ -2163,6 +2376,7 @@ export class LinkedSessions implements LinkedSessionsApi {
             ...((each.jobs ?? 0) === 0 ? {} : { jobs: each.jobs }),
             ...(typeof since === "number" ? { since } : {}),
             ...(live === null || live === undefined ? {} : { doing: waitingOn(live).what }),
+            ...(worktree === undefined ? {} : { worktree }),
         };
     }
 
@@ -2281,6 +2495,441 @@ export class LinkedSessions implements LinkedSessionsApi {
         }
 
         return user;
+    }
+
+    #frozenHistoryMeta(
+        source: ConversationId,
+        target: number,
+    ): { branch: string; ceilingEntryId: number } | undefined {
+        const app = this.#app;
+
+        if (app.isIsolatedConversation(source)) {
+            return undefined;
+        }
+
+        const meta = app.sessionMeta(target as unknown as ConversationId);
+        const released = meta?.worktreeReleased;
+
+        if (
+            meta === undefined ||
+            meta.pip !== undefined ||
+            meta.linkedFrom?.id !== Number(source) ||
+            meta.worktree !== undefined ||
+            meta.worktreeAutoReleaseDisqualified === true ||
+            released?.state !== "released" ||
+            released.trigger !== "accept" ||
+            released.lastEntryId === undefined ||
+            !Number.isSafeInteger(released.lastEntryId) ||
+            released.lastEntryId <= 0
+        ) {
+            return undefined;
+        }
+
+        return { branch: released.branch, ceilingEntryId: released.lastEntryId };
+    }
+
+    #requireHistoryReadAccess(
+        source: ConversationId,
+        target: number,
+        expectedRequesterId: string,
+    ): { branch: string; ceilingEntryId: number } {
+        this.#requireReadAccess(source, target, expectedRequesterId);
+        const app = this.#app;
+
+        if (app.isIsolatedConversation(source)) {
+            throw new HttpError(403, "Isolated sessions cannot read linked worker history.");
+        }
+
+        const targetMeta = app.sessionMeta(target as unknown as ConversationId);
+
+        if (targetMeta?.linkedFrom?.id !== Number(source)) {
+            throw new HttpError(
+                403,
+                "Only the direct parent session can read a released worker's history.",
+            );
+        }
+
+        const frozen = this.#frozenHistoryMeta(source, target);
+
+        if (frozen === undefined) {
+            throw new HttpError(
+                409,
+                "History reading is only available for direct worktree workers that were lead-accepted and released.",
+            );
+        }
+
+        return frozen;
+    }
+
+    async readHistory(
+        source: ConversationId,
+        request: { to: string; before?: number; from?: number; limit?: number },
+    ): Promise<LinkedHistoryResult> {
+        const app = this.#app;
+        const requesterId = app.attribution.requesterOf(source);
+
+        if (requesterId === undefined) {
+            throw new HttpError(403, "Linked sessions need a session where Pi works for someone.");
+        }
+
+        const initialUser = this.#person(source, requesterId);
+
+        if (initialUser.id !== requesterId) {
+            throw new HttpError(403, "Linked sessions need a session where Pi works for someone.");
+        }
+
+        if (
+            request.before !== undefined &&
+            (typeof request.before !== "number" ||
+                !Number.isSafeInteger(request.before) ||
+                request.before < 1)
+        ) {
+            throw new HttpError(400, "before must be a positive integer entry ID.");
+        }
+
+        if (
+            request.from !== undefined &&
+            (typeof request.from !== "number" || !Number.isFinite(request.from) || request.from < 0)
+        ) {
+            throw new HttpError(400, "from must be a non-negative integer.");
+        }
+
+        if (
+            request.limit !== undefined &&
+            (typeof request.limit !== "number" ||
+                !Number.isFinite(request.limit) ||
+                request.limit < 1)
+        ) {
+            throw new HttpError(400, "limit must be a positive number.");
+        }
+
+        const limit =
+            request.limit === undefined
+                ? MAX_HISTORY_SLICE
+                : Math.max(
+                      MIN_HISTORY_SLICE,
+                      Math.min(MAX_HISTORY_SLICE, Math.floor(request.limit)),
+                  );
+        const requestedFrom = request.from === undefined ? 0 : Math.trunc(request.from);
+
+        const peers =
+            (await app.harness.snapshot(LinkedSessionPeersDoc, source, context))?.peers ?? {};
+        const target = Object.hasOwn(peers, request.to) ? peers[request.to] : undefined;
+
+        if (target === undefined || target === Number(source)) {
+            throw new HttpError(404, "No linked session has that address here.");
+        }
+
+        const { branch, ceilingEntryId } = this.#requireHistoryReadAccess(
+            source,
+            target,
+            requesterId,
+        );
+        const id = target as unknown as ConversationId;
+        const recall = app.transcriptRecall;
+
+        if (
+            recall === undefined ||
+            typeof recall.inspectHistoryControls !== "function" ||
+            typeof recall.crossProviderSettingEnabled !== "function"
+        ) {
+            return {
+                status: "unavailable",
+                branch,
+                ceilingEntryId,
+                items: [],
+                more: false,
+                reason: "Transcript history controls are unavailable.",
+            };
+        }
+
+        const controls = await recall.inspectHistoryControls(id);
+
+        this.#requireHistoryReadAccess(source, target, requesterId);
+
+        if (controls.status !== "ready") {
+            return {
+                status: controls.status,
+                branch,
+                ceilingEntryId,
+                items: [],
+                more: false,
+                ...(controls.status === "incomplete"
+                    ? { retryable: controls.retryable }
+                    : { reason: controls.reason }),
+            };
+        }
+
+        const [conversation, authorsDoc, targetAgent, initialSourceAgent] = await Promise.all([
+            app.conversation(id),
+            app.harness.snapshot(AuthorsDoc, id, context),
+            app.agentState(id),
+            app.agentState(source),
+        ]);
+
+        this.#requireHistoryReadAccess(source, target, requesterId);
+        app.secrets?.sync?.();
+
+        const authorsEntries = authorsDoc?.entries ?? {};
+        const targetProvider = targetAgent?.model?.provider;
+        const initialRecipientProvider = initialSourceAgent?.model?.provider;
+        const initialCrossProvider = recall.crossProviderSettingEnabled();
+        const redact = (value: string) => app.hidden.replaceMany(value, [id, source]);
+
+        const effectiveCeiling = Math.min(ceilingEntryId, controls.liveTail);
+        const minEntryId = controls.effectiveResetId + 1;
+        const maxEntryId =
+            request.before === undefined
+                ? effectiveCeiling
+                : Math.min(effectiveCeiling, request.before - 1);
+        const resumeEntryId =
+            requestedFrom > 0 &&
+            request.before !== undefined &&
+            request.before - 1 <= effectiveCeiling
+                ? request.before - 1
+                : undefined;
+
+        type Candidate = {
+            entry: ExtractedHistoryEntry;
+            from: number;
+            end: number;
+            clipped: boolean;
+            provider: string | undefined;
+        };
+
+        const candidates: Candidate[] = [];
+        let pendingFrom = requestedFrom;
+        let usedChars = 0;
+        let rawEntriesScanned = 0;
+        let rawCharsScanned = 0;
+        let next: { before: number; from?: number; olderBefore?: number } | undefined;
+        let scanTruncated = false;
+        let providerWithheld = false;
+
+        const stopAtUnconsumed = (entryId: number, truncated = false) => {
+            scanTruncated ||= truncated;
+            next = { before: entryId + 1 };
+        };
+
+        if (effectiveCeiling > 0 && maxEntryId >= minEntryId) {
+            let cursor: Cursor | undefined;
+
+            scan: do {
+                this.#requireHistoryReadAccess(source, target, requesterId);
+
+                const page = await conversation.entries(
+                    {
+                        minEntryId: minEntryId as unknown as EntryId,
+                        maxEntryId: maxEntryId as unknown as EntryId,
+                        order: "descending",
+                    },
+                    HISTORY_SCAN_PAGE_SIZE,
+                    cursor,
+                    context,
+                );
+
+                for (let i = 0; i < page.items.length; i++) {
+                    const entry = page.items[i]!;
+                    const entryId = Number(entry.id);
+                    const rawSize = entry.model === undefined ? 0 : rawEntryChars(entry.model);
+
+                    if (
+                        rawEntriesScanned >= MAX_HISTORY_SCAN_ENTRIES ||
+                        (rawEntriesScanned > 0 &&
+                            rawCharsScanned + rawSize > MAX_HISTORY_SCAN_CHARS)
+                    ) {
+                        stopAtUnconsumed(entryId, true);
+                        break scan;
+                    }
+
+                    rawEntriesScanned++;
+                    rawCharsScanned += rawSize;
+
+                    if (entry.kind === "pi.reset") {
+                        next = undefined;
+                        break scan;
+                    }
+
+                    if (!HISTORY_VISIBLE_KINDS.has(entry.kind)) {
+                        continue;
+                    }
+
+                    const { edit, messages } = await controls.resolveEffective(entry);
+                    const extracted = extractVisibleHistoryEntry(
+                        entry,
+                        edit,
+                        messages,
+                        authorsEntries,
+                    );
+
+                    if (extracted === undefined) {
+                        continue;
+                    }
+
+                    const entryProvider = controls.resolveProvider(entry, messages, targetProvider);
+
+                    if (
+                        isHistoryProviderWithheld(
+                            entryProvider,
+                            initialRecipientProvider,
+                            initialCrossProvider,
+                        )
+                    ) {
+                        providerWithheld = true;
+                        continue;
+                    }
+
+                    extracted.text = redact(extracted.text);
+
+                    if (extracted.author !== undefined) {
+                        extracted.author = redact(extracted.author);
+                    }
+
+                    let entryOffset = 0;
+
+                    if (
+                        pendingFrom > 0 &&
+                        (resumeEntryId === undefined || entryId <= resumeEntryId)
+                    ) {
+                        entryOffset =
+                            resumeEntryId === undefined || entryId === resumeEntryId
+                                ? pendingFrom
+                                : 0;
+                        pendingFrom = 0;
+                    }
+
+                    if (entryOffset >= extracted.text.length) {
+                        continue;
+                    }
+
+                    const remaining = limit - usedChars;
+                    const restLen = extracted.text.length - entryOffset;
+
+                    if (
+                        candidates.length > 0 &&
+                        restLen > remaining &&
+                        remaining < MIN_HISTORY_CHUNK
+                    ) {
+                        stopAtUnconsumed(entryId);
+                        break scan;
+                    }
+
+                    const take = Math.min(restLen, Math.max(1, remaining));
+                    const end = entryOffset + take;
+                    const clipped = end < extracted.text.length;
+
+                    candidates.push({
+                        entry: extracted,
+                        from: entryOffset,
+                        end,
+                        clipped,
+                        provider: entryProvider,
+                    });
+                    usedChars += take;
+
+                    const hasOlder =
+                        (i + 1 < page.items.length || page.next !== undefined) &&
+                        entryId > minEntryId;
+
+                    if (clipped) {
+                        next = {
+                            before: entryId + 1,
+                            from: end,
+                            ...(hasOlder ? { olderBefore: entryId } : {}),
+                        };
+                        break scan;
+                    }
+
+                    if (usedChars >= limit || candidates.length >= MAX_HISTORY_ITEMS) {
+                        if (hasOlder) {
+                            next = { before: entryId };
+                        }
+
+                        break scan;
+                    }
+                }
+
+                cursor = page.next;
+            } while (cursor !== undefined);
+        }
+
+        // Final async read for recipient provider, followed immediately by synchronous
+        // authorization, audience, state, secrets, and provider enforcement before returning.
+        const finalSourceAgent = await app.agentState(source);
+        const finalAccess = this.#requireHistoryReadAccess(source, target, requesterId);
+
+        if (finalAccess.ceilingEntryId !== ceilingEntryId || finalAccess.branch !== branch) {
+            throw new HttpError(409, "Worker release state changed during history read.");
+        }
+
+        app.secrets?.sync?.();
+        const finalCrossProvider = recall.crossProviderSettingEnabled();
+        const finalRecipientProvider = finalSourceAgent?.model?.provider;
+        const items: LinkedHistoryItem[] = [];
+
+        const fallbackAfterClipped = () => {
+            next = next?.olderBefore === undefined ? undefined : { before: next.olderBefore };
+        };
+
+        for (const candidate of candidates) {
+            if (
+                isHistoryProviderWithheld(
+                    candidate.provider,
+                    finalRecipientProvider,
+                    finalCrossProvider,
+                )
+            ) {
+                providerWithheld = true;
+
+                if (candidate.clipped) {
+                    fallbackAfterClipped();
+                }
+
+                continue;
+            }
+
+            // Re-redact full entry text before slicing so values hidden mid-read cannot split across slices.
+            const { entry } = candidate;
+            const finalFull = redact(entry.text);
+            const finalAuthor = entry.author === undefined ? undefined : redact(entry.author);
+            const start = Math.min(candidate.from, finalFull.length);
+            const sliceEnd = candidate.clipped
+                ? Math.min(finalFull.length, start + (candidate.end - candidate.from))
+                : finalFull.length;
+            const clippedNow = sliceEnd < finalFull.length;
+
+            if (candidate.clipped && !clippedNow) {
+                fallbackAfterClipped();
+            } else if (clippedNow && next?.from !== undefined) {
+                next.from = sliceEnd;
+            }
+
+            items.push({
+                entryId: entry.entryId,
+                role: entry.role,
+                ...(finalAuthor === undefined ? {} : { author: finalAuthor }),
+                ...(entry.at === undefined ? {} : { at: entry.at }),
+                text: finalFull.slice(start, sliceEnd),
+                from: start,
+                end: sliceEnd,
+                total: finalFull.length,
+                ...(clippedNow ? { clipped: true as const } : {}),
+                ...(entry.edited ? { edited: true as const } : {}),
+                ...(entry.storageClipped ? { storageClipped: true as const } : {}),
+            });
+        }
+
+        return {
+            status: "ok",
+            branch,
+            ceilingEntryId,
+            items,
+            more: next !== undefined,
+            ...(next === undefined ? {} : { nextBefore: next.before }),
+            ...(next?.from === undefined ? {} : { nextFrom: next.from }),
+            ...(scanTruncated ? { scanTruncated: true as const } : {}),
+            ...(providerWithheld ? { providerWithheld: true as const } : {}),
+        };
     }
 
     /**
@@ -2532,6 +3181,10 @@ export class LinkedSessions implements LinkedSessionsApi {
         let approved: StartSettings | undefined;
 
         if (actor !== undefined) {
+            if (previous?.conversationId === undefined && request.worktree === true) {
+                app.requireWorktreesEnabled();
+            }
+
             const agent = (await app.agentState(source)) ?? {};
 
             actor.checkSource(agent);
@@ -2773,6 +3426,10 @@ export class LinkedSessions implements LinkedSessionsApi {
 
         await this.#maySend(source, user, actor);
 
+        if (request.worktree === true) {
+            app.requireWorktreesEnabled();
+        }
+
         // Copy omitted settings once; an explicit override must never silently select another model.
         const agent = structuredClone((await app.agentState(source)) ?? {});
 
@@ -2800,6 +3457,25 @@ export class LinkedSessions implements LinkedSessionsApi {
 
         const folder =
             approved?.cwd ?? (await this.#directory(source, user, agent, request.cwd, target));
+
+        // A worktree of a folder private to the owner is refused to others. This server's storage only.
+        if (
+            request.worktree === true &&
+            runner === undefined &&
+            !app.policy.isOwner(user) &&
+            typeof request.cwd === "string" &&
+            request.cwd.trim() !== "" &&
+            folder !== (agent.cwd ?? app.cwdOf(source)) &&
+            app.workspaceScheme(folder) === undefined &&
+            isPrivateManagedWorktreePath(folder, {
+                canonicalDataDir: app.canonicalDataDir,
+                managedStorage: app.managedStorage,
+                worktreesDir: app.worktreesDir,
+            })
+        ) {
+            throw new HttpError(403, "That folder is private to the owner.");
+        }
+
         const sameFolder =
             request.worktree !== true && target === own && folder === inheritedFolder;
         // A linked session in the same folder shares its source's permission and starts without a question.
@@ -2898,6 +3574,35 @@ export class LinkedSessions implements LinkedSessionsApi {
                             }
 
                             const sessions = await app.sessionsIn(tx);
+                            const leadMeta = sessions.items[String(source)];
+
+                            // Any session that spawns a linked child is permanently disqualified from
+                            // automatic completion release, even if its children are later archived or deleted.
+                            if (leadMeta !== undefined) {
+                                leadMeta.worktreeAutoReleaseDisqualified = true;
+                                delete leadMeta.worktreeAutoRelease;
+                                delete leadMeta.worktreeReleaseHandoff;
+                            }
+
+                            app.sessionCleanup.autoWorktreeCleanup.cancelCompletionRelease(source);
+
+                            // Automatic release is for this server's own worktrees only.
+                            const leadCwd = leadMeta?.cwd ?? inherited.cwd ?? app.cwdOf(source);
+                            const leadWorktree = leadMeta?.worktree;
+                            const stampAutoRelease =
+                                worktree !== undefined &&
+                                runner === undefined &&
+                                leadMeta?.runner === undefined &&
+                                app.policy.isOwner(user) &&
+                                app.config.worktreeCleanupOnComplete === true &&
+                                worktree.branch.startsWith("pocket/") &&
+                                app.managedStorage.worktreeRootState(worktree.path)?.state ===
+                                    "verified" &&
+                                (app.workspaceScheme(leadCwd) !== undefined ||
+                                    !inWorktree(worktree, leadCwd)) &&
+                                (leadWorktree === undefined ||
+                                    (!inWorktree(worktree, leadWorktree.path) &&
+                                        !inWorktree(leadWorktree, worktree.path)));
                             const child = await tx.createConversation({
                                 ownership: { kind: "ownerless" },
                             });
@@ -2948,6 +3653,7 @@ export class LinkedSessions implements LinkedSessionsApi {
                                         : { report: request.report }),
                                 },
                                 ...(worktree === undefined ? {} : { worktree }),
+                                ...(stampAutoRelease ? { worktreeAutoRelease: true as const } : {}),
                             };
 
                             // In its source's folder it has its source's permission there, and with that its source's
@@ -2997,9 +3703,12 @@ export class LinkedSessions implements LinkedSessionsApi {
                             checkFiles();
                         }),
                     ),
-                runner === undefined || runnerPermission === undefined
-                    ? undefined
-                    : { runner, scope: { id: runnerPermission, folder } },
+                {
+                    isOwner: app.policy.isOwner(user),
+                    ...(runner === undefined || runnerPermission === undefined
+                        ? {}
+                        : { remote: { runner, scope: { id: runnerPermission, folder } } }),
+                },
             );
 
             if (created.fresh) {
@@ -3058,6 +3767,8 @@ export class LinkedSessions implements LinkedSessionsApi {
         }
 
         const id = target as unknown as ConversationId;
+
+        app.requireWorktreeNotReleased(id);
 
         if (app.isIsolatedConversation(source) && !app.isIsolatedConversation(id)) {
             throw new HttpError(
@@ -3173,6 +3884,7 @@ export class LinkedSessions implements LinkedSessionsApi {
 
                     if (!handoff.alreadySent) {
                         if (handoff.matches && (handoff.currentTask !== null || handoff.inbox)) {
+                            app.sessionCleanup.autoWorktreeCleanup.cancelCompletionRelease(id);
                             await app.commands.abort(id, user, {
                                 by: "lead",
                                 note: "replaced by new order",
@@ -3402,11 +4114,25 @@ export class LinkedSessions implements LinkedSessionsApi {
                 }
             }
 
+            const autoCleanup = this.#app.sessionCleanup.autoWorktreeCleanup;
+            const lead = items[String(to)];
+
+            // As for a start: a session that gets linked workers is never released automatically.
+            if (moving.length > 0 && lead !== undefined) {
+                lead.worktreeAutoReleaseDisqualified = true;
+                delete lead.worktreeAutoRelease;
+                delete lead.worktreeReleaseHandoff;
+                autoCleanup.cancelCompletionRelease(to);
+            }
+
             for (const key of moving) {
                 const meta = items[key]!;
 
                 meta.linkedFrom!.id = Number(to);
                 meta.linkedMove = { by };
+                // A pending release was accepted or archived by the old lead: the new lead decides again.
+                delete meta.worktreeReleaseHandoff;
+                autoCleanup.cancelCompletionRelease(Number(key) as ConversationId);
             }
         };
     }
@@ -3806,11 +4532,317 @@ export class LinkedSessions implements LinkedSessionsApi {
         );
     }
 
-    /** Only the current lead may stop or archive a worker: not the worker itself, nor a sibling. */
-    #requireLead(source: ConversationId, lead: number | undefined): void {
+    /** Only the current lead may stop, accept, or archive a worker: not the worker itself, nor a sibling. */
+    #requireLead(
+        source: ConversationId,
+        lead: number | undefined,
+        action: "stop-or-archive" | "accept" = "stop-or-archive",
+    ): void {
         if (lead !== Number(source)) {
-            throw new HttpError(403, "Only the current lead can stop or archive a linked session.");
+            throw new HttpError(
+                403,
+                action === "accept"
+                    ? "Only the current lead can accept a linked session."
+                    : "Only the current lead can stop or archive a linked session.",
+            );
         }
+    }
+
+    /**
+     * Explicitly accept a direct eligible worktree worker's result without archiving or hiding it.
+     * Records durable acceptance provenance (`trigger: "accept"`) and schedules clean worktree release after the
+     * owner's configured inactivity delay. Follow-up activity cancels the pending release and requires a new acceptance.
+     */
+    async accept(
+        source: ConversationId,
+        request: { to: string },
+        key: string,
+    ): Promise<{ accepted: boolean; scheduled: boolean; delayHours?: number }> {
+        const app = this.#app;
+        const { id, user, token, repeat } = await this.#addressed(source, request.to, key);
+
+        this.#requireLead(source, app.sessionMeta(id)?.linkedFrom?.id, "accept");
+
+        if (repeat !== undefined && "accepted" in repeat) {
+            return {
+                accepted: repeat.accepted,
+                scheduled: repeat.scheduled,
+                ...(repeat.delayHours === undefined ? {} : { delayHours: repeat.delayHours }),
+            };
+        }
+
+        await this.#mayAct(source, id, user);
+
+        if (!app.policy.isOwner(user)) {
+            throw new HttpError(
+                403,
+                "Only the owner can accept a linked worker for automatic worktree release.",
+            );
+        }
+
+        const initialMeta = app.sessionMeta(id);
+
+        if (initialMeta === undefined) {
+            throw new HttpError(404, "Not a session");
+        }
+
+        if (initialMeta.worktreeReleased !== undefined) {
+            throw new HttpError(409, "That worker's worktree was already released.");
+        }
+
+        if (initialMeta.worktree === undefined) {
+            throw new HttpError(
+                409,
+                "That linked session does not have a Pocket worktree to release.",
+            );
+        }
+
+        const tree = app.conversationsOf(id);
+
+        if (tree.some((each) => app.isBusy(each))) {
+            throw new HttpError(409, "That worker is still running.");
+        }
+
+        if (app.waitingForPerson(id)) {
+            throw new HttpError(409, "That worker is waiting for a person's approval or answer.");
+        }
+
+        if (app.runFailure(id) !== undefined || app.runStop(id) !== undefined) {
+            throw new HttpError(
+                409,
+                "That worker's last run failed or was stopped instead of completing cleanly.",
+            );
+        }
+
+        if (app.inboxCount(id) > 0) {
+            throw new HttpError(409, "That worker has queued follow-up messages.");
+        }
+
+        if (this.hasPendingReport(id)) {
+            throw new HttpError(409, "That worker still has a pending report for its lead.");
+        }
+
+        const bgState = await liveBackgroundTaskState(app, id);
+
+        if (bgState !== "none") {
+            throw new HttpError(409, "That worker has active background tasks.");
+        }
+
+        if (app.shell.hasActive(id) || (await app.shell.liveState(id)) !== "none") {
+            throw new HttpError(409, "That worker has active Pocket shell commands.");
+        }
+
+        const schedules = await app.schedules.list(id);
+
+        if (schedules.some((item) => item.paused === undefined)) {
+            throw new HttpError(409, "That worker has active scheduled messages.");
+        }
+
+        for (const each of tree) {
+            const requesterId = app.attribution.requesterOf(each);
+
+            const requester =
+                requesterId === undefined ? undefined : app.config.userById(requesterId);
+
+            if (
+                requesterId !== undefined &&
+                (requester === undefined || !app.policy.isOwner(requester))
+            ) {
+                throw new HttpError(
+                    409,
+                    "That linked session is not eligible for automatic worktree release.",
+                );
+            }
+        }
+
+        const autoCleanup = app.sessionCleanup.autoWorktreeCleanup;
+        const { result, changed, handoffToken } = await app.commit(async (tx) => {
+            const record = await linkedCallIn(app, tx, source, token);
+
+            if (record.conversationId !== undefined && record.conversationId !== Number(id)) {
+                throw new HttpError(409, "This call already refers to another linked session.");
+            }
+
+            if (record.result !== undefined && !("accepted" in record.result)) {
+                throw new HttpError(409, "This call already did something else.");
+            }
+
+            if (record.result !== undefined && "accepted" in record.result) {
+                return {
+                    result: { ...record.result },
+                    changed: false,
+                    handoffToken: undefined,
+                };
+            }
+
+            const sessions = await app.sessionsIn(tx);
+            const meta = sessions.items[String(id)];
+
+            if (meta === undefined) {
+                throw new HttpError(404, "Not a session");
+            }
+
+            // A worker adopted by another lead since the check above is no longer this source's to accept.
+            this.#requireLead(source, meta.linkedFrom?.id, "accept");
+
+            if (meta.worktreeReleased !== undefined) {
+                throw new HttpError(409, "That worker's worktree was already released.");
+            }
+
+            if (meta.worktree === undefined) {
+                throw new HttpError(
+                    409,
+                    "That linked session does not have a Pocket worktree to release.",
+                );
+            }
+
+            const policyGen = app.config.worktreeCleanupOnCompleteGeneration;
+
+            if (!app.config.worktreeCleanupOnComplete || policyGen < 0) {
+                const outcome: { accepted: boolean; scheduled: boolean; delayHours?: number } = {
+                    accepted: false,
+                    scheduled: false,
+                };
+
+                record.conversationId = Number(id);
+                record.by ??= user.id;
+                record.result = outcome;
+
+                return { result: outcome, changed: false, handoffToken: undefined };
+            }
+
+            const creator =
+                meta.createdBy === undefined ? undefined : app.config.userById(meta.createdBy);
+            const leadMeta = sessions.items[String(source)];
+            const hasLinkedChild = Object.values(sessions.items).some(
+                (other) => other.pip === undefined && other.linkedFrom?.id === Number(id),
+            );
+            const leadOverlaps =
+                leadMeta !== undefined &&
+                ((app.workspaceScheme(leadMeta.cwd) === undefined &&
+                    inWorktree(meta.worktree, leadMeta.cwd)) ||
+                    (leadMeta.worktree !== undefined &&
+                        app.workspaceScheme(leadMeta.worktree.path) === undefined &&
+                        (inWorktree(meta.worktree, leadMeta.worktree.path) ||
+                            inWorktree(leadMeta.worktree, meta.worktree.path))));
+
+            if (
+                meta.pip !== undefined ||
+                meta.worktreeAutoRelease !== true ||
+                meta.worktreeAutoReleaseDisqualified === true ||
+                creator === undefined ||
+                !app.policy.isOwner(creator) ||
+                hasLinkedChild ||
+                leadOverlaps ||
+                !meta.worktree.branch.startsWith("pocket/") ||
+                app.managedStorage.worktreeRootState(meta.worktree.path)?.state !== "verified"
+            ) {
+                throw new HttpError(
+                    409,
+                    "That linked session is not eligible for automatic worktree release.",
+                );
+            }
+
+            const [live, inbox, held, hasLiveShell, recent] = await Promise.all([
+                tx.doc(LiveDoc, id),
+                tx.doc(InboxDoc, id),
+                tx.doc(HeldDoc, id),
+                app.shell.hasLiveTaskInTx(tx, id),
+                tx.scanEntries({ conversationId: id, order: "descending" }, 32),
+            ]);
+
+            if (
+                live.run !== undefined ||
+                live.runFailure !== undefined ||
+                (live.compactions?.length ?? 0) > 0
+            ) {
+                throw new HttpError(409, "That worker is active or did not finish cleanly.");
+            }
+
+            if (inbox.items.some((item) => item.mode !== "write")) {
+                throw new HttpError(409, "That worker has queued follow-up messages.");
+            }
+
+            if (held.items.length > 0) {
+                throw new HttpError(409, "That worker has held messages waiting to be sent.");
+            }
+
+            if (hasLiveShell) {
+                throw new HttpError(409, "That worker has active Pocket shell commands.");
+            }
+
+            const latestEntryId =
+                recent.items[0] === undefined ? undefined : Number(recent.items[0].id);
+            const hasCompletedReply = recent.items.some((entry) => {
+                const reply = entry.model?.[0];
+
+                return (
+                    entry.kind === "pi.assistant" &&
+                    !(reply?.role === "assistant" && reply.stopReason === "toolUse")
+                );
+            });
+
+            if (
+                latestEntryId === undefined ||
+                !Number.isSafeInteger(latestEntryId) ||
+                latestEntryId <= 0 ||
+                !hasCompletedReply
+            ) {
+                throw new HttpError(409, "That worker has no completed reply yet.");
+            }
+
+            const hadSameAccept =
+                meta.worktreeReleaseHandoff?.trigger === "accept" &&
+                meta.worktreeReleaseHandoff.policyGen === policyGen &&
+                meta.worktreeReleaseHandoff.lastEntryId === latestEntryId;
+            const issued = autoCleanup.applyAcceptHandoff(
+                meta,
+                latestEntryId,
+                this.#app.policy.isOwner(user),
+            );
+
+            if (issued === undefined) {
+                throw new HttpError(
+                    409,
+                    "That linked session is not eligible for automatic worktree release.",
+                );
+            }
+
+            const delayHours = app.config.worktreeCleanupDelayHours;
+            const outcome: { accepted: boolean; scheduled: boolean; delayHours?: number } = {
+                accepted: true,
+                scheduled: true,
+                delayHours,
+            };
+
+            record.conversationId = Number(id);
+            record.by ??= user.id;
+            record.result = outcome;
+
+            return {
+                result: outcome,
+                changed: !hadSameAccept,
+                handoffToken: issued,
+            };
+        }, context);
+
+        if (handoffToken !== undefined) {
+            autoCleanup.scheduleCompletionRelease(id, handoffToken);
+        }
+
+        if (changed && result.delayHours !== undefined) {
+            const delayLabel =
+                result.delayHours === 1 ? "1 hour" : `${String(result.delayHours)} hours`;
+
+            await app.collab.activity(
+                id,
+                user,
+                `accepted the worker's result; clean worktree will release after ${delayLabel} of inactivity`,
+                false,
+            );
+        }
+
+        return result;
     }
 
     /**
@@ -3839,9 +4871,12 @@ export class LinkedSessions implements LinkedSessionsApi {
               ).length
             : 0;
 
+        const autoCleanup = app.sessionCleanup.autoWorktreeCleanup;
+        const lastEntryId = archived ? await autoCleanup.latestEntryIdForHandoff(id) : undefined;
+
         // The archive and its receipt are one commit: a crash leaves neither, and a key for another session is refused
         // before this one changes. The activity line follows, as it does for a person's own archive.
-        const { result, changed } = await app.commit(async (tx) => {
+        const { result, changed, replayed, handoffToken } = await app.commit(async (tx) => {
             const record = await linkedCallIn(app, tx, source, token);
 
             if (record.conversationId !== undefined && record.conversationId !== Number(id)) {
@@ -3859,6 +4894,8 @@ export class LinkedSessions implements LinkedSessionsApi {
                         repeating: record.result.repeating,
                     },
                     changed: false,
+                    replayed: true,
+                    handoffToken: undefined,
                 };
             }
 
@@ -3873,12 +4910,32 @@ export class LinkedSessions implements LinkedSessionsApi {
             const before = meta.archived === true;
 
             meta.archived = archived;
+            const issued = autoCleanup.applyArchiveHandoff(
+                meta,
+                archived,
+                lastEntryId,
+                this.#app.policy.isOwner(user),
+                {
+                    issueNew: false,
+                    wasArchived: before,
+                },
+            );
+
             record.conversationId = Number(id);
             record.by ??= user.id;
             record.result = { archived, repeating };
 
-            return { result: { archived, repeating }, changed: archived !== before };
+            return {
+                result: { archived, repeating },
+                changed: archived !== before,
+                replayed: false,
+                handoffToken: issued,
+            };
         }, context);
+
+        if (replayed) {
+            return result;
+        }
 
         if (changed) {
             await app.collab.activity(
@@ -3886,6 +4943,18 @@ export class LinkedSessions implements LinkedSessionsApi {
                 user,
                 archived ? "archived the session" : "brought the session back from the archive",
             );
+        }
+
+        if (archived) {
+            if (handoffToken !== undefined) {
+                autoCleanup.scheduleCompletionRelease(id, handoffToken);
+            }
+        } else if (handoffToken !== undefined) {
+            autoCleanup.scheduleCompletionRelease(id, handoffToken);
+        } else {
+            autoCleanup.cancelCompletionRelease(id, {
+                unarchived: true,
+            });
         }
 
         return result;
@@ -4067,6 +5136,7 @@ export class LinkedSessions implements LinkedSessionsApi {
         }
 
         await record?.();
+        app.sessionCleanup.autoWorktreeCleanup.cancelCompletionRelease(target);
         // The target's own address for the source: it learns no session id.
         const replyTo = fast?.replyTo ?? (await this.#address(target, Number(source), actor));
         // Words before the fence, so a message that starts with / is text, never a command or a prompt template.

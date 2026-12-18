@@ -13,6 +13,7 @@ import {
     openComputer,
     openSheet,
     store,
+    worktreeReleasedOf,
 } from "./store.js";
 import { html, Icon, Loader, Sheet, shortPath } from "./ui.js";
 
@@ -20,12 +21,15 @@ import { html, Icon, Loader, Sheet, shortPath } from "./ui.js";
  * Whether I decide which projects Pi trusts on the open session's computer: who is in charge of it (`access.ts`
  * `inCharge`), as the server says (`me.inCharge`, the computers I am in charge of): on this server the owner, on a
  * runner its linker, and on both whoever has Manage this computer. On this server the answer is saved in Pi's own settings. With no
- * session open, this server's.
+ * session open, this server's. Not in a session whose worktree was released.
  */
 export function trustAvailable() {
     const { me, view } = store.state;
 
-    return me?.inCharge?.includes(view.conversation?.runner ?? "this-server") === true;
+    return (
+        me?.inCharge?.includes(view.conversation?.runner ?? "this-server") === true &&
+        !worktreeReleasedOf(store.state.conversationId)
+    );
 }
 
 /** The folders whose question the owner put off in this tab ("Not now"): the sheet and `/trust` still answer it. */

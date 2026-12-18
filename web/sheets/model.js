@@ -1,6 +1,6 @@
 // The model picker: a menu over the model chip, searchable once there are many models; and the same menu for the model
 // and thinking level new sessions start with.
-import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { actions, api, attempt, closeSheet, managesServer, openSheet, store } from "../store.js";
 import { favoriteModels, setModelFavorite } from "../model-favorites.js";
 import { openUsage, serverNow, sessionUsage, UsageMeter } from "./usage.js";
@@ -15,6 +15,7 @@ import {
     MODEL_SEARCH_AT,
     popAnchor,
     scrimPress,
+    SheetInfo,
     Spinner,
     usePicker,
 } from "../ui.js";
@@ -26,11 +27,10 @@ import {
  */
 const MENU_WIDTH = 310;
 
-const widthOf = (anchor) =>
-    matchMedia("(min-width: 700px)").matches ? Math.min(anchor.width, MENU_WIDTH) : anchor.width;
+const modelWidth = () => (matchMedia("(min-width: 700px)").matches ? MENU_WIDTH : 420);
 
 /** Where the picker opens: above the message box's model chip (`popAnchor`). */
-const modelAnchor = (selector = ".model-chip") => popAnchor(selector);
+const modelAnchor = (selector = ".model-chip") => popAnchor(selector, modelWidth());
 
 const optionId = (model) => `model-option-${encodeURIComponent(`${model.provider}/${model.id}`)}`;
 
@@ -123,6 +123,7 @@ function UsageRow() {
  * goes back to it.
  */
 export function ModelPicker() {
+    const info = useContext(SheetInfo);
     const { models, server, sheet } = store.state;
     const [pipId] = useState(() => store.state.sheet?.pipId);
     const [fromBoard] = useState(() => store.state.sheet?.pipBoard === true);
@@ -377,7 +378,8 @@ export function ModelPicker() {
     >
         <section
             class=${`pop-menu model-menu ${anchor ? (anchor.down ? "down" : "") : "free"}`}
-            style=${anchorStyle(anchor && { ...anchor, width: widthOf(anchor) })}
+            data-state=${info?.closing ? "closing" : undefined}
+            style=${anchorStyle(anchor)}
             ref=${box}
             role="dialog"
             aria-modal="true"

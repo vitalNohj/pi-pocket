@@ -25,7 +25,15 @@ import {
     switchBranch,
     validBranchName,
 } from "./branches.ts";
-import { type Changes, changesIn, diffOf, editFacts, revertFile } from "./changes.ts";
+import {
+    attachPiEdits,
+    type Changes,
+    diffOf,
+    editFacts,
+    type RepoChanges,
+    repoChangesIn,
+    revertFile,
+} from "./changes.ts";
 import type { User } from "./config.ts";
 import { describe, HttpError } from "./errors.ts";
 import { matchesUpload, type ReadableFile, type UploadContent } from "./upload-content.ts";
@@ -157,6 +165,13 @@ export class Workspace {
      * it ends looks again, so what it says is never older than the question.
      */
     readonly #changesUnderWay = new Map<string, Promise<Changes>>();
+
+    /**
+     * In-flight repository Git scans keyed strictly by `(cwd, onlyHere)` so concurrent sessions in the same folder
+     * with the same visibility scope share one Git pass without sharing across permission boundaries or caching past
+     * completion.
+     */
+    readonly #repoChangesUnderWay = new Map<string, Promise<RepoChanges | undefined>>();
 
     /**
      * What Changes needs of each session's history (`editFacts`) and the newest entry it read, for the sessions looked
@@ -1033,17 +1048,54 @@ export class Workspace {
             return underWay;
         }
 
+        const cwd = this.#app.cwdOf(id);
         const pending = (async () => {
-            const [access, entries] = await Promise.all([this.#access(id), this.#editEntries(id)]);
+            const access = await this.#access(id);
+            const [snapshot, entries] = await Promise.all([
+                this.#repoChanges(id, cwd, onlyHere, access),
+                this.#editEntries(id),
+            ]);
 
-            return changesIn(this.#app.cwdOf(id), entries, onlyHere, access).catch(unreachable);
-        })().finally(() => {
-            if (this.#changesUnderWay.get(key) === pending) {
-                this.#changesUnderWay.delete(key);
-            }
-        });
+            return attachPiEdits(snapshot, cwd, entries, access);
+        })()
+            .catch(unreachable)
+            .finally(() => {
+                if (this.#changesUnderWay.get(key) === pending) {
+                    this.#changesUnderWay.delete(key);
+                }
+            });
 
         this.#changesUnderWay.set(key, pending);
+
+        return pending;
+    }
+
+    /** One repository look shared by the sessions in the same folder on the same computer. */
+    #repoChanges(
+        id: ConversationId,
+        cwd: string,
+        onlyHere: boolean,
+        access: FolderAccess,
+    ): Promise<RepoChanges | undefined> {
+        // The same path on another computer is another folder.
+        const key = `${this.#app.runnerOf(id) ?? ""}\0${cwd}\0${onlyHere}`;
+        const underWay = this.#repoChangesUnderWay.get(key);
+
+        if (underWay !== undefined) {
+            return underWay;
+        }
+
+        let pending: Promise<RepoChanges | undefined> | undefined;
+
+        const release = () => {
+            if (pending !== undefined && this.#repoChangesUnderWay.get(key) === pending) {
+                this.#repoChangesUnderWay.delete(key);
+            }
+        };
+
+        // Close coalescing before HEAD/status reads so later requests never join a stale snapshot.
+        pending = repoChangesIn(cwd, onlyHere, release, access).finally(release);
+        this.#repoChangesUnderWay.set(key, pending);
 
         return pending;
     }
@@ -1081,6 +1133,7 @@ export class Workspace {
     #forgetChanges(id: ConversationId): void {
         this.#changesUnderWay.delete(`${id}:true`);
         this.#changesUnderWay.delete(`${id}:false`);
+        this.#repoChangesUnderWay.clear();
     }
 
     /** The diff of one changed file in a session's repository. */

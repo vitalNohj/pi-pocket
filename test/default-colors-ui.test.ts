@@ -139,8 +139,8 @@ test(
         assert.equal(shown.colors, "pocket-neutral");
         assert.equal(shown.mode, "dark");
         assert.equal(shown.look, "pocket");
-        assert.equal(shown.background, "#1f1c19");
-        assert.equal(shown.bold, "70%", "the look's own stylesheet is loaded, for these colors");
+        assert.equal(shown.background, "#14161b");
+        assert.equal(shown.bold, "48%", "the look's own stylesheet is loaded, for these colors");
         assert.equal(shown.label, "Pocket");
     },
 );
@@ -169,8 +169,8 @@ test(
 
         assert.equal(light.colors, "pocket-neutral-light");
         assert.equal(light.mode, "light");
-        assert.equal(light.background, "#fbf8f3");
-        assert.equal(light.bold, "5.5%");
+        assert.equal(light.background, "#f5f7fa");
+        assert.equal(light.bold, "6%");
     },
 );
 
@@ -257,7 +257,7 @@ test(
         });
 
         assert.equal(shown.look, "pocket");
-        assert.equal(shown.bold, "70%", "Pocket's stylesheet is loaded");
+        assert.equal(shown.bold, "48%", "Pocket's stylesheet is loaded");
     },
 );
 

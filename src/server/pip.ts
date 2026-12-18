@@ -1223,6 +1223,10 @@ export class Pip {
             throw new ComputerRefusal(409, "A repository's checkout is on this server.");
         }
 
+        if (request.worktree === true) {
+            app.requireWorktreesEnabled();
+        }
+
         // Before anything is made: a model that is not there, or that nobody chose, leaves no session behind.
         const model =
             request.model === undefined

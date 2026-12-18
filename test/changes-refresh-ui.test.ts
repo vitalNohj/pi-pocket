@@ -223,14 +223,14 @@ test("a tool turn does not scan Changes while the Files tab is selected", real, 
     const id = await changesSession(lab.app, ["hidden.txt"]);
 
     await open(id);
-    await tap('.files-tabs [role="tab"]:first-child');
+    await tap('.files-tabs button[role="tab"]:nth-of-type(1)');
     const { forSession } = trackLists(t);
 
     await turn(id, "hidden.txt");
     // Opening Changes would itself scan, so no same-path barrier proves the hidden tab stayed quiet.
     await wait(1400);
     assert.equal(forSession(id).length, 0, "no scan for the hidden Changes tab");
-    await tap('.files-tabs [role="tab"]:last-child');
+    await tap('.files-tabs button[role="tab"]:nth-of-type(2)');
     await until(
         () => has(changeRow("hidden.txt")),
         "the change to show when the Changes tab opens",

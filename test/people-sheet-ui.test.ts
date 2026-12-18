@@ -3142,8 +3142,15 @@ test(
             );
 
         const fitsPhone = async () => {
+            // A sheet that replaces another slides in from the side for a moment (`sheet-handoff`): measured after it.
             assert.deepEqual(
                 await inPage<string[]>(`
+                    const sheet = document.querySelector(".sheet");
+                    await Promise.all(
+                        (sheet?.getAnimations({ subtree: true }) ?? [])
+                            .filter((each) => each.effect?.getComputedTiming().iterations !== Infinity)
+                            .map((each) => each.finished.catch(() => undefined)),
+                    );
                     return JSON.stringify(
                         [...document.querySelectorAll(".sheet, .sheet *")]
                             .filter((each) => each.getBoundingClientRect().right > innerWidth + 0.5 || each.getBoundingClientRect().left < -0.5)

@@ -102,5 +102,48 @@ test("People panel: a hidden page leaves chat unread", async (t) => {
     assert.equal(await value(unread), "1");
     await reconnectAndShow(true);
     await ready(`${unread} === 0`);
+
+    assert.equal(await value(`document.querySelectorAll(".chat-fresh").length`), "0");
+    await app.collab.postChat(id, mara, { text: "Live now.", requestId: "m4" });
+    await ready(`window.pocketStore.state.chat.at(-1).text === "Live now."`);
+    assert.equal(await value(`document.querySelectorAll(".chat-fresh").length`), "1");
+
+    await page.evaluate(`(await import("/store.js")).closePeople()`);
+    await ready(`!document.querySelector('[data-part="people-panel"] .chat-log')`);
+    await app.collab.postChat(id, mara, { text: "While chat closed.", requestId: "m4b" });
+    await ready(`window.pocketStore.state.chat.at(-1).text === "While chat closed."`);
+    await page.evaluate(`(await import("/store.js")).openSheet({ type: "chat" })`);
+    await ready(`document.querySelectorAll(".chat-text").length >= 5`);
+    assert.equal(await value(`document.querySelectorAll(".chat-fresh").length`), "0");
+    await app.collab.postChat(id, mara, { text: "Live after reopen.", requestId: "m4c" });
+    await ready(`window.pocketStore.state.chat.at(-1).text === "Live after reopen."`);
+    assert.equal(await value(`document.querySelectorAll(".chat-fresh").length`), "1");
+    assert.equal(
+        await value(`!!document.querySelector(".people-tabs-row .tabs .slide-x")`),
+        "true",
+    );
+
+    await page.evaluate(`
+        const { applyChat } = await import("/people-state.js");
+        const cid = window.pocketStore.state.conversationId;
+        applyChat({ conversationId: cid, full: true, messages: [{ id: "solo", userId: ${JSON.stringify(mara.id)}, name: "Mara", text: "Solo snapshot", at: Date.now() }] });
+    `);
+    await ready(`document.querySelectorAll(".chat-text").length === 1`);
+    assert.equal(await value(`document.querySelectorAll(".chat-fresh").length`), "0");
+    await page.evaluate(`
+        const { applyChat } = await import("/people-state.js");
+        const cid = window.pocketStore.state.conversationId;
+        applyChat({ conversationId: cid, full: true, messages: [] });
+        applyChat({ conversationId: cid, full: false, messages: [{ id: "first-live", userId: ${JSON.stringify(mara.id)}, name: "Mara", text: "First live", at: Date.now() }] });
+    `);
+    await ready(`document.querySelector(".chat-text")?.textContent === "First live"`);
+    assert.equal(await value(`document.querySelectorAll(".chat-fresh").length`), "1");
+
+    const other = await newSession(app);
+
+    await page.evaluate(`(await import("/store.js")).navigate(${Number(other)})`);
+    await ready(`window.pocketStore.state.conversationId === ${Number(other)}`);
+    assert.equal(await value(`document.querySelectorAll(".chat-fresh").length`), "0");
+
     // That a viewer is let steer only after a question is the People page's (people-sheet-ui.test.ts).
 });

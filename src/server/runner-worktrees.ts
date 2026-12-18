@@ -150,7 +150,7 @@ export async function createRunnerWorktree(
     folder: string,
     label: string,
     access: WorktreeAccess = localWorktrees,
-    guard?: { root(): void; created(tree: Worktree): void; check(tree: Worktree): void },
+    guard?: { root?(): void; created(tree: Worktree): void; check(tree: Worktree): void },
 ): Promise<{ worktree: Worktree; cwd: string; skipped: string[] }> {
     if (workspaceScheme(cwd) !== undefined) {
         throw new HttpError(400, "Remote workspaces do not support worktrees.");
@@ -207,7 +207,7 @@ export async function createRunnerWorktree(
     if (guard === undefined) {
         await access.mkdir(folder);
     } else {
-        guard.root();
+        guard.root?.();
     }
 
     await access.git(root, ["worktree", "add", "-b", worktree.branch, worktree.path, "HEAD"]);

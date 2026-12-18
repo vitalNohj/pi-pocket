@@ -7,7 +7,7 @@ import { planAvailable } from "./commands.js";
 import { WaitingQuoteText } from "./quote-box.js";
 import { actions, attempt, canSteer, navigateUp, store } from "./store.js";
 import { says } from "./turns.js";
-import { html, Icon } from "./ui.js";
+import { html, Icon, usePresence } from "./ui.js";
 import { overridesTurns } from "./store.js";
 import { isViewer } from "./roles.js";
 
@@ -52,6 +52,7 @@ export const modeHint = (mode) => SEND_MODES.find(([value]) => value === mode)[2
  */
 export function ModePick({ mode, onPick, disabled }) {
     const [open, setOpen] = useState(false);
+    const [shown, leaving] = usePresence(open ? true : null, 150);
     const wrap = useRef(null);
     const menu = useRef(null);
     // Opened from the keyboard: the focus goes to the chosen mode.
@@ -150,13 +151,15 @@ export function ModePick({ mode, onPick, disabled }) {
                 }
             }}
         >
-            ${label}
+            <span key=${mode} class="mode-pick-label">${label}</span>
             <${Icon} name="chevron" size=${12} stroke=${2.2} class="mode-pick-caret" />
         </button>
         ${
-            open &&
+            shown &&
             html`<div
-                class="pop-menu session-menu mode-menu"
+                class=${`pop-menu session-menu mode-menu ${leaving ? "leaving" : ""}`}
+                data-state=${leaving ? "closing" : undefined}
+                inert=${leaving}
                 role="menu"
                 aria-label="Send as"
                 ref=${menu}
