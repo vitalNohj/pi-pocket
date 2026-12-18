@@ -7,7 +7,7 @@ import type { PocketApp } from "./app.ts";
 import { liveBackgroundTaskState } from "./background.ts";
 import { DeletedDoc, type RemovedSession, type SessionMeta, SessionsDoc } from "./docs.ts";
 import { describe } from "./errors.ts";
-import { git } from "./git.ts";
+import { git, gitWithoutRepoFilters } from "./git.ts";
 import type { ManagedWorktreeRootStatus } from "./managed-storage.ts";
 import { openNoFollow } from "./no-follow.ts";
 import { workspaceScheme } from "./paths.ts";
@@ -563,11 +563,13 @@ export async function inspectWorktreeGitStatus(
     let raw: string;
 
     try {
-        raw = await git(worktreePath, ["status", "--porcelain", "-z", "--ignored=matching"], {
-            safeReadOnly: true,
-            timeoutMs,
-            signal,
-        });
+        // The worktree's own filters stay off: the scan runs as Pocket, not as the session.
+        raw = await gitWithoutRepoFilters(
+            git,
+            worktreePath,
+            ["status", "--porcelain", "-z", "--ignored=matching"],
+            { safeReadOnly: true, timeoutMs, signal },
+        );
     } catch (error) {
         return {
             state: "unknown",

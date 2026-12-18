@@ -16,7 +16,7 @@ import {
 import { lstat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { describe } from "./errors.ts";
-import { git } from "./git.ts";
+import { git, gitWithoutRepoFilters } from "./git.ts";
 import { openNoFollow, openNoFollowSync } from "./no-follow.ts";
 import { workspaceScheme } from "./paths.ts";
 import { MAX_COPIED_BYTES, MAX_INCLUDE_BYTES } from "./worktrees.ts";
@@ -2097,8 +2097,9 @@ export async function estimateWorktreeBytes(
 
     const timerSignal = AbortSignal.timeout(timeoutMs);
     const gitSignal = signal === undefined ? timerSignal : AbortSignal.any([signal, timerSignal]);
+    // The repository's own filters stay off: the estimate runs as Pocket.
     const runEstimateGit = (args: string[]): Promise<string> =>
-        git(project.sourceTop, args, {
+        gitWithoutRepoFilters(git, project.sourceTop, args, {
             safeReadOnly: true,
             timeoutMs: 0,
             signal: gitSignal,

@@ -7,7 +7,7 @@ import { readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { parseStatus } from "./changes.ts";
 import { type FolderAccess, localAccess } from "./folder-access.ts";
-import { GitError } from "./git.ts";
+import { GitError, gitWithoutRepoFilters } from "./git.ts";
 
 /** What a folder has checked out: a branch (one with no commits yet included), or a commit with no branch. */
 export type Head = { branch: string } | { detached: string };
@@ -181,7 +181,10 @@ export async function branchesIn(
             "refs/heads",
             "refs/remotes",
         ]),
-        git(cwd, ["status", "--porcelain=v1", "-z"]),
+        // The repository's own filters stay off: the branch sheet reads files as Pocket.
+        gitWithoutRepoFilters(access.git, cwd, ["status", "--porcelain=v1", "-z"], {
+            timeoutMs: GIT_TIMEOUT_MS,
+        }),
     ]);
     const checkedOut = head !== undefined && "branch" in head ? head.branch : undefined;
     const fields = FIELDS;

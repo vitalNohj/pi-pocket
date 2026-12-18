@@ -2,7 +2,8 @@
  * Git as Pi Pocket runs it for itself (Changes, branches, worktrees): without a file system monitor, without optional
  * locks so it never gets in the way of Pi's own git commands, with paths taken literally (a file named `*` is that
  * file, not every file), and in English, so a failure can be told from another by what git says. Programs a
- * repository configures, such as clean and smudge filters, still run, as they do for any git command there.
+ * repository configures, such as clean and smudge filters, still run, as they do for any git command there, except in
+ * the scans that ask for them off (`repoFiltersOff`).
  */
 import { execFile } from "node:child_process";
 
@@ -31,6 +32,9 @@ export type GitOptions = {
     env?: Record<string, string>;
     input?: string | Buffer;
 };
+
+/** How git is run: `git` here, or `FolderAccess.git` on the computer a folder is on. */
+export type GitRun = (cwd: string, args: string[], options?: GitOptions) => Promise<string>;
 
 /** A git command that failed, with what git said (or why it did not run) as its message. */
 export class GitError extends Error {
@@ -84,5 +88,157 @@ export function git(cwd: string, args: string[], options: GitOptions = {}): Prom
             child.stdin?.on("error", () => {});
             child.stdin?.end(input);
         }
+    });
+}
+
+/** The most repositories (the one asked about, its submodules, and repositories added inside it) read for filters. */
+const MAX_FILTER_REPOS = 64;
+
+/** The filter settings of a repository's config files, each with where it is set. */
+const FILTER_KEYS = ["config", "-z", "--show-scope", "--name-only", "--get-regexp", "^filter\\."];
+
+/** Read filter driver names that a repository's own config sets (`local`, `worktree`) from `FILTER_KEYS` output. */
+function addRepoFilters(listed: string, names: Set<string>): void {
+    const fields = listed.split("\0");
+
+    for (let i = 0; i + 1 < fields.length; i += 2) {
+        const name = /^filter\.(.+)\.[^.]+$/s.exec(fields[i + 1]!)?.[1];
+
+        if ((fields[i] === "local" || fields[i] === "worktree") && name !== undefined) {
+            names.add(name);
+        }
+    }
+}
+
+/** Whether git ran and said no, rather than not running (a timeout, no git, a computer that is away). */
+const saidNo = (error: unknown): boolean =>
+    error instanceof GitError && error.exitCode !== undefined;
+
+async function collectRepoFilters(
+    run: GitRun,
+    cwd: string,
+    base: GitOptions,
+    names: Set<string>,
+    seen: { repos: number },
+): Promise<void> {
+    if (++seen.repos > MAX_FILTER_REPOS) {
+        throw new GitError(
+            `More than ${MAX_FILTER_REPOS} repositories are inside this one: their filters were not checked.`,
+            undefined,
+        );
+    }
+
+    const [own, nested] = await Promise.all([
+        run(cwd, FILTER_KEYS, { ...base, allowExit: [1] }),
+        // Each submodule's own config, at every depth, in one command.
+        run(
+            cwd,
+            [
+                "submodule",
+                "foreach",
+                "--recursive",
+                "--quiet",
+                `git ${FILTER_KEYS.map((arg) => `'${arg}'`).join(" ")} || :`,
+            ],
+            base,
+        ).catch((error: unknown) => {
+            if (saidNo(error)) {
+                return undefined;
+            }
+
+            throw error;
+        }),
+    ]);
+
+    addRepoFilters(own, names);
+
+    if (nested !== undefined) {
+        addRepoFilters(nested, names);
+
+        return;
+    }
+
+    // `foreach` stops at a repository added inside without a `.gitmodules` entry, which git still reads: find every
+    // gitlink in the index, and read each one that is a repository.
+    const top = (await run(cwd, ["rev-parse", "--show-toplevel"], base)).trim();
+    const index = await run(top, ["ls-files", "-z", "-s"], {
+        ...base,
+        maxBuffer: 256 * 1024 * 1024,
+    });
+
+    for (const entry of index.split("\0")) {
+        if (!entry.startsWith("160000 ")) {
+            continue;
+        }
+
+        const inner = `${top}/${entry.slice(entry.indexOf("\t") + 1)}`;
+        // Not populated: no repository there, and git must not take the one around it for it.
+        const populated = await run(top, ["-C", inner, "rev-parse", "--show-toplevel"], {
+            ...base,
+            env: { GIT_CEILING_DIRECTORIES: inner.slice(0, inner.lastIndexOf("/")) },
+        }).then(
+            () => true,
+            (error: unknown) => {
+                if (saidNo(error)) {
+                    return false;
+                }
+
+                throw error;
+            },
+        );
+
+        if (populated) {
+            await collectRepoFilters(run, inner, base, names, seen);
+        }
+    }
+}
+
+/**
+ * Arguments that switch off every filter driver (clean, smudge, process) the repository `cwd` is in names in its own
+ * config, and so do its submodules and the repositories added inside it, for a git command that reads files there:
+ * a repository's config is the repository's, and a scan must not run programs it names as Pocket. Filters a person set
+ * in their own (global or system) config, such as Git LFS, still run. Run the command with `REPO_FILTERS_OFF_ENV` in
+ * its environment. Throws a `GitError` when that cannot be made sure (too many repositories), so a scan fails closed.
+ */
+export async function repoFiltersOff(
+    run: GitRun,
+    cwd: string,
+    options: Pick<GitOptions, "timeoutMs" | "signal" | "safeReadOnly"> = {},
+): Promise<string[]> {
+    const names = new Set<string>();
+
+    await collectRepoFilters(run, cwd, options, names, { repos: 0 });
+
+    return [...names].flatMap((name) =>
+        ["clean", "smudge", "process", "required"].flatMap((setting) => {
+            const value = setting === "required" ? "false" : "";
+
+            // `-c` splits its setting at the first `=`, so a driver whose name has one is named from the environment,
+            // where git splits at the last (`--config-env`, git 2.31).
+            return name.includes("=")
+                ? [
+                      `--config-env=filter.${name}.${setting}=${value === "" ? "POCKET_GIT_OFF" : "POCKET_GIT_NO"}`,
+                  ]
+                : ["-c", `filter.${name}.${setting}=${value}`];
+        }),
+    );
+}
+
+/** What `repoFiltersOff`'s arguments read from the environment. */
+export const REPO_FILTERS_OFF_ENV = { POCKET_GIT_OFF: "", POCKET_GIT_NO: "false" } as const;
+
+/** One git command that reads files in `cwd`, with the repository's own filters off (`repoFiltersOff`). */
+export async function gitWithoutRepoFilters(
+    run: GitRun,
+    cwd: string,
+    args: string[],
+    options: GitOptions = {},
+): Promise<string> {
+    const { timeoutMs, signal, safeReadOnly } = options;
+    const off = await repoFiltersOff(run, cwd, { timeoutMs, signal, safeReadOnly });
+
+    return run(cwd, [...off, ...args], {
+        ...options,
+        env: { ...REPO_FILTERS_OFF_ENV, ...options.env },
     });
 }

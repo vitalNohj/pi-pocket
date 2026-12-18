@@ -3,12 +3,13 @@
  * its tool calls, so nothing new is stored), and, when the folder is in a git repository, every uncommitted change
  * there, with each file's diff on request.
  */
+import { AsyncLocalStorage } from "node:async_hooks";
 import { constants, realpathSync } from "node:fs";
 import { access as accessFile, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { type FolderAccess, limitParallel, localAccess, Unreachable } from "./folder-access.ts";
-import { GitError, type GitOptions } from "./git.ts";
+import { GitError, type GitOptions, REPO_FILTERS_OFF_ENV, repoFiltersOff } from "./git.ts";
 import type { ClientEntry } from "./projection.ts";
 
 /** How a file changed, as git sees it: `new` is a file git does not track yet. */
@@ -63,11 +64,57 @@ const COUNTS_AT_ONCE = 8;
 const MAX_FALLBACK_BATCHES = 32;
 const GIT_TIMEOUT_MS = 15_000;
 
-/** Git for Changes, in the folder's machine: quick, with room for a long diff. */
+/** The git commands of Changes that read files, where git runs a filter a repository names. */
+const READS_FILES = new Set(["status", "diff", "add", "restore"]);
+
+/** The command of a git argument list: its first word after the `-c` settings. */
+function commandOf(args: readonly string[]): string | undefined {
+    let i = 0;
+
+    while (args[i] === "-c") {
+        i += 2;
+    }
+
+    return args[i];
+}
+
+/**
+ * One look at Changes (`inChangesScan`): each repository's filters are read once in it, not once for each command.
+ * Keyed by the computer and the folder asked about.
+ */
+const changesScan = new AsyncLocalStorage<Map<string, Promise<string[]>>>();
+
+const inChangesScan = <T>(work: () => Promise<T>): Promise<T> =>
+    changesScan.getStore() === undefined ? changesScan.run(new Map(), work) : work();
+
+/**
+ * Git for Changes, in the folder's machine: quick, with room for a long diff. A command that reads files runs without
+ * the filter programs the repository's own config names (`repoFiltersOff`): Changes reads a session's files as Pocket.
+ */
 const gitIn =
     (access: FolderAccess) =>
-    (cwd: string, args: string[], options: GitOptions = {}): Promise<string> =>
-        access.git(cwd, args, { timeoutMs: GIT_TIMEOUT_MS, maxBuffer: MAX_DIFF * 4, ...options });
+    async (cwd: string, args: string[], options: GitOptions = {}): Promise<string> => {
+        const run = { timeoutMs: GIT_TIMEOUT_MS, maxBuffer: MAX_DIFF * 4, ...options };
+
+        if (!READS_FILES.has(commandOf(args) ?? "")) {
+            return access.git(cwd, args, run);
+        }
+
+        const scan = changesScan.getStore();
+        const key = `${access.id}\0${cwd}`;
+        let off = scan?.get(key);
+
+        if (off === undefined) {
+            off = repoFiltersOff(access.git, cwd, { timeoutMs: run.timeoutMs });
+            scan?.set(key, off);
+        }
+
+        return access.git(cwd, [...(await off), ...args], {
+            ...run,
+            env: { ...REPO_FILTERS_OFF_ENV, ...run.env },
+        });
+    };
+
 /**
  * Diffs as the viewer reads them, whatever a person's git config says: no external diff program or text conversion, no
  * colors, and git's usual `a/` and `b/` before the paths (`diff.mnemonicPrefix` and `diff.noprefix` change them).
@@ -562,11 +609,20 @@ export type RepoChanges = {
  * exact same `(cwd, onlyHere)` on the same computer. `access` is how the folder's machine is reached: this one, or the
  * computer a session runs on.
  */
-export async function repoChangesIn(
+export function repoChangesIn(
     cwd: string,
     onlyHere = false,
     beforeSnapshot?: () => void,
     access: FolderAccess = localAccess,
+): Promise<RepoChanges | undefined> {
+    return inChangesScan(() => repoChangesInNow(cwd, onlyHere, beforeSnapshot, access));
+}
+
+async function repoChangesInNow(
+    cwd: string,
+    onlyHere: boolean,
+    beforeSnapshot: (() => void) | undefined,
+    access: FolderAccess,
 ): Promise<RepoChanges | undefined> {
     const git = gitIn(access);
     const paths = access.path;
@@ -868,7 +924,16 @@ async function scopedRepo(cwd: string, base: ChangesBase) {
 }
 
 /** Refresh only paths from completed tool calls. Null means the caller needs a fresh full snapshot. */
-export async function changesFromSaved(
+export function changesFromSaved(
+    cwd: string,
+    base: ChangesBase,
+    edits: readonly (SavedChange & { entryId: number })[],
+    onlyHere: boolean,
+): Promise<ChangesDelta | null> {
+    return inChangesScan(() => changesFromSavedNow(cwd, base, edits, onlyHere));
+}
+
+async function changesFromSavedNow(
     cwd: string,
     base: ChangesBase,
     edits: readonly (SavedChange & { entryId: number })[],
@@ -1075,11 +1140,20 @@ async function patchChangeOf(cwd: string, path: string, onlyHere: boolean) {
  * The diff of one changed file of the repository `cwd` is in, against the last commit; a new file's whole content.
  * Only files that git lists as changed: the path cannot point anywhere else. With `onlyHere`, only files in `cwd`.
  */
-export async function diffOf(
+export function diffOf(
     cwd: string,
     path: string,
     onlyHere = false,
     access: FolderAccess = localAccess,
+): Promise<string> {
+    return inChangesScan(() => diffOfNow(cwd, path, onlyHere, access));
+}
+
+async function diffOfNow(
+    cwd: string,
+    path: string,
+    onlyHere: boolean,
+    access: FolderAccess,
 ): Promise<string> {
     const git = gitIn(access);
     const { root, change, hasHead } = await (access.id === localAccess.id
@@ -1109,11 +1183,20 @@ export async function diffOf(
  * `diffOf`, only a file git lists as changed, so the path cannot point anywhere else; with `onlyHere`, only one in
  * `cwd`. A renamed file is left alone, as undoing it changes two paths.
  */
-export async function revertFile(
+export function revertFile(
     cwd: string,
     path: string,
     onlyHere = false,
     access: FolderAccess = localAccess,
+): Promise<ChangeKind> {
+    return inChangesScan(() => revertFileNow(cwd, path, onlyHere, access));
+}
+
+async function revertFileNow(
+    cwd: string,
+    path: string,
+    onlyHere: boolean,
+    access: FolderAccess,
 ): Promise<ChangeKind> {
     const git = gitIn(access);
     const { root, change, hasHead } = await changeOf(access, cwd, path, onlyHere);

@@ -19,7 +19,7 @@ import { copyFile, lstat, mkdir, opendir, realpath } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { inflateSync } from "node:zlib";
 import { describe, HttpError } from "./errors.ts";
-import { git as runGit, GitError } from "./git.ts";
+import { git as runGit, GitError, gitWithoutRepoFilters } from "./git.ts";
 import { localAccess, type FolderAccess } from "./folder-access.ts";
 import { openNoFollow } from "./no-follow.ts";
 import { copyWorktreeFile } from "./runner-worktree-copy.ts";
@@ -1494,9 +1494,10 @@ export async function discardHalfMade(
                 return "its folder is not on its branch at the commit it was made from";
             }
 
-            const status = await git(worktree.path, ["status", "--porcelain"]).catch(
-                () => undefined,
-            );
+            const status = await gitWithoutRepoFilters(git, worktree.path, [
+                "status",
+                "--porcelain",
+            ]).catch(() => undefined);
 
             if (status === undefined || status.trim() !== "") {
                 return "its folder has changes";
