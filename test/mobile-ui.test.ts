@@ -1098,7 +1098,9 @@ test(
         );
 
         writeFileSync(join(cwd, "apple.txt"), "edition 1 of note\nsecond line\n");
-        await say(app, id, "automatic update");
+        // Changes looks again on its own after tool results, when the page shows again, and every 30 s
+        // (`changes-live.js`), not after every entry: the page showing again is the quickest of these.
+        await page.evaluate(`document.dispatchEvent(new Event("visibilitychange"))`);
         await until(
             async () => (await snapshot()).apple.text.includes("second line"),
             "apple.txt reloaded automatically",
@@ -4348,14 +4350,27 @@ async function checkTops(
             assert.ok(list.title >= inset + room, `${where}: the list's name is at ${list.title}`);
 
             await run(`(await import("/store.js")).navigate(${Number(first)})`);
-            await until(
-                () =>
-                    run<boolean>(`
-                        return !!document.querySelector(".topbar .title-main") && !document.querySelector(".mobile-rail")
-                            && document.getAnimations().every((each) => each.effect?.getComputedTiming().iterations === Infinity);
-                    `),
-                "the conversation",
-            );
+            // What is still missing, for the failure message: the title, a rail that should be gone, or running motion.
+            let waiting = "";
+
+            await until(async () => {
+                waiting = await run<string>(`
+                    const motion = document.getAnimations()
+                        .filter((each) => each.effect?.getComputedTiming().iterations !== Infinity)
+                        .map((each) => [each.animationName ?? each.transitionProperty ?? "script", each.playState,
+                            each.effect?.target?.className?.toString().slice(0, 40)].join(" "));
+
+                    return [
+                        document.querySelector(".topbar .title-main") ? "" : "no title",
+                        document.querySelector(".mobile-rail") ? "a mobile rail" : "",
+                        ...motion,
+                    ].filter(Boolean).join("; ");
+                `);
+
+                return waiting === "";
+            }, "the conversation").catch(() => {
+                assert.fail(`${where}: the conversation did not settle: ${waiting}`);
+            });
 
             const session = await top(run, ".topbar", ".title-main");
 
