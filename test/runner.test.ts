@@ -637,11 +637,17 @@ describe("runner link", () => {
             await until(() => gone.connected, "the runner to connect");
             // Approved while online: the permission is the computer's, and outlasts its runner.
             const env = await sessionEnv(setup, id, root);
+            const link = setup.runners.link(id);
+
+            assert.equal(link.offlineSince, undefined);
+
+            const dropped = Date.now();
 
             await gone.stop();
             await until(() => !setup.runners.list()[0]!.online, "the computer to be offline");
+            // Since when, for a session's live line (`web/live-offline.js`).
+            assert.ok(link.offlineSince! >= dropped && link.offlineSince! <= Date.now());
 
-            const link = setup.runners.link(id);
             const controller = new AbortController();
             const waiting = link.whenOnline(controller.signal);
 
@@ -659,6 +665,7 @@ describe("runner link", () => {
 
             try {
                 assert.equal(await ran, "back\n");
+                assert.equal(link.offlineSince, undefined);
             } finally {
                 await again.stop();
             }

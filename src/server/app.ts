@@ -7575,6 +7575,13 @@ export class PocketApp {
                       runnerPermission: this.runnerPermission(room.id),
                       // Offline is offline: the view says so, and what is sent waits for it.
                       runnerOnline: this.runners.link(this.runnerOf(room.id)!).online,
+                      // Since when (server time), for the live line's wait for it (`web/live-offline.js`).
+                      ...(this.runners.link(this.runnerOf(room.id)!).offlineSince === undefined
+                          ? {}
+                          : {
+                                runnerOfflineSince: this.runners.link(this.runnerOf(room.id)!)
+                                    .offlineSince,
+                            }),
                   }),
         };
     }
