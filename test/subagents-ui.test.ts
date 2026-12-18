@@ -136,6 +136,28 @@ async function shot(name: string) {
 /** Past what slides in, as a person's next tap is (`back.js` lets go of a tap that lands on something just moved). */
 const settled = () => new Promise((resolve) => setTimeout(resolve, 450));
 
+/**
+ * The Running now timeline, open. It starts folded when the board has more than 4 sessions (`running-board.js`), and
+ * this file's earlier tests can leave that many at work (each "slow" subagent sleeps 30 s): a person opens it then.
+ */
+async function timelineOpen() {
+    const disclosure = ".rb-timeline .rb-disclosure";
+
+    await see(
+        `return JSON.stringify(document.querySelector(${JSON.stringify(disclosure)}) !== null)`,
+        "the timeline",
+    );
+
+    if (
+        await inPage<boolean>(
+            `return JSON.stringify(document.querySelector(${JSON.stringify(disclosure)}).getAttribute("aria-expanded") !== "true")`,
+        )
+    ) {
+        await settled();
+        await page.click({ selector: disclosure });
+    }
+}
+
 /** A session at phone size whose parent starts "quick" and "slow". */
 async function started(sleep: number): Promise<ConversationId> {
     parentSleep = sleep;
@@ -730,6 +752,7 @@ test(
             `return JSON.stringify((await import("/store.js")).store.state.board === "running" && document.querySelector(".running-board") !== null)`,
             "the Running now board",
         );
+        await timelineOpen();
         await see(
             `return JSON.stringify(document.querySelectorAll(".rb-timeline .rb-pin.repeat").length > 1)`,
             "the repeat's times on the timeline",
@@ -792,6 +815,7 @@ test(
         await settled();
         await clickNavigation(page, { selector: '.desktop-rail [data-nav="activity"]' });
         await clickNavigation(page, { row: "Running now" });
+        await timelineOpen();
         await see(
             `return JSON.stringify(document.querySelectorAll(".rb-timeline .rb-pin.repeat").length > 1)`,
             "the repeat's times on the timeline",
