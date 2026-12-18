@@ -792,6 +792,14 @@ export async function conversationRoutes(
         return json(response, 200, await app.workspace.changes(id, user));
     }
 
+    if (third === "changes" && fourth === "paths" && method === "POST") {
+        return json(
+            response,
+            200,
+            await app.workspace.changesForResults(id, user, await readJson(request)),
+        );
+    }
+
     if (third === "changes" && fourth === "diff" && method === "GET") {
         return send(
             response,

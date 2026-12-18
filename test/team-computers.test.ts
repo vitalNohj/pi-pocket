@@ -223,7 +223,7 @@ async function offered(id: ConversationId, name = "team") {
  * environment, or PiP's.
  */
 const offLine =
-    "Pocket's switch to start sessions or subagents on the person's other linked Pocket computers is off for this session (the person can turn it on); it does not limit SSH or other remote commands you run yourself. Ask before running a task here that was requested from another Pocket computer.";
+    "Pi Pocket cannot start subagents or linked teammates on another computer from this session. If asked to start one there, say it is unavailable; do not start it here instead. This setting does not change the normal shell or approval rules for SSH.";
 
 function lineIn(marker: string, section = "environment"): string | undefined {
     const request = requests.findLast((each) => each.includes(marker));

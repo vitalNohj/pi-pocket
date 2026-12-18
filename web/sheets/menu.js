@@ -94,7 +94,7 @@ function Places({ common = false }) {
 
 /** Only people who can open Files request its shared changes data, just as the top bar does. */
 function PlacesWithChanges({ common }) {
-    const { changes } = useChanges({ refresh: true });
+    const { changes } = useChanges();
 
     return html`<${PlacesGrid} changes=${changes} common=${common} />`;
 }
@@ -685,7 +685,7 @@ function workspaceGroups() {
                     disabled=${!editable}
                     onClick=${() => attempt(() => actions.setOtherComputers(conversation.id, !on))}
                 >
-                    <span>Work on other computers</span>
+                    <span>Start subagents and linked teammates on other computers</span>
                     <span class="muted small">${on ? "On" : "Off"}</span>
                 </button>`,
             conversation &&

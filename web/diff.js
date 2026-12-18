@@ -4,6 +4,7 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { useBack } from "./back.js";
+import { changesCache, changesFor, reloadChanges, watchChanges } from "./changes-live.js";
 import { jumpToEntry } from "./chat.js";
 import { fingerprint, firstLine, hunkRows, markRanges, parseDiff } from "./diff-parse.js";
 import { highlight, highlightLines, langOf } from "./highlight.js";
@@ -950,193 +951,13 @@ function writeViewed(id, viewed) {
     personStorage.set(`${VIEWED_KEY}.${id}`, JSON.stringify(viewed));
 }
 
-/** Quiet turns with tools can change files; show those changes sooner than after a text-only reply. */
-const TOOL_QUIET_WAIT = 250;
-const QUIET_WAIT = 1200;
-const BUSY_WAIT = 4000;
-/** While Pi works, the longest new entries can put off another read. */
-const BUSY_MAX = 8000;
+export { reloadChanges };
 
-/**
- * What changed, per conversation: the last answer, and one read on its way, shared by everything that shows it.
- * Removing an entry also rules out answers to diff and file reads that started under it.
- */
-const changesCache = new Map();
+/** Badges read one shared count. Only the review keeps the folder under regular watch. */
+export function useChanges({ live = false } = {}) {
+    const known = changesFor(store.state.conversationId);
 
-function changesFor(id) {
-    let known = changesCache.get(id);
-
-    if (!known) {
-        known = { data: null, error: null, pending: null, trailing: null };
-        changesCache.set(id, known);
-    }
-
-    return known;
-}
-
-/** Ask again for what changed in a conversation's folder, at most once at a time. */
-export function reloadChanges(id = store.state.conversationId) {
-    const known = changesFor(id);
-
-    if (known.pending) {
-        return known.pending;
-    }
-
-    // Keep the view from the start of the read. An answer must not mark a newer entry or the end of a run as read.
-    const view = id === store.state.conversationId ? store.state.view : null;
-    const entry = view?.order.at(-1);
-    const busy = view?.live.busy;
-    // What shows now: an answer the same as it draws nothing again (each draw is the whole app's).
-    const shown = JSON.stringify([known.data, known.error]);
-
-    known.at = Date.now();
-    known.pending = actions
-        .changes(id)
-        .then(
-            (data) => {
-                if (changesCache.get(id) !== known) {
-                    return;
-                }
-
-                // The same answer keeps its object, so what is built from it is not built again.
-                const same = JSON.stringify(data) === JSON.stringify(known.data);
-
-                Object.assign(known, { data: same ? known.data : data, error: null, entry, busy });
-            },
-            (failure) => {
-                if (changesCache.get(id) === known) {
-                    known.error = failure.message;
-                }
-            },
-        )
-        .finally(() => {
-            const trailing = known.trailing;
-
-            known.pending = null;
-            known.trailing = null;
-
-            if (changesCache.get(id) !== known) {
-                return;
-            }
-
-            if (
-                id === store.state.conversationId &&
-                JSON.stringify([known.data, known.error]) !== shown
-            ) {
-                store.set({});
-            }
-
-            trailing?.();
-        });
-
-    return known.pending;
-}
-
-function lastTurnUsedTools(view) {
-    for (let index = view.order.length - 1; index >= 0; index--) {
-        const kind = view.entries.get(view.order[index])?.kind;
-
-        if (kind === "toolResult") {
-            return true;
-        }
-
-        if (kind === "user" || kind === "reset" || kind === "compaction" || kind === undefined) {
-            break;
-        }
-    }
-
-    return false;
-}
-
-/** Badges can load a first count, but only the Changes tab follows the conversation as it runs. */
-export function useChanges({ live = false, refresh = false } = {}) {
-    const { conversationId: id, view } = store.state;
-    const ready = view.conversation?.id === id;
-    const known = ready ? changesFor(id) : changesCache.get(id);
-    const lastEntry = view.order.at(-1);
-    const busy = view.live.busy;
-    const opened = useRef(null);
-
-    useEffect(() => {
-        if (
-            ready &&
-            changesCache.get(id) === known &&
-            id === store.state.view.conversation?.id &&
-            !document.hidden &&
-            !live &&
-            (refresh || !known.data)
-        ) {
-            reloadChanges(id);
-        }
-    }, [id, known, ready, live, refresh]);
-
-    useLayoutEffect(() => {
-        if (!live || !ready) {
-            opened.current = null;
-
-            return;
-        }
-
-        let force = opened.current !== known;
-        let timer;
-
-        const look = () => {
-            if (
-                changesCache.get(id) !== known ||
-                document.hidden ||
-                id !== store.state.conversationId ||
-                id !== store.state.view.conversation?.id
-            ) {
-                return;
-            }
-
-            if (known.pending) {
-                // At most one more read is due. On completion, check what was actually read against this view.
-                known.trailing = look;
-
-                return;
-            }
-
-            if (force || busy || !known.data || known.entry !== lastEntry || known.busy) {
-                force = false;
-                reloadChanges(id);
-            }
-        };
-
-        const cancel = () => {
-            clearTimeout(timer);
-
-            if (known.trailing === look) {
-                known.trailing = null;
-            }
-        };
-
-        const shown = () => {
-            cancel();
-            force = true;
-            look();
-        };
-
-        opened.current = known;
-
-        if (force) {
-            // The folder can change in an editor, terminal, or another session while this tab is away.
-            look();
-        } else {
-            const since = Date.now() - (known.at ?? 0);
-            const quiet = !busy && lastTurnUsedTools(view) ? TOOL_QUIET_WAIT : QUIET_WAIT;
-            const wait = busy ? Math.max(0, Math.min(BUSY_WAIT, BUSY_MAX - since)) : quiet;
-
-            timer = setTimeout(look, wait);
-        }
-
-        document.addEventListener("visibilitychange", shown);
-
-        return () => {
-            cancel();
-            document.removeEventListener("visibilitychange", shown);
-        };
-    }, [lastEntry, busy, live, ready, id, known]);
+    useLayoutEffect(() => watchChanges(known, live), [known, live]);
 
     return { changes: known?.data ?? null, error: known?.error ?? null };
 }
@@ -1160,7 +981,10 @@ const diffKey = (id, file, base) =>
         file.version ?? "",
         `${file.added}:${file.removed}`,
         base ?? "",
+        changesCache.get(id)?.data?.repo?.root ?? "",
+        changesCache.get(id)?.scope ?? "",
         refreshes.get(id) ?? 0,
+        changesCache.get(id)?.patches.get(file.path) ?? 0,
     ].join("\u0000");
 
 function keepDiff(key, made) {

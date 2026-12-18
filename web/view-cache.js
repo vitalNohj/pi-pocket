@@ -632,6 +632,15 @@ export function haveOf(view, id = store.state.conversationId) {
         : `${from}.${count}.${fingerprint(view.order.join(","))}.${view.build}`;
 }
 
+const appliedViews = new Set();
+
+/** Follow the open session's live commits, not views read from disk, a peek, or a history request. */
+export function onAppliedView(listener) {
+    appliedViews.add(listener);
+
+    return () => appliedViews.delete(listener);
+}
+
 export function applyView(data) {
     const id = data.conversation.id;
 
@@ -663,10 +672,15 @@ export function applyView(data) {
     }
 
     // A session held for its changes (`holdsFor`) shows with them.
+    const before = store.state.view;
     const patch = viewWithTabPlace(store.state, data);
 
     takeRequested(data, heardSwitch, patch.view);
     store.set({ ...patch, missing: null, holding: null });
+
+    for (const listener of appliedViews) {
+        listener(before, patch.view, data);
+    }
 }
 
 /**
