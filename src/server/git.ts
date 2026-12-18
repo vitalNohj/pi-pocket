@@ -205,9 +205,7 @@ export async function repoFiltersOff(
     cwd: string,
     options: Pick<GitOptions, "timeoutMs" | "signal" | "safeReadOnly"> = {},
 ): Promise<string[]> {
-    const names = new Set<string>();
-
-    await collectRepoFilters(run, cwd, options, names, { repos: 0 });
+    const names = await repoFilterNames(run, cwd, options);
 
     return [...names].flatMap((name) =>
         ["clean", "smudge", "process", "required"].flatMap((setting) => {
@@ -222,6 +220,22 @@ export async function repoFiltersOff(
                 : ["-c", `filter.${name}.${setting}=${value}`];
         }),
     );
+}
+
+/**
+ * The filter drivers that the repository `cwd` is in, its submodules, and the repositories added inside it name in their
+ * own config (`repoFiltersOff`). Throws a `GitError` when there are too many repositories to read.
+ */
+export async function repoFilterNames(
+    run: GitRun,
+    cwd: string,
+    options: Pick<GitOptions, "timeoutMs" | "signal" | "safeReadOnly"> = {},
+): Promise<Set<string>> {
+    const names = new Set<string>();
+
+    await collectRepoFilters(run, cwd, options, names, { repos: 0 });
+
+    return names;
 }
 
 /** What `repoFiltersOff`'s arguments read from the environment. */

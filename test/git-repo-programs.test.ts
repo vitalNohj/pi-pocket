@@ -2,11 +2,19 @@
 // (Changes, the worktree inventory, the worktree size estimate) must not run them as the server.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import {
+    existsSync,
+    mkdirSync,
+    mkdtempSync,
+    readFileSync,
+    rmSync,
+    utimesSync,
+    writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { changesIn, diffOf } from "../src/server/changes.ts";
+import { changesIn, diffOf, revertFile } from "../src/server/changes.ts";
 import { git as runGit } from "../src/server/git.ts";
 import { inspectWorktreeGitStatus } from "../src/server/worktree-inventory.ts";
 import { estimateWorktreeBytes } from "../src/server/worktree-storage.ts";
@@ -96,6 +104,39 @@ test("Changes reads a repository without running the filters its config names", 
     });
     assert.match(await diffOf(work, "plain.txt"), /^-old\n\+new$/m);
     assert.match(await diffOf(work, "added.txt"), /^\+one\n\+two$/m);
+    assert.equal(existsSync(marker), false, "no filter program ran");
+});
+
+test("Undo refuses a file whose filter the repository names, and puts back any other file", async (t) => {
+    const root = mkdtempSync(join(tmpdir(), "pocket-repo-programs-"));
+    const marker = join(root, "marker");
+    const work = join(root, "work");
+    const git = repo(work);
+
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+
+    writeFileSync(join(work, "kept.txt"), "old\n");
+    writeFileSync(join(work, "free.md"), "old\n");
+    writeFileSync(join(work, ".gitattributes"), "*.txt filter=evil\n");
+    git("add", ".");
+    git("commit", "-qm", "base");
+    git("config", "filter.evil.clean", leaves(marker));
+    git("config", "filter.evil.smudge", leaves(marker));
+    writeFileSync(join(work, "kept.txt"), "new\n");
+    writeFileSync(join(work, "free.md"), "new\n");
+    touch(join(work, "kept.txt"));
+    touch(join(work, "free.md"));
+
+    // Putting kept.txt back writes it through the smudge filter, which Pocket keeps off: git must do it, not Pocket.
+    await assert.rejects(revertFile(work, "kept.txt"), /"evil" filter.*undo it with git/);
+    assert.equal(
+        readFileSync(join(work, "kept.txt"), "utf8"),
+        "new\n",
+        "the file is left as it was",
+    );
+
+    assert.equal(await revertFile(work, "free.md"), "modified");
+    assert.equal(readFileSync(join(work, "free.md"), "utf8"), "old\n");
     assert.equal(existsSync(marker), false, "no filter program ran");
 });
 

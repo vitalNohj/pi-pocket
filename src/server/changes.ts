@@ -9,7 +9,13 @@ import { access as accessFile, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { type FolderAccess, limitParallel, localAccess, Unreachable } from "./folder-access.ts";
-import { GitError, type GitOptions, REPO_FILTERS_OFF_ENV, repoFiltersOff } from "./git.ts";
+import {
+    GitError,
+    type GitOptions,
+    REPO_FILTERS_OFF_ENV,
+    repoFilterNames,
+    repoFiltersOff,
+} from "./git.ts";
 import type { ClientEntry } from "./projection.ts";
 
 /** How a file changed, as git sees it: `new` is a file git does not track yet. */
@@ -1232,6 +1238,21 @@ async function revertFileNow(
         await access.remove(file);
 
         return kind;
+    }
+
+    // Putting the file back writes it out through its filter (smudge), which stays off here: a file whose filter the
+    // repository names would come back as git stores it, not as it was. Git, which runs the filter, is the place.
+    const filter = (
+        await git(root, ["check-attr", "-z", "filter", "--", path], { timeoutMs: GIT_TIMEOUT_MS })
+    ).split("\0")[2];
+
+    if (
+        filter !== undefined &&
+        (await repoFilterNames(access.git, root, { timeoutMs: GIT_TIMEOUT_MS })).has(filter)
+    ) {
+        throw new Error(
+            `This file goes through the repository's "${filter}" filter, which Pocket does not run: undo it with git.`,
+        );
     }
 
     await git(root, ["restore", "--source=HEAD", "--staged", "--worktree", "--", path]);
