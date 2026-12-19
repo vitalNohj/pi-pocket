@@ -209,28 +209,57 @@ async function collectRepoFilters(
  * a repository's config is the repository's, and a scan must not run programs it names as Pocket. Filters a person set
  * in their own (global or system) config, such as Git LFS, still run. Run the command with `REPO_FILTERS_OFF_ENV` in
  * its environment. Throws a `GitError` when that cannot be made sure (too many repositories), so a scan fails closed.
+ *
+ * A command that writes files out or stores them (a checkout, `stash`) must not do it without the filter either: the
+ * file would come out, or be stored, as the filter did not make it. `refuse` marks each such filter required, so git
+ * stops at the first file it covers, without running anything (`filterRefused` reads which).
  */
 export async function repoFiltersOff(
     run: GitRun,
     cwd: string,
     options: Pick<GitOptions, "timeoutMs" | "signal" | "safeReadOnly"> = {},
+    { refuse = false }: { refuse?: boolean } = {},
 ): Promise<string[]> {
     const names = await repoFilterNames(run, cwd, options);
 
     return [...names].flatMap((name) =>
         ["clean", "smudge", "process", "required"].flatMap((setting) => {
-            const value = setting === "required" ? "false" : "";
+            const value = setting !== "required" ? "" : refuse ? "true" : "false";
+            const variable =
+                value === ""
+                    ? "POCKET_GIT_OFF"
+                    : value === "true"
+                      ? "POCKET_GIT_YES"
+                      : "POCKET_GIT_NO";
 
             // `-c` splits its setting at the first `=`, so a driver whose name has one is named from the environment,
             // where git splits at the last (`--config-env`, git 2.31).
             return name.includes("=")
-                ? [
-                      `--config-env=filter.${name}.${setting}=${value === "" ? "POCKET_GIT_OFF" : "POCKET_GIT_NO"}`,
-                  ]
+                ? [`--config-env=filter.${name}.${setting}=${variable}`]
                 : ["-c", `filter.${name}.${setting}=${value}`];
         }),
     );
 }
+
+/**
+ * The filter that made git stop when `repoFiltersOff` refused it (`refuse`), or undefined for any other failure. Git
+ * says "<file>: smudge filter <name> failed" when it writes a file out and "<file>: clean filter '<name>' failed" when it
+ * reads one.
+ */
+export function filterRefused(error: unknown): string | undefined {
+    if (!(error instanceof GitError)) {
+        return undefined;
+    }
+
+    return /: (?:smudge filter (\S+)|clean filter '([^']+)') failed/
+        .exec(error.message)
+        ?.slice(1)
+        .find(Boolean);
+}
+
+/** What a person is told when Pocket refused to write files that a repository's own filter covers. */
+export const filterRefusedText = (filter: string, what: string): string =>
+    `A file here goes through the repository's "${filter}" filter, which Pocket does not run: ${what} with git.`;
 
 /**
  * The filter drivers that the repository `cwd` is in, its submodules, and the repositories added inside it name in their
@@ -248,8 +277,45 @@ export async function repoFilterNames(
     return names;
 }
 
+/**
+ * Arguments that switch off the merge drivers the repository `cwd` is in names in its own config (local and worktree
+ * scope), for a merge Pocket only looks at (`git merge-tree`): a file such a driver covers is merged as a conflict, and
+ * no program the repository names runs. Run with `REPO_FILTERS_OFF_ENV` in the environment.
+ */
+export async function repoMergeDriversOff(
+    run: GitRun,
+    cwd: string,
+    options: Pick<GitOptions, "timeoutMs" | "signal" | "safeReadOnly"> = {},
+): Promise<string[]> {
+    const listed = await run(
+        cwd,
+        ["config", "-z", "--show-scope", "--name-only", "--get-regexp", "^merge\\."],
+        { ...options, allowExit: [1] },
+    );
+    const fields = listed.split("\0");
+    const names = new Set<string>();
+
+    for (let i = 0; i + 1 < fields.length; i += 2) {
+        const name = /^merge\.(.+)\.driver$/s.exec(fields[i + 1]!)?.[1];
+
+        if ((fields[i] === "local" || fields[i] === "worktree") && name !== undefined) {
+            names.add(name);
+        }
+    }
+
+    return [...names].flatMap((name) =>
+        name.includes("=")
+            ? [`--config-env=merge.${name}.driver=POCKET_GIT_OFF`]
+            : ["-c", `merge.${name}.driver=`],
+    );
+}
+
 /** What `repoFiltersOff`'s arguments read from the environment. */
-export const REPO_FILTERS_OFF_ENV = { POCKET_GIT_OFF: "", POCKET_GIT_NO: "false" } as const;
+export const REPO_FILTERS_OFF_ENV = {
+    POCKET_GIT_OFF: "",
+    POCKET_GIT_NO: "false",
+    POCKET_GIT_YES: "true",
+} as const;
 
 /**
  * `git worktree remove` of `worktree`, run in the repository `root`. Without `force`, git reads the worktree's files to
@@ -271,6 +337,53 @@ export async function removeWithoutRepoFilters(
     const off = await repoFiltersOff(run, worktree);
 
     await run(root, [...off, "worktree", "remove", worktree], { env: { ...REPO_FILTERS_OFF_ENV } });
+}
+
+/**
+ * One git command that writes files out or stores them (`worktree add`, `stash`, `switch`), run in `cwd` with the
+ * filters that the repository `repo` names in its own config refused (`repoFiltersOff` with `refuse`): git stops at
+ * the first file one covers and runs no program it names. Such a stop throws a `GitError` that says which filter, and
+ * `what` to do with git instead (`filterRefusedText`).
+ */
+export async function gitRefusingRepoFilters(
+    run: GitRun,
+    cwd: string,
+    args: string[],
+    what: string,
+    { repo = cwd, ...options }: GitOptions & { repo?: string } = {},
+): Promise<string> {
+    const { timeoutMs, signal, safeReadOnly } = options;
+    const off = await repoFiltersOff(
+        run,
+        repo,
+        { timeoutMs, signal, safeReadOnly },
+        { refuse: true },
+    );
+
+    try {
+        return await run(cwd, [...off, ...args], {
+            ...options,
+            env: { ...REPO_FILTERS_OFF_ENV, ...options.env },
+        });
+    } catch (error) {
+        const filter = off.length === 0 ? undefined : filterRefused(error);
+
+        if (filter === undefined) {
+            throw error;
+        }
+
+        throw new FilterRefusedError(filter, what, (error as GitError).exitCode);
+    }
+}
+
+/** Git stopped because a file goes through a filter the repository names, which Pocket does not run. */
+export class FilterRefusedError extends GitError {
+    readonly filter: string;
+
+    constructor(filter: string, what: string, exitCode: number | undefined) {
+        super(filterRefusedText(filter, what), exitCode);
+        this.filter = filter;
+    }
 }
 
 /** One git command that reads files in `cwd`, with the repository's own filters off (`repoFiltersOff`). */

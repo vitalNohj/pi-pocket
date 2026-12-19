@@ -7,7 +7,7 @@ import { readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { parseStatus } from "./changes.ts";
 import { type FolderAccess, localAccess } from "./folder-access.ts";
-import { GitError, gitWithoutRepoFilters } from "./git.ts";
+import { FilterRefusedError, GitError, gitWithoutRepoFilters, repoFilterNames } from "./git.ts";
 
 /** What a folder has checked out: a branch (one with no commits yet included), or a commit with no branch. */
 export type Head = { branch: string } | { detached: string };
@@ -306,9 +306,13 @@ export async function switchBranch(
               : ["switch", "--no-guess", target.name];
 
     try {
-        await gitIn(access)(cwd, args);
+        // Switching writes out only the files that differ between the two branches: `refuseFilteredSwitch` refuses it
+        // when one goes through a filter the repository names. Git still reads the files that stay (to see they did
+        // not change), with those filters off, so no program the repository names runs.
+        await refuseFilteredSwitch(cwd, target, access);
+        await gitWithoutRepoFilters(access.git, cwd, args, { timeoutMs: GIT_TIMEOUT_MS });
     } catch (error) {
-        if (!(error instanceof GitError)) {
+        if (!(error instanceof GitError) || error instanceof FilterRefusedError) {
             throw error;
         }
 
@@ -318,6 +322,64 @@ export async function switchBranch(
         );
     }
 }
+
+/**
+ * Refuse a switch that would write out a file that a filter the repository names covers (in the files checked out now
+ * or in the branch's): Pocket does not run such a program, and git would stop at that file after it wrote others.
+ */
+async function refuseFilteredSwitch(
+    cwd: string,
+    target: { name: string; create?: boolean; track?: string },
+    access: FolderAccess,
+): Promise<void> {
+    const names = await repoFilterNames(access.git, cwd, { timeoutMs: GIT_TIMEOUT_MS });
+
+    // A new branch from what is checked out writes nothing.
+    if (names.size === 0 || (target.create === true && target.track === undefined)) {
+        return;
+    }
+
+    const to =
+        target.track !== undefined ? `refs/remotes/${target.track}` : `refs/heads/${target.name}`;
+    const run = gitIn(access);
+    const changed = (
+        await run(cwd, ["diff", "--name-only", "-z", "--no-renames", "HEAD", to, "--"])
+    )
+        .split("\0")
+        .filter((path) => path !== "");
+
+    if (changed.length === 0) {
+        return;
+    }
+
+    // Each path with its filter, by the attributes of both sides (`.gitattributes` can change with the branch). The
+    // paths go as arguments, a batch at a time: a computer's folder access passes no input.
+    for (const source of ["HEAD", to]) {
+        for (let start = 0; start < changed.length; start += ATTR_BATCH) {
+            const attributes = (
+                await run(cwd, [
+                    "check-attr",
+                    `--source=${source}`,
+                    "-z",
+                    "filter",
+                    "--",
+                    ...changed.slice(start, start + ATTR_BATCH),
+                ])
+            ).split("\0");
+
+            for (let i = 0; i + 2 < attributes.length; i += 3) {
+                const filter = attributes[i + 2]!;
+
+                if (names.has(filter)) {
+                    throw new FilterRefusedError(filter, "switch the branch", undefined);
+                }
+            }
+        }
+    }
+}
+
+/** How many paths one `git check-attr` names (`refuseFilteredSwitch`). */
+const ATTR_BATCH = 200;
 
 /** Git's message without its hints and its closing "Aborting": what went wrong, and the files it names. */
 function cleanMessage(message: string): string {

@@ -7,7 +7,12 @@ import { getOrThrow, type ExecutionEnv } from "@earendil-works/pi-durable/env";
 import type { RemoteInfo } from "@earendil-works/pi-env";
 import { describe, HttpError } from "./errors.ts";
 import { type FolderAccess, localAccess, remoteAccess } from "./folder-access.ts";
-import { GitError, removeWithoutRepoFilters } from "./git.ts";
+import {
+    FilterRefusedError,
+    GitError,
+    gitRefusingRepoFilters,
+    removeWithoutRepoFilters,
+} from "./git.ts";
 import { workspaceScheme } from "./paths.ts";
 
 import type { Worktree } from "./worktrees.ts";
@@ -210,15 +215,40 @@ export async function createRunnerWorktree(
         guard.root?.();
     }
 
-    await access.git(root, ["worktree", "add", "-b", worktree.branch, worktree.path, "HEAD"]);
+    // Checking the files out runs no filter the repository names (`gitRefusingRepoFilters`): a file one covers stops
+    // the add, and what git left of it (its branch, its registration) goes.
+    try {
+        await gitRefusingRepoFilters(
+            access.git,
+            root,
+            ["worktree", "add", "-b", worktree.branch, worktree.path, "HEAD"],
+            "make the worktree",
+        );
+    } catch (error) {
+        if (error instanceof FilterRefusedError) {
+            await access.git(root, ["worktree", "prune"]).catch(() => undefined);
+            await access.git(root, ["branch", "-D", worktree.branch]).catch(() => undefined);
+        }
+
+        throw error;
+    }
+
     guard?.created(worktree);
 
     try {
         // Uncommitted changes to tracked files, as a commit object that changes nothing here; empty when there are none.
-        const changes = (await access.git(root, ["stash", "create"])).trim();
+        // A changed file that a filter the repository names covers cannot be stored or put back without it.
+        const changes = (
+            await gitRefusingRepoFilters(access.git, root, ["stash", "create"], "make the worktree")
+        ).trim();
 
         if (changes !== "") {
-            await access.git(worktree.path, ["stash", "apply", changes]);
+            await gitRefusingRepoFilters(
+                access.git,
+                worktree.path,
+                ["stash", "apply", changes],
+                "make the worktree",
+            );
         }
 
         const skipped = await copyNewFiles(root, worktree.path, access);
