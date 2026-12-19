@@ -614,6 +614,17 @@ export class Forks {
                 delete source.linkedMove;
             }
 
+            // A fence and an assignment belong to the place: the copy that takes it keeps them both.
+            if (source.linkedFence !== undefined) {
+                replacement.linkedFence = { ...source.linkedFence };
+            }
+
+            if (source.linkedAssignment !== undefined) {
+                replacement.linkedAssignment = copyJson(
+                    source.linkedAssignment,
+                ) as typeof source.linkedAssignment;
+            }
+
             if (source.linkedReports === false) {
                 replacement.linkedReports = false;
             }

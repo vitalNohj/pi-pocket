@@ -85,6 +85,17 @@ export type SessionMeta = {
         /** Automatic end-of-run reports to the lead. Omission keeps all reports. */
         report?: "all" | "none";
     };
+    /**
+     * Its lead fenced it (`linked-sessions.ts` `quiesce`): nothing new starts in it, from any path, until the lead lifts
+     * the fence. When, and the id of the person Pi worked for in the lead. Kept across restarts; an older Pi Pocket
+     * ignores it.
+     */
+    linkedFence?: { at: number; by: string };
+    /**
+     * What the extension that started it gave it at its start (`linked-sessions.ts` `assignment`), saved in the commit
+     * that made it: the extension's file, and its value. Never changed after.
+     */
+    linkedAssignment?: { by: string; value: import("@earendil-works/chord/json").JsonValue };
     /** Set on a move: who moved it. */
     linkedMove?: { by: string };
     /** When Undo replaces a worker, the inherited runs belong to the original, not the replacement. */
@@ -341,6 +352,8 @@ export const LinkedSessionCallsDoc = defineDoc<{
                       jobs?: { id: string; command: string }[];
                   }
                 | { archived: boolean; repeating: number }
+                | { quiesce: { archive: boolean } }
+                | { lift: true }
                 | {
                       adopted:
                           | { from: number; address: string }

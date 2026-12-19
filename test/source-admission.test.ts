@@ -103,6 +103,7 @@ function delivery(kind: Delivery) {
         },
         requireSteer,
         requireTurn,
+        requireUnfenced: async () => {},
         requireDriver: async (
             id: ConversationId,
             person: typeof user,

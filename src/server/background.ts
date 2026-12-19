@@ -54,7 +54,7 @@ import {
     type BackgroundTask,
     SessionsDoc,
 } from "./docs.ts";
-import { HttpError } from "./errors.ts";
+import { describe as errorText, FENCED, HttpError } from "./errors.ts";
 import { defang, quoted } from "./fence.ts";
 import { BACKGROUND_MARKER, type TaskProcesses, type TaskRef, taskProcesses } from "./processes.ts";
 import { requestFor } from "./requests.ts";
@@ -106,6 +106,8 @@ const TELL_CHARS = 3000;
 const SUMMARY_TAIL_CHARS = 200_000;
 /** How long a message waits, in a session that is idle, for the tasks that end a moment after its own. */
 const GATHER_MS = 2_000;
+/** How long `activity` waits for a computer to say what runs there. */
+const ACTIVITY_MS = 10_000;
 /** How much of a task's output one look in Background shows, and at most how much it asks for. */
 const WATCH_CHARS = 20_000;
 const WATCH_CHARS_MAX = 200_000;
@@ -1704,6 +1706,11 @@ export class BackgroundTasks {
                 await afterStops(
                     () =>
                         runtime.commit(async (tx) => {
+                            // Its lead fenced the session: nothing tells Pi any more, and the tasks count as told.
+                            if (await app.fencedIn(tx, conversationId)) {
+                                return undefined;
+                            }
+
                             await app.commands.gate(tx, conversationId);
 
                             if (sent.every((item) => this.#askable(conversationId, item))) {
@@ -2437,11 +2444,16 @@ export class BackgroundTasks {
 
         this.#check(conversationId);
 
+        // Checked again before the process starts: a fence saved meanwhile (`app.ts` `fenced`) keeps it from starting.
         const requireRequester = () => {
             authorize?.();
 
             if (app.steeringUser(conversationId, request.requestedBy) === undefined) {
                 throw new HttpError(403, "A background task needs someone who can steer here.");
+            }
+
+            if (app.fenced(conversationId)) {
+                throw new HttpError(409, FENCED);
             }
         };
 
@@ -2502,6 +2514,7 @@ export class BackgroundTasks {
 
         // Reserved with its watch in one commit: the limit and the key hold for starts at the same time.
         const reserved = await app.harness.commit(async (tx) => {
+            await app.requireUnfenced(tx, conversationId);
             const doc = await tx.doc(BackgroundDoc, conversationId);
 
             const items = Object.values(doc.items);
@@ -2714,7 +2727,10 @@ export class BackgroundTasks {
 
                               throw new HttpError(500, error.message);
                           })
-                    : { pid: await remote.spawn(item, added, SEGMENT_BYTES), start: undefined };
+                    : {
+                          pid: await remote.spawn(item, added, SEGMENT_BYTES, requireRequester),
+                          start: undefined,
+                      };
 
             item.pid = spawned;
 
@@ -3434,6 +3450,89 @@ export class BackgroundTasks {
             recentAdverse: recentAdverse(adverse),
             truncated: heads.length > JOB_LIMIT || adverse.length > ADVERSE_LIMIT,
         };
+    }
+
+    /**
+     * What of session `conversationId`'s background tasks still runs, looked at now (`linked-sessions.ts` `quiescence`):
+     * `running` counts each task whose record says it runs, and each one that ended but whose processes are still
+     * found; `owed` the running ones whose stop is asked but has not landed (their watch task has an abort mark, which
+     * survives a restart and is carried out once the computer answers). On another computer, the computer is asked for
+     * the session's tasks afresh, so a start it took that the records missed counts too; `unconfirmed` says why that
+     * could not be done (offline, no answer). A session with no task records has nothing to ask about.
+     */
+    async activity(
+        conversationId: ConversationId,
+    ): Promise<{ running: number; owed: number; unconfirmed?: string }> {
+        const app = this.#app;
+        const items = Object.values(
+            (await app.harness.snapshot(BackgroundDoc, conversationId, context))?.items ?? {},
+        );
+        const live = (item: BackgroundTask) =>
+            item.status === "running" || item.status === "starting";
+        let running = 0;
+        let owed = 0;
+
+        for (const item of items.filter(live)) {
+            running += 1;
+
+            if ((await app.harness.getTask(item.taskId, context))?.abortRequested === true) {
+                owed += 1;
+            }
+        }
+
+        const ended = items.filter((item) => !live(item) && item.neverSpawned !== true);
+
+        if (ended.length === 0) {
+            return { running, owed };
+        }
+
+        const runner = app.runnerOf(conversationId);
+        const remote = this.#remote(conversationId);
+
+        if (runner === undefined || remote === undefined) {
+            for (const item of ended.filter((each) => (each.left?.length ?? 0) > 0)) {
+                running += (await this.#left(conversationId, item)).length > 0 ? 1 : 0;
+            }
+
+            return { running, owed };
+        }
+
+        const name = app.runners.name(runner);
+
+        if (!app.runners.link(runner).online) {
+            return {
+                running,
+                owed,
+                unconfirmed: `${name} is offline, so what its tasks left running there cannot be checked now.`,
+            };
+        }
+
+        try {
+            let timer: NodeJS.Timeout | undefined;
+            const found = await Promise.race([
+                remote.tasks(),
+                new Promise<never>((_resolve, reject) => {
+                    timer = setTimeout(
+                        () => reject(new Error(`no answer in ${ACTIVITY_MS / 1000} seconds`)),
+                        ACTIVITY_MS,
+                    );
+                }),
+            ]).finally(() => clearTimeout(timer));
+            const own = new Set(ended.map((item) => item.id));
+
+            running += found.filter(
+                (task) =>
+                    own.has(task.task) && (task.ended !== true || (task.left?.length ?? 0) > 0),
+            ).length;
+        } catch (error) {
+            return {
+                running,
+                owed,
+                unconfirmed: `${name} did not say what runs there: ${errorText(error)}`,
+            };
+        }
+
+        return { running, owed };
     }
 
     /** A session's background tasks: running ones first, then the latest to end. */
