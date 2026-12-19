@@ -16,6 +16,8 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { changesIn, diffOf, revertFile } from "../src/server/changes.ts";
 import { git as runGit } from "../src/server/git.ts";
+import { removeRunnerWorktree } from "../src/server/runner-worktrees.ts";
+import { removeWorktree } from "../src/server/worktrees.ts";
 import { inspectWorktreeGitStatus } from "../src/server/worktree-inventory.ts";
 import { estimateWorktreeBytes } from "../src/server/worktree-storage.ts";
 
@@ -105,6 +107,51 @@ test("Changes reads a repository without running the filters its config names", 
     assert.match(await diffOf(work, "plain.txt"), /^-old\n\+new$/m);
     assert.match(await diffOf(work, "added.txt"), /^\+one\n\+two$/m);
     assert.equal(existsSync(marker), false, "no filter program ran");
+});
+
+test("removing a clean worktree does not run the filters its repository names", async (t) => {
+    const root = mkdtempSync(join(tmpdir(), "pocket-repo-programs-"));
+    const marker = join(root, "marker");
+    const work = join(root, "work");
+    const git = repo(work);
+
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+
+    writeFileSync(join(work, "kept.txt"), "same\n");
+    writeFileSync(join(work, ".gitattributes"), "*.txt filter=evil\n");
+    git("add", ".");
+    git("commit", "-qm", "base");
+    git("config", "filter.evil.clean", leaves(marker));
+    git("config", "filter.evil.smudge", "cat");
+
+    // Each clean worktree's file is newer than its index entry, so git reads it (through the filter) to check it.
+    const tree = (name: string) => {
+        const path = join(root, name);
+
+        git("worktree", "add", "-q", "-b", name, path);
+        touch(join(path, "kept.txt"));
+
+        return { path, branch: name, source: work };
+    };
+
+    const plain = tree("plain");
+
+    // The fixture is real: plain git runs the filter while it checks the worktree.
+    execFileSync("git", ["status", "--porcelain"], { cwd: plain.path, stdio: "ignore" });
+    assert.ok(existsSync(marker), "the filter runs under plain git status");
+    rmSync(marker);
+    touch(join(plain.path, "kept.txt"));
+
+    await removeWorktree(plain, false);
+    assert.equal(existsSync(plain.path), false, "the clean worktree is removed");
+    assert.equal(existsSync(marker), false, "no filter program ran on this server");
+
+    // The same through a computer's folder access (here, this machine's).
+    const linked = tree("linked");
+
+    await removeRunnerWorktree(linked, false);
+    assert.equal(existsSync(linked.path), false, "the clean worktree is removed");
+    assert.equal(existsSync(marker), false, "no filter program ran on a computer");
 });
 
 test("Undo refuses a file whose filter the repository names, and puts back any other file", async (t) => {

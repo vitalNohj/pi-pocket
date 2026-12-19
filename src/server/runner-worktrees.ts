@@ -7,7 +7,7 @@ import { getOrThrow, type ExecutionEnv } from "@earendil-works/pi-durable/env";
 import type { RemoteInfo } from "@earendil-works/pi-env";
 import { describe, HttpError } from "./errors.ts";
 import { type FolderAccess, localAccess, remoteAccess } from "./folder-access.ts";
-import { GitError } from "./git.ts";
+import { GitError, removeWithoutRepoFilters } from "./git.ts";
 import { workspaceScheme } from "./paths.ts";
 
 import type { Worktree } from "./worktrees.ts";
@@ -326,12 +326,7 @@ export async function removeRunnerWorktree(
     check?.();
 
     try {
-        await access.git(root, [
-            "worktree",
-            "remove",
-            ...(force ? ["--force"] : []),
-            worktree.path,
-        ]);
+        await removeWithoutRepoFilters(access.git, root, worktree.path, force);
     } catch (error) {
         const message = describe(error);
 

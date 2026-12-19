@@ -19,7 +19,7 @@ import { copyFile, lstat, mkdir, opendir, realpath } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { inflateSync } from "node:zlib";
 import { describe, HttpError } from "./errors.ts";
-import { git as runGit, GitError, gitWithoutRepoFilters } from "./git.ts";
+import { git as runGit, GitError, gitWithoutRepoFilters, removeWithoutRepoFilters } from "./git.ts";
 import { localAccess, type FolderAccess } from "./folder-access.ts";
 import { openNoFollow } from "./no-follow.ts";
 import { copyWorktreeFile } from "./runner-worktree-copy.ts";
@@ -1087,7 +1087,7 @@ async function removeWorktreeLocked(
     force: boolean,
 ): Promise<void> {
     try {
-        await git(root, ["worktree", "remove", ...(force ? ["--force"] : []), worktree.path]);
+        await removeWithoutRepoFilters(git, root, worktree.path, force);
     } catch (error) {
         const message = describe(error);
 
