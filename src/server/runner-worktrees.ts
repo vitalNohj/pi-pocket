@@ -216,7 +216,8 @@ export async function createRunnerWorktree(
     }
 
     // Checking the files out runs no filter the repository names (`gitRefusingRepoFilters`): a file one covers stops
-    // the add, and what git left of it (its branch, its registration) goes.
+    // the add. Git takes back the folder and its registration itself; the branch it made, new here, goes. No
+    // `git worktree prune`: it would also drop other worktrees whose drive is away.
     try {
         await gitRefusingRepoFilters(
             access.git,
@@ -226,7 +227,6 @@ export async function createRunnerWorktree(
         );
     } catch (error) {
         if (error instanceof FilterRefusedError) {
-            await access.git(root, ["worktree", "prune"]).catch(() => undefined);
             await access.git(root, ["branch", "-D", worktree.branch]).catch(() => undefined);
         }
 

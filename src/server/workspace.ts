@@ -396,7 +396,8 @@ export class Workspace {
 
         const before = this.head(id);
 
-        // The checks above read the repository, there on a runner: the branch switches only for who still drives it.
+        // The checks above read the repository, there on a runner: the branch switches only for who still drives it,
+        // checked again right before git switches it, after the filter checks that read the repository too.
         this.#app.recheck(id, user);
         await switchBranch(
             cwd,
@@ -406,7 +407,12 @@ export class Workspace {
                 ...(track ? { track } : {}),
             },
             access,
+            () => this.#app.recheck(id, user),
         ).catch((error: unknown) => {
+            if (error instanceof HttpError) {
+                throw error;
+            }
+
             throw new HttpError(409, describe(error));
         });
 

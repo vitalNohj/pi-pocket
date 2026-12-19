@@ -20,7 +20,6 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { inflateSync } from "node:zlib";
 import { describe, HttpError } from "./errors.ts";
 import {
-    FilterRefusedError,
     git as runGit,
     GitError,
     gitRefusingRepoFilters,
@@ -917,22 +916,15 @@ export async function createWorktree(
 
         addAttempted = true;
 
-        // Checking the files out runs no filter the repository names: a file one covers stops the add, and the
-        // half-made worktree goes (`git worktree add` leaves its branch and registration behind).
-        try {
-            await gitRefusingRepoFilters(
-                git,
-                root,
-                ["worktree", "add", "-b", worktree.branch, worktree.path, head],
-                "make the worktree",
-            );
-        } catch (error) {
-            if (error instanceof FilterRefusedError) {
-                await git(root, ["worktree", "prune"]).catch(() => undefined);
-            }
-
-            throw error;
-        }
+        // Checking the files out runs no filter the repository names: a file one covers stops the add. Git then takes
+        // back the folder and its registration itself; the branch it made goes below, as after any failed add. No
+        // `git worktree prune`: it would also drop other worktrees whose drive is away.
+        await gitRefusingRepoFilters(
+            git,
+            root,
+            ["worktree", "add", "-b", worktree.branch, worktree.path, head],
+            "make the worktree",
+        );
 
         added = true;
         guard?.created(worktree);

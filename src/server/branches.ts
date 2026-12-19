@@ -7,7 +7,14 @@ import { readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { parseStatus } from "./changes.ts";
 import { type FolderAccess, localAccess } from "./folder-access.ts";
-import { FilterRefusedError, GitError, gitWithoutRepoFilters, repoFilterNames } from "./git.ts";
+import {
+    FilterRefusedError,
+    GitError,
+    gitWithoutRepoFilters,
+    REPO_FILTERS_OFF_ENV,
+    repoFilterNames,
+    repoFiltersOff,
+} from "./git.ts";
 
 /** What a folder has checked out: a branch (one with no commits yet included), or a commit with no branch. */
 export type Head = { branch: string } | { detached: string };
@@ -296,6 +303,7 @@ export async function switchBranch(
     cwd: string,
     target: { name: string; create?: boolean; track?: string },
     access: FolderAccess = localAccess,
+    check?: () => void,
 ): Promise<void> {
     const args =
         target.track !== undefined
@@ -310,7 +318,14 @@ export async function switchBranch(
         // when one goes through a filter the repository names. Git still reads the files that stay (to see they did
         // not change), with those filters off, so no program the repository names runs.
         await refuseFilteredSwitch(cwd, target, access);
-        await gitWithoutRepoFilters(access.git, cwd, args, { timeoutMs: GIT_TIMEOUT_MS });
+        // The filter settings are read first; then `check` (who may still switch it), with nothing awaited before git.
+        const off = await repoFiltersOff(access.git, cwd, { timeoutMs: GIT_TIMEOUT_MS });
+
+        check?.();
+        await access.git(cwd, [...off, ...args], {
+            timeoutMs: GIT_TIMEOUT_MS,
+            env: { ...REPO_FILTERS_OFF_ENV },
+        });
     } catch (error) {
         if (!(error instanceof GitError) || error instanceof FilterRefusedError) {
             throw error;
@@ -342,8 +357,11 @@ async function refuseFilteredSwitch(
     const to =
         target.track !== undefined ? `refs/remotes/${target.track}` : `refs/heads/${target.name}`;
     const run = gitIn(access);
+    // `diff --name-only` names paths from the top of the repository, and `check-attr` reads paths from its own folder:
+    // both run at the top, so a session in a subfolder checks the same files.
+    const top = (await run(cwd, ["rev-parse", "--show-toplevel"])).trim();
     const changed = (
-        await run(cwd, ["diff", "--name-only", "-z", "--no-renames", "HEAD", to, "--"])
+        await run(top, ["diff", "--name-only", "-z", "--no-renames", "HEAD", to, "--"])
     )
         .split("\0")
         .filter((path) => path !== "");
@@ -357,7 +375,7 @@ async function refuseFilteredSwitch(
     for (const source of ["HEAD", to]) {
         for (let start = 0; start < changed.length; start += ATTR_BATCH) {
             const attributes = (
-                await run(cwd, [
+                await run(top, [
                     "check-attr",
                     `--source=${source}`,
                     "-z",

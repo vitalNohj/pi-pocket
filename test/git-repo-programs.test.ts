@@ -17,6 +17,7 @@ import { test } from "node:test";
 import { changesIn, diffOf, revertFile } from "../src/server/changes.ts";
 import { git as runGit } from "../src/server/git.ts";
 import { switchBranch } from "../src/server/branches.ts";
+import { type FolderAccess, localAccess } from "../src/server/folder-access.ts";
 import {
     createRunnerWorktree,
     localWorktrees,
@@ -485,4 +486,89 @@ test("a forced removal whose filter settings cannot be read still removes the wo
         seen.every((args) => !args.includes("--get-regexp")),
         "a forced removal does not read the filter settings",
     );
+});
+
+test("a branch switch from a subfolder checks its files from the top, and the last check runs right before git", async (t) => {
+    const { root, marker, work, git } = filteredRepo();
+
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+
+    // The filtered file lives in a subfolder, and the session runs in another one.
+    mkdirSync(join(work, "deep"));
+    mkdirSync(join(work, "sub"));
+    writeFileSync(join(work, "deep", "kept.txt"), "base\n");
+    writeFileSync(join(work, "sub", "note.md"), "base\n");
+    git("-c", "filter.evil.clean=cat", "add", ".");
+    git("-c", "filter.evil.clean=cat", "commit", "-qm", "folders");
+    git("switch", "-qc", "other");
+    writeFileSync(join(work, "deep", "kept.txt"), "other\n");
+    git("-c", "filter.evil.clean=cat", "commit", "-qam", "other");
+    git("-c", "filter.evil.smudge=cat", "switch", "-q", "-");
+    git("switch", "-qc", "plain");
+    writeFileSync(join(work, "sub", "note.md"), "plain\n");
+    git("-c", "filter.evil.clean=cat", "commit", "-qam", "plain");
+    git("-c", "filter.evil.smudge=cat", "switch", "-q", "-");
+    rmSync(marker, { force: true });
+
+    const sub = join(work, "sub");
+    const before = git("branch", "--show-current").trim();
+
+    await assert.rejects(
+        switchBranch(sub, { name: "other" }),
+        /"evil" filter, which Pocket does not run: switch the branch with git/,
+    );
+    assert.equal(
+        readFileSync(join(work, "deep", "kept.txt"), "utf8"),
+        "base\n",
+        "no file was written",
+    );
+
+    // Who may switch it is checked after the filter settings are read: a refusal there switches nothing.
+    let read = false;
+    const reading: FolderAccess = {
+        ...localAccess,
+        git: async (cwd, args, options) => {
+            if (args.includes("--get-regexp")) {
+                read = true;
+            }
+
+            return localAccess.git(cwd, args, options);
+        },
+    };
+
+    await assert.rejects(
+        switchBranch(sub, { name: "plain" }, reading, () => {
+            if (read) {
+                throw new Error("No longer the driver.");
+            }
+        }),
+        /No longer the driver/,
+    );
+    assert.equal(git("branch", "--show-current").trim(), before);
+    assert.equal(readFileSync(join(work, "sub", "note.md"), "utf8"), "base\n");
+    assert.equal(existsSync(marker), false, "no filter program ran");
+});
+
+test("a refused worktree leaves another worktree whose drive is away still registered", async (t) => {
+    const { root, work, git } = filteredRepo();
+
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+
+    // A worktree on a drive that is away: its folder is gone, and git keeps its registration until a prune.
+    const away = join(root, "away");
+
+    git("-c", "filter.evil.smudge=cat", "worktree", "add", "-q", "-b", "away", away);
+    rmSync(away, { recursive: true, force: true });
+    git("config", "gc.worktreePruneExpire", "now");
+
+    await assert.rejects(
+        createWorktree(work, join(root, "trees"), "here"),
+        /"evil" filter, which Pocket does not run: make the worktree with git/,
+    );
+    await assert.rejects(
+        createRunnerWorktree(work, join(root, "trees"), "there", localWorktrees),
+        /"evil" filter, which Pocket does not run: make the worktree with git/,
+    );
+    assert.match(git("worktree", "list", "--porcelain"), new RegExp(`worktree ${away}`));
+    assert.equal(git("branch", "--list", "pocket/*").trim(), "");
 });
