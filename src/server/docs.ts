@@ -89,9 +89,10 @@ export type SessionMeta = {
      * Its lead fenced it (`linked-sessions.ts` `quiesce`): nothing new starts in it, from any path, until the lead lifts
      * the fence. When, and the id of the person Pi worked for in the lead. `stopping`: the stops it asked for have not
      * all landed yet; saved with the fence, so a restart before they land carries them out (`#resumeFenceStops`), and
-     * cleared once they did. Kept across restarts; an older Pi Pocket ignores it.
+     * cleared once they did. `id` names this fence, saved in the receipt of the call that made it: a repeat of that
+     * call resumes the stops only while this same fence holds. Kept across restarts; an older Pi Pocket ignores it.
      */
-    linkedFence?: { at: number; by: string; stopping?: true };
+    linkedFence?: { id: string; at: number; by: string; stopping?: true };
     /**
      * What the extension that started it gave it at its start (`linked-sessions.ts` `assignment`), saved in the commit
      * that made it: the extension's file, and its value. Never changed after.
@@ -353,7 +354,7 @@ export const LinkedSessionCallsDoc = defineDoc<{
                       jobs?: { id: string; command: string }[];
                   }
                 | { archived: boolean; repeating: number }
-                | { quiesce: { archive: boolean } }
+                | { quiesce: { archive: boolean; fence: string } }
                 | { lift: true }
                 | {
                       adopted:

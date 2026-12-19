@@ -17,7 +17,7 @@ import {
     until,
 } from "./helpers.ts";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -263,11 +263,14 @@ test("an ended command whose group still runs is not quiet until its stop ends t
         quietMinutes: 0,
     });
 
+    // Alive, and not a zombie waiting to be reaped: `ps` reads the same on Linux and macOS.
     const alive = (pid: number) => {
         try {
-            process.kill(pid, 0);
+            const state = execFileSync("ps", ["-o", "stat=", "-p", String(pid)], {
+                encoding: "utf8",
+            });
 
-            return !/[)] [ZX] /.test(readFileSync(`/proc/${pid}/stat`, "utf8"));
+            return state.trim() !== "" && !state.trim().startsWith("Z");
         } catch {
             return false;
         }
@@ -324,6 +327,28 @@ test("the same key twice acts once, and a retry after a lost reply ends in the s
     assert.deepEqual({ ...again, archived: true }, first);
     // Another call's key is another call: it archives again.
     assert.equal((await api().quiesce!(lead, { to: address }, "twice")).archived, true);
+    // After a lift and a new fence, the first call's key only reads: it owes no stops for a fence it did not make.
+    await api().lift!(lead, { to: address }, "lift-once");
+    await api().quiesce!(lead, { to: address }, "thrice");
+
+    const fence = app.sessionMeta(session)?.linkedFence;
+    let resumed = false;
+    const abort = app.commands.abort.bind(app.commands);
+
+    app.commands.abort = async (...args) => {
+        resumed = true;
+
+        return abort(...args);
+    };
+
+    try {
+        assert.equal((await api().quiesce!(lead, { to: address }, "once")).fenced, true);
+    } finally {
+        app.commands.abort = abort;
+    }
+
+    assert.deepEqual(app.sessionMeta(session)?.linkedFence, fence);
+    assert.equal(resumed, false);
     // A key that already archived cannot fence.
     await app.linkedSessions.archive(lead, { to: address }, "archive-key");
     await assert.rejects(api().quiesce!(lead, { to: address }, "archive-key"), /something else/);

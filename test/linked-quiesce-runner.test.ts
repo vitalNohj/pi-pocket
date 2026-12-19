@@ -224,7 +224,7 @@ test("a crash after the fence but before any stop was marked still stops it afte
     await app.commit(async (tx) => {
         const meta = (await app.sessionsIn(tx)).items[String(session)]!;
 
-        meta.linkedFence = { at: app.now(), by: owner(app).id, stopping: true };
+        meta.linkedFence = { id: "crash", at: app.now(), by: owner(app).id, stopping: true };
     }, context);
     await app.close();
     await open();

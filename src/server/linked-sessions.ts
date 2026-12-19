@@ -152,7 +152,7 @@ type AdoptionReceipt =
 type CallOutcome =
     | StopReceipt
     | { archived: boolean; repeating: number }
-    | { quiesce: { archive: boolean } }
+    | { quiesce: { archive: boolean; fence: string } }
     | { lift: true }
     | { adopted: AdoptionReceipt }
     | { take: boolean }
@@ -4120,7 +4120,7 @@ export class LinkedSessions implements LinkedSessionsApi {
                     let archived = false;
 
                     if (first) {
-                        meta.linkedFence = { at: app.now(), by: user.id };
+                        meta.linkedFence = { id: randomUUID(), at: app.now(), by: user.id };
                         archived = archive && meta.archived !== true;
 
                         if (archive) {
@@ -4129,18 +4129,22 @@ export class LinkedSessions implements LinkedSessionsApi {
 
                         record.conversationId = Number(id);
                         record.by ??= user.id;
-                        record.result = { quiesce: { archive } };
+                        record.result = { quiesce: { archive, fence: meta.linkedFence.id } };
                     }
 
-                    // Lifted since the first call: a repeat only reads.
-                    if (meta.linkedFence === undefined) {
+                    // Lifted since the first call, or fenced again by another call: a repeat only reads.
+                    if (
+                        meta.linkedFence === undefined ||
+                        !("quiesce" in record.result!) ||
+                        meta.linkedFence.id !== record.result.quiesce.fence
+                    ) {
                         return undefined;
                     }
 
                     // The stops are owed from this commit on: a restart before they land carries them out.
                     meta.linkedFence.stopping = true;
 
-                    return { first, archived, at: meta.linkedFence.at };
+                    return { first, archived, fence: meta.linkedFence.id };
                 }, context);
 
                 if (claimed === undefined) {
@@ -4161,7 +4165,7 @@ export class LinkedSessions implements LinkedSessionsApi {
 
                 const deadline = Date.now() + timeoutMs;
                 const left = () => Math.max(0, deadline - Date.now());
-                const stopping = this.#stopFenced(id, claimed.at, user);
+                const stopping = this.#stopFenced(id, claimed.fence, user);
                 let ended = false;
 
                 void stopping.then(
@@ -4207,7 +4211,7 @@ export class LinkedSessions implements LinkedSessionsApi {
      * that ended, and the fence is still the one of `at`, `stopping` is cleared in one commit. Errors are logged; the mark
      * stays, so the next sweep tries again.
      */
-    #stopFenced(id: ConversationId, at: number, user?: User): Promise<void> {
+    #stopFenced(id: ConversationId, fenceId: string, user?: User): Promise<void> {
         const key = String(id);
         const underway = this.#fenceStops.get(key);
 
@@ -4220,7 +4224,7 @@ export class LinkedSessions implements LinkedSessionsApi {
             const claimed = await app.commit(async (tx) => {
                 const fence = (await app.sessionsIn(tx)).items[key]?.linkedFence;
 
-                if (fence === undefined || fence.at !== at || fence.stopping !== true) {
+                if (fence === undefined || fence.id !== fenceId || fence.stopping !== true) {
                     return undefined;
                 }
 
@@ -4311,7 +4315,7 @@ export class LinkedSessions implements LinkedSessionsApi {
                     );
                 }
 
-                if (fence?.at === at) {
+                if (fence?.id === fenceId) {
                     delete fence.stopping;
                 }
             }, context);
@@ -4340,7 +4344,7 @@ export class LinkedSessions implements LinkedSessionsApi {
             const fence = meta.linkedFence;
 
             if (fence?.stopping === true && !this.#fenceStops.has(key)) {
-                void this.#stopFenced(Number(key) as unknown as ConversationId, fence.at);
+                void this.#stopFenced(Number(key) as unknown as ConversationId, fence.id);
             }
         }
     }
@@ -4549,7 +4553,7 @@ export class LinkedSessions implements LinkedSessionsApi {
         // Read again after the waits above: a fence lifted or set meanwhile is not the one those reads saw.
         const fence = app.sessionMeta(id)?.linkedFence;
         const fenced = fence !== undefined;
-        const sameFence = fenced && fence.at === meta?.linkedFence?.at;
+        const sameFence = fenced && fence.id === meta?.linkedFence?.id;
         const stopOwed = runOwed || tasksOwed || background.owed > 0 || fence?.stopping === true;
         const queued = inbox + held;
 
