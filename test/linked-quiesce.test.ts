@@ -105,6 +105,7 @@ test("quiesce fences, cancels both kinds of schedule, stops a background command
         schedules: { oneShot: 0, repeating: 0 },
         background: { running: 0 },
         computer: { remote: false, online: true },
+        tasks: 0,
         stopOwed: false,
         quiet: true,
     });
@@ -164,6 +165,31 @@ test("a fenced session refuses a new start from every path, and the fence holds 
     // The same key lifts nothing again, and a quiesce key cannot be used for something else.
     assert.equal((await api().lift!(lead, { to: address }, "lift")).fenced, false);
     await assert.rejects(api().lift!(lead, { to: address }, "q"), /something else/);
+});
+
+test("a pending Interrupt is a task the read counts, and quiet waits until the stop ended it", async () => {
+    const { lead, session, address } = await team("LONG_TASK");
+
+    await until(() => app.isBusy(session), "the helper's run");
+    // A person's Interrupt: a durable hand-over that holds its message until the run ends, outside the inbox.
+    await app.commands.submit(session, owner(app), {
+        text: "LONG_TASK instead",
+        requestId: crypto.randomUUID(),
+        mode: "interrupt",
+    });
+    const before = await api().quiescence!(lead, { to: address });
+
+    assert.ok(before.tasks > 0, "the run and the hand-over are tasks");
+    assert.equal(before.quiet, false);
+
+    const after = await api().quiesce!(lead, { to: address, archive: false }, "quiesce");
+
+    assert.equal(after.quiet, true);
+    assert.equal(after.tasks, 0);
+    assert.equal(after.busy, false);
+    // The Interrupt's message did not start a run behind the fence.
+    await sleep(300);
+    assert.equal(app.isBusy(session), false);
 });
 
 test("a queued message is dropped, and one that would arrive while the fence holds is refused", async () => {

@@ -861,6 +861,7 @@ interface LinkedQuiescence {
     schedules: { oneShot: number; repeating: number };
     background: { running: number };
     computer: { remote: boolean; online: boolean; name?: string };
+    tasks: number;
     stopOwed: boolean;
     quiet: boolean;
     unconfirmed?: string;
@@ -873,7 +874,7 @@ Stops the linked session at the address `to` for good, as its current lead, and 
 
 1. **Fence.** One commit fences the session, archives it (unless `archive: false`), and keeps the call's receipt. From that commit on, nothing new starts there from any path: a person's message, Pi, a queued or held message, a continue, a schedule that fires, a new or changed schedule, a background command (also one that waits for its offline computer), a lead's send, or another extension. Each refusal is a 409 that says the session is fenced.
 2. **Stop.** Its schedules (ones that go out once and repeats) are cancelled, its held messages go, its background commands stop (here or on its computer), its run stops and its queued messages go, and then every task of the session and of its subagents. No background command tells Pi of its end.
-3. **Read.** It waits up to `timeoutMs` (default 10000, from 0 to 60000) for that, then returns what it reads now, as [`quiescence`](#linkedsessionsquiescence) does.
+3. **Read.** It waits up to `timeoutMs` (default 10000, from 0 to 60000) for that, then returns what it reads now, as [`quiescence`](#linkedsessionsquiescence) does. The read of another computer also keeps to `timeoutMs`. `quiet` is true only once every stop that it began has ended.
 
 A stop that its computer cannot take yet (it is offline) is kept. It survives a server restart and lands when the computer is back. Until then `stopOwed` is true, `quiet` is false, and `unconfirmed` says why. `quiesce` returns at once when the computer is offline: call `quiescence` later.
 
@@ -894,8 +895,9 @@ What runs or waits in the linked session at the address `to`, read now. It chang
 - `schedules`: its schedules that are still set, paused ones included.
 - `background.running`: its background commands that still run, and those that ended but left processes running. On another computer, the computer is asked afresh.
 - `computer`: `remote` is false on this server. `online` says whether its computer answers now.
-- `stopOwed`: a stop is asked but has not landed yet.
-- `quiet` is true only when the session is fenced, nothing above runs or waits, no stop is owed, and every part was checked now. A saved receipt is never the proof.
+- `tasks`: its durable tasks, and those of its subagents, that have not ended yet: a run, a watch, an Interrupt's hand-over, or a stop under way.
+- `stopOwed`: a stop is asked but has not landed yet. It stays true until every stop that `quiesce` began has ended, also across a restart.
+- `quiet` is true only when the session is fenced, nothing above runs or waits, no stop is owed, and every part was checked now. A saved receipt is never the proof. A fence lifted or set again during the read gives `quiet: false`.
 - `unconfirmed` says why `quiet` could not be shown: an offline computer, a computer that did not answer, or a stop that did not finish within `timeoutMs`.
 
 The person Pi works for in `source` must see both sessions. An older Pi Pocket has no `quiescence`: check for it.
@@ -908,7 +910,7 @@ lift?(source: ConversationId, request: { to: string }, key: string): Promise<Lin
 
 Since next · Experimental
 
-Lifts the fence of the linked session at the address `to`, as its current lead: it takes work again. It stays archived, and what was stopped stays stopped. Bringing a session back from the archive does not lift its fence. It needs the access of `stop`. A repeat with the same `key` changes nothing again.
+Lifts the fence of the linked session at the address `to`, as its current lead: it takes work again. It stays archived, and what was stopped stays stopped. Bringing a session back from the archive does not lift its fence. It needs the access of `stop`. While stops that `quiesce` began have not all landed (`stopOwed`, for example while its computer is offline), it is refused with 409: lifted then, they could stop work that started after the lift. A repeat with the same `key` changes nothing again.
 
 #### `linkedSessions.find`
 

@@ -104,6 +104,8 @@ export interface LinkedQuiescence {
     background: { running: number };
     /** Where it runs: `remote` false on this server. `online`: its computer answers now (always true here). */
     computer: { remote: boolean; online: boolean; name?: string };
+    /** Its durable tasks (and its subagents') not ended yet: a run, a watch, an Interrupt's hand-over, a stop under way. */
+    tasks: number;
     /**
      * A stop is asked but has not landed yet: its computer is offline, or the stop is under way. It lands later by
      * itself, also after a restart.
@@ -362,7 +364,8 @@ export interface LinkedSessionsApi {
     /**
      * Lift the fence `quiesce` set on the linked session at address `to`, as its current lead: it can take work again.
      * It stays archived, and what was stopped stays stopped. Bringing it back from the archive does not lift the
-     * fence. The checks of `stop`. @experimental @since next
+     * fence. The checks of `stop`. Refused (409) while the stops `quiesce` began have not all landed (`stopOwed`).
+     * @experimental @since next
      */
     lift?(source: ConversationId, request: { to: string }, key: string): Promise<LinkedQuiescence>;
     /**

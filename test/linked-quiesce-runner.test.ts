@@ -187,6 +187,11 @@ test("offline, the stop is owed and not quiet; it lands when the computer is bac
     assert.deepEqual(owed.computer, { remote: true, online: false, name: "Helper computer" });
     assert.match(owed.unconfirmed ?? "", /Helper computer is offline/);
     assert.equal(living(item.pid), true, "the computer has not had the stop");
+    // Lifted now, the owed stop could hit work started after the lift.
+    await assert.rejects(api().lift!(lead, { to: address }, "early lift"), {
+        status: 409,
+        message: /stops have not all landed/,
+    });
 
     // A restart while it is offline keeps what is owed.
     await app.close();
@@ -207,6 +212,61 @@ test("offline, the stop is owed and not quiet; it lands when the computer is bac
     const stored = (await app.harness.snapshot(BackgroundDoc, session, context))?.items[item.id];
 
     assert.equal(stored?.status, "stopped");
+    assert.equal(app.sessionMeta(session)?.linkedFence?.stopping, undefined);
+});
+
+test("a crash after the fence but before any stop was marked still stops it after the restart", async () => {
+    const { lead, session, address } = await team();
+    const item = await forever(session);
+
+    await offline();
+    // What a crash right after the fence's commit leaves: the fence and its owed stops, no abort mark yet.
+    await app.commit(async (tx) => {
+        const meta = (await app.sessionsIn(tx)).items[String(session)]!;
+
+        meta.linkedFence = { at: app.now(), by: owner(app).id, stopping: true };
+    }, context);
+    await app.close();
+    await open();
+
+    const owed = await api().quiescence!(lead, { to: address });
+
+    assert.equal(owed.stopOwed, true);
+    assert.equal(owed.quiet, false);
+    assert.equal(living(item.pid), true);
+
+    await online();
+    await until(
+        async () => (await api().quiescence!(lead, { to: address })).quiet,
+        "quiet",
+        20_000,
+    );
+    assert.equal(living(item.pid), false);
+    assert.equal(app.sessionMeta(session)?.linkedFence?.stopping, undefined);
+});
+
+test("the read of an online computer that does not answer keeps to timeoutMs", async () => {
+    const { lead, address, session } = await team();
+    const item = await forever(session);
+
+    // An ended task the computer must be asked about, and a computer that never answers.
+    await app.background.stop(session, item.id, "pi");
+    await until(() => !living(item.pid), "the command ended");
+    const link = app.runners.link(computer);
+    const tasks = link.taskList.bind(link);
+
+    link.taskList = () => new Promise(() => {});
+
+    try {
+        const started = Date.now();
+        const read = await api().quiesce!(lead, { to: address, timeoutMs: 500 }, "slow");
+
+        assert.ok(Date.now() - started < 3_000, `took ${Date.now() - started} ms`);
+        assert.equal(read.quiet, false);
+        assert.match(read.unconfirmed ?? "", /did not say what runs there|did not finish/);
+    } finally {
+        link.taskList = tasks;
+    }
 });
 
 test("a drop-in starts a helper on another computer only once its owner lets helpers start there", async () => {
@@ -250,6 +310,26 @@ test("a drop-in starts a helper on another computer only once its owner lets hel
         /only for a session whose owner may start sessions there/,
     );
     assert.equal(await api().find!(theirs, "guest"), undefined);
+
+    // Turned off while a start waits (its folder's approval): the commit that would make it asks again.
+    const approveFrom = app.approveFrom.bind(app);
+
+    app.approveFrom = async (...args: Parameters<typeof approveFrom>) => {
+        app.config.setComputerSettings(computer, { helpers: false });
+
+        return approveFrom(...args);
+    };
+
+    try {
+        await assert.rejects(
+            api().start(lead, request, "turned off"),
+            /Let sessions start helpers here/,
+        );
+    } finally {
+        app.approveFrom = approveFrom;
+    }
+
+    assert.equal(await api().find!(lead, "turned off"), undefined);
     app.config.setComputerSettings(computer, { helpers: false });
     assert.equal(app.runners.stored(computer)?.settings?.helpers, undefined);
 

@@ -621,6 +621,8 @@ export class LinkedSessions implements LinkedSessionsApi {
     readonly #app: PocketApp;
     /** In-process stop effects (including jobs) must finish before the target moves to a new lead. */
     readonly #stopping = new Set<ConversationId>();
+    /** The stops a fence owes, under way, by session (`#stopFenced`): one at a time for each. */
+    readonly #fenceStops = new Map<string, Promise<void>>();
     /** Run-end reports a lead could not take yet, by worker and report key: tried again (`watch`). */
     readonly #owed = new Map<string, { id: ConversationId; lead: ConversationId; end: RunEnd }>();
     #retrying = false;
@@ -1090,7 +1092,11 @@ export class LinkedSessions implements LinkedSessionsApi {
 
         const retry = () => {
             void this.#retryOwed();
+            this.#resumeFenceStops();
         };
+
+        // Stops a fence owed when the server last stopped (`SessionMeta.linkedFence.stopping`).
+        this.#resumeFenceStops();
 
         const offLimits = app.spend.onLimitsChanged(retry);
         const offMoved = app.events.on("session.reparented", ({ conversationId }) =>
@@ -2985,6 +2991,12 @@ export class LinkedSessions implements LinkedSessionsApi {
                                 }
                             }
 
+                            // Asked again in the commit that makes it: the setting or the owner's rights may have
+                            // changed while the start waited (an approval, a folder).
+                            if (dropIn && runner !== undefined && runner !== own) {
+                                this.#requireHelpers(source, runner);
+                            }
+
                             const receipt = await linkedCallIn(app, tx, source, token, Date.now());
 
                             if (
@@ -4115,37 +4127,14 @@ export class LinkedSessions implements LinkedSessionsApi {
                         return undefined;
                     }
 
-                    const schedules = await tx.doc(ScheduleDoc, id);
-                    const scheduleTasks = Object.values(schedules.items).map((each) => each.taskId);
+                    // The stops are owed from this commit on: a restart before they land carries them out.
+                    meta.linkedFence.stopping = true;
 
-                    for (const scheduleId of Object.keys(schedules.items)) {
-                        delete schedules.items[scheduleId];
-                    }
-
-                    const held = await tx.doc(HeldDoc, id);
-
-                    held.items = [];
-
-                    const jobs = await tx.doc(BackgroundDoc, id);
-                    const watches: TaskId[] = [];
-                    const left: string[] = [];
-
-                    for (const job of Object.values(jobs.items)) {
-                        // Nobody is told of their end: the session takes no message any more.
-                        job.notify = false;
-
-                        if (running(job)) {
-                            watches.push(job.taskId);
-                        } else if ((job.left?.length ?? 0) > 0) {
-                            left.push(job.id);
-                        }
-                    }
-
-                    return { first, archived, scheduleTasks, watches, left };
+                    return { first, archived, at: meta.linkedFence.at };
                 }, context);
 
                 if (claimed === undefined) {
-                    return this.#quiescence(id);
+                    return this.#quiescence(id, timeoutMs);
                 }
 
                 if (claimed.archived) {
@@ -4161,39 +4150,8 @@ export class LinkedSessions implements LinkedSessionsApi {
                 }
 
                 const deadline = Date.now() + timeoutMs;
-                let timedOut = false;
-
-                // Marked before the first read: a mark is kept, so a stop that cannot land now (its computer is offline)
-                // lands later, and the read counts it as owed.
-                for (const task of [...claimed.watches, ...claimed.scheduleTasks]) {
-                    await app.harness.abortTask(task, context).catch(() => undefined);
-                }
-
-                const stopping = (async () => {
-                    await app.commands.abort(id, user, { by: "lead", note: "fenced" });
-
-                    // A Stop holds people's waiting messages; a fenced session sends none of them.
-                    await app.commit(async (tx) => {
-                        (await tx.doc(HeldDoc, id)).items = [];
-                    }, context);
-
-                    // What the tasks that ended left running there.
-                    for (const job of claimed.left) {
-                        await app.background.stop(id, job, "pi").catch(() => undefined);
-                    }
-
-                    const conversation = await app.conversation(id);
-
-                    await conversation.abort(context, { background: true });
-                })();
-
-                // The stops go on when the wait ends: what they marked lands by itself.
-                stopping.catch((error: unknown) => {
-                    if (!app.isClosingError?.(error)) {
-                        app.log(`the stops of ${String(id)} after its fence: ${describe(error)}`);
-                    }
-                });
-
+                const left = () => Math.max(0, deadline - Date.now());
+                const stopping = this.#stopFenced(id, claimed.at, user);
                 let ended = false;
 
                 void stopping.then(
@@ -4202,19 +4160,17 @@ export class LinkedSessions implements LinkedSessionsApi {
                 );
 
                 for (;;) {
-                    const now = await this.#quiescence(id);
+                    const now = await this.#quiescence(id, left());
 
-                    if (now.quiet || !now.computer.online) {
+                    // Quiet counts only once the stops it began have all ended.
+                    if ((now.quiet && ended) || !now.computer.online) {
                         return now;
                     }
 
-                    if (Date.now() >= deadline) {
-                        timedOut = true;
-                    }
-
-                    if (timedOut) {
+                    if (left() === 0) {
                         return {
                             ...now,
+                            quiet: false,
                             unconfirmed:
                                 now.unconfirmed ??
                                 (ended
@@ -4223,11 +4179,145 @@ export class LinkedSessions implements LinkedSessionsApi {
                         };
                     }
 
-                    await new Promise((resolve) => setTimeout(resolve, QUIESCE_LOOK_MS));
+                    await new Promise((resolve) =>
+                        setTimeout(resolve, Math.min(QUIESCE_LOOK_MS, left())),
+                    );
                 }
             },
             token,
         );
+    }
+
+    /**
+     * Carry out the stops a fence owes (`SessionMeta.linkedFence.stopping`) in session `id`, once at a time: whatever it
+     * finds now, so a repeat, or a restart, stops what is left. Its schedules and held messages go and its tasks are
+     * marked so none tells Pi of their end (one commit); each running background command's watch gets its abort mark
+     * (durable: a computer that is offline gets the stop when it is back, also after a restart); then each schedule's
+     * task, the run, what ended tasks left running, and last every task of the session and its subagents. Once all of
+     * that ended, and the fence is still the one of `at`, `stopping` is cleared in one commit. Errors are logged; the mark
+     * stays, so the next sweep tries again.
+     */
+    #stopFenced(id: ConversationId, at: number, user?: User): Promise<void> {
+        const key = String(id);
+        const underway = this.#fenceStops.get(key);
+
+        if (underway !== undefined) {
+            return underway;
+        }
+
+        const app = this.#app;
+        const work = (async () => {
+            const claimed = await app.commit(async (tx) => {
+                const fence = (await app.sessionsIn(tx)).items[key]?.linkedFence;
+
+                if (fence === undefined || fence.at !== at || fence.stopping !== true) {
+                    return undefined;
+                }
+
+                const schedules = await tx.doc(ScheduleDoc, id);
+                const scheduleTasks = Object.values(schedules.items).map((each) => each.taskId);
+
+                for (const scheduleId of Object.keys(schedules.items)) {
+                    delete schedules.items[scheduleId];
+                }
+
+                (await tx.doc(HeldDoc, id)).items = [];
+
+                const jobs = await tx.doc(BackgroundDoc, id);
+                const watches: TaskId[] = [];
+                const left: string[] = [];
+
+                for (const job of Object.values(jobs.items)) {
+                    // Nobody is told of their end: the session takes no message any more.
+                    job.notify = false;
+
+                    if (running(job)) {
+                        watches.push(job.taskId);
+                    } else if ((job.left?.length ?? 0) > 0) {
+                        left.push(job.id);
+                    }
+                }
+
+                return { scheduleTasks, watches, left };
+            }, context);
+
+            if (claimed === undefined) {
+                return;
+            }
+
+            // Each mark on its own: one that fails keeps `stopping`, and the next sweep marks it again.
+            let unmarked: unknown;
+
+            for (const task of [...claimed.watches, ...claimed.scheduleTasks]) {
+                await app.harness.abortTask(task, context).catch((error: unknown) => {
+                    unmarked ??= error;
+                });
+            }
+
+            // After a restart, nobody's call: the owner stops it (`config.ts` `owner`).
+            const by = user ?? app.config.owner;
+
+            // The abort across background boundaries below stops the run too; this one also withdraws and holds as a
+            // lead's Stop does, so its failure stops nothing else.
+            if (by !== undefined && app.steeringUser(id, by.id) !== undefined) {
+                await app.commands
+                    .abort(id, by, { by: "lead", note: "fenced" })
+                    .catch(() => undefined);
+            }
+
+            // A Stop holds people's waiting messages; a fenced session sends none of them.
+            await app.commit(async (tx) => {
+                (await tx.doc(HeldDoc, id)).items = [];
+            }, context);
+
+            // What the tasks that ended left running there.
+            for (const job of claimed.left) {
+                await app.background.stop(id, job, "pi").catch(() => undefined);
+            }
+
+            const conversation = await app.conversation(id);
+
+            await conversation.abort(context, { background: true });
+
+            if (unmarked !== undefined) {
+                throw unmarked;
+            }
+
+            await app.commit(async (tx) => {
+                const fence = (await app.sessionsIn(tx)).items[key]?.linkedFence;
+
+                if (fence?.at === at) {
+                    delete fence.stopping;
+                }
+            }, context);
+        })();
+
+        const settled = work
+            .catch((error: unknown) => {
+                if (!app.isClosingError?.(error)) {
+                    app.log(`the stops of ${key} after its fence: ${describe(error)}`);
+                }
+            })
+            .finally(() => {
+                if (this.#fenceStops.get(key) === settled) {
+                    this.#fenceStops.delete(key);
+                }
+            });
+
+        this.#fenceStops.set(key, settled);
+
+        return settled;
+    }
+
+    /** Carry out the stops every fence still owes (`#stopFenced`): at start, after a crash, and on each retry. */
+    #resumeFenceStops(): void {
+        for (const [key, meta] of Object.entries(this.#app.sessionCatalogue())) {
+            const fence = meta.linkedFence;
+
+            if (fence?.stopping === true && !this.#fenceStops.has(key)) {
+                void this.#stopFenced(Number(key) as unknown as ConversationId, fence.at);
+            }
+        }
     }
 
     /**
@@ -4291,6 +4381,15 @@ export class LinkedSessions implements LinkedSessionsApi {
             }
 
             this.#requireLead(source, meta.linkedFrom?.id);
+
+            // Its stops are still under way: lifted now, they could stop work that starts after the lift.
+            if (meta.linkedFence?.stopping === true) {
+                throw new HttpError(
+                    409,
+                    "The session's stops have not all landed yet (its computer may be offline). Try again later.",
+                );
+            }
+
             const was = meta.linkedFence !== undefined;
 
             delete meta.linkedFence;
@@ -4382,13 +4481,20 @@ export class LinkedSessions implements LinkedSessionsApi {
     }
 
     /** What runs or waits in session `id` and its subagents, read now (`LinkedQuiescence`). */
-    async #quiescence(id: ConversationId): Promise<LinkedQuiescence> {
+    async #quiescence(id: ConversationId, budgetMs?: number): Promise<LinkedQuiescence> {
         const app = this.#app;
         const meta = app.sessionMeta(id);
         const subagents = Object.values(
             (await app.harness.snapshot(SubagentsDoc, id, context))?.agents ?? {},
         ).map((each) => each.conversationId);
+        const family = new Set([id, ...subagents].map(String));
         const busy = [id, ...subagents].some((each) => app.isBusy(each));
+        // Every durable task of the session and its subagents not ended yet: an Interrupt's hand-over, a watch, a
+        // stop's own abort. Read from the scheduler, not from the records that point at them.
+        const tasks = (await app.harness.inspect(context)).tasks.filter((each) =>
+            family.has(String(each.record.conversationId)),
+        );
+        const tasksOwed = tasks.some((each) => each.record.abortRequested === true);
         const live = busy ? await app.harness.snapshot(LiveDoc, id, context) : undefined;
         const run = live?.run?.taskId;
         const runOwed =
@@ -4401,7 +4507,7 @@ export class LinkedSessions implements LinkedSessionsApi {
             (await app.harness.snapshot(ScheduleDoc, id, context))?.items ?? {},
         );
         const repeating = schedules.filter((each) => each.every !== undefined).length;
-        const background = await app.background.activity(id);
+        const background = await app.background.activity(id, budgetMs);
         const runner = app.runnerOf(id);
         const online = runner === undefined || app.runners.link(runner).online;
         const name = runner === undefined ? undefined : app.runners.name(runner);
@@ -4409,8 +4515,11 @@ export class LinkedSessions implements LinkedSessionsApi {
             runner !== undefined && !online
                 ? `${name} is offline, so what runs there cannot be checked now.`
                 : background.unconfirmed;
-        const fenced = meta?.linkedFence !== undefined;
-        const stopOwed = runOwed || background.owed > 0;
+        // Read again after the waits above: a fence lifted or set meanwhile is not the one those reads saw.
+        const fence = app.sessionMeta(id)?.linkedFence;
+        const fenced = fence !== undefined;
+        const sameFence = fenced && fence.at === meta?.linkedFence?.at;
+        const stopOwed = runOwed || tasksOwed || background.owed > 0 || fence?.stopping === true;
         const queued = inbox + held;
 
         return {
@@ -4425,13 +4534,15 @@ export class LinkedSessions implements LinkedSessionsApi {
                 online,
                 ...(name === undefined ? {} : { name }),
             },
+            tasks: tasks.length,
             stopOwed,
             quiet:
-                fenced &&
+                sameFence &&
                 !busy &&
                 queued === 0 &&
                 schedules.length === 0 &&
                 background.running === 0 &&
+                tasks.length === 0 &&
                 !stopOwed &&
                 unconfirmed === undefined,
             ...(unconfirmed === undefined ? {} : { unconfirmed }),

@@ -3458,10 +3458,12 @@ export class BackgroundTasks {
      * found; `owed` the running ones whose stop is asked but has not landed (their watch task has an abort mark, which
      * survives a restart and is carried out once the computer answers). On another computer, the computer is asked for
      * the session's tasks afresh, so a start it took that the records missed counts too; `unconfirmed` says why that
-     * could not be done (offline, no answer). A session with no task records has nothing to ask about.
+     * could not be done (offline, no answer within `budgetMs`, at most 10 seconds). A session with no task records has
+     * nothing to ask about.
      */
     async activity(
         conversationId: ConversationId,
+        budgetMs = ACTIVITY_MS,
     ): Promise<{ running: number; owed: number; unconfirmed?: string }> {
         const app = this.#app;
         const items = Object.values(
@@ -3507,15 +3509,14 @@ export class BackgroundTasks {
             };
         }
 
+        const wait = Math.max(0, Math.min(budgetMs, ACTIVITY_MS));
+
         try {
             let timer: NodeJS.Timeout | undefined;
             const found = await Promise.race([
                 remote.tasks(),
                 new Promise<never>((_resolve, reject) => {
-                    timer = setTimeout(
-                        () => reject(new Error(`no answer in ${ACTIVITY_MS / 1000} seconds`)),
-                        ACTIVITY_MS,
-                    );
+                    timer = setTimeout(() => reject(new Error(`no answer in ${wait} ms`)), wait);
                 }),
             ]).finally(() => clearTimeout(timer));
             const own = new Set(ended.map((item) => item.id));

@@ -1495,7 +1495,8 @@ export interface LinkedSessions {
     /**
      * Lifts the fence `quiesce` set on the linked session at address `to`, as its current lead: it can take work
      * again. It stays archived, and what was stopped stays stopped. Bringing it back from the archive does not lift
-     * the fence. It needs the access of `stop`. A repeat with the same `key` changes nothing again.
+     * the fence. It needs the access of `stop`. While the stops `quiesce` began have not all landed (`stopOwed`), it is
+     * refused with 409. A repeat with the same `key` changes nothing again.
      * @since next
      * @experimental
      */
@@ -1542,6 +1543,10 @@ export interface LinkedQuiescence {
     background: { running: number };
     /** Where it runs: `remote` is false on this server. `online`: its computer answers now (always true here). */
     computer: { remote: boolean; online: boolean; name?: string };
+    /**
+     * Its durable tasks (and its subagents') not ended yet: a run, a watch, an Interrupt's hand-over, a stop under way.
+     */
+    tasks: number;
     /** A stop is asked but has not landed yet (its computer is offline, or the stop is under way). */
     stopOwed: boolean;
     /** Fenced, nothing above runs or waits, no stop is owed, and every part was checked now. */
