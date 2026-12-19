@@ -9,7 +9,11 @@ import { join } from "node:path";
 import { clampThinkingLevel, type ModelThinkingLevel } from "@earendil-works/pi-ai";
 import type { PocketApp } from "../app.ts";
 import { maxAutoCompactThreshold, minAutoCompactThreshold } from "../compaction.ts";
-import type { User } from "../config.ts";
+import {
+    isValidWorktreeCleanupDelayHours,
+    type User,
+    WORKTREE_CLEANUP_DELAY_CHOICES,
+} from "../config.ts";
 import { describe, HttpError } from "../errors.ts";
 import { changeSettings, EXTRA_FOLDERS_PERMISSION, shownSettings } from "../extension-settings.ts";
 import type { GuardStatus } from "../lancet.ts";
@@ -29,6 +33,7 @@ const BROWSER_FILE = "browser.ts";
 const PIP_FILE = "pip.ts";
 /** The extension module with the subagent tool, rebuilt when the models subagents may use change. */
 const SUBAGENTS_FILE = "subagents.ts";
+const SESSION_CLEANUP_FILE = "session-cleanup.ts";
 /** The hours a run may wait for a provider's limit, as the owner may choose them (0: not at all). */
 const LIMIT_WAIT_CHOICES = [0, 1, 6, 12, 24];
 /** The most models the owner may allow subagents. */
@@ -200,6 +205,10 @@ export async function setExtensionEnabled(
         app.transcriptRecall.onDisabled();
     }
 
+    if (file === SESSION_CLEANUP_FILE && !enabled) {
+        app.sessionCleanup.autoWorktreeCleanup.onExtensionDisabled();
+    }
+
     try {
         await app.loader.apply(file);
     } catch (error) {
@@ -220,6 +229,10 @@ export async function setExtensionEnabled(
 
     if (file === PIP_FILE && !enabled) {
         await app.pip.stopAll();
+    }
+
+    if (file === SESSION_CLEANUP_FILE && enabled) {
+        app.sessionCleanup.autoWorktreeCleanup.onExtensionEnabled();
     }
 
     app.notice(
@@ -288,19 +301,19 @@ export async function setupGuardModel(
     app.notice(
         "info",
         needsInstall
-            ? `${user.name} started setting up LANCET Guard.`
+            ? `${user.name} started setting up Lancet Guard.`
             : `${user.name} started the LANCET model download.`,
     );
     refresh();
     run.then(
         () => {
-            app.notice("info", "LANCET Guard is installed and ready.");
+            app.notice("info", "Lancet Guard is installed and ready.");
 
             if (app.guardOn()) {
                 void app.guard.warm().catch(() => {});
             }
         },
-        (error: unknown) => app.notice("warning", `LANCET Guard setup failed: ${describe(error)}`),
+        (error: unknown) => app.notice("warning", `Lancet Guard setup failed: ${describe(error)}`),
     ).finally(refresh);
 }
 
@@ -328,6 +341,97 @@ export async function setApprovalRule(
         rule === "others"
             ? `${user.name} made approvals need someone other than who asked.`
             : `${user.name} let anyone who can steer allow risky calls.`,
+    );
+}
+
+export async function setWorktreesEnabled(
+    app: PocketApp,
+    internal: OwnerSettingsAccess,
+    user: User,
+    enabled: unknown,
+): Promise<void> {
+    if (!app.policy.isOwner(user)) {
+        throw new HttpError(403, "Only the owner can do that");
+    }
+
+    if (typeof enabled !== "boolean") {
+        throw new HttpError(400, "worktreesEnabled must be true or false");
+    }
+
+    if (enabled === app.config.worktreesEnabled) {
+        return;
+    }
+
+    app.config.worktreesEnabled = enabled;
+    await internal.refreshClients();
+    app.notice(
+        "info",
+        enabled
+            ? `${user.name} allowed new git worktrees.`
+            : `${user.name} disabled new git worktrees.`,
+    );
+}
+
+export async function setWorktreeCleanupOnComplete(
+    app: PocketApp,
+    internal: OwnerSettingsAccess,
+    user: User,
+    enabled: unknown,
+): Promise<void> {
+    if (!app.policy.isOwner(user)) {
+        throw new HttpError(403, "Only the owner can do that");
+    }
+
+    if (typeof enabled !== "boolean") {
+        throw new HttpError(400, "worktreeCleanupOnComplete must be true or false");
+    }
+
+    if (enabled === app.config.worktreeCleanupOnComplete) {
+        return;
+    }
+
+    app.config.worktreeCleanupOnComplete = enabled;
+
+    if (!enabled) {
+        app.sessionCleanup.autoWorktreeCleanup.cancelAllCompletionReleases();
+    }
+
+    await internal.refreshClients();
+    app.notice(
+        "info",
+        enabled
+            ? `${user.name} enabled automatic cleanup of completed linked-worker worktrees.`
+            : `${user.name} disabled automatic cleanup of completed linked-worker worktrees.`,
+    );
+}
+
+export async function setWorktreeCleanupDelayHours(
+    app: PocketApp,
+    internal: OwnerSettingsAccess,
+    user: User,
+    hours: unknown,
+): Promise<void> {
+    if (!app.policy.isOwner(user)) {
+        throw new HttpError(403, "Only the owner can do that");
+    }
+
+    if (!isValidWorktreeCleanupDelayHours(hours)) {
+        throw new HttpError(
+            400,
+            `worktreeCleanupDelayHours must be one of ${WORKTREE_CLEANUP_DELAY_CHOICES.join(", ")}`,
+        );
+    }
+
+    if (hours === app.config.worktreeCleanupDelayHours) {
+        return;
+    }
+
+    app.config.worktreeCleanupDelayHours = hours;
+    app.sessionCleanup.autoWorktreeCleanup.rescheduleCompletionReleases();
+    await internal.refreshClients();
+    app.notice(
+        "info",
+        `${user.name} set finished worker worktree cleanup delay to ${hours === 1 ? "1 hour" : `${String(hours)} hours`}.`,
     );
 }
 

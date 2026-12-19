@@ -112,9 +112,10 @@ after(async () => {
     cleanUp();
 });
 
+/** The text `selector` shows. A notice's level word ("Error: ") is for screen readers only, and is left out. */
 function textOf(selector: string): Promise<string> {
     return page.evaluate(
-        `document.querySelector(${JSON.stringify(selector)})?.textContent.trim() ?? ""`,
+        `(() => { const node = document.querySelector(${JSON.stringify(selector)})?.cloneNode(true); node?.querySelector(".notice-level")?.remove(); return node?.textContent.trim() ?? ""; })()`,
     );
 }
 
@@ -123,7 +124,7 @@ async function send(text: string, keys = "Enter"): Promise<void> {
     await until(
         async () =>
             (await page.evaluate(
-                `!!document.querySelector('.composer button[aria-label="Send"]:enabled')`,
+                `!!document.querySelector('.composer button[data-part="send-button"][data-state="ready"]:enabled')`,
             )) === "true",
         "the Send button to enable",
     );

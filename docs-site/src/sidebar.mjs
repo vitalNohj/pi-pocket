@@ -5,7 +5,7 @@ export const SIDEBAR = [
     {
         label: "Getting started",
         items: [
-            ["docs/extensions.md", "Overview"],
+            ["docs/extensions.md", "Extension API"],
             ["docs/extensions/first-extension.md", "Your first extension"],
             ["docs/customizing.md", "Changes without code"],
         ],
@@ -44,7 +44,7 @@ export const SIDEBAR = [
         ],
     },
     {
-        label: "Reference",
+        label: "API reference",
         items: [
             ["docs/extensions/reference/types.md", "Types for your editor"],
             ["docs/extensions/reference/host.md", "host"],

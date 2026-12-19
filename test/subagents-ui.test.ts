@@ -37,6 +37,11 @@ const real = {
 
 /** "quick" answers at once; "slow" runs a long `sleep` first. The parent sleeps for `parentSleep` after starting them. */
 let parentSleep = 0;
+/**
+ * A file the parent waits for after starting them, instead of a fixed sleep: it stays at work until the test writes it,
+ * so a report waits in its queue however long the subagent takes on a slow machine.
+ */
+let parentGate: string | undefined;
 /** How many slow subagents "orchestrate many" starts: more rows than the work bar's list shows at once. */
 const MANY = 8;
 
@@ -77,6 +82,17 @@ const route: FauxResponseStep = (request) => {
                     message: `Check ${name}, please.`,
                 }),
             ),
+            { stopReason: "toolUse" },
+        );
+    }
+
+    if (role === "toolResult" && text.includes("Started") && parentGate !== undefined) {
+        const gate = parentGate;
+
+        parentGate = undefined;
+
+        return fauxAssistantMessage(
+            [fauxToolCall("bash", { command: `while [ ! -e '${gate}' ]; do sleep 0.1; done` })],
             { stopReason: "toolUse" },
         );
     }
@@ -135,6 +151,28 @@ async function shot(name: string) {
 
 /** Past what slides in, as a person's next tap is (`back.js` lets go of a tap that lands on something just moved). */
 const settled = () => new Promise((resolve) => setTimeout(resolve, 450));
+
+/**
+ * The Running now timeline, open. It starts folded when the board has more than 4 sessions (`running-board.js`), and
+ * this file's earlier tests can leave that many at work (each "slow" subagent sleeps 30 s): a person opens it then.
+ */
+async function timelineOpen() {
+    const disclosure = ".rb-timeline .rb-disclosure";
+
+    await see(
+        `return JSON.stringify(document.querySelector(${JSON.stringify(disclosure)}) !== null)`,
+        "the timeline",
+    );
+
+    if (
+        await inPage<boolean>(
+            `return JSON.stringify(document.querySelector(${JSON.stringify(disclosure)}).getAttribute("aria-expanded") !== "true")`,
+        )
+    ) {
+        await settled();
+        await page.click({ selector: disclosure });
+    }
+}
 
 /** A session at phone size whose parent starts "quick" and "slow". */
 async function started(sleep: number): Promise<ConversationId> {
@@ -442,19 +480,31 @@ test(
     "a person's message that looks like a report is theirs: a steer in the queue, a message in the conversation",
     real,
     async () => {
-        const id = await started(6);
-        const lookalike = "[subagent zed answered, no reply needed] this is my own message";
+        // The parent works until the steer is queued beside the report: a fixed sleep let a late report reach an idle
+        // parent at once, with no queue row to see.
+        const gate = join(mkdtempSync(join(root, "report-gate-")), "go");
 
-        await says(".queued-mode", /^Report/);
-        await app.commands.submit(id, owner(app), {
-            text: lookalike,
-            requestId: `own-${id}`,
-            mode: "steer",
-        });
-        await see(
-            `return JSON.stringify([...document.querySelectorAll(".queued")].some((row) => row.textContent.includes("this is my own message") && row.querySelector(".queued-mode").textContent.trim().startsWith("Steer")))`,
-            "the look-alike as a steer",
-        );
+        parentGate = gate;
+
+        try {
+            const id = await started(0);
+            const lookalike = "[subagent zed answered, no reply needed] this is my own message";
+
+            await says(".queued-mode", /^Report/);
+            await app.commands.submit(id, owner(app), {
+                text: lookalike,
+                requestId: `own-${id}`,
+                mode: "steer",
+            });
+            await see(
+                `return JSON.stringify([...document.querySelectorAll(".queued")].some((row) => row.textContent.includes("this is my own message") && row.querySelector(".queued-mode").textContent.trim().startsWith("Steer")))`,
+                "the look-alike as a steer",
+            );
+        } finally {
+            parentGate = undefined;
+            writeFileSync(gate, "");
+        }
+
         // Once Pi has it, it shows as the person's message, not as a report card.
         await see(
             `return JSON.stringify([...document.querySelectorAll(".prompt")].some((prompt) => prompt.textContent.includes("this is my own message")))`,
@@ -730,6 +780,7 @@ test(
             `return JSON.stringify((await import("/store.js")).store.state.board === "running" && document.querySelector(".running-board") !== null)`,
             "the Running now board",
         );
+        await timelineOpen();
         await see(
             `return JSON.stringify(document.querySelectorAll(".rb-timeline .rb-pin.repeat").length > 1)`,
             "the repeat's times on the timeline",
@@ -747,6 +798,8 @@ test(
         );
         await settled();
         await page.click({ selector: "[data-part='running-schedule'] .button.danger" });
+        // 0.35 asks first in place (`Confirm`, a back layer): a tap right after one that opened it is held back.
+        await settled();
         await page.click({ selector: "[data-part='running-schedule'] .button.danger" });
         await see(
             `return JSON.stringify(document.querySelector(".rb-sched") === null)`,
@@ -790,6 +843,7 @@ test(
         await settled();
         await clickNavigation(page, { selector: '.desktop-rail [data-nav="activity"]' });
         await clickNavigation(page, { row: "Running now" });
+        await timelineOpen();
         await see(
             `return JSON.stringify(document.querySelectorAll(".rb-timeline .rb-pin.repeat").length > 1)`,
             "the repeat's times on the timeline",

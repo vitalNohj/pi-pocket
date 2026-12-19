@@ -34,6 +34,7 @@ import {
     scoped,
     setUnread,
     store,
+    worktreeReleasedOf,
 } from "../store.js";
 import { defineItem, slotItems } from "../slots.js";
 import { moduleDictationAvailable } from "../voice.js";
@@ -46,7 +47,7 @@ import { canShare, sharedHint } from "./session-share.js";
 import { memoryAvailable, memoryHint, useMemory } from "./memory.js";
 import { defaultLabel, defaultsKept } from "./model.js";
 import { copyText, html, Icon, item, PlaceTile, Sheet, shortPath, Switch } from "../ui.js";
-import { isViewer } from "../roles.js";
+import { isOwner, isViewer } from "../roles.js";
 
 // Key hints are for people with a keyboard: a touch screen has none.
 const touch = matchMedia("(pointer: coarse)").matches;
@@ -465,9 +466,17 @@ const menuPaths = {
     sliders: "M4 6h6m4 0h6M4 12h10m4 0h2M4 18h3m4 0h9 M10 4v4 M16 10v4 M9 16v4",
 };
 
-export function menuRow(label, run, { icon, hint, next = false } = {}) {
+export function menuRow(label, run, { icon, iconPath, hint, next = false } = {}) {
     return html`<button type="button" class="list-item menu-row" onClick=${run}>
-        ${icon && html`<${Icon} name=${icon} path=${menuPaths[icon]} size=${19} stroke=${1.65} />`}
+        ${
+            icon &&
+            html`<${Icon}
+                name=${icon}
+                path=${iconPath ?? menuPaths[icon]}
+                size=${19}
+                stroke=${1.65}
+            />`
+        }
         <span class="menu-row-label">
             <span class="menu-name">${label}</span>${hint && html`<small>${hint}</small>`}
         </span>
@@ -557,7 +566,11 @@ function overview(places) {
                 // A module's session rows (`pocket.menu` with `group: "session"`) show here, one tap from the menu.
                 ...(conversation.kind === "session"
                     ? extensionMenuItems("session").map((each) =>
-                          menuRow(each.label, each.run, { icon: "grid", hint: each.hint }),
+                          menuRow(each.label, each.run, {
+                              icon: "grid",
+                              iconPath: each.iconPath,
+                              hint: each.hint,
+                          }),
                       )
                     : []),
                 conversation.kind === "session" &&
@@ -600,37 +613,58 @@ function overview(places) {
             }),
             // A module's app rows (`pocket.menu`), one tap from the menu, with or without a session.
             ...extensionMenuItems().map((each) =>
-                menuRow(each.label, each.run, { icon: "grid", hint: each.hint }),
+                menuRow(each.label, each.run, {
+                    icon: "grid",
+                    iconPath: each.iconPath,
+                    hint: each.hint,
+                }),
             ),
         ]),
     ];
 }
 
+function worktreesHint(server) {
+    if (server?.worktreesEnabled === false) {
+        return "off";
+    }
+
+    if (server?.worktreeCleanupOnComplete === false) {
+        return "on · worker cleanup off";
+    }
+
+    return typeof server?.worktreeCleanupDelayHours === "number"
+        ? `on · ${server.worktreeCleanupDelayHours}h`
+        : "on";
+}
+
 function workspaceGroups() {
-    const { server, view } = store.state;
+    const { server, view, conversationId } = store.state;
     const { conversation, steer, driving } = sessionAccess();
     const { turns } = view;
     const on = conversation?.otherComputers === true;
     const editable =
         conversation?.canChangeFolders && (!turns?.on || turns.driver === store.state.me?.id);
+    const releasedWorktree = worktreeReleasedOf(conversationId);
 
     return [
         menuGroup("Workspace", [
-            conversation?.worktree && steer
+            !releasedWorktree && conversation?.worktree && steer
                 ? item(
                       "Worktree",
                       () => openSheet({ type: "worktree" }),
                       conversation.worktree.branch,
                   )
-                : conversation &&
-                  steer &&
-                  driving &&
-                  !scoped() &&
-                  item(
-                      "Working directory",
-                      () => openSheet({ type: "cwd", mode: "change" }),
-                      shortPath(view.agent?.cwd, server?.home),
-                  ),
+                : releasedWorktree && steer
+                  ? item("Worktree", () => openSheet({ type: "worktree" }), "released")
+                  : conversation &&
+                    steer &&
+                    driving &&
+                    !scoped() &&
+                    item(
+                        "Working directory",
+                        () => openSheet({ type: "cwd", mode: "change" }),
+                        shortPath(view.agent?.cwd, server?.home),
+                    ),
             conversation?.kind === "session" &&
                 html`<button
                 class="list-item extra-folders-settings"
@@ -790,7 +824,14 @@ function commands() {
     ];
 }
 
-const assistantHelp = () => `Hold ${shortcutText()} anywhere to talk to PiP.`;
+const keyboardLikely = () => matchMedia("(any-pointer: fine)").matches;
+
+const assistantHelp = (on) =>
+    !on
+        ? "Off: the Assistant button and the shortcut do nothing."
+        : keyboardLikely()
+          ? `Hold ${shortcutText()} anywhere to talk to PiP.`
+          : "Hold the Assistant button to talk to PiP.";
 
 /** The Set up row's words: what Pocket Models does for Assistant mode here. */
 const assistantSetupHelp = () =>
@@ -867,7 +908,9 @@ function ShortcutSetting({ disabled }) {
                 role="status"
                 aria-live="polite"
             >
-                ${status.text}${status.seq % 2 === 0 ? "" : "\u00a0"}
+                ${status.text || (keyboardLikely() ? "" : "For a hardware keyboard.")}${
+                    status.seq % 2 === 0 ? "" : "\u00a0"
+                }
             </span>
         </div>
         <div class="shortcut-actions">
@@ -888,7 +931,11 @@ function ShortcutSetting({ disabled }) {
                     // Safari leaves a clicked button unfocused, and the keys go to what has focus.
                     event.currentTarget.focus();
                     setRecording(true);
-                    say("Press the new keys. Esc cancels.");
+                    say(
+                        keyboardLikely()
+                            ? "Press the new keys. Esc cancels."
+                            : "Press the new keys on a keyboard. Tap again to cancel.",
+                    );
                 }}
                 onKeyDown=${onKeyDown}
                 onBlur=${() => stop()}
@@ -939,7 +986,7 @@ function settings() {
                     <div class="setting-row">
                         <div class="setting-text">
                             <span>Assistant mode</span>
-                            <span>${assistantHelp()}</span>
+                            <span>${assistantHelp(p.assistantMode !== false)}</span>
                         </div>
                         <${Switch}
                             on=${p.assistantMode !== false}
@@ -1004,6 +1051,8 @@ function settings() {
             canManage &&
                 keepWarmAvailable() &&
                 item("Keep warm", () => openSheet({ type: "keep-warm" }), keepWarmHint()),
+            isOwner(me) &&
+                item("Worktrees", () => openSheet({ type: "worktree" }), worktreesHint(server)),
             item("Pocket Models", () => openSheet({ type: "models" }), "local models"),
             modelRefreshAvailable() &&
                 item(

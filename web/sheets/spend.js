@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { personStorage } from "../person-storage.js";
 import { api, attempt, closeSheet, managesServer } from "../store.js";
-import { html, Icon, Loader, Sheet } from "../ui.js";
+import { Collapse, html, Icon, Loader, Sheet } from "../ui.js";
 
 const money = (amount) => `$${amount.toFixed(2)}`;
 const largest = (rows) => rows.reduce((max, row) => Math.max(max, row.spent), 1);
@@ -18,9 +18,9 @@ function SpendLimit({ budget, editable, save, label }) {
     // Into the field as it opens; back to Change as it closes, so the keyboard keeps its place.
     useEffect(() => {
         if (editing) {
-            field.current?.focus();
+            field.current?.focus({ preventScroll: true });
         } else if (edited.current) {
-            change.current?.focus();
+            change.current?.focus({ preventScroll: true });
         }
 
         edited.current = editing;
@@ -50,19 +50,33 @@ function SpendLimit({ budget, editable, save, label }) {
             setDraft(null);
         });
 
-    return html`<span class="limit-edit">
-        $<input type="number" inputmode="decimal" min="0.01" step="0.01" aria-label="Limit in dollars" ref=${field} value=${draft} onInput=${(event) => setDraft(event.currentTarget.value)} onKeyDown=${(
-            event,
-        ) => {
-            // Esc lets go of the limit, not the whole sheet.
-            if (event.key === "Escape") {
+    return html`<span
+        class="limit-edit"
+        onKeyDown=${(event) => {
+            // Esc lets go of the limit from any control inside it, not the whole sheet.
+            if (event.key === "Escape" && !event.isComposing && event.keyCode !== 229) {
+                event.preventDefault();
                 event.stopPropagation();
                 setDraft(null);
-            } else if (event.key === "Enter" && !event.isComposing && Number(draft) > 0) {
-                event.preventDefault();
-                done(Number(draft));
             }
-        }} />
+        }}
+    >
+        $<input
+            type="number"
+            inputmode="decimal"
+            min="0.01"
+            step="0.01"
+            aria-label="Limit in dollars"
+            ref=${field}
+            value=${draft}
+            onInput=${(event) => setDraft(event.currentTarget.value)}
+            onKeyDown=${(event) => {
+                if (event.key === "Enter" && !event.isComposing && Number(draft) > 0) {
+                    event.preventDefault();
+                    done(Number(draft));
+                }
+            }}
+        />
         <button
             class="button small primary"
             disabled=${!(Number(draft) > 0)}
@@ -77,6 +91,11 @@ function SpendLimit({ budget, editable, save, label }) {
         <button class="icon-button" aria-label="Cancel" onClick=${() => setDraft(null)}>
             <${Icon} name="close" size=${16} />
         </button>
+        ${
+            draft.trim() !== "" &&
+            !(Number(draft) > 0) &&
+            html`<span class="warn small" role="status">More than $0</span>`
+        }
     </span>`;
 }
 
@@ -152,10 +171,9 @@ function TeamSpend({ team, budget, budgets, max, canManageServer, save }) {
                 label=${`Change team limit for ${title}`}
             />
         </div>
-        <div id=${id} class="spend-team-members" hidden=${!open}>
-            ${
-                open &&
-                team.members.map(
+        <${Collapse} open=${open} ms=${160} animateOnMount=${false}>
+            ${() => html`<div id=${id} class="spend-team-members">
+                ${team.members.map(
                     (member) => html`<${SessionRow}
                         key=${member.id}
                         session=${member}
@@ -165,9 +183,9 @@ function TeamSpend({ team, budget, budgets, max, canManageServer, save }) {
                         canManageServer=${canManageServer}
                         save=${save}
                     />`,
-                )
-            }
-        </div>
+                )}
+            </div>`}
+        <//>
     </section>`;
 }
 
@@ -244,7 +262,7 @@ export function SpendSheet() {
     const save = (target) => async (budget) => setData(await api("spend", { ...target, budget }));
     const peopleMax = largest(data?.people ?? []);
 
-    return html`<${Sheet} title="Spend" onClose=${closeSheet}>
+    return html`<${Sheet} title="Spend" onClose=${closeSheet} size="list">
         ${
             error &&
             html`<div class="error-box small">

@@ -29,7 +29,7 @@ import {
 } from "@earendil-works/pi-durable";
 import type { PocketApp } from "./app.ts";
 import { addActivity } from "./collab.ts";
-import { ChatDoc, type ChatMessage, type Schedule, ScheduleDoc } from "./docs.ts";
+import { ChatDoc, type ChatMessage, type Schedule, ScheduleDoc, SessionsDoc } from "./docs.ts";
 import { describe, HttpError } from "./errors.ts";
 import { FROM_PREFIX } from "./entry-format.ts";
 import { snippet } from "./projection.ts";
@@ -385,6 +385,37 @@ export class Schedules {
                     return { status: "running", checkpoint: { phase: "wait" } };
                 }
 
+                const root = this.#app.rootOf(conversationId);
+                const sessions = await tx.doc(SessionsDoc);
+                const meta = sessions.items[String(root)];
+
+                if (meta?.worktreeReleased !== undefined) {
+                    const userId = item.by ?? item.requestedBy;
+                    const who = (userId === undefined
+                        ? undefined
+                        : this.#app.config.userById(userId)) ?? {
+                        id: "pi",
+                        name: "Pi",
+                    };
+
+                    delete doc.items[id];
+                    addActivity(
+                        await tx.doc(ChatDoc, conversationId),
+                        who,
+                        `scheduled “${snippet(item.text, 60)}”, which was cancelled: the worker's worktree was released after completion.`,
+                        runtime.now(),
+                    );
+
+                    return finished;
+                }
+
+                if (meta?.worktreeReleaseHandoff !== undefined) {
+                    delete meta.worktreeReleaseHandoff;
+                }
+
+                this.#app.sessionCleanup.autoWorktreeCleanup.cancelCompletionRelease(
+                    conversationId,
+                );
                 await this.#app.commands.gate(tx, conversationId);
                 await conversation.admit(tx, {
                     type: "input",
@@ -692,6 +723,13 @@ export class Schedules {
             };
         }
 
+        if (app.releasedWorktreeMessage(conversationId) !== undefined) {
+            return {
+                who,
+                why: "the worker's worktree was released after completion",
+            };
+        }
+
         const why = app.spend.heldBack(conversationId, userId);
 
         return why === undefined ? undefined : { who, why, transient: true };
@@ -709,7 +747,8 @@ export class Schedules {
 
     /**
      * Set up a message to Pi. Throws an HttpError a person can act on when the time or the message will not do.
-     * `saving`: the context of its save; a person's carries their check (`app.ts` `admission`).
+     * `saving`: the context of its save: a person's carries their check (`app.ts` `admission`), and a tool call's own,
+     * stopped, saves no schedule.
      */
     async add(
         conversationId: ConversationId,
@@ -726,6 +765,8 @@ export class Schedules {
         if (app.sessionMeta(conversationId) === undefined) {
             throw new HttpError(400, "Only sessions can have scheduled messages.");
         }
+
+        app.requireWorktreeNotReleased(conversationId);
 
         const limits = this.limits;
         const zone = request.zone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;

@@ -1426,6 +1426,18 @@ export interface LinkedSessions {
         key: string,
     ): Promise<LinkedAdopted>;
     /**
+     * Explicitly accepts an eligible direct worktree worker's result without archiving or hiding it, scheduling
+     * clean worktree release after the owner's configured inactivity delay. Only the current lead may call it,
+     * and follow-up activity cancels the pending release.
+     * @since 0.36.0
+     * @experimental
+     */
+    accept?(
+        source: ConversationId,
+        request: { to: string },
+        key: string,
+    ): Promise<{ accepted: boolean; scheduled: boolean; delayHours?: number }>;
+    /**
      * Sets whether `source`, as a lead, takes the final answers of the sessions it started when their runs end.
      * `take: false` turns them off for every one: old, new, archived. Then `send` from `source` returns
      * `answers: false`, and its message asks the target to send the answer. `take: true` turns them back on, the
@@ -1648,6 +1660,18 @@ export interface LinkedSession {
      * @experimental
      */
     doing?: string;
+    /**
+     * Worktree lifecycle state for a worktree worker (`active`, `accepted`, `releasing`, or `released`), with the
+     * same audience condition as `title`. `history` is true only for an authorized direct lead of a released
+     * lead-accepted worker whose bounded history can be read.
+     * @since 0.36.0
+     * @experimental
+     */
+    worktree?: {
+        branch: string;
+        state: "active" | "accepted" | "releasing" | "released";
+        history?: true;
+    };
 }
 
 /**
@@ -2597,6 +2621,15 @@ export interface SheetSpec<P extends object = object> {
      * @since 0.14.0
      */
     wide?: boolean;
+    /**
+     * What it holds, for its size and layout on a desktop: `small` (a confirm, 1 or 2 fields) is the dialog size, 440 px
+     * wide; `form` (settings and forms), `list` (a list or a manager of items), and `wide` (a list at the left and a
+     * detail at the right) are the standard size, 860 by 720 px. Another value is `form`. A sheet with a size takes the
+     * desktop dialog layout. Phones and tablets show the sheet as before.
+     * @since 0.35.0
+     * @experimental
+     */
+    size?: "small" | "form" | "list" | "wide";
     /**
      * With `true`, this sheet is the module's own settings view, so the Extensions inspector links to it instead of
      * rendering a duplicate generic settings form. Safe mode and unloaded modules still fall back to the generic form.

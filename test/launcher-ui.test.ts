@@ -354,9 +354,10 @@ test("on a phone the launcher is a bottom sheet that a swipe down closes", real,
         ),
         false,
     );
+    // 0.35: on a touch screen, focus does not go back into a text field, which would raise the keyboard.
     await see(
-        `return JSON.stringify(document.activeElement === document.querySelector('.composer textarea'))`,
-        "focus back in the message box after the swipe",
+        `return JSON.stringify(!document.activeElement?.matches("input, textarea, [contenteditable]") && !document.querySelector(".launcher"))`,
+        "no keyboard raised after the swipe",
     );
 
     // A keyboard on a touch screen (an iPad's): typing goes to the field, and arrows and Escape work.

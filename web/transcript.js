@@ -2,12 +2,16 @@
 // into one line that opens into a timeline), then Pi's reply, any approval, and the live line while Pi works.
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { agyViewer } from "./agy-links.js";
+import { isAssistantOpen } from "./assistant-state.js";
 import { routeSliding } from "./back.js";
 import { markdownRevision } from "./markdown-ext.js";
+import { nameOf } from "./folder-paths.js";
 import { slotKey } from "./slots.js";
+import { cardWaiting } from "./surfaces-model.js";
 import {
     actions,
     attempt,
+    canSteer,
     collab,
     isRow,
     loadEarlier,
@@ -18,12 +22,13 @@ import {
     viewSynced,
 } from "./store.js";
 import { motionLevel, prefs } from "./theme.js";
-import { itemsOf, rowsBefore, STOPPED } from "./turns.js";
-import { Boot, html, Icon, Spinner } from "./ui.js";
+import { itemsOf, rowsBefore, says, STOPPED } from "./turns.js";
+import { Boot, html, Icon, shortPath, Spinner, usePresence } from "./ui.js";
 import { agentsKey, COARSE, Memo, settle } from "./transcript-shared.js";
-import { ApprovalCard } from "./transcript-approvals.js";
+import { ApprovalCard, pendingLabel } from "./transcript-approvals.js";
 import {
     ActivityGroup,
+    activityShift,
     callDeps,
     InlineRow,
     setNewestLessonCall,
@@ -37,6 +42,25 @@ import { sendStatus } from "./outbox.js";
 import { noteTabPlace, scheduleAheadIdle, viewReadAhead } from "./store.js";
 import { BASE_LOOK } from "./theme.js";
 export { LESSON_CARDS } from "./transcript-activity.js";
+
+function EmptyHint({ view }) {
+    const { conversation, agent } = view;
+    const path = shortPath(agent?.cwd ?? conversation.cwd, store.state.server?.home);
+
+    return html`<div class="empty hint">
+        <div class="pi" aria-hidden="true">π</div>
+        ${
+            conversation.kind !== "session" || !path
+                ? html`<p>No messages yet.</p>`
+                : html`<h2>Session in <bdi>${nameOf(path)}</bdi></h2>
+                    ${
+                        store.state.me &&
+                        canSteer() &&
+                        html`<p class="file-hint">Type <strong>@</strong> to mention a file or folder.</p>`
+                    }`
+        }
+    </div>`;
+}
 
 const HISTORY_PAGE = 400;
 
@@ -206,6 +230,88 @@ function toBottom(element) {
             element.scrollTop = element.scrollHeight;
         }),
     );
+}
+
+// A row of its own: floating, the approval shortcut would cover a field, Allow or Send.
+function ApprovalJump({ scroller, column, touching, onJump, label }) {
+    const ref = useRef(null);
+
+    useLayoutEffect(() => {
+        const row = ref.current;
+        const button = row.firstElementChild;
+        const element = scroller.current;
+        const transcript = column.current;
+        let frame;
+
+        const position = () => {
+            // Another approval can arrive during a press. Do not replace a response under
+            // the finger with the shortcut before that press finishes.
+            if (
+                row.dataset.place === "reached" &&
+                (touching.current || transcript.matches(":active"))
+            ) {
+                return;
+            }
+
+            const last = [...transcript.querySelectorAll(":scope > .approval")].at(-1);
+
+            if (!last || !element.clientHeight) {
+                return;
+            }
+
+            // The row ends at the same edge with or without the button's height. Its resize
+            // must not reverse the decision that made it resize.
+            const edge = row.getBoundingClientRect().bottom;
+            const end = last.querySelector(".approval-actions") ?? last;
+            // On a short screen, the row would take the room the question needs.
+            const shown =
+                end.getBoundingClientRect().bottom <= edge ||
+                last.getBoundingClientRect().top <= edge - 88;
+            const place = shown && document.activeElement !== button ? "reached" : "below";
+
+            if (row.dataset.place !== place) {
+                row.dataset.place = place;
+            }
+        };
+
+        const released = () => {
+            if (row.dataset.place === "reached") {
+                cancelAnimationFrame(frame);
+                frame = requestAnimationFrame(position);
+            }
+        };
+
+        const observer = new ResizeObserver(position);
+
+        position();
+        observer.observe(element);
+        observer.observe(transcript);
+        element.addEventListener("scroll", position, { passive: true });
+        element.addEventListener("touchend", released, { passive: true });
+        element.addEventListener("touchcancel", released, { passive: true });
+        element.addEventListener("mouseup", released);
+        button.addEventListener("blur", position);
+
+        return () => {
+            observer.disconnect();
+            cancelAnimationFrame(frame);
+            element.removeEventListener("touchend", released);
+            element.removeEventListener("touchcancel", released);
+            element.removeEventListener("mouseup", released);
+            element.removeEventListener("scroll", position);
+            button.removeEventListener("blur", position);
+        };
+    }, []);
+
+    return html`<div ref=${ref} class="jump-row">
+        <button
+            class="jump jump-pill jump-approval"
+            aria-label=${`${label}, jump to bottom`}
+            onClick=${onJump}
+        >
+            <span>${label} ↓</span>
+        </button>
+    </div>`;
 }
 
 const NO_SLOTS = new Map();
@@ -470,8 +576,7 @@ const CATCH_UP_MS = 3000;
 const HOLD_MS = 2500;
 /**
  * The catch-up's glide, by how far it goes: a line or two `GLIDE_IN_MS`, a screen or more `GLIDE_LONG_MS`, and from no
- * further than 2 screens down. Long enough to follow by eye: a quicker one reads as a jump. Its rows rise in as long
- * (`.transcript.catching .enter`), so the two land together.
+ * further than 2 screens down. Long enough to follow by eye: a quicker one reads as a jump.
  */
 const GLIDE_IN_MS = 700;
 const GLIDE_LONG_MS = 1000;
@@ -495,7 +600,13 @@ function glideLeft(glide, column) {
  */
 function endOf(element, column, glide, base) {
     if (glide?.playState !== "running" || base === null || column === null) {
-        return element.scrollHeight - element.clientHeight;
+        // The entrance adds 8px to scrollHeight, then removes it. Following that temporary
+        // bottom would cancel the rise and can leave a false jump cue when motion changes.
+        const height = column?.matches(".rising:not([data-arrived])")
+            ? column.offsetHeight
+            : element.scrollHeight;
+
+        return height - element.clientHeight;
     }
 
     return base.top + (column.offsetHeight - base.height) - (element.clientHeight - base.client);
@@ -504,7 +615,7 @@ function endOf(element, column, glide, base) {
 /** What the column holds that is not a row of the session: it comes and goes, so nothing is measured by it. */
 const passing = (element) =>
     element.matches(
-        ".live-line, .live-thought, .approval, .shell-row.pending, .divider, .near-gap",
+        ".live-line, .live-thought, .turn-exit, .approval, .shell-row.pending, .divider, .near-gap",
     );
 
 /**
@@ -516,24 +627,48 @@ function anchorOf(scroller, column, bottom) {
         return null;
     }
 
-    const box = column.getBoundingClientRect();
-    const at = (y) => column.offsetTop + (y - box.top) - scroller.scrollTop;
-    const rows = [...column.children];
+    const rows = column.children;
+    const top = scroller.scrollTop;
 
     if (bottom) {
-        const last = rows.findLast((row) => !passing(row));
+        const row = [...rows].findLast((each) => !passing(each) && each.offsetHeight);
 
-        // The rows there were, too: if the draw replaces the last one, what is new is what was not there.
-        return last
-            ? { row: last, bottom, at: at(last.getBoundingClientRect().bottom), had: new Set(rows) }
+        // If the draw replaces the last row, measure what was not there before.
+        return row
+            ? {
+                  row,
+                  bottom,
+                  at: layoutTop(row, scroller) + row.offsetHeight - top,
+                  had: new Set(rows),
+              }
             : null;
     }
 
-    for (const row of rows) {
-        const { top, bottom: end } = row.getBoundingClientRect();
+    // Search layout edges, not painted ones: an opening step can overlap the next reply.
+    // A zero-height marker has a position, but a row hidden with display:none does not.
+    let low = 0;
+    let high = rows.length;
 
-        if (!passing(row) && at(end) > 1) {
-            return { row, bottom, at: at(top) };
+    while (low < high) {
+        const mid = Math.floor((low + high) / 2);
+        let i = mid;
+
+        while (i < high && !rows[i].offsetParent) {
+            i++;
+        }
+
+        if (i === high || layoutTop(rows[i], scroller) + rows[i].offsetHeight > top + 1) {
+            high = mid;
+        } else {
+            low = i + 1;
+        }
+    }
+
+    for (let i = low; i < rows.length; i++) {
+        const row = rows[i];
+
+        if (row.offsetHeight && !passing(row)) {
+            return { row, bottom, at: layoutTop(row, scroller) - top };
         }
     }
 
@@ -576,27 +711,155 @@ function placeOf(scroller, column, anchor) {
     );
 }
 
-export function Transcript() {
+// A bar opening above the draft shortens the scroller by exactly the space it takes.
+// Do not chase the caret, the keyboard, a filtering list or a new pane size.
+function composerMovement(element) {
+    let last;
+
+    return (column) => {
+        const old = last;
+        const pane = element.parentElement;
+        const footer = pane.querySelector(":scope > .composer-wrap");
+        const box = footer?.querySelector(".composer textarea");
+
+        last = box &&
+            !footer.querySelector(".commands") &&
+            !pane.hasAttribute("data-short-dock") && {
+                width: element.clientWidth,
+                height: element.clientHeight,
+                bars: footer.offsetHeight - box.offsetHeight,
+            };
+
+        if (!old?.height || !last?.height || old.width !== last.width) {
+            return 0;
+        }
+
+        const change = old.height - last.height;
+
+        if (
+            !change ||
+            Math.abs(change) > Math.min(160, last.height / 2) ||
+            Math.abs(last.bars - old.bars - change) > 1
+        ) {
+            return 0;
+        }
+
+        const height = column.offsetHeight;
+
+        return Math.max(0, height - last.height) - Math.max(0, height - old.height);
+    };
+}
+
+// A row (even a single paragraph) can span several screens. Keep the same words in view
+// when a dock changes the line breaks, without changing the selection or the saved session.
+function readingLine(element, column) {
+    const box = column.getBoundingClientRect();
+    const x = box.left + box.width / 3;
+    const y = element.getBoundingClientRect().top + 12;
+    const caret = document.caretPositionFromPoint?.(x, y);
+    const range = caret ? null : document.caretRangeFromPoint?.(x, y);
+    const node = caret?.offsetNode ?? range?.startContainer;
+
+    if (node?.nodeType !== Node.TEXT_NODE || !column.contains(node)) {
+        return null;
+    }
+
+    const top = () => {
+        const rect = caret ? caret.getClientRect() : range.getBoundingClientRect();
+
+        return rect?.height ? rect.top - element.getBoundingClientRect().top : null;
+    };
+
+    const at = top();
+
+    return at === null ? null : () => (node.isConnected ? (top() ?? at) - at : 0);
+}
+
+const FOLLOW_DISTANCE = 60;
+const DESKTOP = matchMedia("(min-width: 960px) and (pointer: fine) and (hover: hover)");
+const STEP_ROOM = 144;
+
+function layoutTop(target, element) {
+    let top = 0;
+
+    for (let node = target; node && node !== element; node = node.offsetParent) {
+        top += node.offsetTop;
+    }
+
+    return top;
+}
+
+// The question can start above the viewport even when both answers fit. Measure its
+// layout position, not the transform of a card that is still appearing.
+function openingQuestion(element, column) {
+    const question = column?.querySelector(":scope > .ask .ask-question");
+    const target = question ?? column?.querySelector(":scope > .approval:not(.ask)");
+
+    if (!target || element.contains(document.activeElement)) {
+        return false;
+    }
+
+    const top = layoutTop(target, element);
+    const end = column.offsetHeight - element.clientHeight;
+
+    if (top >= end) {
+        return false;
+    }
+
+    // Leave room above the prompt for its heading. In a short pane, the docked
+    // shortcut can also move the top of the transcript above the window.
+    element.scrollTop = question ? Math.min(top - 44, end - FOLLOW_DISTANCE) : top - 8;
+
+    return true;
+}
+
+// A panel can hide and then show the same DOM. CSS would play every past entrance again.
+function landed({ target, animationName }) {
+    if (animationName === "reply-arrive") {
+        target.removeAttribute("data-reply-arrive");
+    } else if (
+        animationName === "sent" ||
+        animationName === "arrive" ||
+        animationName === "mark-in" ||
+        animationName === "work-rise" ||
+        animationName === "work-in" ||
+        target.matches(".transcript.rising, .transcript.appearing")
+    ) {
+        target.dataset.arrived = "";
+    }
+}
+
+export function Transcript({ jumpSlot }) {
     const { view, missing, history, transcriptFrom, holding } = store.state;
+    const me = store.state.me?.id;
     // A kept session that changed while the tab was away, behind the loading screen until its changes come.
     const held = holding !== null && holding === store.state.conversationId;
     const scroller = useRef(null);
     const gap = useRef(null);
     const followed = useRef(null);
+    const hiddenPane = useRef(false);
     /** The column of rows in the scroller, whose growth keeps it at the bottom (below). */
     const column = useRef(null);
     // A kept session opens where the reader was in it (`transcriptPlace`), or at the bottom.
     const stick = useRef(store.state.transcriptPlace === null);
+    const opening = useRef(true);
+    const touching = useRef(false);
+    const pendingFollow = useRef(false);
     /** A jump to a message is under way: the reader has not scrolled or tapped since. */
     const jumping = useRef(false);
     /** Distance from the bottom to restore after rows are added above, so the reader stays in place. */
     const keep = useRef(store.state.transcriptPlace?.keep ?? null);
-    const checkingAccount = store.state.me === undefined;
-    // A checked device copy can show before reply actions and the composer change the layout at sign-in.
-    const earlyPlace = useRef(null);
-    /** A programmatic restore is not a scroll by the reader, even when the browser sends an event for it. */
-    const restoredTop = useRef(null);
+    // The row at the top of the view, and its place: what draws late below it moves it nowhere.
+    const keepRow = useRef(store.state.transcriptPlace?.row ?? null);
+    // A restore made before the person is known (`restore`): its own scroll is not the reader's.
+    const previewTop = useRef(null);
+    const lastTop = useRef(0);
     const counted = useRef(0);
+    // The last synced row and connection, updated after positioning (see replyStatus).
+    const observed = useRef(null);
+    const shifting = useRef(null);
+    const recovering = useRef(null);
+    const stopShift = () => shifting.current?.cancel();
     const [showJump, setShowJump] = useState(() => store.state.transcriptPlace !== null);
     const [newWhileAway, setNewWhileAway] = useState(false);
     // A session read from the device after the loading screen drew: where the reader was comes with its first view.
@@ -606,6 +869,7 @@ export function Transcript() {
         placed.current = true;
         stick.current = store.state.transcriptPlace === null;
         keep.current = store.state.transcriptPlace?.keep ?? null;
+        keepRow.current = store.state.transcriptPlace?.row ?? null;
     }
 
     // Choose the fade as the column first draws. On a phone the route slide is enough, unless the transcript comes
@@ -613,7 +877,8 @@ export function Transcript() {
     const entrance = useRef(null);
 
     if (entrance.current === null && view.conversation && !missing && !held) {
-        entrance.current = routeSliding() ? "" : "appearing";
+        // Returning to a saved row: it should already be where the reader left it.
+        entrance.current = routeSliding() || keep.current !== null ? "" : "appearing";
     }
 
     // When the catch-up began, or 0. It begins with the first view after `due`, however late that view comes.
@@ -629,33 +894,109 @@ export function Transcript() {
     const glide = useRef(null);
     const glideBase = useRef(null);
 
+    // When the reader takes over, convert the remaining translation to a real scroll position.
+    // Just cancelling would move the line under the finger by as much as two screens.
+    function interruptGlide(element) {
+        if (!glide.current || !column.current) {
+            return;
+        }
+
+        const top = element.scrollTop - glideLeft(glide.current, column.current);
+
+        // Do not reveal an unfinished desktop entrance under the cancelled glide.
+        column.current.dataset.arrived = "";
+        glide.current.cancel();
+        glide.current = null;
+        glideBase.current = null;
+        element.scrollTop = top;
+    }
+
+    // On open or resize, leave room below for a step. Use it up before moving words, and never
+    // move them back down as a draft shrinks or a tool folds. Padding counts in the saved position.
+    const desk = useRef(null);
+
+    function fitExchange(element) {
+        const content = column.current;
+        const last = desk.current;
+
+        if (!content || !DESKTOP.matches || document.documentElement.dataset.theme !== "pocket") {
+            if (last && content) {
+                content.style.removeProperty("--exchange-inset");
+                desk.current = null;
+            }
+
+            return;
+        }
+
+        const width = element.clientWidth;
+        const height = innerHeight;
+        const resized = !last || last.width !== width || last.height !== height;
+
+        if (!element.clientHeight || (!resized && !last.inset)) {
+            return;
+        }
+
+        const used = content.offsetHeight - (last?.inset ?? 0);
+        const room = element.clientHeight - used;
+        // Anchor to the window, not to the rows: a cached view can open before its reply actions.
+        const start = resized
+            ? Math.min(Math.round(height / 4), room - STEP_ROOM)
+            : Math.min(last.inset, room);
+        const inset = Math.max(0, start);
+
+        if (inset !== (last?.inset ?? 0)) {
+            content.style.setProperty("--exchange-inset", inset ? `${inset}px` : "");
+        }
+
+        desk.current = { width, height, inset };
+    }
+
     /** Down to the bottom, the one without a glide's offset (`endOf`). */
     const toEnd = (element) => {
+        if (touching.current) {
+            pendingFollow.current = true;
+
+            return;
+        }
+
+        const selection = getSelection();
+        const active = document.activeElement;
+
+        // A new reply must not scroll an answer being typed or an open preview out of reach.
+        if (
+            (selection && !selection.isCollapsed && element.contains(selection.anchorNode)) ||
+            (element.contains(active) &&
+                active.closest(".surf-field, .surf-confirm, .inline-artifact"))
+        ) {
+            readPosition(element);
+
+            return;
+        }
+
+        fitExchange(element);
+
+        if (opening.current && element.clientHeight && store.state.me) {
+            opening.current = false;
+
+            if (view.approvals?.length === 1 && openingQuestion(element, column.current)) {
+                readPosition(element);
+
+                return;
+            }
+        }
+
         element.scrollTop = endOf(element, column.current, glide.current, glideBase.current);
+        // A wheel up before this scroll's event comes is measured from here (`readPosition`).
+        lastTop.current = element.scrollTop;
 
         if (gap.current !== null) {
             followed.current = element.scrollTop;
         }
     };
 
-    /** The startup draw can run behind the boot screen. Keep the distance until the scroller has a viewport. */
-    function restorePlace(element) {
-        if (keep.current === null || element.clientHeight === 0) {
-            return false;
-        }
-
-        if (checkingAccount) {
-            earlyPlace.current = keep.current;
-        }
-
-        element.scrollTop = element.scrollHeight - keep.current;
-        restoredTop.current = element.scrollTop;
-        keep.current = null;
-        // A restore to the very top fires no scroll event: the button back down shows from here.
-        setShowJump(element.scrollHeight - element.clientHeight - element.scrollTop >= 60);
-
-        return true;
-    }
+    // Save and restore against the rows alone. The scroller's height includes the temporary
+    // translation of a session rising or catching up while the reader scrolls.
+    const rowsHeight = (element) => column.current?.offsetHeight ?? element.scrollHeight;
 
     /**
      * Note where the reader is (`transcriptPlace`, kept with its view): null at the bottom. Only scrolls that change
@@ -665,23 +1006,153 @@ export function Transcript() {
         if (
             !element?.clientHeight ||
             keep.current !== null ||
-            earlyPlace.current !== null ||
             !pageVisible() ||
             store.state.conversationId !== view.conversation?.id
         ) {
             return;
         }
 
-        const keepNow = stick.current ? null : element.scrollHeight - element.scrollTop;
+        const keepNow = stick.current ? null : rowsHeight(element) - element.scrollTop;
         const changed = (store.state.transcriptPlace?.keep ?? null) !== keepNow;
 
         if (changed) {
-            store.note({ transcriptPlace: keepNow === null ? null : { keep: keepNow } });
+            const top = keepNow === null ? null : anchorOf(element, column.current, false);
+            const row = top?.row.id ? { id: top.row.id, at: top.at } : null;
+
+            store.note({ transcriptPlace: keepNow === null ? null : { keep: keepNow, row } });
         }
 
         if (source === "bottom" || (source === "scroll" && changed)) {
             noteTabPlace(view, rows[start]?.id ?? null, keepNow);
         }
+    }
+
+    // Opening a step can leave the bottom without a scroll event. Treat that the same as scrolling up.
+    function readPosition(element, scrolled = false) {
+        if (!element.clientHeight) {
+            return;
+        }
+
+        // Ignore the cached preview's own scroll. A reader who moved it has chosen a new place.
+        if (keep.current !== null && element.scrollTop === previewTop.current) {
+            return;
+        }
+
+        keep.current = null;
+        previewTop.current = null;
+        element.style.removeProperty("overflow-anchor");
+
+        // The scroll from toEnd can arrive after a row or bar grew but before ResizeObserver
+        // caught up. A larger gap alone is not a reader scrolling back.
+        const following = scrolled && stick.current && element.scrollTop >= lastTop.current;
+        // A scroll up ends the follow, also a small one near the end; not the end that came down to a taller view.
+        const up =
+            element.scrollTop < lastTop.current - 0.5 &&
+            element.scrollHeight - element.clientHeight - element.scrollTop > 1;
+
+        // Only scrolling toward the end gets the near-bottom tolerance. Opening a
+        // live step can add less than one line of controls before the diff arrives.
+        const distance = scrolled && element.scrollTop > lastTop.current ? FOLLOW_DISTANCE : 1;
+
+        lastTop.current = element.scrollTop;
+        // Not what a catch-up's glide has still to go: the reader is at the bottom it glides to.
+        const atBottom =
+            following ||
+            (!up &&
+                endOf(element, column.current, glide.current, glideBase.current) -
+                    element.scrollTop <
+                    distance);
+
+        if (
+            !atBottom &&
+            gap.current !== null &&
+            stick.current &&
+            followed.current !== null &&
+            Math.abs(element.scrollTop - followed.current) < FOLLOW_DISTANCE
+        ) {
+            // A small clamp during resize is not the reader moving away from the bottom.
+            return;
+        }
+
+        stick.current = atBottom && !jumping.current;
+
+        if (!stick.current) {
+            interruptGlide(element);
+            stopShift();
+        }
+
+        place(element, "scroll");
+
+        if (gap.current !== null) {
+            if (stick.current) {
+                followed.current = element.scrollTop;
+            }
+
+            // Near the rows not drawn yet (`skip`): draw them all before the reader reaches the gap.
+            if (element.scrollTop - gapBottom() < element.clientHeight / 2) {
+                showAll();
+            }
+        }
+
+        if (atBottom) {
+            setNewWhileAway(false);
+        }
+
+        setShowJump(!atBottom);
+    }
+
+    // A picture in view, or in the row the place is kept by, that has still to load: it would move the place.
+    function drawing(element, row) {
+        const view = element.getBoundingClientRect();
+
+        return [...(column.current?.querySelectorAll("img") ?? [])].some((image) => {
+            if (image.complete) {
+                return false;
+            }
+
+            const { top, bottom } = image.getBoundingClientRect();
+
+            return row?.contains(image) || (bottom >= view.top && top < view.bottom);
+        });
+    }
+
+    // A session from the device can draw while #app is hidden. Leave its position for the
+    // ResizeObserver until the scroller has a height, including when a pane stays hidden.
+    function restore(element) {
+        opening.current = false;
+
+        if (!element.clientHeight) {
+            return;
+        }
+
+        // The browser's own anchoring would move the place too, and its scroll would read as the reader's.
+        element.style.overflowAnchor = "none";
+        const row = keepRow.current && document.getElementById(keepRow.current.id);
+        const top =
+            row && column.current?.contains(row)
+                ? layoutTop(row, element) - keepRow.current.at
+                : rowsHeight(element) - keep.current;
+
+        element.scrollTop = top;
+
+        // Show the cached rows even offline. Identity adds reply actions and Ask fields.
+        // A draft can then shrink the scroller: do not turn a clamped preview into follow
+        // while the cached view is still opening. Nor while what is below the row, or a picture in view, still draws.
+        if (
+            !store.state.me ||
+            Math.abs(element.scrollTop - top) >= 1 ||
+            drawing(element, row) ||
+            (keep.current < element.clientHeight + FOLLOW_DISTANCE &&
+                !viewSynced(view.conversation?.id))
+        ) {
+            previewTop.current = element.scrollTop;
+
+            return;
+        }
+
+        keep.current = null;
+        // Restoring to the very top fires no scroll event to show the way back down.
+        readPosition(element);
     }
 
     // Keep the snapshot's rows stable across unrelated UI updates, including scrolling the thought reading area. Only
@@ -845,7 +1316,8 @@ export function Transcript() {
             element.scrollTop = top;
         }
 
-        restoredTop.current = element.scrollTop;
+        // A programmatic move, not the reader's: the next scroll event is measured from here (`readPosition`).
+        lastTop.current = element.scrollTop;
         setShowJump(element.scrollHeight - element.clientHeight - element.scrollTop >= 60);
     }
 
@@ -920,22 +1392,22 @@ export function Transcript() {
             return;
         }
 
-        if (!checkingAccount && earlyPlace.current !== null) {
-            keep.current = earlyPlace.current;
-            earlyPlace.current = null;
-        }
-
         const grew = rows.length > counted.current;
-        const newest = rows.at(-1);
+        const last = observed.current;
 
-        // A message of your own just sent: the reader goes down to it, from wherever they had scrolled to.
+        // A short answer can come in the same update as our message. Check the appended rows,
+        // never earlier history, a cached session catching up or a reconnect.
         if (
             grew &&
             !refreshed &&
-            counted.current > 0 &&
-            newest?.kind === "user" &&
-            view.authors?.[newest.id] === store.state.me?.id &&
-            !stick.current
+            !stick.current &&
+            me &&
+            last &&
+            last.stream === store.state.streamId &&
+            rows[counted.current - 1]?.id === last.id &&
+            rows
+                .slice(counted.current)
+                .some((row) => row.kind === "user" && view.authors?.[row.id] === me)
         ) {
             stick.current = true;
             keep.current = null;
@@ -945,7 +1417,9 @@ export function Transcript() {
         if (element.clientHeight > 0 && (gap.current === null || !fillForRestore(element))) {
             restoreExpansion(element);
 
-            if (!restorePlace(element) && stick.current && anchor.current?.id === undefined) {
+            if (keep.current !== null) {
+                restore(element);
+            } else if (stick.current && anchor.current?.id === undefined) {
                 toEnd(element);
             }
 
@@ -974,7 +1448,7 @@ export function Transcript() {
         } else if (grew && stick.current && rows.length - start > 2 * TRANSCRIPT_ROWS) {
             store.set({ transcriptFrom: rows[rows.length - TRANSCRIPT_ROWS].id });
         }
-    }, [view, history, start, held, skip, checkingAccount]);
+    }, [view, history, start, held, skip, me]);
 
     /**
      * The catch-up's rows are drawn and the scroller is where it goes (above): what the reader looked at moves no more
@@ -990,24 +1464,22 @@ export function Transcript() {
             return;
         }
 
-        const placed = placeOf(element, column.current, before);
-
-        if (placed === null && !before.bottom) {
-            return;
-        }
-
-        // The row measured from was drawn again (or folded away): the glide goes by what came below, from where the end
-        // of the column was. It also goes by that when the row is still there and rows came after it, which a bottom
-        // anchor's own edge does not include. Without this a catch-up jumped there in one frame.
-        const now =
-            placed === null || (before.bottom && addedBelow(column.current, before) > 0)
-                ? before.at - addedBelow(column.current, before)
-                : placed;
+        const { row } = before;
 
         if (!before.bottom) {
-            // A browser that keeps the row in place by itself (scroll anchoring) has: then this moves nothing.
-            if ((!stick.current || before.id !== undefined) && Math.abs(now - before.at) >= 1) {
-                element.scrollTop += now - before.at;
+            if (before.id !== undefined) {
+                // A refreshed projection (`refreshAnchor`): the same entry, found by its id, where it was on screen.
+                const placed = placeOf(element, column.current, before);
+
+                if (placed !== null && Math.abs(placed - before.at) >= 1) {
+                    element.scrollTop += placed - before.at;
+                }
+            } else if (!stick.current && row.isConnected) {
+                const top = layoutTop(row, element) - before.at;
+
+                if (Math.abs(top - element.scrollTop) >= 1) {
+                    element.scrollTop = top;
+                }
             }
 
             if (before.id !== undefined) {
@@ -1022,6 +1494,13 @@ export function Transcript() {
 
             return;
         }
+
+        // If the old row folded away or new rows followed it, glide by what was added below.
+        const added = addedBelow(column.current, before);
+        const now =
+            added || !row.isConnected
+                ? before.at - added
+                : layoutTop(row, element) + row.offsetHeight - element.scrollTop;
 
         // Up from where it was, by what came below it: the column starts that far down, and glides up into place. What
         // a glide still running had left to go goes on with this one.
@@ -1067,41 +1546,13 @@ export function Transcript() {
                     glideBase.current = null;
 
                     if (stick.current) {
-                        element.scrollTop = element.scrollHeight;
-
-                        if (gap.current !== null) {
-                            followed.current = element.scrollTop;
-                        }
+                        toEnd(element);
                     }
                 }
             },
             () => {},
         );
     }
-
-    // Once the rows a session opens with are on screen, rows that mount later are new and animate in. A kept session's
-    // rows are on screen as it shows: what comes after, its catch-up first, animates in.
-    const conversationId = view.conversation?.id;
-    const hasRows = rows.length > 0 && !held;
-
-    useEffect(() => {
-        settle(null);
-
-        if (conversationId === undefined) {
-            return;
-        }
-
-        // A kept session's rows are on screen: what mounts after them, its catch-up first, is new.
-        if (due.current !== null || keptAt.current > 0) {
-            settle(conversationId);
-
-            return;
-        }
-
-        const timer = setTimeout(() => settle(conversationId), hasRows ? 350 : 0);
-
-        return () => clearTimeout(timer);
-    }, [conversationId, hasRows]);
 
     // Held for its changes, a session shows anyway if they do not come soon: the tab's copy, as without the setting.
     useEffect(() => {
@@ -1133,59 +1584,206 @@ export function Transcript() {
 
         // Not while a finger moves it, or it glides after one: where it goes is the person's, and on an iPhone a scroll
         // set from script mid-glide does not hold (see `toBottom`).
-        let touching = false;
+        let frame;
         // Never yet: the page's clock starts at 0 when it loads, so 0 would read as a finger let go just now.
         let released = -Infinity;
         let moved = -Infinity;
 
         const down = () => {
-            touching = true;
+            if (!touching.current) {
+                touching.current = true;
+                pendingFollow.current = false;
+                moved = -Infinity;
+            }
         };
 
-        const up = () => {
-            touching = false;
+        const up = (event) => {
+            // A finger on another row still holds the transcript. One on the composer does not:
+            // its release never reaches this scroller.
+            if (Array.from(event.touches).some((touch) => element.contains(touch.target))) {
+                return;
+            }
+
+            touching.current = false;
             released = performance.now();
+
+            // After a hold with no scroll, catch the updates that arrived under the finger, even the last one.
+            if (stick.current && pendingFollow.current) {
+                cancelAnimationFrame(frame);
+                frame = requestAnimationFrame(() => {
+                    if (stick.current && !gliding()) {
+                        toEnd(element);
+                    }
+                });
+            }
+        };
+
+        let width = element.clientWidth;
+        let line = null;
+        let adjusted;
+
+        const remember = () => {
+            line =
+                !stick.current && element.scrollTop > 0 && column.current
+                    ? readingLine(element, column.current)
+                    : null;
         };
 
         const scrolled = () => {
             moved = performance.now();
+
+            // Keep the original word across successive resize frames, including browser anchoring.
+            if (element.scrollTop !== adjusted && width === element.clientWidth) {
+                remember();
+            }
+
+            adjusted = undefined;
         };
 
         const gliding = () =>
-            touching ||
+            touching.current ||
             (performance.now() - released < GLIDE_MS && performance.now() - moved < 100);
-        // Nor what a tap or a key there opened (a group, a step): it unrolls in place, where the reader looks. The next
-        // draw of new rows takes them down again.
+
+        // A disclosure unrolls in place. Pause before its draw, then check the new distance before paint.
+        // The next streamed words must not carry the open step away from under the reader.
+        const disclose = (event) => {
+            if (
+                event.target.closest?.(
+                    ".activity-head, .step-head, .timeline-earlier, .code [data-more], .inline-artifact :is(.rich-tabs button, .rich-run)",
+                )
+            ) {
+                const group = event.target.closest(".activity");
+                const shift =
+                    group?.parentElement === column.current && motionLevel() !== "reduced"
+                        ? activityShift(column.current, shifting.current, { group })
+                        : null;
+
+                stick.current = false;
+                cancelAnimationFrame(frame);
+                frame = requestAnimationFrame(() => {
+                    readPosition(element);
+
+                    if (
+                        shift &&
+                        group.isConnected &&
+                        !touching.current &&
+                        !document.hidden &&
+                        motionLevel() !== "reduced"
+                    ) {
+                        stopShift();
+                        shifting.current = shift();
+                    }
+                });
+            }
+        };
+
+        // Other changes near a tap or a key can also be something the reader opened.
         let pressed = -Infinity;
 
         const press = () => {
+            interruptGlide(element);
+            stopShift();
             pressed = performance.now();
+        };
+
+        // A wheel up ends the follow before its smooth scroll moves: what grows in between must not take the reader down.
+        const wheel = (event) => {
+            stopShift();
+
+            if (event.deltaY < 0 && !event.ctrlKey && element.scrollTop > 0) {
+                interruptGlide(element);
+                stick.current = false;
+            }
         };
 
         const opened = (changes) =>
             performance.now() - pressed < OPENED_MS &&
             changes.every((change) => change.target !== element);
+        const barShift = composerMovement(element);
         const observer = new ResizeObserver((changes) => {
+            const pane = changes.find((change) => change.target === element);
+            const bars = pane && column.current && barShift(column.current);
+
+            if (pane) {
+                const next = element.clientWidth;
+
+                if (
+                    next &&
+                    next !== width &&
+                    !stick.current &&
+                    keep.current === null &&
+                    !gliding() &&
+                    getSelection()?.isCollapsed &&
+                    line
+                ) {
+                    element.scrollTop += line();
+                    adjusted = element.scrollTop;
+                }
+
+                width = next || width;
+                hiddenPane.current = pane.contentRect.height === 0;
+
+                if (hiddenPane.current) {
+                    stopShift();
+                }
+            }
+
             if (element.clientHeight === 0 || (gap.current !== null && fillForRestore(element))) {
                 return;
             }
 
-            if (restorePlace(element)) {
-                place(element);
+            if (keep.current !== null) {
+                restore(element);
             } else if (stick.current && !gliding() && !opened(changes)) {
+                // Continue can take more room than the live line it replaces, especially on touch screens.
+                const before = !pane && recovering.current ? element.scrollTop : null;
+
                 toEnd(element);
+                const offset = before === null ? bars : element.scrollTop - before;
+
+                if (
+                    offset &&
+                    changes.length === 1 &&
+                    !document.hidden &&
+                    !element.hasAttribute("data-approval") &&
+                    !isAssistantOpen() &&
+                    !catching() &&
+                    getSelection()?.isCollapsed &&
+                    motionLevel() !== "reduced"
+                ) {
+                    const shift = activityShift(column.current, shifting.current, { offset });
+
+                    stopShift();
+                    shifting.current = shift();
+                }
             } else if (!stick.current) {
+                if (pane && !line) {
+                    remember();
+                }
+
                 // What grew below the reader: they are that much further from the bottom (`transcriptPlace`).
                 place(element);
             }
         });
 
+        // Web Animations do not follow CSS when the app or system motion setting changes.
+        const motion = new MutationObserver(() => {
+            if (motionLevel() === "reduced") {
+                stopShift();
+                glide.current?.finish();
+            }
+        });
+
+        motion.observe(document.documentElement, { attributeFilter: ["data-motion"] });
+        document.addEventListener("visibilitychange", stopShift);
+        element.addEventListener("click", disclose, true);
         element.addEventListener("touchstart", down, { passive: true });
         element.addEventListener("touchend", up, { passive: true });
         element.addEventListener("touchcancel", up, { passive: true });
         element.addEventListener("scroll", scrolled, { passive: true });
         element.addEventListener("pointerdown", press, { capture: true, passive: true });
         element.addEventListener("keydown", press, { capture: true, passive: true });
+        element.addEventListener("wheel", wheel, { passive: true });
         observer.observe(element);
 
         if (column.current) {
@@ -1193,13 +1791,20 @@ export function Transcript() {
         }
 
         return () => {
+            stopShift();
+            motion.disconnect();
+            document.removeEventListener("visibilitychange", stopShift);
             observer.disconnect();
+            cancelAnimationFrame(frame);
+            touching.current = false;
+            element.removeEventListener("click", disclose, true);
             element.removeEventListener("touchstart", down);
             element.removeEventListener("touchend", up);
             element.removeEventListener("touchcancel", up);
             element.removeEventListener("scroll", scrolled);
             element.removeEventListener("pointerdown", press, { capture: true });
             element.removeEventListener("keydown", press, { capture: true });
+            element.removeEventListener("wheel", wheel);
         };
     }, [view.conversation?.id, held]);
 
@@ -1265,12 +1870,11 @@ export function Transcript() {
             jumping.current = true;
             stick.current = false;
             keep.current = null;
-            earlyPlace.current = null;
+            scroller.current?.style.removeProperty("overflow-anchor");
         };
 
         const back = () => {
             jumping.current = false;
-            earlyPlace.current = null;
         };
 
         const takes = ["wheel", "touchstart", "pointerdown", "keydown"];
@@ -1309,6 +1913,100 @@ export function Transcript() {
         return () => element.removeEventListener("load", onLoad, true);
     }, [view.conversation?.id]);
 
+    // Only a live update after the first synced view may animate rows. Loading earlier messages
+    // keeps `live`; a reconnect changes the stream. A catch-up already moves the column as a whole.
+    const conversationId = view.conversation?.id;
+    const previous = observed.current;
+    const arriving =
+        previous &&
+        previous.stream === store.state.streamId &&
+        previous.live !== view.live &&
+        (!previous.first || previous.first === rows[start]?.id) &&
+        open &&
+        viewSynced(conversationId) &&
+        !hiddenPane.current &&
+        !document.hidden &&
+        !isAssistantOpen() &&
+        motionLevel() !== "reduced";
+    // What came while away rises in too, as a kept session catches up: its rows land with the column's glide.
+    const catchingUp =
+        open &&
+        catching() &&
+        !hiddenPane.current &&
+        !document.hidden &&
+        !isAssistantOpen() &&
+        motionLevel() !== "reduced";
+
+    settle(arriving || catchingUp ? conversationId : null);
+
+    // Measure a sent message or a change of group or step, never a chunk of text or output.
+    const appended = rows[counted.current];
+    const sent =
+        appended?.kind === "user" &&
+        me &&
+        view.authors?.[appended.id] === me &&
+        rows[counted.current - 1]?.id === previous?.id;
+    const tail = items.at(-1);
+    const steps = tail?.type === "activity" ? tail.steps.length : 0;
+    const handoff =
+        previous?.live.busy !== view.live.busy &&
+        (items.at(-2)?.type === "activity" ||
+            (view.live.busy && items.at(-3)?.type === "activity"));
+    const shift =
+        arriving &&
+        stick.current &&
+        !touching.current &&
+        !catching() &&
+        !view.approvals?.length &&
+        (sent || steps !== previous.steps || (steps && previous.approval) || handoff) &&
+        getSelection()?.isCollapsed &&
+        activityShift(column.current, shifting.current, { sent });
+
+    // Only a new final reply, never streamed words or history.
+    const replyStatus = useRef(null);
+
+    useLayoutEffect(() => {
+        const last = observed.current;
+        const newest = rows.at(-1);
+        const stream = store.state.streamId;
+
+        settle(null);
+
+        if (shift || view.approvals?.length || motionLevel() === "reduced" || !stick.current) {
+            stopShift();
+        }
+
+        if (shift && stick.current) {
+            shifting.current = shift();
+        }
+
+        observed.current =
+            open && viewSynced(conversationId)
+                ? {
+                      stream,
+                      id: newest?.id ?? 0,
+                      first: rows[start]?.id,
+                      live: view.live,
+                      steps,
+                      approval: Boolean(view.approvals?.length),
+                  }
+                : null;
+
+        if (!last || !observed.current || !replyStatus.current || !newest || newest.id <= last.id) {
+            return;
+        }
+
+        replyStatus.current.textContent =
+            last.stream === stream &&
+            !document.hidden &&
+            !isAssistantOpen() &&
+            newest.kind === "assistant" &&
+            newest.stopReason === "stop" &&
+            newest.blocks.some(says)
+                ? "Pi replied."
+                : "";
+    }, [view, start]);
+
     // A `!` command whose entry arrived is no longer pending.
     const shells = useMemo(() => rows.filter((row) => row.kind === "shell").length, [rows]);
     const lastRowId = rows.at(-1)?.id;
@@ -1325,9 +2023,11 @@ export function Transcript() {
         }
 
         if (lastRowId !== undefined && lastRowId !== seenRowId.current) {
+            const grew = lastRowId > seenRowId.current;
+
             seenRowId.current = lastRowId;
 
-            if (showJump && !stick.current) {
+            if (grew && showJump && !stick.current) {
                 setNewWhileAway(true);
             }
         }
@@ -1370,57 +2070,59 @@ export function Transcript() {
         }
     }, [shells, typedWaiting]);
 
-    const onScroll = () => {
+    const onScroll = () => readPosition(scroller.current, true);
+    const newest = entries.at(-1);
+    // Stopping before the first answer drops busy before the session list reports the stop.
+    // Hold one line for the handoff, never the status or its buttons.
+    const [ending, leaving] = usePresence(
+        view.live.busy && newest?.kind === "user" && motionLevel() !== "reduced" ? newest.id : null,
+        450,
+    );
+
+    const jumpToBottom = (event) => {
         const element = scroller.current;
 
-        if (
-            !element?.clientHeight ||
-            keep.current !== null ||
-            earlyPlace.current !== null ||
-            element.scrollTop === restoredTop.current ||
-            !pageVisible()
-        ) {
-            return;
-        }
+        keep.current = null;
+        keepRow.current = null;
+        previewTop.current = null;
+        jumping.current = false;
+        stick.current = true;
+        element?.style.removeProperty("overflow-anchor");
+        toBottom(element);
+        place(element, "bottom");
+        setShowJump(false);
+        setNewWhileAway(false);
 
-        restoredTop.current = null;
-        // Not what a catch-up's glide has still to go: the reader is at the bottom it glides to.
-        const atBottom =
-            endOf(element, column.current, glide.current, glideBase.current) - element.scrollTop <
-            60;
-
-        if (
-            !atBottom &&
-            gap.current !== null &&
-            stick.current &&
-            followed.current !== null &&
-            Math.abs(element.scrollTop - followed.current) < 60
-        ) {
-            // A small clamp during resize is not the reader moving away from the bottom.
-            return;
-        }
-
-        stick.current = atBottom && !jumping.current;
-        place(element, "scroll");
-
-        if (gap.current !== null) {
-            if (stick.current) {
-                followed.current = element.scrollTop;
-            }
-
-            if (element.scrollTop - gapBottom() < element.clientHeight / 2) {
-                showAll();
-            }
-        }
-
-        if (atBottom && newWhileAway) {
-            setNewWhileAway(false);
-        }
-
-        if (showJump === atBottom) {
-            setShowJump(!atBottom);
+        if (event.detail === 0) {
+            element.focus({ preventScroll: true });
         }
     };
+
+    const approvals = view.approvals ?? [];
+    const busy = view.live.busy;
+    const offer = showJump && conversationId != null && !missing && !held && !approvals.length;
+
+    // Outside the scrollport: never cover a control or a selection, or move the bottom we measure.
+    useLayoutEffect(() => {
+        if (!offer) {
+            return;
+        }
+
+        const show = jumpSlot.current;
+        const label = newWhileAway ? "New messages, jump to bottom" : "To the bottom";
+
+        show(html`<button
+            class=${`jump ${newWhileAway ? "jump-new" : ""}`}
+            aria-label=${label}
+            title=${label}
+            onClick=${jumpToBottom}
+        >
+            <${Icon} name="down" />
+            ${(busy || newWhileAway) && html`<span class=${`jump-dot ${busy ? "pulse" : ""}`} aria-hidden="true"></span>`}
+        </button>`);
+
+        return () => show(null);
+    }, [offer, busy, newWhileAway]);
 
     if (missing) {
         return html`<main class="scroller">
@@ -1449,18 +2151,14 @@ export function Transcript() {
     }
 
     const keepPlace = () => {
-        // Earlier rows arriving above are not new: they appear without sliding in.
-        const id = view.conversation?.id;
-
-        settle(null);
-        setTimeout(() => settle(id), 400);
         const element = scroller.current;
 
         if (!element?.clientHeight || !pageVisible()) {
             return;
         }
 
-        keep.current = element.scrollHeight - element.scrollTop;
+        keep.current = rowsHeight(element) - element.scrollTop;
+        keepRow.current = null;
         stick.current = false;
     };
 
@@ -1497,9 +2195,7 @@ export function Transcript() {
         }).finally(() => setFetching(false));
     };
 
-    const approvals = view.approvals ?? [];
     const first = entries[0];
-    const busy = view.live.busy;
     const compacting = (view.live.compactions ?? []).length > 0;
     const conversation = view.conversation;
     const sending = sendStatus(conversation.id);
@@ -1519,17 +2215,28 @@ export function Transcript() {
         busy || said
             ? undefined
             : sessions.find((each) => each.id === conversation.id && each.failed === true)?.failure;
+    const stoppedAt = sessions.find((each) => each.id === conversation.id)?.stopped?.at;
+    const stoppedEarly =
+        !busy &&
+        newest?.kind === "user" &&
+        typeof stoppedAt === "number" &&
+        stoppedAt >= (newest.at ?? Infinity);
 
     return html`<main
         class="scroller"
+        tabindex="0"
+        data-approval=${approvals.length ? "pending" : undefined}
         ref=${scroller}
         onScroll=${onScroll}
         data-near-follow=${skip > 0 && stick.current ? "" : undefined}
     >
+        <span class="reply-status" role="status" aria-live="polite" ref=${replyStatus}></span>
         <div
             class=${`transcript ${entrance.current} ${catching() ? "catching" : ""}`}
             data-part="transcript"
             ref=${column}
+            onAnimationEnd=${landed}
+            onAnimationCancel=${landed}
         >
             ${
                 conversation.forkedFrom &&
@@ -1558,16 +2265,7 @@ export function Transcript() {
                           conversationId=${conversation.id}
                       />`
             }
-            ${
-                entries.length === 0 &&
-                !view.live.busy &&
-                html`<div class="empty hint">
-                    <div class="pi">π</div>
-                    <p>
-                        ${conversation.kind === "subagent" ? "No messages yet." : "Pi works in this session’s folder."}
-                    </p>
-                </div>`
-            }
+            ${entries.length === 0 && !view.live.busy && html`<${EmptyHint} view=${view} />`}
             ${
                 skip > 0 &&
                 html`<div
@@ -1603,10 +2301,29 @@ export function Transcript() {
                 </div>`
             }
             ${
+                leaving &&
+                ending === newest?.id &&
+                !failure &&
+                !stoppedEarly &&
+                !compacting &&
+                html`<div class="turn-exit" aria-hidden="true"><span class="live-dot"></span></div>`
+            }
+            ${
+                stoppedEarly &&
+                html`<div class="reply" data-part="reply">
+                    <div class=${`stopped-end ${ending === newest.id ? "arriving" : ""}`}
+                        ref=${ending === newest.id ? recovering : undefined}>
+                        <span class="muted small">Stopped.</span>
+                        <${TurnRecovery} kind="stopped" />
+                    </div>
+                </div>`
+            }
+            ${
                 (busy || compacting || sending) &&
                 html`<${LiveLine}
                     live=${view.live}
                     approvals=${approvals}
+                    cardWaiting=${cardWaiting(view.surfaces)}
                     start=${started}
                     entries=${entries}
                     conversationId=${conversation.id}
@@ -1614,45 +2331,18 @@ export function Transcript() {
                 />`
             }
         </div>
-        ${
-            showJump &&
-            html`<div class="jump-rail">
-                <button
-                    class=${`jump ${approvals.length > 0 ? "jump-pill jump-approval" : `${busy ? "jump-busy" : ""} ${newWhileAway ? "jump-new" : ""}`}`}
-                    aria-label=${
-                        approvals.length > 0
-                            ? "Approval needed, jump to bottom"
-                            : newWhileAway
-                              ? "New messages, jump to bottom"
-                              : "To the bottom"
-                    }
-                    onClick=${() => {
-                        stick.current = true;
-                        jumping.current = false;
-                        keep.current = null;
-                        earlyPlace.current = null;
-                        restoredTop.current = null;
-                        toBottom(scroller.current);
-                        place(scroller.current, "bottom");
-                        setShowJump(false);
-                        setNewWhileAway(false);
-                    }}
-                >
-                    ${
-                        approvals.length > 0
-                            ? html`<span>Approval needed ↓</span>`
-                            : html`<${Icon} name="down" />${
-                                  (busy || newWhileAway) &&
-                                  html`<span
-                                      class=${`jump-dot ${busy ? "pulse" : ""}`}
-                                      aria-hidden="true"
-                                  ></span>`
-                              }`
-                    }
-                </button>
-            </div>`
-        }
-    </main>`;
+    </main>
+    ${
+        showJump &&
+        approvals.length > 0 &&
+        html`<${ApprovalJump}
+            label=${pendingLabel(approvals)}
+            scroller=${scroller}
+            column=${column}
+            touching=${touching}
+            onJump=${jumpToBottom}
+        />`
+    }`;
 }
 
 /** The first visible entry still in the new projection, or the closest one above if none below survives. */

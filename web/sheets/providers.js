@@ -12,7 +12,8 @@ import {
     signInAnswered,
     store,
 } from "../store.js";
-import { html, Icon, Loader, MODEL_SEARCH_AT, Sheet } from "../ui.js";
+import { motionLevel } from "../theme.js";
+import { DESKTOP, html, Icon, Loader, MODEL_SEARCH_AT, Sheet } from "../ui.js";
 import { RefreshModelsButton, RefreshModelsStatus } from "../model-refresh.js";
 import { favoriteModels, setModelFavorite } from "../model-favorites.js";
 import { EndpointForm, removeCustomProvider, useCustomProviders } from "./custom-providers.js";
@@ -238,6 +239,7 @@ function ClassifierModel({ providers }) {
 
     const value = asked ?? chosen ?? "";
     const listed = (models ?? []).some((model) => model.spec === value);
+    const missing = value === local?.spec ? "not downloaded" : "not signed in";
 
     const change = async (next) => {
         setAsked(next);
@@ -267,7 +269,7 @@ function ClassifierModel({ providers }) {
                 value !== "" &&
                 !listed &&
                 html`<option value=${value}>
-                    ${value} (${value === local?.spec ? "not downloaded" : "not signed in"})
+                    ${missing === "not signed in" ? "Not signed in" : "Not downloaded"}: ${value}
                 </option>`
             }
             ${(models ?? []).map(
@@ -276,9 +278,20 @@ function ClassifierModel({ providers }) {
             )}
         </select>
         ${
+            // A narrow select cuts off the end of its text.
+            models !== null &&
+            value !== "" &&
+            !listed &&
+            html`<p class="warn small">
+                ${value} is ${missing}. Choose another, or ${
+                    value === local?.spec ? "set it up in Pocket Models" : "sign in to its provider"
+                }.
+            </p>`
+        }
+        ${
             local &&
             html`<p class="muted small">
-                ${"Set up local Pulse Nano (text only) in "}<button
+                ${"Set up local Pulse Nano (English text only for now) in "}<button
                     type="button"
                     class="link"
                     onClick=${() => openSheet({ type: "models" })}
@@ -403,7 +416,7 @@ function RowPanel({ open, children }) {
             return undefined;
         }
 
-        const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+        const still = motionLevel() === "reduced";
         const timer = setTimeout(
             () => {
                 kept.current = null;
@@ -428,6 +441,9 @@ function RowPanel({ open, children }) {
 
 /** The endpoint form's value while it adds one: no endpoint id has a colon. */
 const ADDING = ":add";
+
+// The same query as `.providers-sheet.with-side` in `style.css`.
+const SPLIT = matchMedia("(min-width: 1000px), (min-width: 960px) and (pointer: fine)");
 
 function AccountWindows({ account }) {
     return html`<span class="provider-account-windows muted small">
@@ -454,6 +470,7 @@ export function ProvidersSheet() {
     const [accounts, setAccounts] = useState([]);
     const [loadError, setLoadError] = useState(null);
     const [query, setQuery] = useState("");
+    const [split, setSplit] = useState(SPLIT.matches);
     const loginButton = useRef(null);
 
     const load = async () => {
@@ -469,6 +486,13 @@ export function ProvidersSheet() {
     useEffect(() => {
         load();
     }, [store.state.models]);
+    useEffect(() => {
+        const change = () => setSplit(SPLIT.matches);
+
+        SPLIT.addEventListener("change", change);
+
+        return () => SPLIT.removeEventListener("change", change);
+    }, []);
     useLayoutEffect(() => {
         if (!auth) {
             loginButton.current?.focus();
@@ -505,7 +529,20 @@ export function ProvidersSheet() {
     const [endpointForm, setEndpointForm] = useState(null);
     const customIds = new Set((custom.list ?? []).map((endpoint) => endpoint.id));
 
-    const openEndpointForm = (id) => setEndpointForm((was) => (was === id ? null : id));
+    const endpointButton = useRef(null);
+
+    const openEndpointForm = (id, button) => {
+        endpointButton.current = button;
+        setEndpointForm((was) => (was === id ? null : id));
+    };
+
+    const cancelEndpointForm = () => {
+        setEndpointForm(null);
+
+        if (DESKTOP.matches) {
+            endpointButton.current?.focus();
+        }
+    };
 
     const endpointSaved = () => {
         setEndpointForm(null);
@@ -640,7 +677,7 @@ export function ProvidersSheet() {
                           key=${endpointForm}
                           editing=${custom.list?.find((endpoint) => endpoint.id === endpointForm)}
                           onDone=${endpointSaved}
-                          onCancel=${() => setEndpointForm(null)}
+                          onCancel=${cancelEndpointForm}
                       />`
             }
         <//>
@@ -682,7 +719,7 @@ export function ProvidersSheet() {
                     html`<button
                         class="button small"
                         aria-expanded=${endpointForm === ADDING}
-                        onClick=${() => openEndpointForm(ADDING)}
+                        onClick=${(event) => openEndpointForm(ADDING, event.currentTarget)}
                     >
                         Add
                     </button>`
@@ -692,7 +729,7 @@ export function ProvidersSheet() {
                     html`<button
                             class="button small"
                             aria-expanded=${endpointForm === provider.id}
-                            onClick=${() => openEndpointForm(provider.id)}
+                            onClick=${(event) => openEndpointForm(provider.id, event.currentTarget)}
                         >
                             Edit
                         </button>
@@ -750,31 +787,79 @@ export function ProvidersSheet() {
         }
     </div>`;
 
+    const names = Object.fromEntries((providers ?? []).map((each) => [each.id, each.name]));
+    // The classifier model is the owner's alone; the rest, anyone who manages this server's settings.
+    const settings = [
+        canManageServer &&
+            Array.isArray(store.state.server?.subagentModels) && [
+                "providers-subagents",
+                "Subagent models",
+                html`<${SubagentModels} names=${names} />`,
+            ],
+        isOwner(store.state.me) &&
+            store.state.server?.classifierModel !== undefined && [
+                "providers-classifier",
+                "Classifier model",
+                html`<${ClassifierModel} providers=${providers} />`,
+            ],
+        canManageServer &&
+            typeof store.state.server?.limitWaitHours === "number" && [
+                "providers-limit-wait",
+                "Wait for a limit",
+                html`<${LimitWait} />`,
+            ],
+    ].filter(Boolean);
+    const below = !split && settings.length > 0;
+    const defaults = settings.filter(([id]) => id !== "providers-subagents");
+
     return html`<${Sheet}
         title="Providers"
+        size=${canManageServer ? "wide" : "list"}
         onClose=${closeSheet}
         className=${`providers-sheet ${canManageServer ? "with-side" : ""}`}
     >
         <div class="providers-layout">
             ${
                 canManageServer &&
+                split &&
                 html`<aside class="providers-side" aria-label="Subagent models">
-                    <${SubagentModels}
-                        names=${Object.fromEntries(
-                            (providers ?? []).map((each) => [each.id, each.name]),
-                        )}
-                    />
+                    <${SubagentModels} names=${names} />
                 </aside>`
             }
             <div class="providers-main">
+                ${
+                    below &&
+                    html`<nav class="providers-jumps" aria-label="Provider settings">
+                        <span class="small muted">Settings below</span>
+                        ${settings.map(
+                            ([id, label]) => html`<button
+                                type="button"
+                                class="button small"
+                                key=${id}
+                                onClick=${() => document.getElementById(id)?.focus()}
+                            >
+                                ${label}
+                            </button>`,
+                        )}
+                    </nav>`
+                }
                 ${auth && !authInList && html`<${AuthDialog} inline=${true} />`}
-                ${isOwner(store.state.me) && html`<${ClassifierModel} providers=${providers} />`}
-                ${canManageServer && html`<${LimitWait} />`}
+                ${
+                    split &&
+                    defaults.length > 0 &&
+                    (DESKTOP.matches
+                        ? html`<details class="provider-defaults">
+                              <summary>${defaults.map(([, label]) => label).join(" · ")}</summary>
+                              ${defaults.map(([, , body]) => body)}
+                          </details>`
+                        : defaults.map(([, , body]) => body))
+                }
                 <label class="search">
                     <${Icon} name="search" size=${16} />
                     <input
                         type="search"
                         aria-label="Search providers"
+                        autofocus=${DESKTOP.matches && !auth}
                         placeholder="Search providers"
                         value=${query}
                         onInput=${(event) => setQuery(event.currentTarget.value)}
@@ -808,6 +893,23 @@ export function ProvidersSheet() {
                     </section>`,
                 )}
             </div>
+            ${
+                below &&
+                html`<section class="providers-settings" aria-label="Provider settings">
+                    ${settings.map(
+                        ([id, label, body]) => html`<div
+                            class="providers-setting"
+                            id=${id}
+                            key=${id}
+                            tabindex="-1"
+                            aria-label=${label}
+                            role="group"
+                        >
+                            ${body}
+                        </div>`,
+                    )}
+                </section>`
+            }
         </div>
     <//>`;
 }
@@ -869,8 +971,7 @@ function AuthFrame({ title, onClose, inline, focusKey, children }) {
         : html`<${Sheet} title=${title} size="dialog" onClose=${onClose}>${content}<//>`;
 }
 
-export function AuthDialog({ inline = false }) {
-    const { auth } = store.state;
+export function AuthDialog({ inline = false, auth = store.state.auth }) {
     const [value, setValue] = useState("");
 
     // Each question starts empty, also one that came before the reply to the answer before it.
@@ -960,6 +1061,7 @@ export function AuthDialog({ inline = false }) {
                         <input
                             type=${prompt.type === "secret" ? "password" : "text"}
                             aria-label=${prompt.message}
+                            autofocus=${!inline && matchMedia("(pointer: fine)").matches}
                             autocomplete="off"
                             placeholder=${prompt.placeholder ?? ""}
                             value=${value}

@@ -96,7 +96,12 @@ export function GalleryShareSheet({ file, theme = false }) {
         : file;
 
     if (!data) {
-        return html`<${Sheet} title=${`Share ${shareName}`} onClose=${closeSheet} className="gallery">
+        return html`<${Sheet}
+            title=${`Share ${shareName}`}
+            onClose=${closeSheet}
+            size="form"
+            className="gallery"
+        >
             ${problem ? html`<div class="error-box small">${problem}</div>` : html`<${Loader} label="Checking it" />`}
         <//>`;
     }
@@ -138,7 +143,12 @@ export function GalleryShareSheet({ file, theme = false }) {
     const filled = data.newEntryPage && `${data.newEntryPage}&value=${encodeURIComponent(text)}`;
     const link = filled && filled.length <= LINK_LIMIT ? filled : data.newEntryPage;
 
-    return html`<${Sheet} title=${`Share ${shareName}`} onClose=${closeSheet} className="gallery">
+    return html`<${Sheet}
+        title=${`Share ${shareName}`}
+        onClose=${closeSheet}
+        size="form"
+        className="gallery"
+    >
         <p class="muted small">
             Submit via a GitHub pull request. Pi Pocket makes no GitHub API calls.
         </p>
@@ -244,7 +254,7 @@ export function GalleryShareSheet({ file, theme = false }) {
             </div>
             <${Highlighted} class="gallery-code" text=${text} lang="json" />
         </div>
-        <div class="gallery-actions">
+        <div class="gallery-actions dialog-bar">
             ${
                 link &&
                 (blocked === null

@@ -18,6 +18,7 @@ import {
     runnersOffered,
     serverTitle,
     store,
+    worktreeReleasedOf,
 } from "../store.js";
 import { sessionStarted } from "../extension-ui.js";
 import { chooseFolder } from "../copy-draft.js";
@@ -32,6 +33,7 @@ import {
     startFolder,
 } from "../folder-paths.js";
 import { APPLE, html, Icon, Sheet, shortPath } from "../ui.js";
+import { useWorktreePreview, WorktreePreview } from "../worktree-preview.js";
 import { piSessionsAvailable } from "./pi-sessions.js";
 import { AHEAD_CHILDREN } from "../folder-cache.js";
 import { computerStarts, folderListings, HIDDEN_KEY } from "../folder-listings.js";
@@ -166,21 +168,28 @@ export function CwdSheet({
           view.conversation?.runnerName ??
           "another computer")
         : null;
+    const worktreesEnabled = server?.worktreesEnabled !== false;
     const [alwaysDefault, setAlwaysDefault] = useState(
         () => localStorage.getItem(ALWAYS_DEFAULT_KEY) === "1",
     );
     // Where it opens: default workspace if pinned, else the folder of the session you are in (Issue #96), when that
-    // session is on the computer whose folders show.
-    const initial = startFolder({
-        picking,
-        changing,
-        start,
-        runner,
-        sessionRunner: view.conversation?.runner ?? null,
-        sessionCwd: view.agent?.cwd ?? null,
-        alwaysDefault,
-        defaultCwd: server?.defaultCwd ?? null,
-    });
+    // session is on the computer whose folders show. A session whose worktree was released opens at the default
+    // workspace (home, on another computer): its folder is gone.
+    const initial =
+        !picking && worktreeReleasedOf(store.state.conversationId)
+            ? runner
+                ? "~"
+                : (server?.defaultCwd ?? "~")
+            : startFolder({
+                  picking,
+                  changing,
+                  start,
+                  runner,
+                  sessionRunner: view.conversation?.runner ?? null,
+                  sessionCwd: view.agent?.cwd ?? null,
+                  alwaysDefault,
+                  defaultCwd: server?.defaultCwd ?? null,
+              });
     const [listing, setListing] = useState(null);
     const [failed, setFailed] = useState(null);
     // The folder a click selected (mouse only): Open takes it over the one you are in.
@@ -207,11 +216,33 @@ export function CwdSheet({
     const asked = useRef(0);
     // Letters typed in the list jump to the folder they start; they add up for a moment.
     const typed = useRef({ text: "", at: 0 });
+    // Event-time snapshot so keyboard shortcuts and Open never read stale opt-in or target state.
+    const live = useRef(null);
     const home = listing?.home ?? server?.home;
     const folder = listing?.path ?? null;
     const dirs = listing?.dirs ?? [];
     const target = selected ?? folder;
     const here = changing && target !== null && target === view.agent?.cwd;
+    // A new worktree on this server is checked first (room, place), and Open waits for that check. The check reads
+    // this server's folders only: a session on another computer makes its worktree there unchecked.
+    const previewing = !changing && !picking && worktree && runner === null;
+    const previewEndpoint =
+        previewing && target !== null ? `worktree-preview?cwd=${encodeURIComponent(target)}` : null;
+    const worktreePreview = useWorktreePreview({
+        enabled: previewing,
+        endpoint: previewEndpoint,
+        worktreesEnabled,
+        debounceMs: 120,
+    });
+    const worktreeBlocked = previewing && !worktreePreview.ready;
+
+    /** The folder Open names changed: a worktree check made for the one before no longer counts. */
+    const retarget = (next) => {
+        if (live.current && next !== live.current.target) {
+            live.current.target = next;
+            live.current.ready = false;
+        }
+    };
 
     /**
      * Show a folder; `select`, a folder in it to select (the one stepped up from, with a mouse). `keepMissing`: the
@@ -221,9 +252,12 @@ export function CwdSheet({
         const ask = ++asked.current;
 
         const show = (result) => {
+            const next = touch ? null : select;
+
+            retarget(next ?? result.path);
             setListing(result);
             setFailed(null);
-            setSelected(touch ? null : select);
+            setSelected(next);
 
             if (!keepMissing) {
                 setMissing(null);
@@ -251,9 +285,16 @@ export function CwdSheet({
                 } else if (result !== kept) {
                     // Changed meanwhile: the selection stays while its folder is still there.
                     setListing(result);
-                    setSelected((now) =>
-                        now !== null && result.dirs?.some((dir) => dir.path === now) ? now : null,
-                    );
+                    setSelected((now) => {
+                        const next =
+                            now !== null && result.dirs?.some((dir) => dir.path === now)
+                                ? now
+                                : null;
+
+                        retarget(next ?? result.path);
+
+                        return next;
+                    });
                 }
             },
             (error) => {
@@ -358,7 +399,7 @@ export function CwdSheet({
             }
 
             // The list keeps the keys: a click gives the row the focus, which the list's keys ignore.
-            setSelected(path);
+            selectFolder(path);
             list.current?.focus({ preventScroll: true });
         },
         open: (path) => !touch && load(path),
@@ -379,18 +420,44 @@ export function CwdSheet({
         }
     };
 
+    const selectFolder = (next) => {
+        retarget(next ?? folder);
+        setSelected(next);
+    };
+
+    const toggleWorktree = (checked) => {
+        if (live.current) {
+            live.current.worktree = checked;
+            live.current.gated = checked && !changing && !picking && runner === null;
+
+            if (checked) {
+                live.current.ready = false;
+            }
+        }
+
+        setWorktree(checked);
+    };
+
     /** Start the session in the folder Open names (or a favorite's), or move this one there. */
-    const use = async (path = target) => {
-        if (path === null || starting.current || (changing && path === view.agent?.cwd)) {
+    const use = async (path) => {
+        const current = live.current;
+        const chosen = path === undefined ? current.target : path;
+
+        if (
+            chosen === null ||
+            starting.current ||
+            (changing && chosen === store.state.view.agent?.cwd) ||
+            (current.gated && (!current.ready || chosen !== current.target))
+        ) {
             return;
         }
 
         // Return the chosen path without starting or moving a session.
         if (picking) {
             if (onPick !== null) {
-                onPick(path);
+                onPick(chosen);
             } else {
-                chooseFolder(path);
+                chooseFolder(chosen);
                 goBack();
             }
 
@@ -402,14 +469,14 @@ export function CwdSheet({
 
         try {
             if (changing) {
-                await actions.configure({ cwd: path });
+                await actions.configure({ cwd: chosen });
                 closeSheet();
             } else {
                 // A new folder waits for its approval in Pi Pocket (`folder-requests.js`), here as on a runner.
                 // With Appearance's Extra folders off, the list does not show, so none go with the session.
-                const created = await actions.createSession(path, {
+                const created = await actions.createSession(chosen, {
                     runner,
-                    worktree,
+                    worktree: current.worktree,
                     extraFolders: prefs().pickerExtraFolders === true ? extraFolders : [],
                     otherComputers: elsewhere,
                 });
@@ -431,6 +498,16 @@ export function CwdSheet({
             starting.current = false;
             setBusy(false);
         }
+    };
+
+    live.current = {
+        favorites,
+        worktree,
+        gated: previewing,
+        target,
+        ready: worktreePreview.ready,
+        load,
+        use,
     };
 
     // Each person keeps favorites on the computers they may use.
@@ -459,16 +536,17 @@ export function CwdSheet({
 
     // Ctrl/⌘+1…9 starts a session in a favorite, while this is the New session picker on top. Caught before the
     // app's own keys; Alt+1…9 (sessions) has Alt, so it never gets here.
-    useEffect(() => {
+    useLayoutEffect(() => {
         if (changing || picking || extraPicker) {
             return;
         }
 
         const shortcut = (event) => {
+            const current = live.current;
             const sheet = store.state.sheet;
             const mod = APPLE ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
             const digit = /^Digit([1-9])$/.exec(event.code);
-            const favorite = digit && favorites[Number(digit[1]) - 1];
+            const favorite = digit && current.favorites[Number(digit[1]) - 1];
 
             if (
                 !mod ||
@@ -487,14 +565,22 @@ export function CwdSheet({
             event.stopImmediatePropagation();
 
             if (!event.repeat) {
-                use(favorite);
+                if (current.gated) {
+                    if (favorite !== current.target) {
+                        current.load(favorite);
+                    } else if (current.ready) {
+                        current.use(favorite);
+                    }
+                } else {
+                    current.use(favorite);
+                }
             }
         };
 
         addEventListener("keydown", shortcut, true);
 
         return () => removeEventListener("keydown", shortcut, true);
-    }, [changing, picking, favorites, worktree, elsewhere, extraFolders, extraPicker]);
+    }, [changing, picking, extraPicker]);
 
     const toggleHidden = () => {
         const next = !hidden;
@@ -545,10 +631,10 @@ export function CwdSheet({
                           Math.min(dirs.length - 1, at + (event.key === "ArrowDown" ? 1 : -1)),
                       );
 
-            setSelected(dirs[next]?.path ?? null);
+            selectFolder(dirs[next]?.path ?? null);
         } else if (event.key === "Home" || event.key === "End") {
             event.preventDefault();
-            setSelected(dirs[event.key === "Home" ? 0 : dirs.length - 1]?.path ?? null);
+            selectFolder(dirs[event.key === "Home" ? 0 : dirs.length - 1]?.path ?? null);
         } else if (event.key === "Enter") {
             event.preventDefault();
 
@@ -575,7 +661,7 @@ export function CwdSheet({
             typed.current = { text, at: now };
 
             if (found) {
-                setSelected(found.path);
+                selectFolder(found.path);
             }
         }
     };
@@ -604,7 +690,19 @@ export function CwdSheet({
     const crumbs = folder === null ? [] : crumbsOf(folder, home);
     const pathHint =
         separatorOf(home ?? "") === "\\" ? "A path: ~\\code or D:\\work" : "A path: ~/code or /srv";
-    const recent = (listing?.recent ?? []).filter((path) => !favorites.includes(path));
+    // A released worktree's folder is gone: it leaves the recent folders unless a live session still works there.
+    const liveCwds = new Set();
+    const releasedCwds = new Set();
+
+    for (const session of store.state.sessions) {
+        if ((session.runner ?? null) === (runner ?? null)) {
+            (worktreeReleasedOf(session) ? releasedCwds : liveCwds).add(session.cwd);
+        }
+    }
+
+    const recent = (listing?.recent ?? []).filter(
+        (path) => !favorites.includes(path) && (!releasedCwds.has(path) || liveCwds.has(path)),
+    );
     const favoriteLabels = recentLabels(favorites, home);
     const labels = recentLabels(recent, home);
     const places = [
@@ -751,6 +849,7 @@ export function CwdSheet({
                 (computer ? ` on ${computer}` : "")
         }
         onClose=${cancel}
+        size="wide"
         className="folder-sheet"
     >
         <div class="fp-bar">
@@ -944,7 +1043,7 @@ export function CwdSheet({
         <div class="fp-foot">
             <div class="fp-target" title=${target ? shortPath(target, home) : ""}>
                 <span class="muted">Folder:</span>
-                <span class="mono">${target ? shortPath(target, home) : "…"}</span>
+                <span class="mono"><bdi>${target ? shortPath(target, home) : "…"}</bdi></span>
                 ${
                     mayStar &&
                     target !== null &&
@@ -961,20 +1060,38 @@ export function CwdSheet({
                     </button>`
                 }
             </div>
+            ${
+                previewing &&
+                html`<${WorktreePreview}
+                    active=${true}
+                    state=${worktreePreview}
+                    owner=${owner}
+                    compact=${true}
+                />`
+            }
             <div class="fp-options">
                 ${
                     !changing &&
                     !picking &&
                     html`<label
-                        class="check"
-                        title="The session gets a branch of its own, apart from this folder"
+                        class=${`check${!worktreesEnabled && !worktree ? " disabled" : ""}`}
+                        title=${
+                            !worktreesEnabled && !worktree
+                                ? "New worktrees are turned off by the owner"
+                                : "The session gets a branch of its own, apart from this folder"
+                        }
                     >
                         <input
                             type="checkbox"
                             checked=${worktree}
-                            onChange=${(event) => setWorktree(event.currentTarget.checked)}
+                            disabled=${!worktreesEnabled && !worktree}
+                            onChange=${(event) => toggleWorktree(event.currentTarget.checked)}
                         />
-                        Own git worktree
+                        Own git worktree${
+                            !worktreesEnabled && !worktree
+                                ? html` <span class="muted small">(turned off)</span>`
+                                : ""
+                        }
                     </label>`
                 }
                 ${
@@ -1028,7 +1145,7 @@ export function CwdSheet({
                     type="button"
                     class="button primary"
                     title=${touch ? undefined : "Ctrl+Enter"}
-                    disabled=${target === null || busy || here}
+                    disabled=${target === null || busy || here || worktreeBlocked}
                     onClick=${() => use()}
                 >
                     ${here ? "Already here" : changing ? "Move here" : "Open"}

@@ -169,7 +169,7 @@ const shownParts = () =>
 
 /** Tap a button of the page shown. One that shows while its page still saves takes no click: wait for it. */
 async function tap(label: string): Promise<void> {
-    const found = `[...document.querySelectorAll(".pages-detail button")].find((each) => (each.getAttribute("aria-label") ?? each.textContent.trim()) === ${JSON.stringify(label)} && !each.disabled)`;
+    const found = `[...document.querySelectorAll(".pages-detail button")].find((each) => (each.getAttribute("aria-label") ?? each.textContent.trim()) === ${JSON.stringify(label)} && !each.disabled && each.getAttribute("aria-disabled") !== "true")`;
 
     await until(
         () => inPage<boolean>(`return JSON.stringify(${found} !== undefined)`),
@@ -189,7 +189,7 @@ const switches = () =>
     inPage<string[]>(`
         return JSON.stringify(
             [...document.querySelectorAll(".pages-detail [role=switch]")].map(
-                (each) => each.getAttribute("aria-label") + (each.disabled ? " (disabled)" : ""),
+                (each) => each.getAttribute("aria-label") + (each.disabled || each.getAttribute("aria-disabled") === "true" ? " (disabled)" : ""),
             ),
         );
     `);
@@ -2505,7 +2505,7 @@ test(
 
         /** Tap a button of the page shown. One that shows while its page still saves takes no click: wait for it. */
         const tap = async (label: string) => {
-            const found = `[...document.querySelectorAll(".pages-detail button")].find((each) => (each.getAttribute("aria-label") ?? each.textContent.trim()) === ${JSON.stringify(label)} && !each.disabled)`;
+            const found = `[...document.querySelectorAll(".pages-detail button")].find((each) => (each.getAttribute("aria-label") ?? each.textContent.trim()) === ${JSON.stringify(label)} && !each.disabled && each.getAttribute("aria-disabled") !== "true")`;
 
             await until(
                 () => inPage<boolean>(`return JSON.stringify(${found} !== undefined)`),
@@ -2611,7 +2611,7 @@ test(
 
         /** Tap the button of `group` that says `label`, once it is there and takes a click. */
         const press = async (group: string, label: string) => {
-            const found = `[...document.querySelectorAll('.pages-detail ${group} button')].find((each) => each.textContent.trim() === ${JSON.stringify(label)} && !each.disabled)`;
+            const found = `[...document.querySelectorAll('.pages-detail ${group} button')].find((each) => each.textContent.trim() === ${JSON.stringify(label)} && !each.disabled && each.getAttribute("aria-disabled") !== "true")`;
 
             await until(
                 () => inPage<boolean>(`return JSON.stringify(${found} !== undefined)`),
@@ -3123,7 +3123,7 @@ test(
 
         /** Tap a button of the sheet. Wait until it takes a click. */
         const tap = async (label: string, where = ".sheet") => {
-            const found = `[...document.querySelectorAll(${JSON.stringify(where + " button")})].find((each) => (each.getAttribute("aria-label") ?? each.textContent.trim()) === ${JSON.stringify(label)} && !each.disabled)`;
+            const found = `[...document.querySelectorAll(${JSON.stringify(where + " button")})].find((each) => (each.getAttribute("aria-label") ?? each.textContent.trim()) === ${JSON.stringify(label)} && !each.disabled && each.getAttribute("aria-disabled") !== "true")`;
 
             await until(
                 () => inPage<boolean>(`return JSON.stringify(${found} !== undefined)`),
@@ -3142,8 +3142,15 @@ test(
             );
 
         const fitsPhone = async () => {
+            // A sheet that replaces another slides in from the side for a moment (`sheet-handoff`): measured after it.
             assert.deepEqual(
                 await inPage<string[]>(`
+                    const sheet = document.querySelector(".sheet");
+                    await Promise.all(
+                        (sheet?.getAnimations({ subtree: true }) ?? [])
+                            .filter((each) => each.effect?.getComputedTiming().iterations !== Infinity)
+                            .map((each) => each.finished.catch(() => undefined)),
+                    );
                     return JSON.stringify(
                         [...document.querySelectorAll(".sheet, .sheet *")]
                             .filter((each) => each.getBoundingClientRect().right > innerWidth + 0.5 || each.getBoundingClientRect().left < -0.5)
@@ -3678,7 +3685,7 @@ test(
         return JSON.stringify([...document.querySelectorAll(${JSON.stringify(HERE + " [data-right]")})].map((row) => {
             const control = row.querySelector('[role="switch"]');
 
-            return { key: row.dataset.right, on: control.getAttribute("aria-checked") === "true", disabled: control.disabled, hint: row.querySelector(".muted").textContent.trim() };
+            return { key: row.dataset.right, on: control.getAttribute("aria-checked") === "true", disabled: control.disabled || control.getAttribute("aria-disabled") === "true", hint: row.querySelector(".muted").textContent.trim() };
         }));
     `);
         const switchOn = (answer: boolean) =>
@@ -5077,7 +5084,7 @@ const checks = () =>
         return JSON.stringify(Object.fromEntries(
             [...document.querySelectorAll(".pages-detail .sel-check > input[aria-label]")].map((each) => [
                 each.getAttribute("aria-label"),
-                (each.indeterminate ? "mixed" : each.checked ? "on" : "off") + (each.disabled ? " (disabled)" : ""),
+                (each.indeterminate ? "mixed" : each.checked ? "on" : "off") + (each.disabled || each.getAttribute("aria-disabled") === "true" ? " (disabled)" : ""),
             ]),
         ));
     `);
@@ -5103,13 +5110,13 @@ const bar = () =>
 
         return JSON.stringify(bar === null ? "" : [
             bar.querySelector(".sel-count").textContent.trim(),
-            ...[...bar.querySelectorAll("button")].map((each) => each.textContent.replace(/\\s+/g, " ").trim() + (each.disabled ? " (disabled)" : "")),
+            ...[...bar.querySelectorAll("button")].map((each) => each.textContent.replace(/\\s+/g, " ").trim() + (each.disabled || each.getAttribute("aria-disabled") === "true" ? " (disabled)" : "")),
         ].join(" | "));
     `);
 
 /** Press the button of the selection's bar that says `text`, once it takes a click; a question it asks is kept, and answered yes. */
 async function inBar(text: string): Promise<void> {
-    const found = `[...document.querySelectorAll('.pages-detail [data-part="select-bar"] button')].find((each) => each.textContent.replace(/\\s+/g, " ").trim() === ${JSON.stringify(text)} && !each.disabled)`;
+    const found = `[...document.querySelectorAll('.pages-detail [data-part="select-bar"] button')].find((each) => each.textContent.replace(/\\s+/g, " ").trim() === ${JSON.stringify(text)} && !each.disabled && each.getAttribute("aria-disabled") !== "true")`;
 
     await until(
         () => inPage<boolean>(`return JSON.stringify(${found} !== undefined)`),

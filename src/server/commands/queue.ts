@@ -477,6 +477,8 @@ export class RunQueue {
         }
 
         app.spend.check(user, id);
+        app.requireWorktreeNotReleased(id);
+        app.sessionCleanup.autoWorktreeCleanup.cancelCompletionRelease(id);
         await this.stopped(id);
         const conversation = await app.conversation(id);
         const held = (await app.harness.snapshot(HeldDoc, id, context))?.items ?? [];
@@ -496,6 +498,9 @@ export class RunQueue {
                         }
 
                         await this.gate(tx, id);
+                        // The wheel may have moved since the first check, or between two of these.
+                        await app.requireTurn(id, user, tx);
+                        await app.requireWorktreeNotReleasedInTx(tx, id);
 
                         app.spend.check(this.requireRequester(id, user.id), id);
                         const allowed = canRequeue(id, item.requestId, this.#canSteer);
@@ -776,6 +781,12 @@ export class RunQueue {
                     }
 
                     this.requireRequester(id, user.id);
+
+                    // To Steer, with the wheel checked again here: it may have moved meanwhile.
+                    if (mode !== "followUp") {
+                        await app.requireTurn(id, user, tx);
+                    }
+
                     item.mode = mode;
 
                     return true;
@@ -805,7 +816,9 @@ export class RunQueue {
             { content: UserInput; entry?: InputEntry } | { submissionId: number }
         ),
         admissionContext: Context = context,
-    ): Promise<{ submissionId: SubmissionId } | { task: TaskId; started: boolean }> {
+    ): Promise<
+        { submissionId: SubmissionId; known?: boolean } | { task: TaskId; started: boolean }
+    > {
         const app = this.#app;
         const conversation = await app.conversation(id);
 
@@ -824,7 +837,7 @@ export class RunQueue {
                     // The task is the receipt until the actual submission exists. Two concurrent POSTs, and a retry after
                     // a restart between stop and send, find that same handoff rather than stopping a newer run.
                     if (known !== undefined) {
-                        return { submissionId: known.id };
+                        return { submissionId: known.id, known: true };
                     }
 
                     if (pending !== undefined) {
@@ -832,6 +845,12 @@ export class RunQueue {
                     }
 
                     await this.gate(tx, id, false);
+                    // Only the driver interrupts: checked again here, as the wheel may have moved meanwhile.
+                    await app.requireTurn(
+                        id,
+                        this.requireRequester(id, requestPerson(input.requestId)?.userId),
+                        tx,
+                    );
 
                     const items = (await tx.doc(InboxDoc, id)).items;
                     const item =
@@ -853,6 +872,7 @@ export class RunQueue {
 
                     if (live.run === undefined && "content" in input) {
                         check();
+                        await app.requireWorktreeNotReleasedInTx(tx, id);
 
                         return {
                             submissionId: await conversation.admit(tx, {
@@ -929,6 +949,7 @@ export class RunQueue {
                     }
 
                     check();
+                    await app.requireWorktreeNotReleasedInTx(tx, id);
 
                     if (item !== undefined) {
                         tx.settleSubmission(item.id, { status: "unanswered", reason: "aborted" });

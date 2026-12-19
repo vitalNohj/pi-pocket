@@ -344,6 +344,8 @@ describe("the page compares no role", () => {
         'src/server/extensions/antigravity/run-view.js:const who = steer.from === "owner" ? "you" : "Pi";',
         'src/server/extensions/antigravity/run-view.js:(steer) => steer.from === "owner" && steer.message === mine.message,',
         'web/panel-state.js:return sheet?.type === "viewer" ? sheet : null;',
+        'web/sheets.js:if (sheet.type === "viewer" || sheet.type === "image") {',
+        'web/sheets.js:return hasScrim(kind) ? "modal" : kind === "pop" || kind === "viewer" ? kind : null;',
         'web/sheets/viewers.js:if (message.type === "pocket-selection" && store.state.sheet?.type === "viewer") {',
     ]);
 
