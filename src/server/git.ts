@@ -128,29 +128,50 @@ async function collectRepoFilters(
         );
     }
 
-    const [own, nested] = await Promise.all([
+    // Git reads into a submodule, or a repository added inside, only through a gitlink in the index. Most repositories
+    // have none: then the scan is these two commands, run at once. The whole index is listed from `cwd` (`:(top)`,
+    // which needs pathspec magic on), with paths from the top of the repository.
+    const [own, index] = await Promise.all([
         run(cwd, FILTER_KEYS, { ...base, allowExit: [1] }),
-        // Each submodule's own config, at every depth, in one command.
-        run(
-            cwd,
-            [
-                "submodule",
-                "foreach",
-                "--recursive",
-                "--quiet",
-                `git ${FILTER_KEYS.map((arg) => `'${arg}'`).join(" ")} || :`,
-            ],
-            base,
-        ).catch((error: unknown) => {
-            if (saidNo(error)) {
-                return undefined;
-            }
-
-            throw error;
+        run(cwd, ["ls-files", "-z", "-s", "--full-name", "--", ":(top)"], {
+            ...base,
+            maxBuffer: 256 * 1024 * 1024,
+            env: { ...base.env, GIT_LITERAL_PATHSPECS: "0" },
         }),
     ]);
 
     addRepoFilters(own, names);
+
+    const linked = index
+        .split("\0")
+        .filter((entry) => entry.startsWith("160000 "))
+        .map((entry) => entry.slice(entry.indexOf("\t") + 1));
+
+    if (linked.length === 0) {
+        return;
+    }
+
+    const top = (await run(cwd, ["rev-parse", "--show-toplevel"], base)).trim();
+    const gitlinks = linked.map((path) => `${top}/${path}`);
+
+    // Each submodule's own config, at every depth, in one command.
+    const nested = await run(
+        cwd,
+        [
+            "submodule",
+            "foreach",
+            "--recursive",
+            "--quiet",
+            `git ${FILTER_KEYS.map((arg) => `'${arg}'`).join(" ")} || :`,
+        ],
+        base,
+    ).catch((error: unknown) => {
+        if (saidNo(error)) {
+            return undefined;
+        }
+
+        throw error;
+    });
 
     if (nested !== undefined) {
         addRepoFilters(nested, names);
@@ -158,20 +179,9 @@ async function collectRepoFilters(
         return;
     }
 
-    // `foreach` stops at a repository added inside without a `.gitmodules` entry, which git still reads: find every
-    // gitlink in the index, and read each one that is a repository.
-    const top = (await run(cwd, ["rev-parse", "--show-toplevel"], base)).trim();
-    const index = await run(top, ["ls-files", "-z", "-s"], {
-        ...base,
-        maxBuffer: 256 * 1024 * 1024,
-    });
-
-    for (const entry of index.split("\0")) {
-        if (!entry.startsWith("160000 ")) {
-            continue;
-        }
-
-        const inner = `${top}/${entry.slice(entry.indexOf("\t") + 1)}`;
+    // `foreach` stops at a repository added inside without a `.gitmodules` entry, which git still reads: read each
+    // gitlink that is a repository.
+    for (const inner of gitlinks) {
         // Not populated: no repository there, and git must not take the one around it for it.
         const populated = await run(top, ["-C", inner, "rev-parse", "--show-toplevel"], {
             ...base,
