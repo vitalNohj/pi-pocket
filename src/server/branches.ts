@@ -358,10 +358,20 @@ async function refuseFilteredSwitch(
         target.track !== undefined ? `refs/remotes/${target.track}` : `refs/heads/${target.name}`;
     const run = gitIn(access);
     // `diff --name-only` names paths from the top of the repository, and `check-attr` reads paths from its own folder:
-    // both run at the top, so a session in a subfolder checks the same files.
+    // both run at the top, so a session in a subfolder checks the same files. `--no-relative`: a `diff.relative`
+    // setting changes none of them.
     const top = (await run(cwd, ["rev-parse", "--show-toplevel"])).trim();
     const changed = (
-        await run(top, ["diff", "--name-only", "-z", "--no-renames", "HEAD", to, "--"])
+        await run(top, [
+            "diff",
+            "--name-only",
+            "--no-relative",
+            "-z",
+            "--no-renames",
+            "HEAD",
+            to,
+            "--",
+        ])
     )
         .split("\0")
         .filter((path) => path !== "");

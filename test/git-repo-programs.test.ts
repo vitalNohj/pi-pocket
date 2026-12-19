@@ -7,6 +7,7 @@ import {
     mkdirSync,
     mkdtempSync,
     readFileSync,
+    realpathSync,
     rmSync,
     utimesSync,
     writeFileSync,
@@ -569,6 +570,15 @@ test("a refused worktree leaves another worktree whose drive is away still regis
         createRunnerWorktree(work, join(root, "trees"), "there", localWorktrees),
         /"evil" filter, which Pocket does not run: make the worktree with git/,
     );
-    assert.match(git("worktree", "list", "--porcelain"), new RegExp(`worktree ${away}`));
+    // Git names the folder by its real path (on macOS the temporary folder is under /private).
+    const listed = git("worktree", "list", "--porcelain")
+        .split("\n")
+        .filter((line) => line.startsWith("worktree "))
+        .map((line) => line.slice("worktree ".length));
+
+    assert.ok(
+        listed.includes(join(realpathSync(root), "away")),
+        `the away worktree is still registered: ${listed.join(", ")}`,
+    );
     assert.equal(git("branch", "--list", "pocket/*").trim(), "");
 });
