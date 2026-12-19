@@ -1216,6 +1216,15 @@ export default function setup(pocket) {
         const [confirming, setConfirming] = useState(false);
         const [round, setRound] = useState(0);
         const state = usePlan({ olderThanDays: days }, round);
+        // Whether this person is the owner, from the last answer: the worktree sections stay while the plan loads
+        // again (after a removal they refresh themselves; unmounted they could not).
+        const ownerSeen = useRef(false);
+
+        if (state.owner !== undefined) {
+            ownerSeen.current = state.owner;
+        }
+
+        const owner = state.owner ?? ownerSeen.current;
         const [working, setWorking] = useState(false);
         const [confirmCompact, setConfirmCompact] = useState(false);
         const [activeJob, setActiveJob] = useState(null);
@@ -1393,7 +1402,7 @@ export default function setup(pocket) {
             }
             ${
                 // The worktree scan and automatic cleanup are the owner's alone.
-                state.owner &&
+                owner &&
                 html`<${WorktreeInventorySection}
                         onRemoved=${() => setRound(round + 1)}
                         close=${close}

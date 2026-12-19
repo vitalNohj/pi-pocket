@@ -582,3 +582,55 @@ test("a refused worktree leaves another worktree whose drive is away still regis
     );
     assert.equal(git("branch", "--list", "pocket/*").trim(), "");
 });
+
+test("Undo checks who may undo it after it reads the repository, right before the file changes", async (t) => {
+    const root = mkdtempSync(join(tmpdir(), "pocket-repo-programs-"));
+    const work = join(root, "work");
+    const git = repo(work);
+
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    writeFileSync(join(work, "kept.txt"), "base\n");
+    git("add", ".");
+    git("commit", "-qm", "base");
+    writeFileSync(join(work, "kept.txt"), "edited\n");
+    writeFileSync(join(work, "new.txt"), "new\n");
+
+    // The check fails once the filter settings were read: the last read before the file changes.
+    let read = false;
+    const reading: FolderAccess = {
+        ...localAccess,
+        git: async (cwd, args, options) => {
+            if (args.includes("--get-regexp")) {
+                read = true;
+            }
+
+            return localAccess.git(cwd, args, options);
+        },
+    };
+
+    const check = () => {
+        if (read) {
+            throw new Error("Pi is working here.");
+        }
+    };
+
+    await assert.rejects(revertFile(work, "kept.txt", false, reading, check), /Pi is working here/);
+    assert.equal(readFileSync(join(work, "kept.txt"), "utf8"), "edited\n", "the edit stays");
+
+    // A new file goes with no filter read: the check still runs right before it does.
+    let asked = 0;
+
+    await assert.rejects(
+        revertFile(work, "new.txt", false, localAccess, () => {
+            asked++;
+
+            throw new Error("No longer the driver.");
+        }),
+        /No longer the driver/,
+    );
+    assert.equal(asked, 1);
+    assert.ok(existsSync(join(work, "new.txt")), "the new file stays");
+
+    await revertFile(work, "kept.txt", false, localAccess, () => undefined);
+    assert.equal(readFileSync(join(work, "kept.txt"), "utf8"), "base\n");
+});

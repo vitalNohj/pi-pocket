@@ -387,17 +387,22 @@ export class Workspace {
             throw new HttpError(400, `${name ? `“${name}”` : "That"} cannot be a branch name.`);
         }
 
-        if (this.#app.isBusy(id)) {
-            throw new HttpError(
-                409,
-                "Pi is working here: wait for it, or stop it, before switching branches.",
-            );
-        }
+        const idle = () => {
+            if (this.#app.isBusy(id)) {
+                throw new HttpError(
+                    409,
+                    "Pi is working here: wait for it, or stop it, before switching branches.",
+                );
+            }
+        };
+
+        idle();
 
         const before = this.head(id);
 
         // The checks above read the repository, there on a runner: the branch switches only for who still drives it,
-        // checked again right before git switches it, after the filter checks that read the repository too.
+        // with Pi still not working, checked again right before git switches it, after the filter checks that read
+        // the repository too.
         this.#app.recheck(id, user);
         await switchBranch(
             cwd,
@@ -407,7 +412,10 @@ export class Workspace {
                 ...(track ? { track } : {}),
             },
             access,
-            () => this.#app.recheck(id, user),
+            () => {
+                this.#app.recheck(id, user);
+                idle();
+            },
         ).catch((error: unknown) => {
             if (error instanceof HttpError) {
                 throw error;
@@ -1012,16 +1020,21 @@ export class Workspace {
         this.requireLocal(id);
         await this.#app.requireDriver(id, user);
 
-        if (this.#app.isBusy(id)) {
-            throw new HttpError(
-                409,
-                "Pi is working here: wait for it, or stop it, before undoing a file.",
-            );
-        }
+        const idle = () => {
+            if (this.#app.isBusy(id)) {
+                throw new HttpError(
+                    409,
+                    "Pi is working here: wait for it, or stop it, before undoing a file.",
+                );
+            }
+        };
+
+        idle();
 
         const access = await this.#access(id);
 
-        // Still theirs to drive when the file is undone.
+        // Still theirs to drive, with Pi not working, when the file is undone: checked again after `revertFile` reads
+        // the repository, right before it changes the file.
         this.#app.recheck(id, user);
 
         const kind = await revertFile(
@@ -1029,7 +1042,15 @@ export class Workspace {
             path,
             this.#app.readableFolders(user, id) !== undefined,
             access,
+            () => {
+                this.#app.recheck(id, user);
+                idle();
+            },
         ).catch((error: unknown) => {
+            if (error instanceof HttpError) {
+                throw error;
+            }
+
             throw new HttpError(409, describe(error));
         });
         const what =

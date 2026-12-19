@@ -1187,15 +1187,17 @@ async function diffOfNow(
 /**
  * Put one changed file back as the last commit has it: edits undone, a deleted file back, a new file gone. As with
  * `diffOf`, only a file git lists as changed, so the path cannot point anywhere else; with `onlyHere`, only one in
- * `cwd`. A renamed file is left alone, as undoing it changes two paths.
+ * `cwd`. A renamed file is left alone, as undoing it changes two paths. `check` (who may still undo it) runs after
+ * the reads, right before the file or the index changes, with nothing awaited between.
  */
 export function revertFile(
     cwd: string,
     path: string,
     onlyHere = false,
     access: FolderAccess = localAccess,
+    check: () => void = () => {},
 ): Promise<ChangeKind> {
-    return inChangesScan(() => revertFileNow(cwd, path, onlyHere, access));
+    return inChangesScan(() => revertFileNow(cwd, path, onlyHere, access, check));
 }
 
 async function revertFileNow(
@@ -1203,6 +1205,7 @@ async function revertFileNow(
     path: string,
     onlyHere: boolean,
     access: FolderAccess,
+    check: () => void,
 ): Promise<ChangeKind> {
     const git = gitIn(access);
     const { root, change, hasHead } = await changeOf(access, cwd, path, onlyHere);
@@ -1220,6 +1223,7 @@ async function revertFileNow(
     }
 
     if (kind === "new") {
+        check();
         await access.remove(file);
 
         return kind;
@@ -1234,6 +1238,7 @@ async function revertFileNow(
 
     if ((kind === "added" && !inHead) || !hasHead) {
         // Added since the last commit (or there is no commit): out of the index, then gone.
+        check();
         await git(root, ["rm", "--cached", "--quiet", "--force", "--", path]);
         await access.remove(file);
 
@@ -1255,6 +1260,7 @@ async function revertFileNow(
         );
     }
 
+    check();
     await git(root, ["restore", "--source=HEAD", "--staged", "--worktree", "--", path]);
 
     return kind;

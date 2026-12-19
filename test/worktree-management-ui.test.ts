@@ -348,6 +348,18 @@ test(
             "branch stays after UI worktree removal",
         );
         assert.equal(existsSync(orphanDir), true, "orphan folder untouched");
+        // The plan loads again after the removal, and the scan refreshes itself: its list stays, without the removed one.
+        await until(
+            () =>
+                inPage<boolean>(`
+                    return JSON.stringify(
+                        document.querySelector(".cleanup-inv-list") !== null &&
+                        document.querySelector('[data-action="remove-worktree"][data-session-id="${eligibleId}"]') === null,
+                    );
+                `),
+            "the worktree scan, refreshed and still shown after the removal",
+            10_000,
+        );
 
         const pageErrors = await inPage<string[]>(`return JSON.stringify(window.__ppErrors)`);
 
