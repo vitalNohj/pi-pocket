@@ -110,10 +110,27 @@ async function recordResponse(response: Response): Promise<ResponseFacts> {
 /** A request made with this in its options never waits: it fails as it would without the gate (titles, summaries). */
 export const NO_WAIT = Symbol("pocket.noWait");
 
-/** `options`, marked so that its request does not wait for a limit. */
-export function noWait<const T extends object>(options: T, cacheReplay = false): T {
-    return { ...options, [NO_WAIT]: cacheReplay ? "replay" : true };
+/**
+ * A cache refresh: it goes on the account that served the request it repeats, or not at all. `account` is that route's
+ * ID as `SERVED_BY` told it (the provider ID for the primary); undefined when it is not known.
+ */
+export type CacheReplay = { account: string | undefined };
+
+/** `options`, marked so that its request does not wait for a limit; `replay` marks a cache refresh. */
+export function noWait<const T extends object>(options: T, replay?: CacheReplay): T {
+    return { ...options, [NO_WAIT]: replay ?? true };
 }
+
+/**
+ * A callback in a request's options that hears the route of each attempt of a model with an account pool (the last one
+ * is the account that served it), so a cache refresh can go on that account and no other.
+ */
+export const SERVED_BY = Symbol("pocket.servedBy");
+
+type Marked = SimpleStreamOptions & {
+    [NO_WAIT]?: true | CacheReplay;
+    [SERVED_BY]?: (account: string) => void;
+};
 
 export type LimitTuning = {
     /** The soonest a wait ends, so a reset of "now" cannot make a loop. */
@@ -458,19 +475,20 @@ export class LimitGate {
         const underlying = models.streamSimple.bind(models);
 
         models.streamSimple = (model, context, options) => {
-            const marked = options as
-                (SimpleStreamOptions & { [NO_WAIT]?: true | "replay" }) | undefined;
-            const replay = marked?.[NO_WAIT] === "replay";
-            const wait = marked?.[NO_WAIT] === undefined && this.#deps.hours() > 0;
+            const marked = options as Marked | undefined;
+            const flag = marked?.[NO_WAIT];
+            const replay = typeof flag === "object" ? flag : undefined;
+            const served = marked?.[SERVED_BY];
+            const wait = flag === undefined && this.#deps.hours() > 0;
             const pool = options?.apiKey === undefined ? this.#deps.accounts?.(model) : undefined;
-            const { [NO_WAIT]: _marked, ...rest } = marked ?? {};
-            const request = _marked === undefined ? options : rest;
+            const { [NO_WAIT]: _flag, [SERVED_BY]: _served, ...rest } = marked ?? {};
+            const request = flag === undefined && served === undefined ? options : rest;
 
             if (!wait && pool === undefined) {
                 return underlying(model, context, this.#observing(model, request));
             }
 
-            return this.#stream(underlying, model, context, request, pool, wait, replay);
+            return this.#stream(underlying, model, context, request, pool, wait, replay, served);
         };
     }
 
@@ -625,9 +643,16 @@ export class LimitGate {
         return out;
     }
 
-    /** An account of a pool was added or removed: waiting requests read the pool again. */
+    /**
+     * An account of a pool was added or removed: requests waiting at a model's shared gate read the pool again. A
+     * request's own backoff is about that request, not its account: it waits on.
+     */
     accountsChanged(): void {
         for (const gate of this.#gates.values()) {
+            if (gate.scope !== "model") {
+                continue;
+            }
+
             for (const waiter of gate.waiters) {
                 waiter.refresh?.();
             }
@@ -778,11 +803,12 @@ export class LimitGate {
         options: SimpleStreamOptions | undefined,
         pool: Promise<readonly LimitAccount[]> | undefined,
         wait: boolean,
-        replay: boolean,
+        replay: CacheReplay | undefined,
+        served: ((account: string) => void) | undefined,
     ): AssistantMessageEventStream {
         const out = createAssistantMessageEventStream();
 
-        void this.#run(underlying, model, context, options, out, pool, wait, replay).catch(
+        void this.#run(underlying, model, context, options, out, pool, wait, replay, served).catch(
             (error: unknown) => {
                 const message = failure(model, this.#now(), "error", String(error));
 
@@ -802,7 +828,8 @@ export class LimitGate {
         out: AssistantMessageEventStream,
         pool: Promise<readonly LimitAccount[]> | undefined,
         wait: boolean,
-        replay: boolean,
+        replay: CacheReplay | undefined,
+        served: ((account: string) => void) | undefined,
     ): Promise<void> {
         const signal = options?.signal;
         const started = this.#now();
@@ -840,9 +867,18 @@ export class LimitGate {
         };
 
         waiter.refresh = () => {
+            if (pool === undefined) {
+                return;
+            }
+
             void reread().then(() => {
-                // A waiter (not the canary, whose request is out) routes again: a new account may take it now.
-                if (waiter.at !== undefined && waiter.at.canary !== waiter) {
+                // A waiter at its model's gate (not the canary, whose request is out) routes again: a new account may
+                // take it now. A request's own backoff is not about its account, so it waits on.
+                if (
+                    waiter.at !== undefined &&
+                    waiter.at.scope === "model" &&
+                    waiter.at.canary !== waiter
+                ) {
                     waiter.reroute = true;
                     waiter.poke?.();
                 }
@@ -856,7 +892,13 @@ export class LimitGate {
                 options?.sessionId === undefined
                     ? undefined
                     : JSON.stringify([model.provider, options.sessionId]);
-            let preferred = assignment === undefined ? undefined : this.#assigned.get(assignment);
+            // A cache refresh routes to the account that served the request it repeats; a real request to its session's.
+            let preferred =
+                replay !== undefined
+                    ? replay.account
+                    : assignment === undefined
+                      ? undefined
+                      : this.#assigned.get(assignment);
 
             for (;;) {
                 if (isAborted(signal)) {
@@ -880,12 +922,14 @@ export class LimitGate {
                 const route = this.#route(model, choices, preferred, wait);
                 const accountId = route?.token === undefined ? undefined : route.id;
 
-                // A cache refresh goes on the account whose cache it keeps, or not at all. A session with no account kept
-                // used the primary only if there is no extra account now: else its account is not known (an evicted
-                // assignment), and nothing is sent.
-                const kept = preferred ?? (accounts === undefined ? model.provider : undefined);
-
-                if (replay && pool !== undefined && (route?.id ?? model.provider) !== kept) {
+                // A cache refresh goes on the account that served its request, or not at all: not when that account is
+                // gone, and not when it is not known.
+                if (
+                    replay !== undefined &&
+                    pool !== undefined &&
+                    (replay.account === undefined ||
+                        (route?.id ?? model.provider) !== replay.account)
+                ) {
                     return end(
                         failure(model, started, "error", "No active account for cache refresh"),
                     );
@@ -943,7 +987,7 @@ export class LimitGate {
 
                     // Its sign-in cannot be renewed: another account takes the request, and the session after it. A
                     // cache refresh does not move: its cache is on this account.
-                    if (apiKey === undefined && replay) {
+                    if (apiKey === undefined && replay !== undefined) {
                         return end(
                             failure(
                                 model,
@@ -971,15 +1015,20 @@ export class LimitGate {
                 }
 
                 // While there is an extra account, every request keeps its route, the primary too and also without
-                // waiting: a cache refresh of the session must find the account its cache is on. With none left, a kept
-                // route is replaced by the primary. A pool of the primary alone keeps nothing (no write per session).
+                // waiting: the session's next turn goes where its cache is. With none left, a kept route is replaced by
+                // the primary. A pool of the primary alone keeps nothing (no write per session).
                 if (
                     assignment !== undefined &&
-                    !replay &&
+                    replay === undefined &&
                     pool !== undefined &&
                     (accounts !== undefined || this.#assigned.has(assignment))
                 ) {
                     this.#remember(assignment, route?.id ?? model.provider);
+                }
+
+                // The route of this attempt: the last one heard is the account that served the request.
+                if (pool !== undefined) {
+                    served?.(route?.id ?? model.provider);
                 }
 
                 // The canary's first content opens its gate, while the answer still streams: the others need not wait for

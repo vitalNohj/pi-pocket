@@ -15,6 +15,7 @@ import {
     LimitGate,
     type LimitTuning,
     noWait,
+    SERVED_BY,
 } from "../src/server/limit-gate.ts";
 
 const TUNING: Partial<LimitTuning> = {
@@ -193,6 +194,19 @@ function pool(...extra: string[]) {
     };
 }
 
+/** Options that hear the route of each attempt, as the cache keeper does: `seen.at(-1)` served the request. */
+function served(options: SimpleStreamOptions = {}) {
+    const seen: string[] = [];
+
+    return {
+        seen,
+        options: {
+            ...options,
+            [SERVED_BY]: (route: string) => seen.push(route),
+        } as SimpleStreamOptions,
+    };
+}
+
 const quota = {
     fail:
         "The ChatGPT user has reached their Subscription Sharing usage limit. " +
@@ -256,19 +270,21 @@ test("a cache refresh never moves to another account, also once the last extra o
     const accounts = pool("x");
     const g = gate({ ...accounts.deps, tuning: { ...TUNING, subscriptionBackoffMs: 60_000 } });
     const rt = fake([quota], { ok: true });
+    const real = served({ sessionId: "1" });
 
     g.install(rt.models);
 
     try {
-        // The primary's quota moves the session to x, and it stays there.
-        assert.equal((await ask(rt, "m", "p", { sessionId: "1" })).stopReason, "stop");
+        // The primary's quota moves the request to x, and x serves it.
+        assert.equal((await ask(rt, "m", "p", real.options)).stopReason, "stop");
+        assert.deepEqual(real.seen, ["p", "x"]);
         assert.deepEqual(
             rt.calls.map(({ apiKey }) => apiKey),
             [undefined, "x-key"],
         );
         accounts.remove("x");
 
-        const replay = await ask(rt, "m", "p", noWait({ sessionId: "1" }, true));
+        const replay = await ask(rt, "m", "p", noWait({ sessionId: "1" }, { account: "x" }));
 
         assert.equal(replay.stopReason, "error");
         assert.equal(replay.errorMessage, "No active account for cache refresh");
@@ -278,23 +294,27 @@ test("a cache refresh never moves to another account, also once the last extra o
     }
 });
 
-test("with waiting off, a cache refresh goes on the route the session's requests took", async () => {
-    const accounts = pool("x");
+test("with waiting off, a cache refresh goes on the route that served its request, or nowhere", async () => {
+    const accounts = pool();
     const g = gate({ ...accounts.deps, hours: () => 0 });
     const rt = fake([], { ok: true });
+    const real = served({ sessionId: "1" });
 
     g.install(rt.models);
 
     try {
-        assert.equal((await ask(rt, "m", "p", { sessionId: "1" })).stopReason, "stop");
+        assert.equal((await ask(rt, "m", "p", real.options)).stopReason, "stop");
+        assert.deepEqual(real.seen, ["p"], "the primary alone serves it");
+
+        // The first extra account comes after the request: the primary that served it still keeps its cache warm.
+        accounts.add("x");
         assert.equal(
-            (await ask(rt, "m", "p", noWait({ sessionId: "1" }, true))).stopReason,
+            (await ask(rt, "m", "p", noWait({ sessionId: "1" }, { account: "p" }))).stopReason,
             "stop",
         );
-        assert.equal(rt.calls.length, 2);
 
-        // A session with no account kept (an evicted assignment) may have its cache on any account: nothing is sent.
-        const unknown = await ask(rt, "m", "p", noWait({ sessionId: "2" }, true));
+        // A refresh whose serving route is not known may have its cache on any account: nothing is sent.
+        const unknown = await ask(rt, "m", "p", noWait({ sessionId: "2" }, { account: undefined }));
 
         assert.equal(unknown.errorMessage, "No active account for cache refresh");
         assert.deepEqual(
@@ -317,9 +337,13 @@ test("once the last extra account is gone, a turn on the primary is what a cache
         assert.equal((await ask(rt, "m", "p", { sessionId: "1" })).stopReason, "stop");
         accounts.remove("x");
         g.reset("x");
-        assert.equal((await ask(rt, "m", "p", { sessionId: "1" })).stopReason, "stop");
+
+        const real = served({ sessionId: "1" });
+
+        assert.equal((await ask(rt, "m", "p", real.options)).stopReason, "stop");
+        assert.deepEqual(real.seen, ["p"]);
         assert.equal(
-            (await ask(rt, "m", "p", noWait({ sessionId: "1" }, true))).stopReason,
+            (await ask(rt, "m", "p", noWait({ sessionId: "1" }, { account: "p" }))).stopReason,
             "stop",
         );
         assert.deepEqual(
@@ -409,6 +433,47 @@ test("a conversation's 502s back off and give up without holding other sessions 
         );
         assert.ok(rt.calls[2]!.at - rt.calls[0]!.at >= 120, "the first session backs off");
         assert.deepEqual(g.gates(), []);
+    } finally {
+        stop.abort();
+        await first;
+        g.close();
+    }
+});
+
+test("an account change leaves a request's own backoff alone", async () => {
+    const accounts = pool();
+    const g = gate({
+        ...accounts.deps,
+        conversationOf: (id) => Number(id),
+        tuning: { ...TUNING, backoffMs: [150], maxTries: 2 },
+    });
+    const local = { fail: "Private response ID: r123", headers: {} };
+    const body = JSON.stringify({
+        error: { code: "previous_response_owner_unavailable", message: local.fail },
+    });
+    const rt = fake([], local);
+    const stop = new AbortController();
+
+    g.install(rt.models);
+
+    const first = ask(rt, "m", "p", {
+        ...httpError(502, body),
+        sessionId: "1",
+        signal: stop.signal,
+    });
+
+    try {
+        await until(() => g.waitFor(1)?.scope === "request");
+        accounts.add("x");
+        g.accountsChanged();
+        await sleep(40);
+        assert.equal(
+            rt.calls.length,
+            1,
+            "the backoff goes on: its failure is not about the account",
+        );
+        await until(() => rt.calls.length === 2);
+        assert.ok(rt.calls[1]!.at - rt.calls[0]!.at >= 120);
     } finally {
         stop.abort();
         await first;

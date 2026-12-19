@@ -21,7 +21,7 @@ import {
 } from "./idle-plan.ts";
 import { type IdleRecord, type IdleStore, savedOptions } from "./keep-warm-store.ts";
 import { cacheTier, factsTier, missPrice } from "./model-cache-facts.ts";
-import { noWait } from "./limit-gate.ts";
+import { noWait, SERVED_BY } from "./limit-gate.ts";
 import type {
     Api,
     AssistantMessage,
@@ -39,7 +39,10 @@ type StreamSimple = (
 
 const FINAL_PAYLOAD = Symbol("cache-keeper-final-payload");
 
-type ObservedOptions = SimpleStreamOptions & { [FINAL_PAYLOAD]?: (payload: unknown) => void };
+type ObservedOptions = SimpleStreamOptions & {
+    [FINAL_PAYLOAD]?: (payload: unknown) => void;
+    [SERVED_BY]?: (account: string) => void;
+};
 
 // Older TypeScript libraries do not yet declare Node's raw-JSON support.
 const isRawJSON = (JSON as JSON & { isRawJSON?: (value: unknown) => value is { rawJSON: string } })
@@ -219,6 +222,11 @@ type Entry = {
     abort?: AbortController;
     deadline?: ReturnType<typeof setTimeout>;
     account?: WarmAccount;
+    /**
+     * For a model with an account pool (Codex sign-ins): the route that served the request, whose cache this is. A
+     * refresh goes there or nowhere.
+     */
+    route?: string;
     idle?: IdleState;
     /**
      * The idle stretch a parked entry was warmed in (since, failures; `warms` and `spent` stay on the entry): turned
@@ -230,7 +238,12 @@ type Entry = {
 };
 
 /** A real request on its way: `seq` orders it against stops (`forget`), and the lookup fills in its conversation. */
-type PendingRequest = { seq: number; conversationId?: number; payload?: { value: unknown } };
+type PendingRequest = {
+    seq: number;
+    conversationId?: number;
+    payload?: { value: unknown };
+    route?: string;
+};
 
 type WarmAccount = {
     /** Check the captured payer's current spend limits immediately before each warm; `idle` allows a run that ended. */
@@ -514,6 +527,9 @@ export class CacheKeeper {
             [FINAL_PAYLOAD]: (payload) => {
                 request.payload = { value: payload };
             },
+            [SERVED_BY]: (account) => {
+                request.route = account;
+            },
         };
         const stream = underlying(model, context, eligible ? observed : options);
 
@@ -611,6 +627,7 @@ export class CacheKeeper {
             promptTokens,
             ...(ttlMs === undefined ? {} : { ttlMs }),
             payload: request.payload,
+            ...(request.route === undefined ? {} : { route: request.route }),
             ...(request.conversationId === undefined
                 ? {}
                 : { conversationId: request.conversationId }),
@@ -809,6 +826,7 @@ export class CacheKeeper {
                 promptTokens: record.promptTokens,
                 ...(record.ttlMs === undefined ? {} : { ttlMs: record.ttlMs }),
                 payloadHash: record.payloadHash,
+                ...(record.route === undefined ? {} : { route: record.route }),
                 conversationId: record.conversationId,
                 endedAt: record.since,
                 lastTouch: record.lastTouch,
@@ -1065,6 +1083,7 @@ export class CacheKeeper {
                 promptTokens: entry.promptTokens,
                 ...(entry.ttlMs === undefined ? {} : { ttlMs: entry.ttlMs }),
                 payloadHash: fingerprint,
+                ...(entry.route === undefined ? {} : { route: entry.route }),
                 lastTouch: entry.lastTouch,
                 since: entry.idle.since,
                 warms: entry.warms,
@@ -1302,7 +1321,7 @@ export class CacheKeeper {
             const stream = (this.#underlying as StreamSimple)(
                 entry.model,
                 entry.context,
-                noWait(options, true),
+                noWait(options, { account: entry.route }),
             );
             const message = await stream.result();
 
