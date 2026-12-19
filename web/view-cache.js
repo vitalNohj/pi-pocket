@@ -272,18 +272,21 @@ const ownerOf = (me) => fingerprint(accessOf(me));
 /** The view the device last saved for the session shown, and where the reader was then: not saved again unchanged. */
 let lastSaved = null;
 
-/** Save a kept session on the device: `kept` as `keptRecord` makes it. A failure keeps nothing there, which is fine. */
+/**
+ * Save a kept session on the device: `kept` as `keptRecord` makes it. A failure keeps nothing there, which is fine.
+ * Whether it saved: false when it did not try or failed.
+ */
 async function saveToDevice(kept) {
     const me = store.state.me;
 
     if (!onDevice() || !me || changingAccount || !keepable(kept.view)) {
-        return;
+        return false;
     }
 
     kept.size ??= keptSize(kept.view);
 
     if (kept.size > DEVICE_CHARS) {
-        return;
+        return false;
     }
 
     try {
@@ -293,8 +296,11 @@ async function saveToDevice(kept) {
             { owner: ownerOf(me), build: kept.view.build, size: kept.size },
             DEVICE_CHARS,
         );
+
+        return true;
     } catch {
-        // Storage full, refused, or closed: the next save tries again.
+        // Storage full, refused, or closed (the open can take longer than `OPEN_MS`): the next save tries again.
+        return false;
     }
 }
 
@@ -314,8 +320,15 @@ export function saveShown() {
         return;
     }
 
-    lastSaved = { view, place: transcriptPlace };
-    void saveToDevice(keptRecord(view));
+    const saving = { view, place: transcriptPlace };
+
+    lastSaved = saving;
+    void saveToDevice(keptRecord(view)).then((saved) => {
+        // Not kept: the same view is saved again on the next try, not taken as already on the device.
+        if (!saved && lastSaved === saving) {
+            lastSaved = null;
+        }
+    });
 }
 
 let savingShown;

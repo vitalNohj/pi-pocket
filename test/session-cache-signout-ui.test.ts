@@ -70,12 +70,19 @@ test("a cached question restores its unsent answer once the person is known", re
             (await import("/view-cache.js")).saveShown();
         `);
         await page.press("Tab");
+        // A save the device refused (the first open of the device's storage can take longer than its limit on a slow
+        // machine) is tried again, as the page does after a few quiet seconds.
         await until(
             async () =>
                 (await page.evaluate(`
-                    const { readDevice } = await import("/view-cache.js");
+                    const { readDevice, saveShown } = await import("/view-cache.js");
+                    const kept = !!(await readDevice(${id}))?.record.view.approvals.length;
 
-                    return String(!!(await readDevice(${id}))?.record.view.approvals.length);
+                    if (!kept) {
+                        saveShown();
+                    }
+
+                    return String(kept);
                 `)) === "true",
             "the question on the device",
         );
