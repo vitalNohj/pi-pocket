@@ -329,6 +329,11 @@ export type AutoCleanupBudgetOptions = {
     maxEvaluations: number;
     maxRunMs: number;
     clock: () => number;
+    /**
+     * Whether a real timer also ends the run at `maxRunMs`, to stop a git call that hangs. Off when a test gives its own
+     * `clock`: the run's time is then that clock's alone, and a real second cannot race it.
+     */
+    realTimer: boolean;
 };
 
 export type AutoCleanupPreviewItem = {
@@ -518,6 +523,7 @@ export class WorktreeAutoCleanup {
         maxEvaluations: MAX_AUTO_EVALUATIONS_PER_RUN,
         maxRunMs: MAX_AUTO_RUN_MS,
         clock: () => Date.now(),
+        realTimer: true,
     };
 
     constructor(app: PocketApp, isManualCleanupBusy: () => boolean) {
@@ -542,6 +548,7 @@ export class WorktreeAutoCleanup {
             maxEvaluations: overrides?.maxEvaluations ?? MAX_AUTO_EVALUATIONS_PER_RUN,
             maxRunMs: overrides?.maxRunMs ?? MAX_AUTO_RUN_MS,
             clock: overrides?.clock ?? (() => Date.now()),
+            realTimer: overrides?.realTimer ?? overrides?.clock === undefined,
         };
     }
 
@@ -551,7 +558,7 @@ export class WorktreeAutoCleanup {
         remainingMs: () => number;
         dispose: () => void;
     } {
-        const { maxRunMs, clock } = this.#budget;
+        const { maxRunMs, clock, realTimer } = this.#budget;
         const deadline = clock() + maxRunMs;
         const controller = new AbortController();
         let timerFired = false;
@@ -575,7 +582,7 @@ export class WorktreeAutoCleanup {
         if (maxRunMs <= 0) {
             timerFired = true;
             controller.abort();
-        } else if (Number.isFinite(maxRunMs)) {
+        } else if (realTimer && Number.isFinite(maxRunMs)) {
             timer = setTimeout(() => {
                 timerFired = true;
 
