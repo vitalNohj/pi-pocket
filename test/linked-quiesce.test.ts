@@ -17,6 +17,7 @@ import {
     until,
 } from "./helpers.ts";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -251,6 +252,42 @@ test("a failed stop of what an ended command left keeps the stop owed, and lift 
     } finally {
         app.background.stop = stop;
     }
+});
+
+test("an ended command whose group still runs is not quiet until its stop ends the group", async () => {
+    const { lead, session, address } = await team();
+    const job = await app.background.start(session, {
+        command: "exec tail -f /dev/null",
+        notify: false,
+        requestedBy: owner(app).id,
+        quietMinutes: 0,
+    });
+
+    const alive = (pid: number) => {
+        try {
+            process.kill(pid, 0);
+
+            return !/[)] [ZX] /.test(readFileSync(`/proc/${pid}/stat`, "utf8"));
+        } catch {
+            return false;
+        }
+    };
+
+    // Its record says it ended (a restart, a stop cut off), and no process left its group: `left` is empty.
+    await app.commit(async (tx) => {
+        const item = (await tx.doc(BackgroundDoc, session)).items[job.id]!;
+
+        item.status = "exited";
+        delete item.left;
+    }, context);
+    assert.equal(alive(job.pid), true);
+    assert.deepEqual((await api().quiescence!(lead, { to: address })).background, { running: 1 });
+
+    const quiet = await api().quiesce!(lead, { to: address, archive: false }, "quiesce");
+
+    assert.equal(quiet.quiet, true);
+    assert.deepEqual(quiet.background, { running: 0 });
+    assert.equal(alive(job.pid), false);
 });
 
 test("a queued message is dropped, and one that would arrive while the fence holds is refused", async () => {

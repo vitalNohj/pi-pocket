@@ -4241,9 +4241,10 @@ export class LinkedSessions implements LinkedSessionsApi {
                     // Nobody is told of their end: the session takes no message any more.
                     job.notify = false;
 
+                    // An ended one can still have members of its group or processes that left it: its stop looks afresh.
                     if (running(job)) {
                         watches.push(job.taskId);
-                    } else if ((job.left?.length ?? 0) > 0) {
+                    } else if (job.neverSpawned !== true) {
                         left.push(job.id);
                     }
                 }
@@ -4280,16 +4281,17 @@ export class LinkedSessions implements LinkedSessionsApi {
                 (await tx.doc(HeldDoc, id)).items = [];
             }, context);
 
-            // What the tasks that ended left running there: no mark keeps that stop, so a failed one keeps `stopping`.
+            const conversation = await app.conversation(id);
+
+            await conversation.abort(context, { background: true });
+
+            // What the tasks that ended left running there, last: on an offline computer these wait for it. No mark keeps
+            // that stop, so a failed one keeps `stopping`.
             for (const job of claimed.left) {
                 await app.background.stop(id, job, "pi").catch((error: unknown) => {
                     unmarked ??= error;
                 });
             }
-
-            const conversation = await app.conversation(id);
-
-            await conversation.abort(context, { background: true });
 
             if (unmarked !== undefined) {
                 throw unmarked;
@@ -4298,8 +4300,10 @@ export class LinkedSessions implements LinkedSessionsApi {
             await app.commit(async (tx) => {
                 const fence = (await app.sessionsIn(tx)).items[key]?.linkedFence;
                 const jobs = (await tx.doc(BackgroundDoc, id)).items;
-                // A stop that ran but found processes still there (`left`) has not landed: tried again by the sweep.
-                const survivors = claimed.left.filter((job) => (jobs[job]?.left?.length ?? 0) > 0);
+                // A stop that ran but still saw processes there has not landed: tried again by the sweep.
+                const survivors = claimed.left.filter(
+                    (job) => jobs[job]?.processAlive === true || (jobs[job]?.left?.length ?? 0) > 0,
+                );
 
                 if (survivors.length > 0) {
                     throw new Error(

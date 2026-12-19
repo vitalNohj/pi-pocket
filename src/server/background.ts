@@ -3492,8 +3492,13 @@ export class BackgroundTasks {
         const remote = this.#remote(conversationId);
 
         if (runner === undefined || remote === undefined) {
-            for (const item of ended.filter((each) => (each.left?.length ?? 0) > 0)) {
-                running += (await this.#left(conversationId, item)).length > 0 ? 1 : 0;
+            // Found afresh: members of its group still there, or processes that left it.
+            for (const item of ended) {
+                const evidence = await this.#processEvidence(conversationId, item);
+
+                if (evidence.processAlive !== false) {
+                    running += 1;
+                }
             }
 
             return { running, owed };
