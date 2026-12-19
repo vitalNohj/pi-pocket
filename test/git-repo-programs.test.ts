@@ -22,7 +22,13 @@ import {
     localWorktrees,
     removeRunnerWorktree,
 } from "../src/server/runner-worktrees.ts";
-import { createWorktree, removeWorktree, worktreeReportFacts } from "../src/server/worktrees.ts";
+import {
+    createWorktree,
+    isolateAndRemoveWorktree,
+    removeWorktree,
+    setWorktreeGitForTest,
+    worktreeReportFacts,
+} from "../src/server/worktrees.ts";
 import { inspectWorktreeGitStatus } from "../src/server/worktree-inventory.ts";
 import { estimateWorktreeBytes } from "../src/server/worktree-storage.ts";
 
@@ -397,4 +403,86 @@ test("a worker's merge note runs no merge driver or filter the repository names"
     // Without its driver the file merges as text, so both edits conflict.
     assert.match(facts?.mergeNote ?? "", /Merge conflict on: shared\.txt/);
     assert.equal(existsSync(marker), false, "no merge driver ran");
+});
+
+test("an automatic removal turned off while the repository's filters are read keeps its worktree", async (t) => {
+    const root = mkdtempSync(join(tmpdir(), "pocket-repo-programs-"));
+    const work = join(root, "work");
+    const git = repo(work);
+
+    t.after(() => {
+        setWorktreeGitForTest();
+        rmSync(root, { recursive: true, force: true });
+    });
+    writeFileSync(join(work, "kept.txt"), "same\n");
+    git("add", ".");
+    git("commit", "-qm", "base");
+
+    const made = await createWorktree(work, join(root, "trees"), "auto");
+    const isolatedPath = `${made.worktree.path}-isolated`;
+    let enabled = true;
+
+    // Cleanup turns off while the removal reads the repository's filters (the `config` read just before git removes).
+    setWorktreeGitForTest(async (cwd, args, options) => {
+        if (args.includes("--get-regexp") && args.some((arg) => arg.startsWith("^filter"))) {
+            enabled = false;
+        }
+
+        return runGit(cwd, args, options);
+    });
+
+    await assert.rejects(
+        isolateAndRemoveWorktree(made.worktree, {
+            prepare: async () => ({ originalPath: made.worktree.path, isolatedPath }),
+            checkBeforeMove: () => undefined,
+            verifyIsolated: async () => undefined,
+            checkBeforeRemove: () => {
+                if (!enabled) {
+                    throw new Error("Automatic cleanup was turned off.");
+                }
+            },
+            canRestore: () => true,
+        }),
+        /Automatic cleanup was turned off/,
+    );
+    setWorktreeGitForTest();
+    assert.ok(existsSync(made.worktree.path), "the worktree is back where it was, with its files");
+    assert.equal(readFileSync(join(made.worktree.path, "kept.txt"), "utf8"), "same\n");
+});
+
+test("a forced removal whose filter settings cannot be read still removes the worktree, and runs no filter", async (t) => {
+    const root = mkdtempSync(join(tmpdir(), "pocket-repo-programs-"));
+    const work = join(root, "work");
+    const git = repo(work);
+
+    t.after(() => {
+        setWorktreeGitForTest();
+        rmSync(root, { recursive: true, force: true });
+    });
+    writeFileSync(join(work, "kept.txt"), "same\n");
+    git("add", ".");
+    git("commit", "-qm", "base");
+
+    const made = await createWorktree(work, join(root, "trees"), "forced");
+    const seen: string[][] = [];
+
+    writeFileSync(join(made.worktree.path, "kept.txt"), "changed\n");
+    // The filter settings cannot be read: a forced removal reads no file, so it goes on without them.
+    setWorktreeGitForTest(async (cwd, args, options) => {
+        seen.push(args);
+
+        if (args.includes("--get-regexp")) {
+            throw new Error("config could not be read");
+        }
+
+        return runGit(cwd, args, options);
+    });
+
+    await removeWorktree(made.worktree, true);
+    setWorktreeGitForTest();
+    assert.equal(existsSync(made.worktree.path), false, "the forced removal removed the worktree");
+    assert.ok(
+        seen.every((args) => !args.includes("--get-regexp")),
+        "a forced removal does not read the filter settings",
+    );
 });

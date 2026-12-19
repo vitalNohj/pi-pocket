@@ -353,11 +353,15 @@ export async function removeRunnerWorktree(
     }
 
     await beforeRemove?.();
-    check?.();
 
     try {
-        await removeWithoutRepoFilters(access.git, root, worktree.path, force);
+        await removeWithoutRepoFilters(access.git, root, worktree.path, force, check);
     } catch (error) {
+        // What `check` refused, as it said it.
+        if (!(error instanceof GitError)) {
+            throw error;
+        }
+
         const message = describe(error);
 
         // Git runs in English here (see git.ts), so its words can be matched.

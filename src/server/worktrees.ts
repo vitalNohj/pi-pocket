@@ -1123,10 +1123,16 @@ async function removeWorktreeLocked(
     root: string,
     worktree: Worktree,
     force: boolean,
+    check?: () => void,
 ): Promise<void> {
     try {
-        await removeWithoutRepoFilters(git, root, worktree.path, force);
+        await removeWithoutRepoFilters(git, root, worktree.path, force, check);
     } catch (error) {
+        // What `check` refused, as it said it.
+        if (!(error instanceof GitError)) {
+            throw error;
+        }
+
         const message = describe(error);
 
         // Git runs in English here (see git.ts), so its words can be matched.
@@ -1186,8 +1192,7 @@ export async function removeWorktree(
                 await beforeRemove();
             }
 
-            check?.();
-            await removeWorktreeLocked(root, worktree, force);
+            await removeWorktreeLocked(root, worktree, force, check);
         });
 
         return;
@@ -1212,10 +1217,9 @@ export async function removeWorktree(
 
         if (beforeRemove !== undefined) {
             await beforeRemove();
-            check?.();
         }
 
-        await removeWorktreeLocked(root, worktree, force);
+        await removeWorktreeLocked(root, worktree, force, check);
     });
 }
 
@@ -1353,7 +1357,9 @@ export async function isolateAndRemoveWorktree(
             await git(root, ["worktree", "move", originalPath, isolatedPath]);
             await options.verifyIsolated(isolatedPath);
             options.checkBeforeRemove(isolatedPath);
-            await removeWorktreeLocked(root, { ...worktree, path: isolatedPath }, false);
+            await removeWorktreeLocked(root, { ...worktree, path: isolatedPath }, false, () =>
+                options.checkBeforeRemove(isolatedPath),
+            );
         } catch (error) {
             await restore().catch(() => {});
 
@@ -1542,7 +1548,7 @@ export async function discardHalfMade(
             }
 
             check();
-            await removeWorktreeLocked(root, worktree, false);
+            await removeWorktreeLocked(root, worktree, false, check);
         }
 
         if (tip !== undefined) {

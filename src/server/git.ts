@@ -321,22 +321,22 @@ export const REPO_FILTERS_OFF_ENV = {
  * `git worktree remove` of `worktree`, run in the repository `root`. Without `force`, git reads the worktree's files to
  * see that nothing changed, which would run the filters its repository names: they stay off (`repoFiltersOff`), and
  * when they cannot be read the removal does not start, so the checkout stays. A forced removal reads no file.
+ * `check` runs last, after the filters are read and right before git starts, so what it refuses (a cleanup turned off,
+ * a session that came back) is seen with nothing awaited between it and the removal.
  */
 export async function removeWithoutRepoFilters(
     run: GitRun,
     root: string,
     worktree: string,
     force: boolean,
+    check?: () => void,
 ): Promise<void> {
-    if (force) {
-        await run(root, ["worktree", "remove", "--force", worktree]);
+    const off = force ? [] : await repoFiltersOff(run, worktree);
 
-        return;
-    }
-
-    const off = await repoFiltersOff(run, worktree);
-
-    await run(root, [...off, "worktree", "remove", worktree], { env: { ...REPO_FILTERS_OFF_ENV } });
+    check?.();
+    await run(root, [...off, "worktree", "remove", ...(force ? ["--force"] : []), worktree], {
+        env: { ...REPO_FILTERS_OFF_ENV },
+    });
 }
 
 /**
