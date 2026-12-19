@@ -26,6 +26,7 @@ import {
     type ConversationId,
     type Cursor,
     defineTask,
+    type EntryId,
     InboxDoc,
     LiveDoc,
     ResetEntry,
@@ -886,14 +887,42 @@ export class Pip {
     }
 
     async read(pipId: ConversationId, sessionId: number, entries = 40, from = 0): Promise<string> {
-        const answerFrom = Number.isFinite(from) ? Math.max(0, Math.floor(from)) : 0;
-        const app = this.#app;
         const user = this.#person(pipId);
         const id = this.#session(pipId, user, sessionId);
-        const meta = app.sessionMeta(id)!;
+        const text = await this.readSession(id, { entries, answerFrom: from });
+
+        this.#looked(pipId, id);
+
+        return text;
+    }
+
+    /**
+     * A session as `session_read` shows it: its state, what waits and is scheduled there, and its newest entries, or
+     * (`before`) the entries before that one; with `pages`, a note says how to read older ones. It checks no person:
+     * callers do (`read`, and a schedule's shaper, bound to its own session).
+     */
+    async readSession(
+        id: ConversationId,
+        options: { entries?: number; answerFrom?: number; before?: number; pages?: boolean } = {},
+    ): Promise<string> {
+        const from = options.answerFrom ?? 0;
+        const answerFrom = Number.isFinite(from) ? Math.max(0, Math.floor(from)) : 0;
+        const entries = Number.isFinite(options.entries) ? options.entries! : 40;
+        const before =
+            options.before !== undefined && Number.isFinite(options.before)
+                ? Math.max(1, Math.floor(options.before))
+                : undefined;
+        const app = this.#app;
+        const meta = app.sessionMeta(id);
+
+        if (meta === undefined) {
+            throw new Error(`There is no session ${String(id)}.`);
+        }
+
+        const sessionId = Number(id);
         const conversation = await app.conversation(id);
         const page = await conversation.entries(
-            {},
+            before === undefined ? {} : { maxEntryId: (before - 1) as unknown as EntryId },
             Math.max(4, Math.min(entries, 200)),
             undefined,
             context,
@@ -992,14 +1021,21 @@ export class Pip {
                   ]),
         ];
 
-        this.#looked(pipId, id);
-        const body = answerFrom > 0 ? [`Pi: ${part.text}`] : [...pending, ...lines];
+        const oldest = page.items.at(-1)?.id;
+        const body =
+            answerFrom > 0
+                ? [`Pi: ${part.text}`]
+                : [...(before === undefined ? pending : []), ...lines];
         const head = [
             `#${String(sessionId)} ${quoted(meta.title ?? "New session")} · ${state}${meta.archived === true ? " · archived" : ""}`,
             `Folder: ${snippet(homePath(app.cwdOf(id)), 300)}${meta.worktree === undefined ? "" : ` (worktree, branch ${snippet(meta.worktree.branch, 120)})`}`,
+            ...(before === undefined ? [] : [`Entries before ${String(before)}:`]),
             "",
             body.length === 0 ? "(no messages yet)" : fenced(body.join("\n")),
             ...(part.note === undefined ? [] : [part.note]),
+            ...(options.pages !== true || page.next === undefined || oldest === undefined
+                ? []
+                : [`[older entries: read them with before ${String(oldest)}]`]),
         ];
 
         return head.join("\n");

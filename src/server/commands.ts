@@ -1796,7 +1796,7 @@ export class Commands {
     async schedule(
         id: ConversationId,
         user: User,
-        request: { when?: unknown; zone?: unknown },
+        request: { when?: unknown; zone?: unknown; agentic?: unknown },
     ): Promise<Schedule> {
         const app = this.#app;
 
@@ -1808,18 +1808,27 @@ export class Commands {
             throw new HttpError(400, `Unknown time zone ${zone}`);
         }
 
+        if (request.agentic !== undefined && typeof request.agentic !== "boolean") {
+            throw new HttpError(400, "agentic is true or false");
+        }
+
         app.spend.check(user, id);
         const schedule = await app.schedules.add(id, {
             when: optionalText(request.when, "when") ?? "",
             by: user,
             ...(zone === undefined ? {} : { zone }),
+            ...(request.agentic === true ? { agentic: true } : {}),
         });
         const when =
             schedule.every === undefined
                 ? `for ${describeMoment(schedule.next, schedule.zone)}`
                 : describeRepeat(schedule.every);
 
-        await app.collab.activity(id, user, `scheduled “${snippet(schedule.text, 60)}” ${when}`);
+        await app.collab.activity(
+            id,
+            user,
+            `scheduled “${snippet(schedule.text, 60)}” ${when}${schedule.agentic === true ? " (agentic)" : ""}`,
+        );
 
         return schedule;
     }

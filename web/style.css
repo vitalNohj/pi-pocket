@@ -17666,6 +17666,12 @@ textarea.notes {
     font: inherit;
 }
 
+.ext-setting-long {
+    flex: 1 1 100%;
+    max-width: none;
+    resize: vertical;
+}
+
 .ext-step-actions {
     display: flex;
     flex-wrap: wrap;

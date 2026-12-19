@@ -629,13 +629,15 @@ export class Room {
             plan: this.plan,
             schedules: Object.values(this.schedules)
                 .sort((a, b) => a.next - b.next)
-                .map(({ id, text, next, every, by, runs }) => ({
+                .map(({ id, text, next, every, by, runs, agentic, lastNote }) => ({
                     id,
                     text,
                     next,
                     ...(every === undefined ? {} : { repeat: describeRepeat(every) }),
                     ...(by === undefined ? {} : { by }),
                     runs,
+                    ...(agentic === true ? { agentic: true } : {}),
+                    ...(lastNote === undefined ? {} : { lastNote }),
                 })),
             // The branch is read from the repository each time, so one Pi or a person switched to shows on the next update.
             branch: this.#readHead(),

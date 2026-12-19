@@ -1428,11 +1428,15 @@ export const actions = {
         api(query === "" ? "pi-sessions" : `pi-sessions?q=${encodeURIComponent(query)}`),
     piSession: (path) => api(`pi-sessions/preview?path=${encodeURIComponent(path)}`),
     continuePiSession: (path) => api("pi-sessions/continue", { path }),
-    /** `when` says when, then what Pi gets: `in 2h check the deploy`. Clock times are this device's. */
-    schedule: (when) =>
+    /**
+     * `when` says when, then what Pi gets: `in 2h check the deploy`. Clock times are this device's. `agentic`: a model
+     * writes each message, and the text says what it must aim for.
+     */
+    schedule: (when, agentic = false) =>
         api(`c/${current()}/schedules`, {
             when,
             zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+            ...(agentic ? { agentic: true } : {}),
         }),
     cancelSchedule: (id) => api(`c/${current()}/schedules/${encodeURIComponent(id)}/cancel`, {}),
     setGoal: (command) => api(`c/${current()}/goal`, { command }),

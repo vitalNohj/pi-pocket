@@ -94,7 +94,7 @@ async function describeTask(
             }
 
             return {
-                label: `scheduled for ${describeMoment(schedule.next, schedule.zone)}: ${schedule.text}`,
+                label: `${schedule.agentic === true ? "agentic, " : ""}scheduled for ${describeMoment(schedule.next, schedule.zone)}: ${schedule.text}`,
                 scheduleId: schedule.id,
             };
         }

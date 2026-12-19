@@ -101,6 +101,12 @@ export default function createSchedules(host: PocketHost, web: ExtensionWeb) {
             id: Type.Optional(
                 Type.String({ description: "cancel: the schedule's id, from add or list" }),
             ),
+            agentic: Type.Optional(
+                Type.Boolean({
+                    description:
+                        "add: a model writes each message from this session's state when it goes out; message then says what it must check and aim for",
+                }),
+            ),
         }),
         // Safe to run again: an add finds the schedule this very call made, list only reads, and a cancel of a schedule
         // that is gone changes nothing.
@@ -108,7 +114,7 @@ export default function createSchedules(host: PocketHost, web: ExtensionWeb) {
         execute: async (args, api) => {
             const reply = (text: string) => ({ output: [{ type: "text" as const, text }] });
             const line = (item: Schedule) =>
-                `${item.id}: ${item.every === undefined ? describeMoment(item.next, item.zone) : `${describeRepeat(item.every)}, next ${describeMoment(item.next, item.zone)}`} · ${item.text}`;
+                `${item.id}: ${item.every === undefined ? describeMoment(item.next, item.zone) : `${describeRepeat(item.every)}, next ${describeMoment(item.next, item.zone)}`}${item.agentic === true ? " · agentic" : ""} · ${item.text}`;
 
             if (args.action === "list") {
                 const items = await host.schedules.list(api.conversationId);
@@ -141,6 +147,7 @@ export default function createSchedules(host: PocketHost, web: ExtensionWeb) {
                 text: args.message,
                 key,
                 ...(requestedBy === undefined ? {} : { requestedBy }),
+                ...(args.agentic === true ? { agentic: true } : {}),
             };
             const make = () => host.schedules.add(api.conversationId, request);
             // PiP's own schedules count toward its hourly actions. A server started before PiP counted them has no

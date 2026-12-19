@@ -3,6 +3,7 @@ import { browserAvailable, openInBrowser, toggleBrowser } from "./browser.js";
 import { filesAvailable, toggleFiles } from "./files-panel.js";
 import { branchAvailable } from "./sheets/branch.js";
 import { memoryAvailable, remember } from "./sheets/memory.js";
+import { agenticAvailable } from "./sheets/schedules.js";
 import { togglePeeks } from "./peeks.js";
 import { askPip, openPip, pipAvailable } from "./pip.js";
 import { actions, collab, navigate, notify, openSheet, scoped, store } from "./store.js";
@@ -296,18 +297,30 @@ const COMMANDS = [
     },
     {
         name: "schedule",
-        args: "<when> <message>",
+        args: "[agentic] <when> <message>",
         description:
-            "Send Pi a message later or on repeat: in 2h …, tomorrow 9:00 …, every weekday 8:00 …",
+            "Send Pi a message later or on repeat: in 2h …, tomorrow 9:00 …, every weekday 8:00 …; agentic first, and a model writes each one",
         available: schedulesAvailable,
         run: async (arg) => {
             if (arg === "") {
                 return openSheet({ type: "schedules" });
             }
 
-            const added = await actions.schedule(arg);
+            const agentic = /^agentic\s+/i.exec(arg);
 
-            notify("info", `Scheduled for ${formatWhen(added.next)}.`);
+            if (agentic && !agenticAvailable()) {
+                throw new Error("Agentic schedules are turned off in Extensions.");
+            }
+
+            const added = await actions.schedule(
+                agentic ? arg.slice(agentic[0].length) : arg,
+                agentic !== null,
+            );
+
+            notify(
+                "info",
+                `Scheduled${added.agentic ? " (agentic)" : ""} for ${formatWhen(added.next)}.`,
+            );
         },
     },
     {
