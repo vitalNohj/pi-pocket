@@ -10,7 +10,13 @@ import {
     type Model,
     type SimpleStreamOptions,
 } from "@earendil-works/pi-ai";
-import { LimitGate, type LimitTuning } from "../src/server/limit-gate.ts";
+import {
+    type LimitAccount,
+    LimitGate,
+    type LimitTuning,
+    noWait,
+    SERVED_BY,
+} from "../src/server/limit-gate.ts";
 
 const TUNING: Partial<LimitTuning> = {
     ...{ minWaitMs: 5, resetJitterMs: [0, 0], backoffMs: [30], spacingMs: [30, 30] },
@@ -47,6 +53,7 @@ function fake(steps: Step[] = [], repeat?: Step | ((sessionId: string | undefine
         at: number;
         fetch?: unknown;
         sessionId: string | undefined;
+        apiKey: string | undefined;
         end: (e?: string) => void;
         content: () => void;
     }[] = [];
@@ -82,7 +89,14 @@ function fake(steps: Step[] = [], repeat?: Step | ((sessionId: string | undefine
             const content = () =>
                 stream.push({ type: "text_start", contentIndex: 0, partial: reply() });
 
-            calls.push({ at: Date.now(), fetch: options?.fetch, sessionId, end, content });
+            calls.push({
+                at: Date.now(),
+                fetch: options?.fetch,
+                sessionId,
+                apiKey: options?.apiKey,
+                end,
+                content,
+            });
 
             if (step !== undefined) {
                 queueMicrotask(async () => {
@@ -122,6 +136,260 @@ const until = async (check: () => boolean) => {
 const overloaded = { fail: "529 overloaded_error" };
 const httpError = (status: number, body: string) => ({
     fetch: async () => new Response(body, { status }),
+});
+
+test("a session can leave a model wait for another account without releasing the old gate", async () => {
+    const g = gate({
+        accounts: async () => [{ id: "p" }, { id: "second", token: async () => "second-key" }],
+        withAccountToken: (_model, _key, request) => request(),
+        conversationOf: Number,
+        tuning: { ...TUNING, backoffMs: [60_000] },
+    });
+    const rt = fake([overloaded, { ok: true }]);
+    const stop = new AbortController();
+
+    g.install(rt.models);
+    const result = ask(rt, "m", "p", { sessionId: "1", signal: stop.signal });
+
+    try {
+        await until(() => g.waitFor(1)?.nextAccount === true);
+        assert.equal(g.useNextAccount(2), false);
+        assert.equal(g.useNextAccount(1), true);
+        assert.equal(g.useNextAccount(1), false);
+        assert.equal((await result).stopReason, "stop");
+        assert.equal(rt.calls.length, 2);
+        assert.deepEqual(
+            g.gates().map(({ key }) => key),
+            ["p/m"],
+        );
+    } finally {
+        stop.abort();
+        await result;
+        g.close();
+    }
+});
+
+/** An account pool the test changes: the primary `p`, and extra accounts whose token is their id. */
+function pool(...extra: string[]) {
+    const accounts: LimitAccount[] = [{ id: "p" }];
+    const add = (id: string, token: string | undefined = `${id}-key`) =>
+        accounts.push({ id, token: async () => token });
+
+    for (const id of extra) {
+        add(id);
+    }
+
+    return {
+        accounts,
+        add,
+        remove: (id: string) =>
+            accounts.splice(
+                accounts.findIndex((each) => each.id === id),
+                1,
+            ),
+        deps: {
+            accounts: async () => [...accounts],
+            withAccountToken: <T>(_model: Model<Api>, _key: string, request: () => T) => request(),
+        },
+    };
+}
+
+/** Options that hear the route of each attempt, as the cache keeper does: `seen.at(-1)` served the request. */
+function served(options: SimpleStreamOptions = {}) {
+    const seen: string[] = [];
+
+    return {
+        seen,
+        options: {
+            ...options,
+            [SERVED_BY]: (route: string) => seen.push(route),
+        } as SimpleStreamOptions,
+    };
+}
+
+const quota = {
+    fail:
+        "The ChatGPT user has reached their Subscription Sharing usage limit. " +
+        "Ask the user to try again after their usage limit resets or use an API key instead.",
+};
+
+test("an account added while a request waits for a quota takes the request", async () => {
+    const accounts = pool();
+    const g = gate({
+        ...accounts.deps,
+        conversationOf: Number,
+        tuning: { ...TUNING, subscriptionBackoffMs: 60_000 },
+    });
+    const rt = fake([quota, { ok: true }]);
+    const stop = new AbortController();
+
+    g.install(rt.models);
+    const result = ask(rt, "m", "p", { sessionId: "1", signal: stop.signal });
+
+    try {
+        await until(() => g.waitFor(1) !== undefined);
+        assert.equal(g.waitFor(1)?.nextAccount, undefined);
+        accounts.add("x");
+        g.accountsChanged();
+        // Nobody presses Use next account: the quota's waiter moves by itself, long before the gate's next try.
+        assert.equal((await result).stopReason, "stop");
+        assert.deepEqual(
+            rt.calls.map(({ apiKey }) => apiKey),
+            [undefined, "x-key"],
+        );
+    } finally {
+        stop.abort();
+        await result;
+        g.close();
+    }
+});
+
+test("an extra account that cannot sign in passes the request and the session to the next one", async () => {
+    const accounts = pool();
+
+    accounts.accounts.unshift({ id: "x", token: async () => undefined });
+    const g = gate(accounts.deps);
+    const rt = fake([], { ok: true });
+
+    g.install(rt.models);
+
+    try {
+        assert.equal((await ask(rt, "m", "p", { sessionId: "1" })).stopReason, "stop");
+        assert.equal((await ask(rt, "m", "p", { sessionId: "1" })).stopReason, "stop");
+        assert.deepEqual(
+            rt.calls.map(({ apiKey }) => apiKey),
+            [undefined, undefined],
+            "both on the primary",
+        );
+    } finally {
+        g.close();
+    }
+});
+
+test("a cache refresh never moves to another account, also once the last extra one is gone", async () => {
+    const accounts = pool("x");
+    const g = gate({ ...accounts.deps, tuning: { ...TUNING, subscriptionBackoffMs: 60_000 } });
+    const rt = fake([quota], { ok: true });
+    const real = served({ sessionId: "1" });
+
+    g.install(rt.models);
+
+    try {
+        // The primary's quota moves the request to x, and x serves it.
+        assert.equal((await ask(rt, "m", "p", real.options)).stopReason, "stop");
+        assert.deepEqual(real.seen, ["p", "x"]);
+        assert.deepEqual(
+            rt.calls.map(({ apiKey }) => apiKey),
+            [undefined, "x-key"],
+        );
+        accounts.remove("x");
+
+        const replay = await ask(rt, "m", "p", noWait({ sessionId: "1" }, { account: "x" }));
+
+        assert.equal(replay.stopReason, "error");
+        assert.equal(replay.errorMessage, "No active account for cache refresh");
+        assert.equal(rt.calls.length, 2, "nothing sent on the primary");
+    } finally {
+        g.close();
+    }
+});
+
+test("with waiting off, a cache refresh goes on the route that served its request, or nowhere", async () => {
+    const accounts = pool();
+    const g = gate({ ...accounts.deps, hours: () => 0 });
+    const rt = fake([], { ok: true });
+    const real = served({ sessionId: "1" });
+
+    g.install(rt.models);
+
+    try {
+        assert.equal((await ask(rt, "m", "p", real.options)).stopReason, "stop");
+        assert.deepEqual(real.seen, ["p"], "the primary alone serves it");
+
+        // The first extra account comes after the request: the primary that served it still keeps its cache warm.
+        accounts.add("x");
+        assert.equal(
+            (await ask(rt, "m", "p", noWait({ sessionId: "1" }, { account: "p" }))).stopReason,
+            "stop",
+        );
+
+        // A refresh whose serving route is not known may have its cache on any account: nothing is sent.
+        const unknown = await ask(rt, "m", "p", noWait({ sessionId: "2" }, { account: undefined }));
+
+        assert.equal(unknown.errorMessage, "No active account for cache refresh");
+        assert.deepEqual(
+            rt.calls.map(({ apiKey }) => apiKey),
+            [undefined, undefined],
+        );
+    } finally {
+        g.close();
+    }
+});
+
+test("once the last extra account is gone, a turn on the primary is what a cache refresh keeps", async () => {
+    const accounts = pool("x");
+    const g = gate({ ...accounts.deps, tuning: { ...TUNING, subscriptionBackoffMs: 60_000 } });
+    const rt = fake([quota], { ok: true });
+
+    g.install(rt.models);
+
+    try {
+        assert.equal((await ask(rt, "m", "p", { sessionId: "1" })).stopReason, "stop");
+        accounts.remove("x");
+        g.reset("x");
+
+        const real = served({ sessionId: "1" });
+
+        assert.equal((await ask(rt, "m", "p", real.options)).stopReason, "stop");
+        assert.deepEqual(real.seen, ["p"]);
+        assert.equal(
+            (await ask(rt, "m", "p", noWait({ sessionId: "1" }, { account: "p" }))).stopReason,
+            "stop",
+        );
+        assert.deepEqual(
+            rt.calls.map(({ apiKey }) => apiKey),
+            [undefined, "x-key", undefined, undefined],
+        );
+    } finally {
+        g.close();
+    }
+});
+
+test("a gate whose probe finds an overload after a quota no longer moves sessions to another account", async (t) => {
+    const file = limitFile(t, "limit-accounts-");
+    const accounts = pool("x");
+    const g = gate({
+        ...accounts.deps,
+        file,
+        tuning: { ...TUNING, subscriptionBackoffMs: 30 },
+    });
+    // The primary's quota, then x's quota, then x's probe meets an overload; the next probe waits for the test.
+    const rt = fake([quota, quota, overloaded]);
+    const saved = () =>
+        (
+            JSON.parse(readFileSync(file, "utf8")) as {
+                gates: { accountId?: string; accountQuota?: boolean }[];
+            }
+        ).gates.map(({ accountId, accountQuota }) => [accountId ?? "p", accountQuota === true]);
+
+    g.install(rt.models);
+    const result = ask(rt, "m", "p", { sessionId: "1" });
+
+    try {
+        await until(() => rt.calls.length === 4);
+        assert.deepEqual(saved().sort(), [
+            ["p", true],
+            ["x", false],
+        ]);
+        assert.deepEqual(
+            rt.calls.map(({ apiKey }) => apiKey),
+            [undefined, "x-key", "x-key", "x-key"],
+        );
+        rt.calls[3]!.end();
+        assert.equal((await result).stopReason, "stop");
+    } finally {
+        g.close();
+    }
 });
 
 test("a conversation's 502s back off and give up without holding other sessions on its model", async () => {
@@ -165,6 +433,47 @@ test("a conversation's 502s back off and give up without holding other sessions 
         );
         assert.ok(rt.calls[2]!.at - rt.calls[0]!.at >= 120, "the first session backs off");
         assert.deepEqual(g.gates(), []);
+    } finally {
+        stop.abort();
+        await first;
+        g.close();
+    }
+});
+
+test("an account change leaves a request's own backoff alone", async () => {
+    const accounts = pool();
+    const g = gate({
+        ...accounts.deps,
+        conversationOf: (id) => Number(id),
+        tuning: { ...TUNING, backoffMs: [150], maxTries: 2 },
+    });
+    const local = { fail: "Private response ID: r123", headers: {} };
+    const body = JSON.stringify({
+        error: { code: "previous_response_owner_unavailable", message: local.fail },
+    });
+    const rt = fake([], local);
+    const stop = new AbortController();
+
+    g.install(rt.models);
+
+    const first = ask(rt, "m", "p", {
+        ...httpError(502, body),
+        sessionId: "1",
+        signal: stop.signal,
+    });
+
+    try {
+        await until(() => g.waitFor(1)?.scope === "request");
+        accounts.add("x");
+        g.accountsChanged();
+        await sleep(40);
+        assert.equal(
+            rt.calls.length,
+            1,
+            "the backoff goes on: its failure is not about the account",
+        );
+        await until(() => rt.calls.length === 2);
+        assert.ok(rt.calls[1]!.at - rt.calls[0]!.at >= 120);
     } finally {
         stop.abort();
         await first;

@@ -20,6 +20,7 @@ import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import type { ConfigStore } from "./config.ts";
 import type { SettingField } from "./extension-settings.ts";
 import { type HiddenValues, MAX_HIDDEN, MIN_HIDDEN } from "./hidden.ts";
+import { providerAccountsAuthPath } from "./provider-accounts.ts";
 
 /** One secret found: its value, and what shows in its place. */
 export interface FoundSecret {
@@ -297,6 +298,10 @@ export class CoreSecrets {
         });
         this.watchFile({
             path: join(options.agentDir, "auth.json"),
+            read: (text) => authSecrets(JSON.parse(text)),
+        });
+        this.watchFile({
+            path: providerAccountsAuthPath(options.dataDir),
             read: (text) => authSecrets(JSON.parse(text)),
         });
     }

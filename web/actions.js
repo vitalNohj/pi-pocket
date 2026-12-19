@@ -59,7 +59,9 @@ export const actions = {
     switchBranch: (target) => api(`c/${current()}/branch`, target),
     /** Undo the uncommitted changes to one file. */
     revert: (path) => api(`c/${current()}/changes/revert`, { path }),
-    abort: () => api(`c/${current()}/abort`, {}),
+    abort: (id = current()) => api(`c/${id}/abort`, {}),
+    /** Move a run that waits for a Codex limit to another signed-in account, on the same model. */
+    useNextAccount: (id = current()) => api(`c/${id}/limit/next-account`, {}),
     /** Send the request of a run that waits for its provider's limit now, not at its time. */
     retryLimit: (id = current()) => api(`c/${id}/limit/retry`, {}),
     chat: (text, quote) =>
