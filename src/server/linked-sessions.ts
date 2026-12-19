@@ -4106,6 +4106,16 @@ export class LinkedSessions implements LinkedSessionsApi {
                     }
 
                     this.#requireLead(source, meta.linkedFrom?.id);
+                    // Asked again in the commit: a right taken away while it waited refuses it.
+                    app.requireSee(user, id);
+
+                    if (app.steeringUser(id, user.id) === undefined) {
+                        throw new HttpError(
+                            403,
+                            "The person Pi works for cannot steer that session.",
+                        );
+                    }
+
                     const first = record.result === undefined;
                     let archived = false;
 
@@ -4270,9 +4280,11 @@ export class LinkedSessions implements LinkedSessionsApi {
                 (await tx.doc(HeldDoc, id)).items = [];
             }, context);
 
-            // What the tasks that ended left running there.
+            // What the tasks that ended left running there: no mark keeps that stop, so a failed one keeps `stopping`.
             for (const job of claimed.left) {
-                await app.background.stop(id, job, "pi").catch(() => undefined);
+                await app.background.stop(id, job, "pi").catch((error: unknown) => {
+                    unmarked ??= error;
+                });
             }
 
             const conversation = await app.conversation(id);
@@ -4285,6 +4297,15 @@ export class LinkedSessions implements LinkedSessionsApi {
 
             await app.commit(async (tx) => {
                 const fence = (await app.sessionsIn(tx)).items[key]?.linkedFence;
+                const jobs = (await tx.doc(BackgroundDoc, id)).items;
+                // A stop that ran but found processes still there (`left`) has not landed: tried again by the sweep.
+                const survivors = claimed.left.filter((job) => (jobs[job]?.left?.length ?? 0) > 0);
+
+                if (survivors.length > 0) {
+                    throw new Error(
+                        `processes of ${survivors.length} ended background task(s) still run`,
+                    );
+                }
 
                 if (fence?.at === at) {
                     delete fence.stopping;
@@ -4381,6 +4402,12 @@ export class LinkedSessions implements LinkedSessionsApi {
             }
 
             this.#requireLead(source, meta.linkedFrom?.id);
+            // Asked again in the commit: a right taken away while it waited refuses it.
+            app.requireSee(user, id);
+
+            if (app.steeringUser(id, user.id) === undefined) {
+                throw new HttpError(403, "The person Pi works for cannot steer that session.");
+            }
 
             // Its stops are still under way: lifted now, they could stop work that starts after the lift.
             if (meta.linkedFence?.stopping === true) {

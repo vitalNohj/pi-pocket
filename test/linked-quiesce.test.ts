@@ -192,6 +192,67 @@ test("a pending Interrupt is a task the read counts, and quiet waits until the s
     assert.equal(app.isBusy(session), false);
 });
 
+test("a failed stop of what an ended command left keeps the stop owed, and lift refused, until it lands", async () => {
+    const { lead, session, address } = await team();
+    const person = owner(app);
+    const job = await app.background.start(session, {
+        command: "true",
+        notify: false,
+        requestedBy: person.id,
+    });
+
+    await until(
+        async () => (await jobs(session)).every((each) => each.status !== "running"),
+        "the command ended",
+    );
+    // What an ended command left running, as the records keep it.
+    await app.commit(async (tx) => {
+        (await tx.doc(BackgroundDoc, session)).items[job.id]!.left = [999_999_999];
+    }, context);
+
+    const stop = app.background.stop.bind(app.background);
+    let fails = true;
+
+    app.background.stop = async (...args: Parameters<typeof stop>) => {
+        if (args[1] === job.id) {
+            if (fails) {
+                throw new Error("the computer did not answer");
+            }
+
+            await app.commit(async (tx) => {
+                delete (await tx.doc(BackgroundDoc, session)).items[job.id]!.left;
+            }, context);
+
+            return undefined as never;
+        }
+
+        return stop(...args);
+    };
+
+    try {
+        const owed = await api().quiesce!(
+            lead,
+            { to: address, archive: false, timeoutMs: 500 },
+            "quiesce",
+        );
+
+        assert.equal(owed.quiet, false);
+        await until(() => app.sessionMeta(session)?.linkedFence?.stopping === true, "owed");
+        assert.equal((await api().quiescence!(lead, { to: address })).stopOwed, true);
+        await assert.rejects(api().lift!(lead, { to: address }, "lift"), { status: 409 });
+
+        // The same key again stops what is left: this time it lands.
+        fails = false;
+        const quiet = await api().quiesce!(lead, { to: address, archive: false }, "quiesce");
+
+        assert.equal(quiet.quiet, true);
+        assert.equal(app.sessionMeta(session)?.linkedFence?.stopping, undefined);
+        assert.equal((await api().lift!(lead, { to: address }, "lift")).fenced, false);
+    } finally {
+        app.background.stop = stop;
+    }
+});
+
 test("a queued message is dropped, and one that would arrive while the fence holds is refused", async () => {
     const { lead, session, address } = await team("LONG_TASK");
 
