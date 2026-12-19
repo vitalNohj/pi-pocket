@@ -384,7 +384,11 @@ function keepLink(link: string, target: string, type: "dir" | "file" | "junction
 
 export class ExtensionLoader {
     readonly #registry: Registry;
-    readonly #hostFor: (file: string, mayGiveExtraPaths: () => boolean) => PocketHost;
+    readonly #hostFor: (
+        file: string,
+        mayGiveExtraPaths: () => boolean,
+        source: ModuleSource,
+    ) => PocketHost;
     readonly #builtIn: string;
     readonly #dropIn: string | undefined;
     readonly #choice: (file: string) => boolean | undefined;
@@ -433,7 +437,11 @@ export class ExtensionLoader {
         options: {
             webs?: ExtensionWebs;
             /** Binds core permissions to the module version the loader actually runs. */
-            hostFor?: (file: string, mayGiveExtraPaths: () => boolean) => PocketHost;
+            hostFor?: (
+                file: string,
+                mayGiveExtraPaths: () => boolean,
+                source: ModuleSource,
+            ) => PocketHost;
             notify?: (level: "info" | "warning" | "error", message: string) => void;
             /** How long a load may take; tests make it short. */
             loadLimitMs?: number;
@@ -824,7 +832,7 @@ export class ExtensionLoader {
         let committed = false;
 
         try {
-            const host = this.#hostFor(file, () => this.#mayGiveExtraPaths(module));
+            const host = this.#hostFor(file, () => this.#mayGiveExtraPaths(module), module.source);
             const returned = loaded.default(host, web) as unknown;
             // An async default export: it may register until it settles.
             const built = isThenable(returned)

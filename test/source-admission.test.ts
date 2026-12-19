@@ -103,6 +103,7 @@ function delivery(kind: Delivery) {
         },
         requireSteer,
         requireTurn,
+        requireUnfenced: async () => {},
         requireDriver: async (
             id: ConversationId,
             person: typeof user,
@@ -128,6 +129,8 @@ function delivery(kind: Delivery) {
         isIsolatedWorkspace: () => false,
         isIsolatedConversation: () => false,
         spend: { check: () => {}, onLimitsChanged: () => () => {} },
+        // No fence owes a stop here (`linked-sessions.ts` `#resumeFenceStops`).
+        sessionCatalogue: () => ({}),
         endedBy: () => undefined,
         pip: { ownerOf: () => undefined },
         policy: { starter: () => user.id },
