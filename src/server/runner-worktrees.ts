@@ -155,7 +155,12 @@ export async function createRunnerWorktree(
     folder: string,
     label: string,
     access: WorktreeAccess = localWorktrees,
-    guard?: { root?(): void; created(tree: Worktree): void; check(tree: Worktree): void },
+    guard?: {
+        root?(): void;
+        beforeGit?(): void;
+        created(tree: Worktree): void;
+        check(tree: Worktree): void;
+    },
 ): Promise<{ worktree: Worktree; cwd: string; skipped: string[] }> {
     if (workspaceScheme(cwd) !== undefined) {
         throw new HttpError(400, "Remote workspaces do not support worktrees.");
@@ -209,10 +214,11 @@ export async function createRunnerWorktree(
         source: cwd,
     };
 
-    if (guard === undefined) {
+    // A guard that checks the folder it goes in (`root`) has made it; otherwise it is made here.
+    if (guard?.root === undefined) {
         await access.mkdir(folder);
     } else {
-        guard.root?.();
+        guard.root();
     }
 
     // Checking the files out runs no filter the repository names (`gitRefusingRepoFilters`): a file one covers stops
@@ -224,6 +230,7 @@ export async function createRunnerWorktree(
             root,
             ["worktree", "add", "-b", worktree.branch, worktree.path, "HEAD"],
             "make the worktree",
+            { beforeRun: () => guard?.beforeGit?.() },
         );
     } catch (error) {
         if (error instanceof FilterRefusedError) {

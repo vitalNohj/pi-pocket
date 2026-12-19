@@ -807,6 +807,8 @@ type WorktreeGuard = {
         | { folder: string; release?: () => void };
     /** Before git makes it: a record that a crash in between leaves for the next start. */
     adding?(tree: Worktree): void;
+    /** Right before `git worktree add`, after the filter settings are read: may it still be made? Throws when not. */
+    beforeGit?(): void;
     created(tree: Worktree): void;
     check(tree: Worktree): void;
     /** Why a failed setup could not be undone. */
@@ -924,6 +926,7 @@ export async function createWorktree(
             root,
             ["worktree", "add", "-b", worktree.branch, worktree.path, head],
             "make the worktree",
+            { beforeRun: () => guard?.beforeGit?.() },
         );
 
         added = true;

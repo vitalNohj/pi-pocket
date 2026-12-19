@@ -3,6 +3,7 @@
  * it on every update, and the branches it could switch to, for the branch sheet. Switching is `git switch`: changes
  * not yet committed go along to the other branch, and git refuses when the switch would overwrite them.
  */
+import { randomUUID } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { parseStatus } from "./changes.ts";
@@ -380,29 +381,42 @@ async function refuseFilteredSwitch(
         return;
     }
 
-    // Each path with its filter, by the attributes of both sides (`.gitattributes` can change with the branch). The
-    // paths go as arguments, a batch at a time: a computer's folder access passes no input.
-    for (const source of ["HEAD", to]) {
-        for (let start = 0; start < changed.length; start += ATTR_BATCH) {
-            const attributes = (
-                await run(top, [
-                    "check-attr",
-                    `--source=${source}`,
-                    "-z",
-                    "filter",
-                    "--",
-                    ...changed.slice(start, start + ATTR_BATCH),
-                ])
-            ).split("\0");
+    // Each path with its filter, by the attributes of both sides (`.gitattributes` can change with the branch). Each
+    // side is read into an index of Pocket's own, apart from the repository's, and `check-attr --cached` reads it:
+    // `check-attr --source` would do it in one, but git has it only since 2.40 (Debian 12, under the Docker image, has
+    // 2.39). The paths go as arguments, a batch at a time: a computer's folder access passes no input.
+    const gitDir = (await run(top, ["rev-parse", "--absolute-git-dir"])).trim();
+    const index = access.path.join(gitDir, `pocket-attributes-${randomUUID()}.index`);
+    const inIndex = (args: string[]) =>
+        access.git(top, args, { timeoutMs: GIT_TIMEOUT_MS, env: { GIT_INDEX_FILE: index } });
 
-            for (let i = 0; i + 2 < attributes.length; i += 3) {
-                const filter = attributes[i + 2]!;
+    try {
+        for (const source of ["HEAD", to]) {
+            await inIndex(["read-tree", source]);
 
-                if (names.has(filter)) {
-                    throw new FilterRefusedError(filter, "switch the branch", undefined);
+            for (let start = 0; start < changed.length; start += ATTR_BATCH) {
+                const attributes = (
+                    await inIndex([
+                        "check-attr",
+                        "--cached",
+                        "-z",
+                        "filter",
+                        "--",
+                        ...changed.slice(start, start + ATTR_BATCH),
+                    ])
+                ).split("\0");
+
+                for (let i = 0; i + 2 < attributes.length; i += 3) {
+                    const filter = attributes[i + 2]!;
+
+                    if (names.has(filter)) {
+                        throw new FilterRefusedError(filter, "switch the branch", undefined);
+                    }
                 }
             }
         }
+    } finally {
+        await access.remove(index).catch(() => undefined);
     }
 }
 

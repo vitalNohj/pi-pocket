@@ -350,7 +350,11 @@ export async function gitRefusingRepoFilters(
     cwd: string,
     args: string[],
     what: string,
-    { repo = cwd, ...options }: GitOptions & { repo?: string } = {},
+    {
+        repo = cwd,
+        beforeRun,
+        ...options
+    }: GitOptions & { repo?: string; beforeRun?: () => void } = {},
 ): Promise<string> {
     const { timeoutMs, signal, safeReadOnly } = options;
     const off = await repoFiltersOff(
@@ -359,6 +363,9 @@ export async function gitRefusingRepoFilters(
         { timeoutMs, signal, safeReadOnly },
         { refuse: true },
     );
+
+    // What the caller checks again once the settings are read, with nothing awaited before git starts.
+    beforeRun?.();
 
     try {
         return await run(cwd, [...off, ...args], {

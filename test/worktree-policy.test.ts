@@ -385,3 +385,57 @@ test("non-owner GET/POST /api/fs hides and denies private managed worktree roots
         ),
     );
 });
+
+test("turning new worktrees off while git reads the repository's filter settings stops the add before git makes it", async (t) => {
+    const base = makeTempDir(t, "pp-wt-pol-race-");
+    const dataDir = join(base, "data");
+    const repo = initWorktreeRepo(join(base, "repo"));
+    const app = await openApp(scriptedModel(), dataDir);
+    let adds = 0;
+    let turnedOff = false;
+
+    t.after(async () => {
+        setWorktreeGitForTest(undefined);
+        await app.close();
+    });
+
+    // The filter settings are read twice: for the uncommitted changes (`stash create`), before the placement checks,
+    // and again right before `git worktree add`, after them. The owner turns worktrees off during that second read.
+    let reads = 0;
+
+    setWorktreeGitForTest(async (cwd, args, options) => {
+        if (args.includes("worktree") && args.includes("add")) {
+            adds++;
+        }
+
+        const out = await runGit(cwd, args, options);
+
+        if (!turnedOff && args.includes("--get-regexp") && ++reads === 2) {
+            turnedOff = true;
+            await app.setWorktreesEnabled(owner(app), false);
+        }
+
+        return out;
+    });
+
+    const branchesBefore = gitIn(repo, "branch", "--list", "pocket/*");
+
+    await assert.rejects(
+        app.commands.createSession(owner(app), { cwd: repo, title: "Raced", worktree: true }),
+        expectHttpStatus(403),
+    );
+    assert.equal(turnedOff, true, "the switch went off while the settings were read");
+    assert.equal(adds, 0, "git made no worktree");
+    assert.equal(gitIn(repo, "branch", "--list", "pocket/*"), branchesBefore, "no branch was made");
+    assert.equal(
+        gitIn(repo, "worktree", "list", "--porcelain").match(/^worktree /gm)?.length,
+        1,
+        "only the main checkout is registered",
+    );
+    await until(
+        () =>
+            !existsSync(join(dataDir, "worktree-pending")) ||
+            readdirSync(join(dataDir, "worktree-pending")).length === 0,
+        "pending cleared",
+    );
+});

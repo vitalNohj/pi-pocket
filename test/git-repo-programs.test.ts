@@ -6,6 +6,7 @@ import {
     existsSync,
     mkdirSync,
     mkdtempSync,
+    readdirSync,
     readFileSync,
     realpathSync,
     rmSync,
@@ -16,7 +17,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { changesIn, diffOf, revertFile } from "../src/server/changes.ts";
-import { git as runGit } from "../src/server/git.ts";
+import { GitError, git as runGit } from "../src/server/git.ts";
 import { switchBranch } from "../src/server/branches.ts";
 import { type FolderAccess, localAccess } from "../src/server/folder-access.ts";
 import {
@@ -548,6 +549,54 @@ test("a branch switch from a subfolder checks its files from the top, and the la
     assert.equal(git("branch", "--show-current").trim(), before);
     assert.equal(readFileSync(join(work, "sub", "note.md"), "utf8"), "base\n");
     assert.equal(existsSync(marker), false, "no filter program ran");
+});
+
+test("the branch switch check needs no git newer than 2.39, and leaves no index of its own behind", async (t) => {
+    const { root, marker, work, git } = filteredRepo();
+
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+
+    // The other branch makes free.md filtered through its own .gitattributes: only that side's attributes see it.
+    git("switch", "-qc", "other");
+    writeFileSync(join(work, ".gitattributes"), "*.txt filter=evil\n*.md filter=evil\n");
+    writeFileSync(join(work, "free.md"), "other\n");
+    git("-c", "filter.evil.clean=cat", "commit", "-qam", "other");
+    git("-c", "filter.evil.smudge=cat", "switch", "-q", "-");
+    rmSync(marker, { force: true });
+
+    const before = git("branch", "--show-current").trim();
+    // Git 2.39 (Debian 12, under the Docker image) has no `check-attr --source`: it stops with its usage, exit 129.
+    const old: FolderAccess = {
+        ...localAccess,
+        git: async (cwd, args, options) => {
+            if (args.some((arg) => arg.startsWith("--source")) && args.includes("check-attr")) {
+                throw new GitError("error: unknown option `source'", 129);
+            }
+
+            return localAccess.git(cwd, args, options);
+        },
+    };
+
+    await assert.rejects(
+        switchBranch(work, { name: "other" }, old),
+        /"evil" filter, which Pocket does not run: switch the branch with git/,
+    );
+    assert.equal(git("branch", "--show-current").trim(), before);
+    assert.equal(readFileSync(join(work, "free.md"), "utf8"), "base\n", "no file was written");
+    assert.equal(existsSync(marker), false, "no filter program ran");
+
+    const gitDir = git("rev-parse", "--absolute-git-dir").trim();
+
+    assert.deepEqual(
+        readdirSync(gitDir).filter((name) => name.startsWith("pocket-attributes-")),
+        [],
+        "the index the check read into is gone",
+    );
+    assert.equal(
+        git("status", "--porcelain").trim(),
+        "",
+        "the repository's own index is as it was",
+    );
 });
 
 test("a refused worktree leaves another worktree whose drive is away still registered", async (t) => {
