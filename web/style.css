@@ -4802,6 +4802,15 @@ pre.diff .del {
     margin-left: 25px;
 }
 
+.live-retry.live-stop {
+    color: var(--err);
+    border-color: currentColor;
+}
+
+.live-retry.live-stop:not(:disabled):hover {
+    background: color-mix(in srgb, currentColor 10%, transparent);
+}
+
 /* Narrow: the line wraps, so the wait's facts and Retry now stay inside the column. */
 @media (max-width: 600px) {
     .live-line {
@@ -11092,7 +11101,7 @@ div.group-head {
 }
 
 .runner-code-error {
-    color: var(--danger, #c33);
+    color: var(--err);
 }
 
 /*
@@ -15226,6 +15235,28 @@ div.group-head {
     gap: 10px 16px;
     padding: 14px 16px;
     background: var(--bg);
+}
+
+.provider-account {
+    padding: 4px 12px 4px 24px;
+    border-top: 1px solid var(--hair);
+    min-width: 0;
+}
+
+.provider-account summary {
+    padding-block: 10px;
+    cursor: pointer;
+}
+
+.provider-account .button {
+    margin-block: 4px 8px;
+}
+
+.provider-account-windows {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: 2px 10px;
+    margin-inline-start: 8px;
 }
 
 .provider-info {

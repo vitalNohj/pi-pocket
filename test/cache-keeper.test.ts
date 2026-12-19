@@ -24,6 +24,7 @@ import {
     type ModelFacts,
 } from "../src/server/idle-plan.ts";
 import type { IdleRecord, IdleStore } from "../src/server/keep-warm-store.ts";
+import { NO_WAIT, SERVED_BY } from "../src/server/limit-gate.ts";
 
 /** The original implementation is the byte-for-byte reference for the optimized hash. */
 function referencePayloadHash(payload: unknown): string {
@@ -116,7 +117,14 @@ function rig(
     let failNext = false;
     let sentRefreshes = 0;
     const ended = new Set<number>();
-    const calls: { maxTokens?: number; maxRetries?: number; disableContinuation?: boolean }[] = [];
+    const calls: {
+        maxTokens?: number;
+        maxRetries?: number;
+        disableContinuation?: boolean;
+        replay?: unknown;
+    }[] = [];
+    /** Set: the route a real request is served by, as the limit gate tells it for a model with an account pool. */
+    let route: string | undefined;
     const hashes: unknown[] = [];
     const changed: number[] = [];
     let stopReason = "stop";
@@ -133,7 +141,15 @@ function rig(
                 ...(options?.disableContinuation === undefined
                     ? {}
                     : { disableContinuation: options.disableContinuation }),
+                ...(options !== undefined && NO_WAIT in options
+                    ? { replay: (options as Record<symbol, unknown>)[NO_WAIT] }
+                    : {}),
             });
+
+            if (route !== undefined && options?.maxTokens !== 1) {
+                (options as { [SERVED_BY]?: (account: string) => void })[SERVED_BY]?.(route);
+            }
+
             const message = {
                 role: "assistant",
                 content: [],
@@ -326,6 +342,9 @@ function rig(
         },
         endRun: (id: number) => {
             ended.add(id);
+        },
+        serveOn: (account: string) => {
+            route = account;
         },
         startRun: (id: number) => {
             ended.delete(id);
@@ -1006,6 +1025,33 @@ test("keep warm: it goes on after a restart while the cache lives, and not after
     await late.keeper.restore();
     assert.equal(late.keeper.idleStatus(3).warm, false);
     assert.equal(memory.saved.size, 0, "an expired entry is deleted");
+});
+
+test("keep warm: a refresh goes on the account that served its request, also after a restart", async () => {
+    const memory = memoryStore();
+    const first = rig(false, { policy: { ...POLICY, hours: 1000 }, store: memory.store });
+
+    first.serveOn("x");
+    await idleRun(first);
+    await first.advance();
+    assert.deepEqual(first.calls[1]?.replay, { account: "x" });
+    await first.keeper.close();
+    assert.equal(memory.saved.get("s")?.route, "x", "the route is saved with the entry");
+
+    const second = rig(false, { policy: { ...POLICY, hours: 1000 }, store: memory.store });
+
+    second.setNow(first.now() + 60_000);
+    second.endRun(3);
+    await second.keeper.restore();
+    await second.advance();
+    assert.deepEqual(second.calls[0]?.replay, { account: "x" });
+
+    // A model with no account pool hears no route: its refresh names none.
+    const plain = rig(false, { policy: POLICY });
+
+    await idleRun(plain);
+    await plain.advance();
+    assert.deepEqual(plain.calls[1]?.replay, { account: undefined });
 });
 
 test("keep warm: a session whose run goes on after the restart is not warmed", async () => {
